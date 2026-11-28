@@ -3556,7 +3556,25 @@ TEST_CASE("Bisque motion owner - a MoveAxis, a Park or an AbortSlew during FindH
     CHECK(advance_until(rig.clock, [&] { return ready(second); }));
     CHECK_NOTHROW(second.get());
     CHECK_FALSE(rig.driver->get_at_home());
+    // An AbortSlew or a MoveAxis stop retired the home: Slewing no longer reads it (#2809 review).
+    if (leg >= 2) CHECK_FALSE(rig.driver->get_slewing());
     if (leg == 0) REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
+}
+
+// #2809 review: an AbortSlew that lands after FindHome's state write but before its body runs keeps the FindHome off
+// the wire; the body checks its claim under the initiator lock before the send.
+// Falsified by: bisque_telescope_driver.cpp run_home_poll() sending FindHome() before the claim check.
+TEST_CASE("Bisque FindHome - a FindHome an AbortSlew retired before its body ran sends no FindHome (#2809)",
+          "[bisque][telescope][findhome][motion-owner]") {
+    ClockedBisque rig;
+    alpacacore::vendor::bisque::set_motion_start_hook_for_testing(*rig.driver, [&] { rig.driver->abort_slew(); });
+    REQUIRE_NOTHROW(rig.driver->find_home());
+    alpacacore::vendor::bisque::set_motion_start_hook_for_testing(*rig.driver, nullptr);
+    REQUIRE(wait_real([&] { return rig.mount.abort_commands.load() >= 1; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));  // the body runs and returns at its claim check
+    CHECK(rig.mount.find_home_commands.load() == 0);
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_at_home());
 }
 
 // A DirectGuide is one synchronous MoveTelescope on the only socket, so nothing can end it early: a MoveAxis on

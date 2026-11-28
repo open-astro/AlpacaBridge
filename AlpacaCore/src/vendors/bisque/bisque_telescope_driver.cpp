@@ -802,6 +802,7 @@ public:
             // superseded and touches no state from here on.
             claim = motion_owner_.claim(util::MotionCommand::Slew);
             leave_home_locked();
+            home_claim_ = claim;
             homing_ = true;  // Slewing reads true and PulseGuide is refused until the body ends or a motion retires it
         }
         // ITelescopeV4: FindHome returns at once (#2809). The slot sends FindHome and polls IsSlewComplete in short
@@ -862,7 +863,7 @@ public:
         }
         // #2263: a slew or a home owns both axes. A Park was refused above (InvalidWhileParked). The slews, parks and
         // homes run in TheSkyX, not in a body here, so the refusal reads their own state, not slew_running().
-        if (slewing_cached_ || homing_) {
+        if (slewing_cached_ || homing_locked()) {
             throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
                                   AlpacaError::InvalidOperation);
         }
@@ -1786,7 +1787,7 @@ private:
 
     bool get_slewing_locked() const {
         check_motion_error_locked();
-        if (parking_ || homing_) return true;  // a Park or FindHome body still running (#2809)
+        if (parking_ || homing_locked()) return true;  // a Park or FindHome body still running (#2809)
         // Within the slew-force window, report as slewing without querying.
         if (slewing_cached_ && slew_hold_.active(clock_.now())) {
             return true;
@@ -2158,6 +2159,10 @@ private:
         slew_stop_reason_ = reason;
     }
 
+    // A FindHome body runs and still owns its claim. A claim or stop that retired the home (a MoveAxis stop or a
+    // refused MoveAxis among them) ends it here even when no path cleared homing_. Call with mutex_ held.
+    bool homing_locked() const { return homing_ && motion_owner_.stop_reason(home_claim_) == util::StopReason::None; }
+
     // A motion start moves the mount off home and retires a FindHome still running (#2461). Call with mutex_ held.
     void leave_home_locked() {
         at_home_ = false;
@@ -2192,7 +2197,7 @@ private:
     // (stop_timed_out_park), which AtPark, AtHome and Slewing raise until the next motion command or a connect. A newer
     // Park or FindHome supersedes it; AbortSlew, Unpark and a disconnect cancel it: a retired body returns at its next
     // poll boundary and writes neither parked_ nor parking_ (open-astro#2062, decision 0006 rule 6).
-    void run_park_poll(util::OperationContext& ctx, util::MotionClaim claim) {
+    void run_park_poll(util::OperationContext& ctx, const util::MotionClaim& claim) {
         struct ParkingGuard {  // cleared on every exit
             BisqueTelescopeDriver& self;
             const util::MotionClaim& claim;
@@ -2241,7 +2246,7 @@ private:
     // FindHome, a timeout or a lost link keeps its error in motion_error_, which AtHome, AtPark and Slewing raise until
     // the next motion command or a connect. A retired body (a newer motion, AbortSlew, Unpark or a disconnect) reports
     // nothing.
-    void run_home_poll(util::OperationContext& ctx, util::MotionClaim claim) {
+    void run_home_poll(util::OperationContext& ctx, const util::MotionClaim& claim) {
         const auto owns = [&] {  // under mutex_
             return motion_owner_.stop_reason(claim) == util::StopReason::None && homing_;
         };
@@ -2255,7 +2260,16 @@ private:
         auto& protocol = BisqueProtocolWrapper::instance();
         std::string last_error;  // a failed poll retries; the timeout names the last failure
         try {
-            protocol.find_home();
+            {
+                // Under the initiator lock, as Park's send: an AbortSlew, Unpark or motion command that retired the
+                // claim before the body ran keeps the FindHome off the wire, and one that comes after it follows it.
+                std::lock_guard<std::mutex> ilock(initiator_mutex_);
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (!owns()) return;
+                }
+                protocol.find_home();
+            }
             const auto start = clock_.now();  // the 60 s bound runs from the send's reply
             while (true) {
                 {
@@ -2279,6 +2293,9 @@ private:
             }
         } catch (const std::exception& e) {
             fail(std::string("FindHome failed: ") + e.what());
+            return;
+        } catch (...) {
+            fail("FindHome failed with an unknown error");
             return;
         }
         {
@@ -2582,7 +2599,8 @@ private:
     util::MotionOwner motion_owner_;
     bool parking_ = false;     // under mutex_; a Park is sent and its IsParked poll runs; refuses slews like parked_
     mutable bool at_home_ = false;
-    mutable bool homing_ = false;  // under mutex_; a FindHome body runs and owns its outcome
+    mutable bool homing_ = false;   // under mutex_; a FindHome body runs and owns its outcome (homing_locked())
+    util::MotionClaim home_claim_;  // under mutex_; the claim of the FindHome homing_ is for
     mutable bool slewing_cached_ = false;
     // Under mutex_; the claim of the slew whose flag slewing_cached_ is. Set by a slew start, put back by a refused
     // SlewToRaDec, emptied by AbortSlew; a SlewToCoordinates wait lowers Slewing only while it is its own.
