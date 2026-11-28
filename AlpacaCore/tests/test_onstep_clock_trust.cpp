@@ -18,8 +18,6 @@
 // the re-sync's (and a MoveAxis re-send's), stepped with advance(). Each case sets the trust latch and the kernel
 // probe through HostClockTrustGuard, which restores both.
 
-#ifndef _WIN32
-
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/host_clock_trust.h>
@@ -132,16 +130,7 @@ private:
     std::vector<std::string> lines_;
 };
 
-// A rendezvous with a driver thread, bounded in real time.
-template <typename Pred>
-bool eventually(Pred pred) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!pred()) {
-        if (std::chrono::steady_clock::now() > deadline) return false;
-        std::this_thread::yield();
-    }
-    return true;
-}
+using alpacacore::test::wait_until;
 
 struct Rig {
     std::shared_ptr<ClockMount> mount = std::make_shared<ClockMount>();
@@ -177,7 +166,7 @@ struct Rig {
     }
     std::size_t time_writes() { return mount->count(":SL"); }
     bool resync_done() {
-        return eventually([&] { return !onstep::clock_resync_running_for_testing(*driver); });
+        return wait_until([&] { return !onstep::clock_resync_running_for_testing(*driver); });
     }
 };
 
@@ -336,7 +325,7 @@ TEST_CASE("OnStep host clock - a MoveAxis that starts after the host clock chang
 
     alpacacore::util::HostClockTrust::mark_set("test step");
     rig.driver->on_host_clock_changed(kStepped);
-    REQUIRE(eventually([&] { return log.contains("re-sync waits for the motion to end"); }));
+    REQUIRE(wait_until([&] { return log.contains("re-sync waits for the motion to end"); }));
     CHECK(moved.load());
     REQUIRE(rig.clock.wait_for_waiters(2, kRendezvous));  // the re-sync and the MoveAxis re-send (7 s)
     CHECK(rig.time_writes() == 0);
@@ -379,7 +368,7 @@ TEST_CASE("OnStep host clock - a disconnect drains a re-sync that waits out moti
     rig.driver->move_axis(0, 0.5);
     alpacacore::util::HostClockTrust::mark_set("test step");
     rig.driver->on_host_clock_changed(kStepped);
-    REQUIRE(eventually([&] { return log.contains("re-sync waits for the motion to end"); }));
+    REQUIRE(wait_until([&] { return log.contains("re-sync waits for the motion to end"); }));
 
     rig.driver->set_connected(false);
     CHECK_FALSE(onstep::clock_resync_running_for_testing(*rig.driver));
@@ -440,5 +429,3 @@ TEST_CASE("OnStep host clock - a re-sync gives up after the shared motion bound"
         log.contains("Host clock stepped by 24507000 ms; the mount kept moving, so its clock is left alone: the next "
                      "host clock change or a client UTCDate write sets the mount clock"));
 }
-
-#endif  // _WIN32

@@ -17,8 +17,6 @@
 // classification. The UDP loopback tests in test_skywatcher_async.cpp cannot
 // reach any of this.
 
-#ifndef _WIN32
-
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_port_registry.h>
@@ -41,6 +39,7 @@
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
+#include "fake_pty_write.h"
 #include "fake_skywatcher_serial_board.h"
 
 using alpacacore::test::FakeMountProfile;
@@ -82,7 +81,7 @@ TEST_CASE("SkyWatcher serial - a reply that arrives after the timeout is not rea
     // window. A reply later than that window is only caught by the shape
     // check, which cannot help when it is the SAME command's shape.
     link.board.delay_next_reply(400);
-    REQUIRE_THROWS_AS(link.proto.inquire_position(1), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)link.proto.inquire_position(1); }, alpacacore::AlpacaError::DriverException);
 
     link.board.set_counts(1, 0x812345);
     // The late "=…800000" reply is now on the line (or about to be). The next
@@ -133,7 +132,7 @@ TEST_CASE("SkyWatcher serial - a genuine :J rejection on the first frame still t
     SerialLink link(300);
     link.board.reject_j_on_running_axis();
     REQUIRE_NOTHROW(link.proto.send_command('J', 1));
-    REQUIRE_THROWS_AS(link.proto.send_command('J', 1), alpacacore::AlpacaException);
+    require_alpaca_error([&] { link.proto.send_command('J', 1); }, alpacacore::AlpacaError::DriverException);
     REQUIRE(link.board.count_frames('J') == 2);  // no resend after a "!"
 }
 
@@ -150,7 +149,7 @@ TEST_CASE("SkyWatcher serial - giving up on a second mis-pair still settles the 
     // Two mis-paired ":j1" replies, then a stale ":j" reply (the old counts)
     // landing 50 ms after the second one -- inside the settle window.
     link.board.mispair_next(2, "=800000", 50);
-    REQUIRE_THROWS_AS(link.proto.inquire_position(1), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)link.proto.inquire_position(1); }, alpacacore::AlpacaError::DriverException);
     REQUIRE(link.board.count_frames('j') == 2);  // one resend, then gave up
 
     link.board.set_counts(1, 0x812345);
@@ -218,7 +217,7 @@ TEST_CASE("SkyWatcher serial - the settle drain keeps polling after a spurious-r
     board.set_counts(1, 0x800000);
     board.mispair_next(2, "=800000", 50);
     armed = true;
-    REQUIRE_THROWS_AS(proto.inquire_position(1), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)proto.inquire_position(1); }, alpacacore::AlpacaError::DriverException);
     CHECK(eagain_left.load() == 0);
     // Two EAGAINs, then the straggler's bytes: the drain went on past the first.
     CHECK(settle_reads.load() > 2);
@@ -266,7 +265,8 @@ TEST_CASE("SkyWatcher serial - a quiet board times out within the command budget
 
     board.set_muted(true);  // board goes quiet (healthy fd): reads get no data
     const auto start = std::chrono::steady_clock::now();
-    REQUIRE_THROWS_AS(proto.inquire_position(1), alpacacore::AlpacaException);  // times out, does not hang
+    require_alpaca_error([&] { (void)proto.inquire_position(1); },
+                         alpacacore::AlpacaError::DriverException);  // times out, does not hang
     const auto elapsed =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
     // WITH the fix: ~response_timeout (300 ms). WITHOUT it: >= the 2 s broken-read
@@ -278,7 +278,7 @@ TEST_CASE("SkyWatcher serial - a quiet board times out within the command budget
     // SETTLE path too, not just exchange. It must also stay bounded; without the
     // settle poll() gate it would block the seam's full 2 s inside settle_serial.
     const auto start2 = std::chrono::steady_clock::now();
-    REQUIRE_THROWS_AS(proto.inquire_position(1), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)proto.inquire_position(1); }, alpacacore::AlpacaError::DriverException);
     const auto elapsed2 =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start2);
     CHECK(elapsed2 < std::chrono::milliseconds(1500));
@@ -565,16 +565,8 @@ std::unique_ptr<alpacacore::TelescopeDriver> serial_driver(const std::string& pa
     return sw::create_skywatcher_telescope(0, serial_info(path), -37.0, 175.0, 50.0);
 }
 
-bool wait_until_true(const std::function<bool()>& pred, int timeout_ms) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (pred()) {
-            return true;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    return pred();
-}
+using alpacacore::test::wait_until;
+using namespace std::chrono_literals;
 
 // A by-id style symlink to a fake board, repointable to a "replugged" one.
 struct PortLink {
@@ -618,7 +610,7 @@ TEST_CASE("SkyWatcher serial - Connected drops when the adapter is pulled, with 
     // releases it, and the port's registry claim with it. The status poll may
     // hold the link in an exchange at that moment, and that exchange then
     // finishes the close (decision 0009, point 3).
-    CHECK(wait_until_true([&] { return !alpacacore::util::is_serial_port_in_use(key); }, 3000));
+    CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(key); }, 3s));
     require_alpaca_error([&] { driver->get_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
 
     // An explicit disconnect of the dead link still completes cleanly, and
@@ -826,6 +818,38 @@ TEST_CASE("SkyWatcher serial - read errors on a present node lose the link", "[s
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(key));
 }
 
+// Issue #2262: over serial the errno verdict is the shared util::SerialLink one, so EBADF on the
+// wrapper's own fd, met by its own write (no seam), is a lost link (the wrapper already counted it in
+// a list of its own, now gone): the command fails NotConnected, link_alive(), which the driver's
+// Connected reads, goes false, the port is released, and the next connect starts clean. The fd is
+// found with fds_open_on()/new_fd() and made unwritable in place; the flush before the write fails
+// on it unchecked, as it always did, and the node check still sees a present node.
+TEST_CASE("SkyWatcher serial - EBADF on the wrapper's own fd is a lost link until the next connect",
+          "[skywatcher][serial][unit][link-lost][issue2262]") {
+    FakeSkyWatcherSerialBoard board;
+    sw::SkyWatcherProtocolWrapper protocol;
+    const auto info = serial_info(board.slave_path());
+    const std::string key = std::filesystem::canonical(board.slave_path()).string();
+    const auto before = alpacacore::test::fds_open_on(board.slave_path());
+    REQUIRE(protocol.connect(info));
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(board.slave_path()));
+    REQUIRE(fd >= 0);
+    REQUIRE_FALSE(protocol.get_motor_board_version().empty());
+    REQUIRE(protocol.link_alive());
+
+    REQUIRE(alpacacore::test::make_fd_unwritable(fd));
+    require_alpaca_error([&] { protocol.inquire_position(sw::kAxisRa); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(protocol.link_alive());
+    CHECK_FALSE(protocol.is_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(key));
+
+    protocol.disconnect();
+    REQUIRE(protocol.connect(info));
+    CHECK(protocol.link_alive());
+    CHECK_NOTHROW(protocol.inquire_position(sw::kAxisRa));
+    protocol.disconnect();
+}
+
 // ── open-astro#505: a board that stops answering on a healthy link ──────────
 //
 // Distinct from #445 above: there the node is REMOVED, Connected drops and
@@ -863,11 +887,14 @@ TEST_CASE("SkyWatcher serial - a silent board latches a link fault after three e
     board.set_muted(true);
     // One transient timeout must not brick a session: a single mis-timed reply
     // during a slew is ordinary.
-    CHECK_THROWS_AS(protocol.inquire_position(sw::kAxisRa), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)protocol.inquire_position(sw::kAxisRa); },
+                         alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(protocol.link_faulted());
-    CHECK_THROWS_AS(protocol.inquire_position(sw::kAxisRa), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)protocol.inquire_position(sw::kAxisRa); },
+                         alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(protocol.link_faulted());
-    CHECK_THROWS_AS(protocol.inquire_position(sw::kAxisRa), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)protocol.inquire_position(sw::kAxisRa); },
+                         alpacacore::AlpacaError::DriverException);
     CHECK(protocol.link_faulted());
     CHECK(protocol.link_fault().find("consecutive failures") != std::string::npos);
 
@@ -879,7 +906,8 @@ TEST_CASE("SkyWatcher serial - a silent board latches a link fault after three e
     // The driver must keep talking while faulted: on a polled link these reads
     // are the only traffic that can ever clear the latch.
     const int frames_while_faulted = board.count_frames('j');
-    CHECK_THROWS_AS(protocol.inquire_position(sw::kAxisRa), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)protocol.inquire_position(sw::kAxisRa); },
+                         alpacacore::AlpacaError::DriverException);
     CHECK(board.count_frames('j') > frames_while_faulted);
 
     const std::uint64_t epoch_before = protocol.link_recovery_epoch();
@@ -929,7 +957,8 @@ TEST_CASE("SkyWatcher serial - a latched fault from a reprogrammed line recovers
 
     board.set_muted(true);
     for (int i = 0; i < 3; ++i) {
-        CHECK_THROWS_AS(protocol.inquire_position(sw::kAxisRa), alpacacore::AlpacaException);
+        require_alpaca_error([&] { (void)protocol.inquire_position(sw::kAxisRa); },
+                             alpacacore::AlpacaError::DriverException);
     }
     CHECK(protocol.link_faulted());
 
@@ -963,7 +992,7 @@ TEST_CASE("SkyWatcher serial - a faulted link refuses the position cache instead
     // Getters never ask the board (decision 0010): the status poll finds the
     // silence. Until it latches the fault the frame is served; once latched the
     // frame is not an answer at any age.
-    REQUIRE(wait_until_true([&] { return !driver->get_link_fault().empty(); }, 6000));
+    REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
     require_driver_error([&] { driver->get_right_ascension(); }, "communications compromised");
     require_driver_error([&] { driver->get_declination(); }, "communications compromised");
     CHECK(driver->get_connected());  // DriverException, not NotConnected
@@ -972,7 +1001,7 @@ TEST_CASE("SkyWatcher serial - a faulted link refuses the position cache instead
     board.set_muted(false);
     // Recovery is automatic: no reconnect, no client action; the poll's first
     // good reply clears the latch.
-    REQUIRE(wait_until_true([&] { return driver->get_link_fault().empty(); }, 6000));
+    REQUIRE(wait_until([&] { return driver->get_link_fault().empty(); }, 6s));
     const double ra_after = driver->get_right_ascension();
     CHECK(std::abs(ra_after - ra_before) < 0.01);
     CHECK(driver->get_connected());
@@ -992,7 +1021,7 @@ TEST_CASE("SkyWatcher serial - a faulted link refuses Slewing and every start wi
     REQUIRE(driver->get_slewing());
 
     board.set_muted(true);
-    REQUIRE(wait_until_true([&] { return !driver->get_link_fault().empty(); }, 6000));
+    REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
 
     const auto expect_compromised = [&](const std::function<void()>& fn) {
         try {
@@ -1047,7 +1076,7 @@ TEST_CASE("SkyWatcher serial - a faulted link refuses Slewing and every start wi
     CHECK_NOTHROW(driver->get_can_pulse_guide());
 
     board.set_muted(false);
-    REQUIRE(wait_until_true([&] { return driver->get_link_fault().empty(); }, 6000));
+    REQUIRE(wait_until([&] { return driver->get_link_fault().empty(); }, 6s));
     CHECK_NOTHROW(driver->get_slewing());
     CHECK_NOTHROW(driver->set_tracking(true));
     CHECK_NOTHROW(driver->get_tracking());
@@ -1075,7 +1104,7 @@ TEST_CASE("SkyWatcher serial - a faulted link refuses a hemisphere-crossing Site
     REQUIRE(driver->get_tracking());
 
     board.set_muted(true);
-    REQUIRE(wait_until_true([&] { return !driver->get_link_fault().empty(); }, 6000));
+    REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
 
     const std::size_t frames_before = board.frames().size();
     try {
@@ -1094,7 +1123,7 @@ TEST_CASE("SkyWatcher serial - a faulted link refuses a hemisphere-crossing Site
     CHECK(driver->get_connected());
 
     board.set_muted(false);
-    REQUIRE(wait_until_true([&] { return driver->get_link_fault().empty(); }, 6000));
+    REQUIRE(wait_until([&] { return driver->get_link_fault().empty(); }, 6s));
     CHECK_NOTHROW(driver->set_site_latitude(51.477833));
     CHECK(driver->get_site_latitude() == 51.477833);
     driver->set_connected(false);
@@ -1118,8 +1147,8 @@ int count_exact_frames(const FakeSkyWatcherSerialBoard& board, const std::string
 void start_dec_duty_and_wait_idle(alpacacore::TelescopeDriver& driver, FakeSkyWatcherSerialBoard& board) {
     const int starts = count_exact_frames(board, "J2");
     driver.set_declination_rate(0.01);
-    REQUIRE(wait_until_true([&] { return count_exact_frames(board, "J2") > starts; }, 5000));
-    REQUIRE(wait_until_true([&] { return !board.axis_running(2); }, 2000));
+    REQUIRE(wait_until([&] { return count_exact_frames(board, "J2") > starts; }, 5s));
+    REQUIRE(wait_until([&] { return !board.axis_running(2); }, 2s));
     // The stop's confirming ':f2' follows the ':K2' at once; let it land.
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
 }
@@ -1149,7 +1178,7 @@ TEST_CASE("SkyWatcher serial - a faulted link starts no sub-floor rate burst unt
     start_dec_duty_and_wait_idle(*driver, board);
 
     board.set_muted(true);
-    REQUIRE(wait_until_true([&] { return !driver->get_link_fault().empty(); }, 6000));
+    REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
     // A start attempt in flight when the latch set may still be timing out.
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
     const std::size_t frames_before = board.frames().size();
@@ -1159,8 +1188,8 @@ TEST_CASE("SkyWatcher serial - a faulted link starts no sub-floor rate burst unt
 
     const int starts = count_exact_frames(board, "J2");
     board.set_muted(false);
-    REQUIRE(wait_until_true([&] { return driver->get_link_fault().empty(); }, 6000));
-    CHECK(wait_until_true([&] { return count_exact_frames(board, "J2") > starts; }, 5000));
+    REQUIRE(wait_until([&] { return driver->get_link_fault().empty(); }, 6s));
+    CHECK(wait_until([&] { return count_exact_frames(board, "J2") > starts; }, 5s));
     driver->set_connected(false);
 }
 
@@ -1177,10 +1206,10 @@ TEST_CASE("SkyWatcher serial - a board that restarted under a recovered link sta
     start_dec_duty_and_wait_idle(*driver, board);
 
     board.set_muted(true);
-    REQUIRE(wait_until_true([&] { return !driver->get_link_fault().empty(); }, 6000));
+    REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
     board.set_init_done(false);
     board.set_muted(false);
-    REQUIRE(wait_until_true([&] { return driver->get_link_fault().find("restarted") != std::string::npos; }, 6000));
+    REQUIRE(wait_until([&] { return driver->get_link_fault().find("restarted") != std::string::npos; }, 6s));
     // A burst started between the good reply and the restart check ends in 50 ms.
     std::this_thread::sleep_for(std::chrono::milliseconds(1000));
     const std::size_t frames_before = board.frames().size();
@@ -1201,9 +1230,9 @@ TEST_CASE("SkyWatcher serial - state getters on a faulted link that is then lost
     REQUIRE(driver->get_connected());
 
     board.set_muted(true);
-    REQUIRE(wait_until_true([&] { return !driver->get_link_fault().empty(); }, 6000));
+    REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
     board.sever_link();
-    REQUIRE(wait_until_true([&] { return !driver->get_connected(); }, 6000));
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, 6s));
     REQUIRE_FALSE(driver->get_link_fault().empty());  // the latch is still set
 
     const auto expect_not_connected = [&](const char* name, const std::function<void()>& fn) {
@@ -1243,13 +1272,13 @@ TEST_CASE("SkyWatcher serial - a board that restarted while the link was down is
     REQUIRE_NOTHROW(driver->get_right_ascension());
 
     board.set_muted(true);
-    REQUIRE(wait_until_true([&] { return !driver->get_link_fault().empty(); }, 6000));
+    REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
 
     // The board comes back - but it is not the board we set up. The status
     // poll's first good reply finds out.
     board.set_init_done(false);
     board.set_muted(false);
-    REQUIRE(wait_until_true([&] { return driver->get_link_fault().find("restarted") != std::string::npos; }, 6000));
+    REQUIRE(wait_until([&] { return driver->get_link_fault().find("restarted") != std::string::npos; }, 6s));
     require_driver_error([&] { driver->get_right_ascension(); }, "restarted");
     // Terminal for the session: the latch cleared on that good reply, so
     // nothing else would ever raise this again.
@@ -1278,9 +1307,9 @@ TEST_CASE("SkyWatcher serial - a board that merely went quiet resumes with its s
     REQUIRE(driver->get_connected());
 
     board.set_muted(true);
-    REQUIRE(wait_until_true([&] { return !driver->get_link_fault().empty(); }, 6000));
+    REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
     board.set_muted(false);  // init_done left true: same session, still aligned
-    REQUIRE(wait_until_true([&] { return driver->get_link_fault().empty(); }, 6000));
+    REQUIRE(wait_until([&] { return driver->get_link_fault().empty(); }, 6s));
     CHECK_NOTHROW(driver->get_right_ascension());
     CHECK(driver->get_connected());
     driver->set_connected(false);
@@ -1598,8 +1627,8 @@ TEST_CASE("SkyWatcher serial - a state-latching command is NOT retransmitted aft
     // must not cross, it does not reproduce the issue.
     SerialLink link(300);
     link.board.drop_next_frames('I');
-    REQUIRE_THROWS_AS(link.proto.set_step_period(sw::kAxisRa, 0x001234, /*with_readback=*/false),
-                      alpacacore::AlpacaException);
+    require_alpaca_error([&] { link.proto.set_step_period(sw::kAxisRa, 0x001234, /*with_readback=*/false); },
+                         alpacacore::AlpacaError::DriverException);
     CHECK(link.board.count_frames('I') == 1);
 }
 
@@ -1669,15 +1698,11 @@ TEST_CASE("FakeSkyWatcherSerialBoard - a steady reply latency is paid by every t
     const int before = board.transactions_served();
     board.set_reply_latency(40);
     const auto slow = timed_reads(5);
-    for (int i = 0; i < 40 && board.transactions_served() - before != 5; ++i)  // count follows the send
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    CHECK(board.transactions_served() - before == 5);
+    CHECK(board.transactions_served() - before == 5);  // counted before each reply was sent
     CHECK(slow >= std::chrono::milliseconds(5 * 40));
 
     board.set_reply_latency(0);
     const auto fast = timed_reads(5);
-    for (int i = 0; i < 40 && board.transactions_served() - before != 10; ++i)  // count follows the send
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(board.transactions_served() - before == 10);
     CHECK(fast < std::chrono::milliseconds(5 * 40));
     protocol.disconnect();
@@ -1730,8 +1755,6 @@ TEST_CASE("SkyWatcher serial - the connected port is claimed, released on discon
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(board.slave_path()));
 }
 
-#endif  // _WIN32
-
 // open-astro#602: the serial fake answered the Wave 100i's counts, timer and
 // features to every board, so an EQM-35 Pro advertised home-index sensors the
 // real mount lacks (its ":q" is 0x7000) and tracked on the wrong step period.
@@ -1747,7 +1770,7 @@ TEST_CASE("SkyWatcher serial - an EQM-35 board's geometry and features reach the
     // AutoHome arms the indexers with ":W" (kIndexerReset); the count-frame
     // fallback goes to the origin with a GOTO and never sends one.
     driver->find_home();
-    REQUIRE(wait_until_true([&] { return board.count_frames('S') > 0 || board.count_frames('W') > 0; }, 3000));
+    REQUIRE(wait_until([&] { return board.count_frames('S') > 0 || board.count_frames('W') > 0; }, 3s));
     CHECK(board.count_frames('W') == 0);
     driver->abort_slew();
 
@@ -1786,7 +1809,7 @@ TEST_CASE("SkyWatcher serial - a refused connect names the port or host:port and
         }
         CHECK_FALSE(driver->get_connected());
         driver->connect();  // LastConnectError is stored by the async path
-        REQUIRE(wait_until_true([&] { return !driver->get_connecting(); }, 5000));
+        REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 5s));
         const std::string last = driver->get_last_connect_error();
         CHECK(last.find(path) != std::string::npos);
         CHECK(last.find("No such file or directory") != std::string::npos);
@@ -1808,7 +1831,7 @@ TEST_CASE("SkyWatcher serial - a refused connect names the port or host:port and
             CHECK(what.find("did not reply to the handshake") != std::string::npos);
         }
         driver->connect();  // LastConnectError is stored by the async path
-        REQUIRE(wait_until_true([&] { return !driver->get_connecting(); }, 5000));
+        REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 5s));
         const std::string last = driver->get_last_connect_error();
         CHECK(last.find("127.0.0.1:9") != std::string::npos);
         CHECK(last.find("did not reply to the handshake") != std::string::npos);
@@ -1832,8 +1855,18 @@ TEST_CASE("SkyWatcher serial - a muted board's refused connect names the port an
     }
     CHECK_FALSE(driver->get_connected());
     driver->connect();
-    REQUIRE(wait_until_true([&] { return !driver->get_connecting(); }, 15000));
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 15s));
     const std::string last = driver->get_last_connect_error();
     CHECK(last.find(path) != std::string::npos);
     CHECK(last.find("Serial Port setting") != std::string::npos);
+}
+
+TEST_CASE("FakeSkyWatcherBoard - answers :D and :h (#2084)", "[skywatcher][unit]") {
+    alpacacore::test::FakeSkyWatcherBoard board(FakeMountProfile::eqm35_pro());
+    // ":D" is the board's sidereal step period; the EQM-35 Pro capture reads 149592 (0x024858).
+    CHECK(board.handle(":D1") == "=584802");
+    // ":h" reads back the goto target last written with ":S".
+    CHECK(board.handle(":S1563412") == "=");
+    CHECK(board.handle(":h1") == "=563412");
+    CHECK(board.handle(":h2") == "=000080");  // untouched axis: kHome 0x800000
 }

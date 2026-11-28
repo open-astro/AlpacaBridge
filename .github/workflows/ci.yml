@@ -36,6 +36,8 @@
 #                  node --check / node --test
 #   cppcheck       second C/C++ static-analysis engine, PR changed files only
 #   zizmor         security audit of these GitHub Actions workflows
+#   duplication    PMD CPD duplicated-line ratchet over the authored C++ trees
+#                  (scripts/check_duplication.py), not a required check yet
 #
 # Where each job runs: every job runs on a pull_request push except
 # sanitizers-tsan and package-deb, which skip a PR into main: main's merge queue
@@ -78,15 +80,63 @@ concurrency:
 # build-vendors-shard, sanitizers-tsan and clang-tidy jobs consume these,
 # so a version bump can't skew them (tarball + README in AlpacaCore/external/libgpiod/).
 env:
-  LIBGPIOD_VER: "2.2.4"
-  LIBGPIOD_SHA256: "13207176b0eb9b3e0f02552d5f49f5a6a449343ce47416158bb484d9d3019592"
+  LIBGPIOD_VER: "2.3.2"
+  LIBGPIOD_SHA256: "dc48fb87cd72019745acb201599caf559556b5d913844df0ed011067d19e9a6b"
 
 permissions:
   contents: read
 
 jobs:
+  build-reach:
+    # Whether a pull request's changed files can reach the build and test jobs
+    # (scripts/ci_build_reach.py, issue #2780). Only a pull request can say
+    # false; the merge queue and pushes always build. The build-test,
+    # build-vendors-shard, build-vendors and sanitizers jobs skip only on an
+    # explicit `false`: they run after this job fails (`!cancelled()` and
+    # `!= 'false'`), because a skipped job satisfies a required check.
+    name: Build reach (changed files)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.reach.outputs.build }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2  # the PR merge commit and its base parent, for the changed files
+
+      - name: Decide
+        id: reach
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
+          python3 -I scripts/ci_build_reach.py --self-test
+          python3 -I scripts/ci_build_reach.py "$RUNNER_TEMP/changed.txt" | tee -a "$GITHUB_OUTPUT"
+
+  build-not-needed:
+    # The review bot's CI wait accepts the skipped build jobs only when this
+    # job passed on the same head (claude-review.yml).
+    name: Build not needed (no file reaches the build)
+    needs: build-reach
+    if: needs.build-reach.outputs.build == 'false'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Record the skip
+        run: echo "No changed file reaches the build and test jobs (scripts/ci_build_reach.py); they are skipped."
+
   build-test:
     name: Build + test (arm64)
+    needs: build-reach
+    if: ${{ !cancelled() && needs.build-reach.outputs.build != 'false' }}
     runs-on: ubuntu-24.04-arm
     # Debian 13 (trixie), the distribution AlpacaBridge ships for: the core
     # suite builds with trixie's gcc 14, glibc and Catch2, as on a user's SBC,
@@ -206,6 +256,8 @@ jobs:
     # uploads its raw gcovr JSON; build-vendors below merges the three into
     # the report. The report is informational: no --fail-under threshold.
     name: Build + test (all vendors, arm64, shard ${{ matrix.shard }}/3)
+    needs: build-reach
+    if: ${{ !cancelled() && needs.build-reach.outputs.build != 'false' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     strategy:
@@ -233,6 +285,7 @@ jobs:
             build-essential \
             cmake \
             ccache \
+            meson \
             g++ \
             catch2 \
             pkg-config \
@@ -287,9 +340,9 @@ jobs:
           tar -xf /tmp/libgpiod.tar.xz -C /tmp/libgpiod --strip-components=1
           (
             cd /tmp/libgpiod
-            ./configure --prefix=/usr/local --enable-tools=no --enable-bindings-cxx=no
-            make -j"$(nproc)"
-            make install DESTDIR="${stage}"
+            meson setup build --prefix=/usr/local --libdir=lib -Dauto_features=disabled
+            meson compile -C build
+            meson install -C build --no-rebuild --destdir "${stage}"
           )
           scripts/build_bundled_gphoto.sh --destdir "${stage}" --build-dir "${RUNNER_TEMP}/gphoto-src" --jobs "$(nproc)"
 
@@ -313,10 +366,10 @@ jobs:
           libs=(
             "$core/ZWO/ASI_Camera_SDK/lib/linux/armv8/libASICamera2.so"
             "$core/SVBONY/lib/armv8/libSVBCameraSDK.so"
-            "$core/ToupTek/toupcamsdk.20260519/linux/arm64/glibc/libtoupcam.so"
-            "$core/PlayerOne/PlayerOne_Camera_SDK_Linux_V3.10.1/lib/arm64/libPlayerOneCamera.so"
-            "$core/PlayerOne/PlayerOne_FilterWheel_SDK_Linux_V1.2.3/lib/arm64/libPlayerOnePW.so"
-            "$core/QHY/sdk_linux_arm64_26.07.28/usr/local/lib/libqhyccd.so"
+            "$core/ToupTek/toupcamsdk/linux/arm64/glibc/libtoupcam.so"
+            "$core/PlayerOne/PlayerOne_Camera_SDK_Linux/lib/arm64/libPlayerOneCamera.so"
+            "$core/PlayerOne/PlayerOne_FilterWheel_SDK_Linux/lib/arm64/libPlayerOnePW.so"
+            "$core/QHY/sdk_linux_arm64/usr/local/lib/libqhyccd.so"
           )
           for lib in "${libs[@]}"; do
             if compgen -G "${lib}*" > /dev/null; then
@@ -417,8 +470,8 @@ jobs:
     # (to fail here), where a plain needs: would skip it, and a skipped job
     # satisfies a required check. A run cancelled by a newer push skips it.
     name: Build + test (all vendors, arm64)
-    needs: build-vendors-shard
-    if: ${{ !cancelled() }}
+    needs: [build-reach, build-vendors-shard]
+    if: ${{ !cancelled() && needs.build-reach.outputs.build != 'false' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
@@ -519,6 +572,8 @@ jobs:
 
   sanitizers:
     name: Sanitizers (ASan + UBSan, arm64)
+    needs: build-reach
+    if: ${{ !cancelled() && needs.build-reach.outputs.build != 'false' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
@@ -610,6 +665,7 @@ jobs:
             build-essential \
             cmake \
             ccache \
+            meson \
             g++ \
             catch2 \
             pkg-config \
@@ -663,9 +719,9 @@ jobs:
           tar -xf /tmp/libgpiod.tar.xz -C /tmp/libgpiod --strip-components=1
           (
             cd /tmp/libgpiod
-            ./configure --prefix=/usr/local --enable-tools=no --enable-bindings-cxx=no
-            make -j"$(nproc)"
-            make install DESTDIR="${stage}"
+            meson setup build --prefix=/usr/local --libdir=lib -Dauto_features=disabled
+            meson compile -C build
+            meson install -C build --no-rebuild --destdir "${stage}"
           )
           scripts/build_bundled_gphoto.sh --destdir "${stage}" --build-dir "${RUNNER_TEMP}/gphoto-src" --jobs "$(nproc)"
 
@@ -687,10 +743,10 @@ jobs:
           libs=(
             "$core/ZWO/ASI_Camera_SDK/lib/linux/armv8/libASICamera2.so"
             "$core/SVBONY/lib/armv8/libSVBCameraSDK.so"
-            "$core/ToupTek/toupcamsdk.20260519/linux/arm64/glibc/libtoupcam.so"
-            "$core/PlayerOne/PlayerOne_Camera_SDK_Linux_V3.10.1/lib/arm64/libPlayerOneCamera.so"
-            "$core/PlayerOne/PlayerOne_FilterWheel_SDK_Linux_V1.2.3/lib/arm64/libPlayerOnePW.so"
-            "$core/QHY/sdk_linux_arm64_26.07.28/usr/local/lib/libqhyccd.so"
+            "$core/ToupTek/toupcamsdk/linux/arm64/glibc/libtoupcam.so"
+            "$core/PlayerOne/PlayerOne_Camera_SDK_Linux/lib/arm64/libPlayerOneCamera.so"
+            "$core/PlayerOne/PlayerOne_FilterWheel_SDK_Linux/lib/arm64/libPlayerOnePW.so"
+            "$core/QHY/sdk_linux_arm64/usr/local/lib/libqhyccd.so"
           )
           for lib in "${libs[@]}"; do
             if compgen -G "${lib}*" > /dev/null; then
@@ -895,6 +951,7 @@ jobs:
             build-essential \
             cmake \
             ccache \
+            meson \
             g++ \
             clang-tidy \
             pkg-config \
@@ -948,9 +1005,9 @@ jobs:
           tar -xf /tmp/libgpiod.tar.xz -C /tmp/libgpiod --strip-components=1
           (
             cd /tmp/libgpiod
-            ./configure --prefix=/usr/local --enable-tools=no --enable-bindings-cxx=no
-            make -j"$(nproc)"
-            make install DESTDIR="${stage}"
+            meson setup build --prefix=/usr/local --libdir=lib -Dauto_features=disabled
+            meson compile -C build
+            meson install -C build --no-rebuild --destdir "${stage}"
           )
           scripts/build_bundled_gphoto.sh --destdir "${stage}" --build-dir "${RUNNER_TEMP}/gphoto-src" --jobs "$(nproc)"
 
@@ -1151,6 +1208,18 @@ jobs:
           python3 scripts/check_adr_authorization.py --self-test
           python3 scripts/check_adr_scope.py --self-test
 
+      - name: Docs drift - Self-test the build-reach classifier
+        if: ${{ !cancelled() }}
+        # build-reach runs it too, but only on a pull request; a broken copy
+        # must fail here in the merge queue as well.
+        run: python3 -I scripts/ci_build_reach.py --self-test
+
+      - name: Docs drift - Run the scripts/tests unit tests
+        if: ${{ !cancelled() }}
+        # scripts/tests/ holds unittest cases (the QHY USB recovery probe's)
+        # that nothing else runs (#1741).
+        run: python3 -I -m unittest discover -s scripts/tests
+
       - name: Docs drift - Check docs/config for self-inconsistency
         if: ${{ !cancelled() }}
         # Catches drift between the repo's own docs and its actual config
@@ -1294,6 +1363,13 @@ jobs:
         # every (vendor, deviceType) pair the device catalog constructs, or ALLOWLIST it with a reason.
         # Also checks the guard macros reach alpacacore_tests, so the registry cannot compile empty.
         run: python3 scripts/check_contract_sweep.py
+
+      - name: Vendor binaries - Check every vendored binary against SHA256SUMS
+        if: ${{ !cancelled() }}
+        # Issue #2633: a swapped or added .so/.a/firmware under
+        # AlpacaCore/external/ is a binary diff no reviewer can read. Its unit
+        # tests run in the scripts/tests step above.
+        run: python3 scripts/check_vendor_binaries.py
 
       - name: ConformU reports - Self-test the ConformU report checker
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -1525,8 +1601,8 @@ jobs:
         # mirrors this install (ZIZMOR_VER / ZIZMOR_SHA256) — update both.
         run: |
           set -euo pipefail
-          ver=1.31.1
-          sha256=37eebbd5762a44f262d94875431b14a6d2402991e90a685113ea97b8b41be833
+          ver=1.33.1
+          sha256=aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35
           curl -fsSL "https://github.com/zizmorcore/zizmor/releases/download/v${ver}/zizmor-aarch64-unknown-linux-gnu.tar.gz" \
             -o /tmp/zizmor.tgz
           echo "${sha256}  /tmp/zizmor.tgz" | sha256sum --check --strict -
@@ -1544,3 +1620,41 @@ jobs:
         # Offline audit: deterministic, no token/network. Audits the workflow
         # files for security issues (injection, over-broad permissions, etc.).
         run: zizmor --offline .github/workflows/
+
+  duplication:
+    name: duplication (PMD CPD ratchet)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install PMD
+        # Checksum-verified before it runs. scripts/ci_preflight.sh mirrors this
+        # install (PMD_VER / PMD_SHA256); docs-drift check 2 keeps the pins equal.
+        run: |
+          set -euo pipefail
+          ver=7.30.0
+          sha256=14fbf34dbcb51e895e27c33898cd6d7e9d028b1cc22ae23a5e8b100f7538446e
+          curl -fsSL "https://github.com/pmd/pmd/releases/download/pmd_releases%2F${ver}/pmd-dist-${ver}-bin.zip" \
+            -o /tmp/pmd.zip
+          echo "${sha256}  /tmp/pmd.zip" | sha256sum --check --strict -
+          unzip -q /tmp/pmd.zip -d /tmp
+          /tmp/pmd-bin-${ver}/bin/pmd --version
+
+      - name: Self-test the duplication check
+        run: python3 scripts/check_duplication.py --self-test
+
+      - name: Check the duplicated-line share
+        run: python3 scripts/check_duplication.py --pmd /tmp/pmd-bin-7.30.0/bin/pmd

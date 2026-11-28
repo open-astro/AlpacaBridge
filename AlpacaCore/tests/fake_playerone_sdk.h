@@ -28,12 +28,16 @@
 #include <utility>
 #include <vector>
 
+#include "connect_hold_gate.h"
+#include "fake_timed_completion.h"
+
 namespace alpacacore::test {
 
 // KNOWN PARITY GAPS: one fully modelled camera. add_listed_camera() adds more
 // that enumerate, open (ref-counted per id, like the wrapper's usage_ count),
-// probe their own caps and answer heater/fan reads, but cannot expose; no
-// hot-plug enumeration; ordinary image-ready is immediate; set_image_size/start/bin
+// probe their own caps and keep their own heater/fan values, but cannot expose; no
+// hot-plug enumeration; image-ready is immediate unless set_timing_clock() times the
+// exposure (#2693); set_image_size/start/bin
 // model the state changes but not additional model-specific SDK alignment.
 // hold_image_data intentionally ignores the SDK timeout to model a late return
 // and is always released by explicit test release or stop_exposure(). The SDK
@@ -61,6 +65,7 @@ public:
         camera_.max_width = 16;
         camera_.max_height = 8;
         camera_.bit_depth = 16;
+        camera_.pixel_size_um = 2.9;  // POACameraProperties::pixelSize of a Ceres-M (IMX462); the SDK never reports 0
         camera_.supported_bins = {1, 2};
         camera_.supported_formats = {ImageFormat::Raw16, ImageFormat::Raw8, ImageFormat::Rgb24};
         caps_.has_gain = true;
@@ -88,7 +93,7 @@ public:
     }
     void open_camera(int camera_id) override {
         if (before_call) before_call("open_camera");
-        std::this_thread::sleep_for(open_delay_);
+        alpacacore::test::connect_hold(open_delay_);  // connect_hold_gate.h
         std::lock_guard<std::mutex> lock(mutex_);
         if (auto* listed = find_listed_locked(camera_id)) {
             ++listed->open_refs;
@@ -227,6 +232,7 @@ public:
         stopped_ = false;
         exposure_started_ = true;
         ready_ = ready_on_start_.load();
+        timing_.start(std::chrono::microseconds(exposure_us_));
         image_data_started_.store(false);
         image_data_finished_.store(false);
         exposure_start_count_.fetch_add(1);
@@ -269,7 +275,7 @@ public:
         require_open_locked("image_ready");
         image_ready_polls_.fetch_add(1);
         if (readiness_error_.load()) throw std::runtime_error("scripted image-ready failure");
-        return ready_.load();
+        return ready_.load() && timing_.ready();
     }
     bool get_image_data(int, std::uint8_t* buffer, std::size_t buffer_size, int timeout_ms) override {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -373,23 +379,38 @@ public:
         }
         return egain_;
     }
+    // POA_HEATER_POWER and POA_FAN_POWER keep the value written, per camera, from the control's default. As
+    // POAGetConfig/POASetConfig do, a camera without the control fails POA_ERROR_INVALID_CONFIG, a read-only one
+    // refuses the write (POA_ERROR_CONF_CANNOT_WRITE) and a value outside [min, max] fails POA_ERROR_OUT_OF_LIMIT; the
+    // wrapper's map_poa_error() codes for each.
     int get_heater_power_percent(int camera_id) override {
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_heater_power_percent", camera_id);
-        return 0;
+        const auto& caps = caps_locked(camera_id);
+        require_control("POAGetConfig(int)", caps.has_heater_power);
+        return thermal_locked(camera_id).heater;
     }
-    void set_heater_power_percent(int camera_id, int) override {
+    void set_heater_power_percent(int camera_id, int percent) override {
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_heater_power_percent", camera_id);
+        const auto& caps = caps_locked(camera_id);
+        require_writable(caps.has_heater_power, caps.heater_power_writable, percent, caps.heater_power_min,
+                         caps.heater_power_max);
+        thermal_locked(camera_id).heater = percent;
     }
     int get_fan_power_percent(int camera_id) override {
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_fan_power_percent", camera_id);
-        return 0;
+        const auto& caps = caps_locked(camera_id);
+        require_control("POAGetConfig(int)", caps.has_fan_power);
+        return thermal_locked(camera_id).fan;
     }
-    void set_fan_power_percent(int camera_id, int) override {
+    void set_fan_power_percent(int camera_id, int percent) override {
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_fan_power_percent", camera_id);
+        const auto& caps = caps_locked(camera_id);
+        require_writable(caps.has_fan_power, caps.fan_power_writable, percent, caps.fan_power_min, caps.fan_power_max);
+        thermal_locked(camera_id).fan = percent;
     }
 
     void set_returned_size(int width, int height) {
@@ -432,12 +453,14 @@ public:
         caps_.has_fan_power = fan;
         caps_.fan_power_writable = fan;
         caps_.fan_power_max = fan ? 100 : 0;
+        thermal_ = {static_cast<int>(caps_.heater_power_default), static_cast<int>(caps_.fan_power_default)};
     }
     // A further camera, enumerated after the default one. Its camera_id must
     // differ from the default camera's (17).
     void add_listed_camera(CameraInfo info, ConfigCaps caps) {
         std::lock_guard<std::mutex> lock(mutex_);
-        listed_.push_back({std::move(info), caps, 0});
+        const ThermalPower power{static_cast<int>(caps.heater_power_default), static_cast<int>(caps.fan_power_default)};
+        listed_.push_back({std::move(info), caps, 0, power});
     }
     // Opens not yet balanced by a close, for the camera with this id.
     int open_refs(int camera_id) const {
@@ -508,6 +531,12 @@ public:
         ready_ = ready;
     }
     void set_readiness_error(bool fail) { readiness_error_ = fail; }
+    /// Times each exposure on `clock` (nullptr, the default: ready at once): POAImageReady turns true only once the
+    /// POA_EXPOSURE value has passed since start_exposure, as on a camera (#2693). Set before a driver connects.
+    void set_timing_clock(util::TaskClock* clock) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        timing_.set_clock(clock);
+    }
     void set_frame_data(std::vector<std::uint8_t> data) {
         std::lock_guard<std::mutex> lock(mutex_);
         frame_data_ = std::move(data);
@@ -532,11 +561,42 @@ public:
     }
 
 private:
+    struct ThermalPower {
+        int heater{0};
+        int fan{0};
+    };
     struct ListedCamera {
         CameraInfo info;
         ConfigCaps caps;
         int open_refs{0};
+        ThermalPower thermal{};
     };
+
+    const ConfigCaps& caps_locked(int camera_id) {
+        if (const auto* listed = find_listed_locked(camera_id)) return listed->caps;
+        return caps_;
+    }
+    ThermalPower& thermal_locked(int camera_id) {
+        if (auto* listed = find_listed_locked(camera_id)) return listed->thermal;
+        return thermal_;
+    }
+    static void require_control(const char* call, bool present) {
+        if (!present) {
+            throw alpacacore::AlpacaException(std::string(call) + ": invalid config",
+                                              alpacacore::AlpacaError::InvalidValue);
+        }
+    }
+    static void require_writable(bool present, bool writable, int value, long min, long max) {
+        require_control("POASetConfig(int)", present);
+        if (!writable) {
+            throw alpacacore::AlpacaException("POASetConfig(int): config cannot write",
+                                              alpacacore::AlpacaError::NotImplemented);
+        }
+        if (value < min || value > max) {
+            throw alpacacore::AlpacaException("POASetConfig(int): the value out of limit",
+                                              alpacacore::AlpacaError::InvalidValue);
+        }
+    }
 
     ListedCamera* find_listed_locked(int camera_id) {
         for (auto& listed : listed_) {
@@ -568,6 +628,7 @@ private:
     std::condition_variable start_readback_cv_;
     CameraInfo camera_{};
     ConfigCaps caps_{};
+    ThermalPower thermal_{};  // the default camera's heater and fan
     std::condition_variable download_cv_;
     int open_refs_{0};
     std::vector<ListedCamera> listed_;
@@ -592,6 +653,7 @@ private:
     int start_y_{0};
     int bin_{1};
     long exposure_us_{1};
+    FakeTimedCompletion timing_;  // the exposure, under mutex_ (#2693)
     std::optional<int> returned_width_;
     std::optional<int> returned_height_;
     std::vector<std::uint8_t> frame_data_ = std::vector<std::uint8_t>(16 * 8 * 2, 0);

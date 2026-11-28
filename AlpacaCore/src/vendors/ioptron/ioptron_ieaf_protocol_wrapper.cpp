@@ -14,7 +14,13 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/util/serial_read.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_protocol_wrapper.h>
+#include <errno.h>
+#include <termios.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -27,15 +33,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-
-#ifndef _WIN32
-#include <alpacacore/util/serial_link.h>
-#include <alpacacore/util/serial_port_registry.h>
-#include <alpacacore/util/serial_read.h>
-#include <errno.h>
-#include <termios.h>
-#include <unistd.h>
-#endif
 
 namespace alpacacore::vendor::ioptron {
 
@@ -54,10 +51,8 @@ constexpr int READ_CHAR_TIMEOUT_MS = 1000;
 // registry (#1202): the iEAF and the iAFS2/3 are one kind of device to it.
 constexpr const char* kSerialOwner = "iOptron focuser";
 
-#ifndef _WIN32
 // The iEAF runs at a fixed 115200 8N1 raw, whatever the config's baud says.
 void configure_ieaf_line(struct termios& tty) { util::make_raw_8n1(tty, B115200); }
-#endif
 
 bool parse_device_info(const std::string& resp, IeafDeviceInfo& out) {
     // ":DeviceInfo#" → "%6d%2d%4d#": position, model code, firmware/build.
@@ -92,7 +87,6 @@ bool ieaf_refuses_model(std::int32_t model) {
 // straight to the focuser MCU — no Arduino-style DTR reset on open, so no
 // CH340 HUPCL dance is needed here.
 bool probe_ieaf_port(const std::string& port_path, IeafDeviceInfo& info) {
-#ifndef _WIN32
     // The probe claim waits out another scan's probe of this port (the mount
     // and the iEFW scans match the same Prolific adapters) and is held until
     // this function returns.
@@ -132,14 +126,9 @@ bool probe_ieaf_port(const std::string& port_path, IeafDeviceInfo& info) {
             return true;
         }
     }
-#else
-    (void)port_path;
-    (void)info;
-#endif
     return false;
 }
 
-#ifndef _WIN32
 namespace {
 // The raw /dev/ttyUSBn fallback has no by-id symlink name to filter on;
 // restrict it to Prolific PL2303-class adapters (the bridge the iEAF ships
@@ -149,16 +138,13 @@ namespace {
 bool raw_port_looks_like_ieaf_candidate(const std::string& port_path) {
     auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
     if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor,
-                                                        {"067b", "Prolific", "PL2303", "USB-Serial", "USB_Serial"});
+    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, ieaf_usb_tokens());
 }
 }  // namespace
-#endif
 
 std::vector<IeafPortInfo> enumerate_ieaf_ports() {
     std::vector<IeafPortInfo> results;
 
-#ifndef _WIN32
     // Canonical paths already probed via by-id, so the raw-node pass below
     // never re-opens a port the by-id pass already tried.
     std::set<std::string> probed;
@@ -253,7 +239,6 @@ std::vector<IeafPortInfo> enumerate_ieaf_ports() {
                                        std::to_string(info.firmware) + ")");
         results.push_back({c.path, c.name, info});
     }
-#endif
 
     return results;
 }
@@ -341,20 +326,7 @@ public:
 
     IeafStatus get_status() {
         std::lock_guard<std::mutex> lock(mutex_);
-        ensure_connected_locked();
-        std::string resp = send_command_locked(":FI#");
-        // "%7d%1d%5d%1d#": position, moving flag, temperature (Kelvin x 100),
-        // direction flag (0 = reversed).
-        int pos = 0, moving = 0, temp = 0, dir = 0;
-        if (std::sscanf(resp.c_str(), "%7d%1d%5d%1d", &pos, &moving, &temp, &dir) != 4) {
-            throw AlpacaException("Failed to parse iEAF status: " + resp, AlpacaError::DriverException);
-        }
-        IeafStatus status;
-        status.position = pos;
-        status.moving = moving != 0;
-        status.temperature_c = temp / 100.0 - 273.15;
-        status.reversed = dir == 0;
-        return status;
+        return status_locked();
     }
 
     void move_to(std::int32_t position) {
@@ -377,11 +349,33 @@ public:
 
     void set_zero() {
         std::lock_guard<std::mutex> lock(mutex_);
-        ensure_connected_locked();
+        // Checked in the same hold as :FZ#, so no :FM from another caller starts the motor between them.
+        if (status_locked().moving) {
+            throw AlpacaException("Cannot set zero while the focuser is moving; Halt or wait for the move",
+                                  AlpacaError::InvalidOperation);
+        }
         send_command_blind_locked(":FZ#");
     }
 
 private:
+    // Caller holds mutex_.
+    IeafStatus status_locked() {
+        ensure_connected_locked();
+        std::string resp = send_command_locked(":FI#");
+        // "%7d%1d%5d%1d#": position, moving flag, temperature (Kelvin x 100),
+        // direction flag (0 = reversed).
+        int pos = 0, moving = 0, temp = 0, dir = 0;
+        if (std::sscanf(resp.c_str(), "%7d%1d%5d%1d", &pos, &moving, &temp, &dir) != 4) {
+            throw AlpacaException("Failed to parse iEAF status: " + resp, AlpacaError::DriverException);
+        }
+        IeafStatus status;
+        status.position = pos;
+        status.moving = moving != 0;
+        status.temperature_c = temp / 100.0 - 273.15;
+        status.reversed = dir == 0;
+        return status;
+    }
+
     void ensure_connected_locked() const {
         if (!connected_) {
             throw AlpacaException("iEAF not connected", AlpacaError::NotConnected);
@@ -389,7 +383,6 @@ private:
     }
 
     void connect_serial() {
-#ifndef _WIN32
         // SerialLink claims the port (a port another connected device holds is
         // refused, naming it), takes TIOCEXCL and keeps the fd non-blocking.
         std::string error;
@@ -400,16 +393,11 @@ private:
         }
 
         tcflush(link_.fd(), TCIOFLUSH);
-#else
-        throw AlpacaException("iEAF driver is Linux-only", AlpacaError::DriverException);
-#endif
     }
 
     void disconnect_locked() {
         connected_ = false;
-#ifndef _WIN32
         link_.close();  // releases TIOCEXCL and the registry claim
-#endif
     }
 
     void set_fault(const std::string& text) {
@@ -417,8 +405,8 @@ private:
         fault_ = text;
     }
 
-    // The port is gone (a hangup, or EIO/ENXIO/ENODEV on the fd; EBADF is not one, a write only meets it on an fd we
-    // closed): decision 0009 rule 2 loses the link at once. Release the port so a replugged focuser can be reopened,
+    // The port is gone (a hangup, or EIO/ENXIO/ENODEV/EBADF on the fd: the util::SerialLink verdict, #2262):
+    // decision 0009 rule 2 loses the link at once. Release the port so a replugged focuser can be reopened,
     // latch link_lost_ for the driver's Connected getter and fail with NotConnected. During connect() nothing is
     // latched: the handshake retries and connect() closes the port itself.
     [[noreturn]] void fail_link_locked(const std::string& reason) {
@@ -433,35 +421,27 @@ private:
     }
 
     void tcflush_port() {
-#ifndef _WIN32
         if (link_) {
             tcflush(link_.fd(), TCIOFLUSH);
         }
-#endif
     }
 
     void write_data(const std::string& data) {
-#ifndef _WIN32
-        if (!util::tty_write_all(link_.fd(), data.c_str(), data.length())) {
+        if (!link_.write_all(data)) {
             const int err = errno;
-            if (err == EIO || err == ENXIO || err == ENODEV) {
+            if (link_.lost()) {
                 fail_link_locked("iEAF serial link lost (errno " + std::to_string(err) + ")");
             }
             throw AlpacaException("Write failed: " + util::errno_string(err), AlpacaError::DriverException);
         }
-#else
-        (void)data;
-#endif
     }
 
     std::string read_response() {
         std::string response;
-#ifndef _WIN32
         util::ReadSpec spec;
         spec.max_len = MAX_RESPONSE_LEN;
         const auto r = util::read_until(
-            link_.fd(), spec,
-            std::chrono::steady_clock::now() + std::chrono::milliseconds(config_.serial_timeout_s * 1000));
+            link_, spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(config_.serial_timeout_s * 1000));
         switch (r.outcome) {
             case util::ReadOutcome::Terminator:
                 response = r.bytes;
@@ -473,9 +453,6 @@ private:
             default:
                 throw AlpacaException("iEAF read timeout", AlpacaError::DriverException);
         }
-#else
-        throw AlpacaException("iEAF read timeout", AlpacaError::DriverException);
-#endif
 
         ALPACA_LOG_TRACE("iOptron", "iEAF response: " + response);
         return response;
@@ -503,12 +480,11 @@ private:
         ALPACA_LOG_TRACE("iOptron", "iEAF command (blind): " + cmd);
         tcflush_port();
         write_data(cmd);
-#ifndef _WIN32
         util::ReadSpec spec;
         spec.stop = util::ReadSpec::Stop::Length;
         spec.length = 1;
         const auto r = util::read_until(
-            link_.fd(), spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(READ_CHAR_TIMEOUT_MS));
+            link_, spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(READ_CHAR_TIMEOUT_MS));
         if (r.outcome == util::ReadOutcome::Length) {
             if (r.bytes != "1") {
                 ALPACA_LOG_WARN("iOptron", std::string("iEAF unexpected ack byte: ") + r.bytes);
@@ -518,7 +494,6 @@ private:
         if (r.outcome == util::ReadOutcome::LinkDead) {
             fail_link_locked("iEAF serial link lost (errno " + std::to_string(r.err) + ")");
         }
-#endif
         ALPACA_LOG_DEBUG("iOptron", "iEAF no ack for " + cmd);
     }
 
@@ -531,9 +506,7 @@ private:
     mutable std::mutex fault_mutex_;
     std::string fault_;
 
-#ifndef _WIN32
     util::SerialLink link_;
-#endif
 };
 
 // --- IeafProtocolWrapper public interface forwarding ---
@@ -559,5 +532,10 @@ void IeafProtocolWrapper::move_to(std::int32_t position) { impl_->move_to(positi
 void IeafProtocolWrapper::halt() { impl_->halt(); }
 
 void IeafProtocolWrapper::set_zero() { impl_->set_zero(); }
+
+const std::vector<std::string>& ieaf_usb_tokens() {
+    static const std::vector<std::string> tokens{"067b", "Prolific", "PL2303", "USB-Serial", "USB_Serial"};
+    return tokens;
+}
 
 }  // namespace alpacacore::vendor::ioptron

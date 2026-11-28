@@ -31,6 +31,7 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_qhy_sdk.h"
+#include "fake_task_clock.h"
 #include "locked_qhy_sdk.h"
 
 using alpacacore::AlpacaException;
@@ -85,9 +86,8 @@ TEST_CASE("FakeQHYSDK - closing an unopened camera is counted, not thrown", "[qh
 
 TEST_CASE("FakeQHYSDK - per-camera calls require an open handle", "[qhy][fake][unit]") {
     auto fake = make_fake();
-    CHECK_THROWS_AS(fake.init_camera("fake-qhy-0"), AlpacaException);
-    CHECK_THROWS_AS(fake.get_param("fake-qhy-0", control::GAIN), AlpacaException);
-    CHECK_THROWS_AS(fake.get_cfw_position("fake-qhy-0"), AlpacaException);
+    require_alpaca_error([&] { fake.init_camera("fake-qhy-0"); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)fake.get_cfw_position("fake-qhy-0"); }, AlpacaError::NotConnected);
 
     try {
         fake.get_param("fake-qhy-0", control::GAIN);
@@ -152,9 +152,9 @@ TEST_CASE("FakeQHYSDK - an unavailable SDK resource fails the three entry points
     fake.sdk_resource_available = false;
 
     std::string model;
-    CHECK_THROWS_AS(fake.enumerate_cameras(), AlpacaException);
-    CHECK_THROWS_AS(fake.get_camera_model("fake-qhy-0", model), AlpacaException);
-    CHECK_THROWS_AS(fake.open_camera("fake-qhy-0"), AlpacaException);
+    require_alpaca_error([&] { (void)fake.enumerate_cameras(); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { (void)fake.get_camera_model("fake-qhy-0", model); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { fake.open_camera("fake-qhy-0"); }, AlpacaError::DriverException);
     CHECK(fake.physical_opens == 0);
 }
 
@@ -179,6 +179,26 @@ TEST_CASE("FakeQHYSDK - a move clears any pending script", "[qhy][fake][unit]") 
     fake.move_cfw("fake-qhy-0", 4);
     CHECK(fake.last_cfw_target == 4);
     CHECK(fake.get_cfw_position("fake-qhy-0") == 4);
+}
+
+TEST_CASE("FakeQHYSDK - cfw_reads_per_slot turns the wheel through the slots between", "[qhy][fake][unit]") {
+    auto fake = make_fake();  // a 5-slot wheel (CFWSLOTSNUM), at slot 0
+    fake.open_camera("fake-qhy-0");
+    fake.cfw_reads_per_slot = 2;
+    const auto reads = [&](int n) {
+        std::vector<int> out;
+        for (int i = 0; i < n; ++i) out.push_back(fake.get_cfw_position("fake-qhy-0"));
+        return out;
+    };
+    fake.move_cfw("fake-qhy-0", 3);
+    // The slot it leaves, then each slot it passes, then the target, which repeats.
+    CHECK(reads(8) == std::vector<int>{0, 0, 1, 1, 2, 2, 3, 3});
+    // 3 -> 1 turns the same way and reads -1 at the wrap from the last slot to 0.
+    fake.move_cfw("fake-qhy-0", 1);
+    CHECK(reads(9) == std::vector<int>{3, 3, 4, 4, -1, 0, 0, 1, 1});
+    // A move to the slot it is on does not turn.
+    fake.move_cfw("fake-qhy-0", 1);
+    CHECK(reads(1) == std::vector<int>{1});
 }
 
 TEST_CASE("FakeQHYSDK - chip info comes from the canned camera and never touches model", "[qhy][fake][unit]") {
@@ -219,8 +239,8 @@ TEST_CASE("FakeQHYSDK - frame length follows the configured ROI and bit depth", 
 }
 
 TEST_CASE("FakeQHYSDK - get_single_frame fills the buffer and returns immediately", "[qhy][fake][unit]") {
-    // "Immediately" is the contract that keeps the driver's DETACHABLE
-    // exposure worker from outliving the fake -- see rule 1 on FakeQHYSDK.
+    // "Immediately" is the contract that keeps the driver's join of its
+    // exposure body from hanging -- see rule 1 on FakeQHYSDK.
     auto fake = make_fake();
     fake.open_camera("fake-qhy-0");
     fake.set_resolution("fake-qhy-0", 0, 0, 4, 2);
@@ -362,6 +382,7 @@ TEST_CASE("LockedQHYSDK - every method forwards to its own counterpart", "[qhy][
     sdk.set_bits_mode(id, 16);
     sdk.get_mem_length(id);
     sdk.start_single_frame(id);
+    sdk.get_exposure_remaining(id);
     std::vector<uint8_t> buffer(1024 * 1024, 0);
     uint32_t w = 0, h = 0, bpp = 0, channels = 0;
     sdk.get_single_frame(id, buffer.data(), w, h, bpp, channels);
@@ -402,6 +423,7 @@ TEST_CASE("LockedQHYSDK - every method forwards to its own counterpart", "[qhy][
         "set_bits_mode",
         "get_mem_length",
         "start_single_frame",
+        "get_exposure_remaining",
         "get_single_frame",
         "cancel_exposure",
         "guide",
@@ -422,7 +444,7 @@ TEST_CASE("LockedQHYSDK - every method forwards to its own counterpart", "[qhy][
     // number here and the list above in the same change as the interface.
     // What this CASE catches (mutation-verified) is a forward wired to the
     // wrong inner method, or to none.
-    CHECK(methods.size() == 27);
+    CHECK(methods.size() == 28);
     for (const auto& name : methods) {
         INFO("method: " << name);
         CHECK(fake.call_count(name.c_str()) == ((name == "set_param" || name == "close_camera") ? 2 : 1));
@@ -468,7 +490,7 @@ TEST_CASE("FakeQHYSDK - an empty readout-mode list still accepts index 0", "[qhy
     REQUIRE(fake.get_num_readout_modes("fake-qhy-0") == 1);
     CHECK_NOTHROW(fake.set_readout_mode("fake-qhy-0", 0));
     // One past the advertised count is still a DriverException.
-    CHECK_THROWS_AS(fake.set_readout_mode("fake-qhy-0", 1), AlpacaException);
+    require_alpaca_error([&] { fake.set_readout_mode("fake-qhy-0", 1); }, AlpacaError::DriverException);
     // The synthesized name is unchanged by the floor.
     CHECK(fake.get_readout_mode_name("fake-qhy-0", 0) == "Mode 0");
 }
@@ -708,9 +730,9 @@ TEST_CASE("FakeQHYSDK - get_single_frame never writes past what get_mem_length p
 
 TEST_CASE("FakeQHYSDK - open_camera refuses while a zombie exposure worker is live", "[qhy][fake][unit]") {
     // open-astro#324. QHYSDKWrapper::open_camera() refuses a fresh open while
-    // a previously registered exposure worker's flag is still true: that
-    // worker may have timed out its join and been DETACHED, leaving it blocked
-    // inside GetQHYCCDSingleFrame on the old handle (the PR #201 finding).
+    // a previously registered exposure flag is still true: an exposure call may
+    // still be in flight inside GetQHYCCDSingleFrame on the old handle (the PR
+    // #201 finding).
     //
     // exposure_workers_ was written and never read, so the fake could not fail
     // a reconnect storm here -- and a reconnect storm is the single most likely
@@ -786,11 +808,41 @@ TEST_CASE("FakeQHYSDK - move_cfw enforces the single-digit protocol ceiling", "[
     require_alpaca_error([&] { fake.move_cfw("fake-qhy-0", 3); }, alpacacore::AlpacaError::NotConnected);
 }
 
+TEST_CASE("FakeQHYSDK - on a timing clock the exposure reports its time left and guide blocks for its pulse",
+          "[qhy][fake][unit]") {
+    // #2693: the ConformU host's model. GetQHYCCDExposureRemaining reports time left (more than 100) until the
+    // exposure is over, and ControlQHYCCDGuide returns only after the pulse.
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = FakeQHYSDK::with_one_camera();
+    fake.set_timing_clock(&clock);
+    fake.open_camera("fake-qhy-0");
+    fake.set_param("fake-qhy-0", alpacacore::vendor::qhy::control::EXPOSURE, 2'000'000.0);  // microseconds
+    fake.start_single_frame("fake-qhy-0");
+    CHECK(fake.get_exposure_remaining("fake-qhy-0") == 2'000'000U);
+    clock.advance(std::chrono::milliseconds(1999));
+    CHECK(fake.get_exposure_remaining("fake-qhy-0") == 1000U);
+    clock.advance(std::chrono::milliseconds(1));
+    CHECK(fake.get_exposure_remaining("fake-qhy-0") <= 100U);
+
+    std::atomic<bool> returned{false};
+    std::jthread guide([&] {  // joins on a failed REQUIRE too
+        fake.guide("fake-qhy-0", 1, 300);
+        returned = true;
+    });
+    REQUIRE(clock.wait_for_waiter_thread(guide.get_id(), std::chrono::milliseconds(2000)));
+    clock.advance(std::chrono::milliseconds(299));
+    CHECK(clock.waiter_count() == 1);
+    CHECK_FALSE(returned.load());
+    clock.advance(std::chrono::milliseconds(1));
+    guide.join();
+    CHECK(returned.load());
+    CHECK(fake.last_guide_duration_ms == 300);
+}
+
 TEST_CASE("LockedQHYSDK - records the slowest forward so a blocking fake is nameable", "[qhy][fake][unit]") {
     // open-astro#339. "No QHY fake method may block" was prose in two headers,
-    // and two things depend on it: the camera driver's detachable workers (a
-    // blocking fake turns a timed-out join into a detached thread still
-    // calling into a fake the test body has destroyed) and cancel_exposure's
+    // and two things depend on it: the camera driver's joined bodies (a
+    // blocking fake hangs its disconnect or teardown) and cancel_exposure's
     // exemption below. A future fake method gaining a reasonable-looking
     // sleep_for broke both, and the symptom was a HUNG [stress] run -- no
     // assertion to fail, nothing pointing at the offending method.
@@ -903,11 +955,11 @@ TEST_CASE("LockedQHYSDK - cancel_exposure forwards without taking the decorator'
 
 TEST_CASE("QHYSeamFixture - owns the FakeQHYSDK, decorator and driver in destruction order", "[qhy][fake][unit]") {
     // open-astro#338. Every QHY seam test must outlive the driver with the
-    // fake: the driver holds a QHYSDK& and its detachable workers capture a
-    // raw QHYSDK*. A case that declares them the other way round, or stashes
-    // the driver anywhere outliving the fake, compiles cleanly and is
-    // undefined behaviour -- most likely a use-after-free inside a detached
-    // worker, the failure mode hardest to attribute when it surfaces.
+    // fake: the driver and the bodies it joins hold a QHYSDK&. A case that
+    // declares them the other way round, or stashes the driver anywhere
+    // outliving the fake, compiles cleanly and is undefined behaviour -- a
+    // use-after-free of the fake, the failure mode hardest to attribute when it
+    // surfaces.
     //
     // The rule was stated in three places and enforced by nothing. This
     // fixture makes it unwritable: member order gives the destruction order
