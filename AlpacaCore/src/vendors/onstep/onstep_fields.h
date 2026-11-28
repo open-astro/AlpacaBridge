@@ -73,6 +73,9 @@ inline const Field<bool> kOnStepSyncTimeOnConnect{.key = "syncTimeOnConnect", .d
 // Applied only when > 0, as the router arm did.
 inline const Field<double> kOnStepApertureDiameter{.key = "apertureDiameter", .default_value = 0.0};
 inline const Field<double> kOnStepFocalLength{.key = "focalLength", .default_value = 0.0};
+// #2818: lets CommandBlind/CommandBool/CommandString send commands off the read-only allow-list (motion, limits,
+// site, time). Off by default; set only in the web UI, never through Alpaca. Telescope only.
+inline const Field<bool> kOnStepAllowRawMotionCommands{.key = "allowRawMotionCommands", .default_value = false};
 
 // Which of the controller's up to six focusers (OnStepX :F1...# to :F6...#) the Focuser device drives (#2223).
 inline const Field<std::int64_t> kOnStepFocuserNumber{.key = "focuserNumber", .default_value = 1, .min = 1, .max = 6};
@@ -90,7 +93,8 @@ inline const std::vector<FieldRef>& onstep_telescope_fields() {
                                               kOnStepSiteElevation.ref(),
                                               kOnStepSyncTimeOnConnect.ref(),
                                               kOnStepApertureDiameter.ref(),
-                                              kOnStepFocalLength.ref()};
+                                              kOnStepFocalLength.ref(),
+                                              kOnStepAllowRawMotionCommands.ref()};
     return fields;
 }
 
