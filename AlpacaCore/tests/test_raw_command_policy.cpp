@@ -12,10 +12,14 @@
 
 // util::raw_command_policy (#2818): the per-protocol read-only allow-lists for Command* pass-through.
 
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/raw_command_policy.h>
 
 #include <catch2/catch_test_macros.hpp>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace AlpacaError = alpacacore::AlpacaError;
 using alpacacore::AlpacaException;
@@ -152,6 +156,27 @@ TEST_CASE("Raw command policy: a refused command is InvalidOperation naming the 
               "CommandBlind refused: ':MS2#' moves the mount or changes its limits, site or time; enable 'Allow raw "
               "motion commands' for this device in the web UI to send it");
     }
+}
+
+TEST_CASE("Raw command policy: a refusal is logged once at INFO, never at WARNING (decision 0007 rule 9)",
+          "[goto-safety][raw-command-policy]") {
+    namespace logging = alpacacore::logging;
+    std::vector<std::pair<logging::LogLevel, std::string>> lines;
+    const logging::LogSink previous = logging::get_log_sink();
+    const logging::LogLevel previous_level = logging::get_log_level();
+    logging::set_log_level(logging::LogLevel::Trace);  // INFO must reach the sink whatever the global level
+    logging::set_log_sink([&lines](logging::LogLevel level, std::string_view, std::string_view message) {
+        lines.emplace_back(level, std::string(message));
+    });
+    try {
+        (void)checked_raw_command(RawCommandProtocol::ZwoAm, alpacacore::util::kCommandBlindMember, ":MS#", false);
+    } catch (const AlpacaException&) {  // NOLINT(bugprone-empty-catch): the refusal is the case's premise
+    }
+    logging::set_log_sink(previous);
+    logging::set_log_level(previous_level);
+    REQUIRE(lines.size() == 1);
+    CHECK(lines.front().first == logging::LogLevel::Info);
+    CHECK(lines.front().second.find("CommandBlind refused: ':MS#'") != std::string::npos);
 }
 
 TEST_CASE("Raw command policy: the override sends the client's string unchanged, and a read is normalized",

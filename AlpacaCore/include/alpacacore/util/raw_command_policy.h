@@ -277,13 +277,14 @@ inline std::string raw_command_refusal_text(std::string_view member, std::string
 
 /// The policy check a forwarding driver runs in each Command* member, after its connection check and before any I/O
 /// (#2818). Returns the string to send: the normalized read, or, with @p allow_raw_motion on, @p command unchanged.
-/// Anything else logs one WARN and throws InvalidOperation. @p raw does not change the answer.
+/// Anything else logs one INFO line and throws InvalidOperation: a refusal is a failure any LAN client can trigger,
+/// so it is never logged at WARNING or above (decision 0007 rule 9). @p raw does not change the answer.
 inline std::string checked_raw_command(RawCommandProtocol protocol, std::string_view member, std::string_view command,
                                        bool allow_raw_motion) {
     if (auto read = allowed_raw_read(protocol, command)) return std::move(*read);
     if (allow_raw_motion) return std::string(command);
     const std::string text = raw_command_refusal_text(member, command);
-    ALPACA_LOG_WARN("telescope", text);
+    ALPACA_LOG_INFO("telescope", text);
     throw AlpacaException(text, AlpacaError::InvalidOperation);
 }
 
