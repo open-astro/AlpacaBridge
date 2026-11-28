@@ -2431,3 +2431,80 @@ TEST_CASE("ZWO findhomeissensorsearch is false", "[zwo][telescope][findhome-sens
     CHECK(driver->action("findhomeissensorsearch", "") ==
           "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}");
 }
+
+// ── Issue #2818: Command* carries no motion or limit command unless the device allows it ──────────────────────
+//
+// The fake records each '#'-terminated command it receives, so a refused string that reached it would show in its
+// ledger; the poll only reads, so asserting by the refused command's prefix is exact.
+TEST_CASE("ZWO Command* refuses motion and limit commands and sends nothing", "[zwo][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    auto& driver = rig.driver;
+    REQUIRE_FALSE(driver->allow_raw_motion_commands());
+
+    for (const std::string command : {":MS#", ":SLL20#"}) {
+        for (const bool raw : {true, false}) {
+            CAPTURE(command, raw);
+            alpacacore::test::require_alpaca_error([&] { driver->command_blind(command, raw); },
+                                                   alpacacore::AlpacaError::InvalidOperation);
+            alpacacore::test::require_alpaca_error([&] { driver->command_bool(command, raw); },
+                                                   alpacacore::AlpacaError::InvalidOperation);
+            alpacacore::test::require_alpaca_error([&] { driver->command_string(command, raw); },
+                                                   alpacacore::AlpacaError::InvalidOperation);
+        }
+    }
+    CHECK(rig.mount.count(":MS") == 0);
+    CHECK(rig.mount.count(":SLL") == 0);
+    CHECK(driver->get_connected());
+}
+
+// The mount runs each '#'-terminated command: a read in front never carries a GOTO through.
+TEST_CASE("ZWO Command* refuses a read with a motion command behind it", "[zwo][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    auto& driver = rig.driver;
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(2)));  // the poll is parked: no :GR of its own
+    const int reads_before = count_exact(rig.mount, ":GR");
+
+    alpacacore::test::require_alpaca_error([&] { driver->command_blind(":GR#:MS#", true); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    alpacacore::test::require_alpaca_error([&] { driver->command_bool(":GR#:MS#", true); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    alpacacore::test::require_alpaca_error([&] { driver->command_string(":GR#:MS#", true); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    CHECK(rig.mount.count(":MS") == 0);
+    CHECK(count_exact(rig.mount, ":GR") == reads_before);
+}
+
+TEST_CASE("ZWO CommandString still answers a read", "[zwo][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    CHECK(rig.driver->command_string(":GVP#", false) == "AM5");
+    CHECK(rig.driver->command_string("GVP", true) == "AM5");  // the policy frames a bare read
+}
+
+TEST_CASE("ZWO Command* sends a motion command once the device allows it", "[zwo][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->set_allow_raw_motion_commands(true);
+    rig.driver->command_blind(":SLL20#", true);
+    CHECK(count_exact(rig.mount, ":SLL20") == 1);
+    rig.driver->command_blind(":MS#", false);
+    CHECK(rig.mount.wait_for_count(":MS", 1, std::chrono::seconds(2)));
+    rig.driver->abort_slew();
+}
+
+// #2103: a read sent blind leaves its reply for the next exchange when the mount answers after the blind drain (40 ms,
+// then up to 200 ms for a first byte over TCP), so CommandBlind of a read waits for the reply and drops it; the next
+// CommandString then reads its own answer. The 1 s reply timeout covers the 400 ms delay.
+TEST_CASE("ZWO CommandBlind of a read waits for its reply", "[zwo][telescope][goto-safety]") {
+    Rig rig(/*response_timeout_ms=*/1000);
+    rig.connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(2)));  // the poll is parked: no :GU of its own
+    const int status_before = count_exact(rig.mount, ":GU");
+    rig.mount.delay_next(":GU", std::chrono::milliseconds(400));
+
+    CHECK(rig.driver->command_blind(":GU#", true).empty());
+    CHECK(count_exact(rig.mount, ":GU") == status_before + 1);
+    CHECK(rig.driver->command_string(":GVP#", true) == "AM5");
+}
