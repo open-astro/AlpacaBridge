@@ -15,7 +15,6 @@
 #include <alpacacore/util/raw_command_policy.h>
 
 #include <catch2/catch_test_macros.hpp>
-
 #include <string>
 
 namespace AlpacaError = alpacacore::AlpacaError;
@@ -44,14 +43,14 @@ TEST_CASE("Raw command policy: iOptron passes exact reads and refuses motion, li
     CHECK(allowed_raw_read(p, ":GEP") == ":GEP#");  // the wrapper adds a missing '#'; the check does the same
     CHECK(allowed_raw_read(p, ":MountInfo#") == ":MountInfo#");
     CHECK(allowed_raw_read(p, ":FW1#") == ":FW1#");
-    CHECK(refused(p, ":MS2#"));      // slew to the counterweight-up position
-    CHECK(refused(p, ":SAL-89#"));   // altitude limit
-    CHECK(refused(p, ":mw#"));       // continuous RA move
+    CHECK(refused(p, ":MS2#"));       // slew to the counterweight-up position
+    CHECK(refused(p, ":SAL-89#"));    // altitude limit
+    CHECK(refused(p, ":mw#"));        // continuous RA move
     CHECK(refused(p, ":GLS#:MS2#"));  // a read prefix must not carry a second command
-    CHECK(refused(p, ":gls#"));      // the command language is case-sensitive
-    CHECK(refused(p, " :GLS#"));     // no whitespace in the language
-    CHECK(refused(p, "GLS#"));       // the wrapper never adds the ':'
-    CHECK(refused(p, ":FW3#"));      // not in the document
+    CHECK(refused(p, ":gls#"));       // the command language is case-sensitive
+    CHECK(refused(p, " :GLS#"));      // no whitespace in the language
+    CHECK(refused(p, "GLS#"));        // the wrapper never adds the ':'
+    CHECK(refused(p, ":FW3#"));       // not in the document
     CHECK(refused(p, ""));
 }
 
@@ -94,7 +93,7 @@ TEST_CASE("Raw command policy: Sky-Watcher direct passes no-data inquiries and t
           "[goto-safety][raw-command-policy]") {
     const auto p = RawCommandProtocol::SkyWatcherDirect;
     CHECK(allowed_raw_read(p, ":e1") == ":e1");
-    CHECK(allowed_raw_read(p, "e1") == ":e1");    // the driver adds the CR; the ':' is supplied here
+    CHECK(allowed_raw_read(p, "e1") == ":e1");     // the driver adds the CR; the ':' is supplied here
     CHECK(allowed_raw_read(p, ":j2\r") == ":j2");  // a CR the client added is not sent twice
     CHECK(allowed_raw_read(p, ":q1010000") == ":q1010000");
     CHECK(allowed_raw_read(p, ":s1") == ":s1");
@@ -119,11 +118,11 @@ TEST_CASE("Raw command policy: NexStar passes single-byte reads and read-only pa
     CHECK(allowed_raw_read(p, get_position) == get_position);
     const std::string gps_version = bytes({'P', 0x01, 0xB0, 0xFE, 0x00, 0x00, 0x00, 0x02});
     CHECK(allowed_raw_read(p, gps_version) == gps_version);
-    CHECK(refused(p, "r12AB0500,20000500"));                                    // GOTO
+    CHECK(refused(p, "r12AB0500,20000500"));                                          // GOTO
     CHECK(refused(p, bytes({'W', 0x21, 0x32, 0x29, 0x00, 0x76, 0x14, 0x11, 0x01})));  // set location
-    CHECK(refused(p, bytes({'P', 0x02, 0x10, 0x24, 0x09, 0x00, 0x00, 0x00})));   // MC_MOVE_POS
-    CHECK(refused(p, bytes({'P', 0x01, 0x10, 0x0B, 0x00, 0x00, 0x00, 0x00})));   // level start: zero data, moves
-    CHECK(refused(p, bytes({'P', 0x01, 0x10, 0x19, 0x00, 0x00, 0x00, 0x00})));   // seek index: zero data, moves
+    CHECK(refused(p, bytes({'P', 0x02, 0x10, 0x24, 0x09, 0x00, 0x00, 0x00})));        // MC_MOVE_POS
+    CHECK(refused(p, bytes({'P', 0x01, 0x10, 0x0B, 0x00, 0x00, 0x00, 0x00})));        // level start: zero data, moves
+    CHECK(refused(p, bytes({'P', 0x01, 0x10, 0x19, 0x00, 0x00, 0x00, 0x00})));        // seek index: zero data, moves
     CHECK(refused(p, "VR1234,5678"));  // a read byte must not carry a second command
     CHECK(refused(p, "M"));            // cancel GOTO changes motion behind the driver
 }
@@ -135,8 +134,8 @@ TEST_CASE("Raw command policy: SynScan passes single-byte reads and only the two
     CHECK(allowed_raw_read(p, "t") == "t");
     const std::string ra_version = bytes({'P', 0x01, 0x10, 0xFE, 0x00, 0x00, 0x00, 0x02});
     CHECK(allowed_raw_read(p, ra_version) == ra_version);
-    CHECK(refused(p, bytes({'P', 0x01, 0x10, 0x01, 0x00, 0x00, 0x00, 0x03})));  // a NexStar read, not in SynScan
-    CHECK(refused(p, bytes({'P', 0x02, 0x10, 0x24, 0x09, 0x00, 0x00, 0x00})));  // fixed-rate slew
+    CHECK(refused(p, bytes({'P', 0x01, 0x10, 0x01, 0x00, 0x00, 0x00, 0x03})));        // a NexStar read, not in SynScan
+    CHECK(refused(p, bytes({'P', 0x02, 0x10, 0x24, 0x09, 0x00, 0x00, 0x00})));        // fixed-rate slew
     CHECK(refused(p, bytes({'H', 0x0F, 0x1A, 0x00, 0x04, 0x06, 0x05, 0xFB, 0x01})));  // set time
     CHECK(refused(p, "eM"));
 }

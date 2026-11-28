@@ -99,21 +99,21 @@ inline constexpr std::array<std::string_view, 17> kIoptronReads = {
 // unofficial extension (..._unofficial_extended.md) and Undocumented Serial Commands.md. Case-sensitive: :Gh (homed)
 // and :GH (DST), :Gd and :GD, :Gr and :GR are different commands.
 inline constexpr std::array<std::string_view, 40> kZwoAmReads = {
-    "GC",  "GL",  "GS",  "GH",    // v2.1 p.9 date and time
-    "GG",  "Gt",  "Gg",  "Gm",    // v2.1 p.10-11 offset, site, pier side
-    "Gr",  "Gd",  "GR",  "GD",    // v2.1 p.11-12 target and current RA/Dec
-    "GZ",  "GA",                  // v2.1 p.13 azimuth, altitude
-    "GT",  "GAT", "Ggr", "GTa",   // v2.1 p.16-19 tracking, guide rate, meridian behaviour
-    "GU",                         // v2.1 p.19-20 status
-    "Gps",                        // v2.1 p.22 park status
-    "GLC", "GLD", "GLL",          // v2.1 p.23-24 limit reads
+    "GC",   "GL",   "GS",   "GH",            // v2.1 p.9 date and time
+    "GG",   "Gt",   "Gg",   "Gm",            // v2.1 p.10-11 offset, site, pier side
+    "Gr",   "Gd",   "GR",   "GD",            // v2.1 p.11-12 target and current RA/Dec
+    "GZ",   "GA",                            // v2.1 p.13 azimuth, altitude
+    "GT",   "GAT",  "Ggr",  "GTa",           // v2.1 p.16-19 tracking, guide rate, meridian behaviour
+    "GU",                                    // v2.1 p.19-20 status
+    "Gps",                                   // v2.1 p.22 park status
+    "GLC",  "GLD",  "GLL",                   // v2.1 p.23-24 limit reads
     "GMGE", "GMTI", "GMeq", "GMEQ", "GMZA",  // v2.1 p.24-25 compound gets
-    "Gh",                         // v2.1 p.25-26 homed
-    "GB1",                        // v2.1 p.26 Bluetooth name
-    "GVP", "GMI",                 // v2.1 p.1 model (GMI is its v1.0 name); extension p.19
-    "GV",  "GVT", "GBu",          // extension p.18-20 version, compile time, buzzer mode
-    "GMA", "GLH", "GRl",          // undocumented: serial, limit, rate readbacks the ZWO ASCOM driver polls
-    "GFD1", "GFR1",               // undocumented, polled by the ZWO ASCOM driver
+    "Gh",                                    // v2.1 p.25-26 homed
+    "GB1",                                   // v2.1 p.26 Bluetooth name
+    "GVP",  "GMI",                           // v2.1 p.1 model (GMI is its v1.0 name); extension p.19
+    "GV",   "GVT",  "GBu",                   // extension p.18-20 version, compile time, buzzer mode
+    "GMA",  "GLH",  "GRl",                   // undocumented: serial, limit, rate readbacks the ZWO ASCOM driver polls
+    "GFD1", "GFR1",                          // undocumented, polled by the ZWO ASCOM driver
 };
 
 // OnStepX command reference (AlpacaCore/external/OnStep/COMMAND_REFERENCE.md, upstream 66a4b322). Every :G command
@@ -126,13 +126,13 @@ inline constexpr std::array<std::string_view, 2> kOnStepGetsWithSideEffects = {
     "GX0E",  // uploaded star pier side, then advances the star index
 };
 inline constexpr std::array<std::string_view, 13> kOnStepOtherReads = {
-    "D",    "A?",             // Goto: distance bars, alignment status
-    "h?",                     // Home: home and park status
-    "W?",                     // Site: selected site
-    "%BD",  "%BR",            // Mount: backlash reads
-    "$QZ?",                   // PEC status
-    "VH",   "VR",   "VS",  "VW",  // PEC index, rate, steps, worm
-    "L?",   "LI",             // Library: free records, record info (never :LR#, which advances)
+    "D",    "A?",               // Goto: distance bars, alignment status
+    "h?",                       // Home: home and park status
+    "W?",                       // Site: selected site
+    "%BD",  "%BR",              // Mount: backlash reads
+    "$QZ?",                     // PEC status
+    "VH",   "VR",  "VS", "VW",  // PEC index, rate, steps, worm
+    "L?",   "LI",               // Library: free records, record info (never :LR#, which advances)
 };
 inline constexpr std::size_t kOnStepMaxCommand = 80;  // the firmware's command buffer ("Protocol Basics")
 
