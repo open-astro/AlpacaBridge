@@ -18,7 +18,7 @@
 
 #include <string>
 
-using alpacacore::AlpacaError;
+namespace AlpacaError = alpacacore::AlpacaError;
 using alpacacore::AlpacaException;
 using alpacacore::util::allowed_raw_read;
 using alpacacore::util::checked_raw_command;
