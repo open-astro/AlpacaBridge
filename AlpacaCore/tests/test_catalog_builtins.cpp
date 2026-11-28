@@ -1965,10 +1965,14 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the Celestron te
     CHECK(v->build_option == "ALPACACORE_ENABLE_CELESTRON");
     CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
 
-    const std::vector<std::string_view> expected_keys{
-        "protocol",      "connectionType", "mountIndex",        "portPath",         "baudRate",
-        "host",          "tcpPort",        "responseTimeoutMs", "alignmentMode",    "siteLatitude",
-        "siteLongitude", "siteElevation",  "syncTimeOnConnect", "apertureDiameter", "focalLength"};
+    const std::vector<std::string_view> expected_keys{"protocol",          "connectionType",
+                                                      "mountIndex",        "portPath",
+                                                      "baudRate",          "host",
+                                                      "tcpPort",           "responseTimeoutMs",
+                                                      "alignmentMode",     "siteLatitude",
+                                                      "siteLongitude",     "siteElevation",
+                                                      "syncTimeOnConnect", "apertureDiameter",
+                                                      "focalLength",       "allowRawMotionCommands"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -2000,20 +2004,26 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the Celestron tele
     CHECK(driver->get_device_type() == DeviceType::Telescope);
     CHECK(driver->get_device_number() == 4);
     CHECK_FALSE(driver->get_connected());
+    // #2818: the raw-motion override is off unless the config turns it on, on every NexStar path.
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*driver).allow_raw_motion_commands());
 
     DeviceConfig serial;
     serial.set("connectionType", std::string{"serial"});
     serial.set("portPath", std::string{"/dev/ttyUSB-no-such-celestron"});
+    serial.set("allowRawMotionCommands", true);
     auto serial_driver = catalog.create(kCelestronKey, serial, 5);
     REQUIRE(serial_driver != nullptr);
     CHECK(serial_driver->get_device_number() == 5);
+    CHECK(dynamic_cast<TelescopeDriver&>(*serial_driver).allow_raw_motion_commands());
 
     DeviceConfig network;
     network.set("connectionType", std::string{"network"});
     network.set("host", std::string{"192.0.2.1"});
+    network.set("allowRawMotionCommands", true);
     auto network_driver = catalog.create(kCelestronKey, network, 6);
     REQUIRE(network_driver != nullptr);
     CHECK(network_driver->get_device_number() == 6);
+    CHECK(dynamic_cast<TelescopeDriver&>(*network_driver).allow_raw_motion_commands());
 
     DeviceConfig direct_usb;
     direct_usb.set("protocol", std::string{"cgx-aux"});
