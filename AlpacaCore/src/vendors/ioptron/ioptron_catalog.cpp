@@ -87,6 +87,7 @@ std::unique_ptr<AlpacaDriver> create_telescope(const DeviceConfig& config, int d
     if (const double focal = config.get(kIoptronFocalLength); focal > 0.0) {
         telescope->set_focal_length(focal);
     }
+    telescope->set_allow_raw_motion_commands(config.get(kIoptronAllowRawMotionCommands));
     if (elevation) {
         telescope->set_site_elevation(*elevation);
     }

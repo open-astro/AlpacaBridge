@@ -5601,3 +5601,80 @@ TEST_CASE("iOptron hold window - a PulseGuide whose command fails leaves no puls
     fault.disarm();
     driver->set_connected(false);
 }
+
+// ── Issue #2818: Command* carries no motion or limit command unless the device allows it ──────────────────────
+//
+// The fake splits what it receives on '#', so a refused string that reached it would show in its ledger; the state
+// poll only reads, so asserting by the refused command's prefix is exact.
+TEST_CASE("iOptron Command* refuses motion and limit commands and sends nothing",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    REQUIRE_FALSE(driver->allow_raw_motion_commands());
+
+    for (const std::string command : {":MS2#", ":SAL-89#", ":mw#"}) {
+        for (const bool raw : {true, false}) {
+            CAPTURE(command, raw);
+            require_alpaca_error([&] { driver->command_blind(command, raw); },
+                                 alpacacore::AlpacaError::InvalidOperation);
+            require_alpaca_error([&] { driver->command_bool(command, raw); },
+                                 alpacacore::AlpacaError::InvalidOperation);
+            require_alpaca_error([&] { driver->command_string(command, raw); },
+                                 alpacacore::AlpacaError::InvalidOperation);
+        }
+    }
+    CHECK(mount.count(":MS2") == 0);
+    CHECK(mount.count(":SAL") == 0);
+    CHECK(mount.count(":mw") == 0);
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// The mount splits on '#' and would run the second command: a read in front never carries a move through.
+TEST_CASE("iOptron Command* refuses a read with a motion command behind it",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    const int reads_before = mount.count(":GLS#");
+
+    require_alpaca_error([&] { driver->command_blind(":GLS#:MS2#", true); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->command_bool(":GLS#:MS2#", true); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->command_string(":GLS#:MS2#", true); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    CHECK(mount.count(":MS2") == 0);
+    CHECK(mount.count(":GLS#") == reads_before);
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron CommandString still answers a read", "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    const int reads_before = mount.count(":GLS#");
+
+    const std::string reply = driver->command_string(":GLS#", true);
+    CHECK(mount.count(":GLS#") == reads_before + 1);
+    // :GLS# is sign, 8 + 8 digits of longitude and latitude, then the status digits and '#'.
+    CHECK(reply.size() >= 20);
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron Command* sends a motion command once the device allows it",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+
+    driver->set_allow_raw_motion_commands(true);
+    driver->command_blind(":MS2#", true);
+    CHECK(mount.count(":MS2#") == 1);
+    driver->command_blind(":SAL-89#", false);
+    CHECK(mount.count(":SAL-89#") == 1);
+    driver->set_connected(false);
+}
