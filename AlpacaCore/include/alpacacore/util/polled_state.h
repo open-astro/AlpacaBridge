@@ -56,9 +56,11 @@ namespace alpacacore::util {
  *   refuses the cache (served() throws DriverException) but the probe keeps
  *   running; the next good probe clears it.
  * - A fault that has stood for `loss_bound` (util::kLinkStalenessBound by
- *   default), or a frame older than it, sets the loss latch once and calls `on_lost()` on the poll thread
- *   with no driver lock held, then the poll ends (no autonomous reconnect,
- *   decision 0009). reset() clears the latch for the next connect.
+ *   default), or a frame older than it with no probe answered since, sets the
+ *   loss latch once and calls `on_lost()` on the poll thread with no driver
+ *   lock held, then the poll ends (no autonomous reconnect, decision 0009).
+ *   A probe whose returned frame a write dropped still proves the link, but
+ *   never makes the frame fresher. reset() clears the latch for the next connect.
  * - lose_link(), from the probe on positive evidence that the transport is
  *   gone (decision 0009 rule 2a), sets the same latch at once; the poll ends
  *   after its current cycle and calls `on_lost()` once, as above.
@@ -140,6 +142,7 @@ public:
         std::lock_guard<std::mutex> lock(health_mutex_);
         health_.reset();
         ++epoch_;  // after the snapshot reset: a verdict read from the old frame can no longer latch
+        answered_at_.reset();
         lost_.store(false);
         lost_notified_.store(false);
     }
@@ -166,7 +169,7 @@ public:
         throw_if_lost();
         const auto epoch = current_epoch();
         const auto reading = snapshot_.read();
-        if (reading.has_value() && clock_.now() - reading->measured_at >= config_.loss_bound) {
+        if (reading.has_value() && link_silent(*reading)) {
             latch_lost(epoch);
             throw_if_lost();
         }
@@ -238,6 +241,19 @@ private:
         return epoch == epoch_ && !lost_.exchange(true);
     }
 
+    // A frame older than the bound, and no probe answered within it: the frame's age alone would
+    // lose a healthy link whose every poll a write-through dropped.
+    bool link_silent(const Reading& reading) const {
+        auto alive = reading.measured_at;
+        {
+            std::lock_guard<std::mutex> lock(health_mutex_);
+            if (answered_at_.has_value() && *answered_at_ > alive) {
+                alive = *answered_at_;
+            }
+        }
+        return clock_.now() - alive >= config_.loss_bound;
+    }
+
     void throw_if_lost() const {
         if (lost_.load()) {
             throw AlpacaException(config_.log_tag + " link lost; set Connected false then true to reconnect",
@@ -262,6 +278,12 @@ private:
             std::lock_guard<std::mutex> lock(health_mutex_);
             if (health_.on_reply()) {
                 ALPACA_LOG_INFO(config_.log_tag, "Communications restored");
+            }
+            // A returned frame proves the link even when a write drops it; a self-publishing probe's
+            // nullopt does not, so its frame's age stays the loss evidence (below). A probe from before
+            // a reset() proves nothing about the new session.
+            if (frame.has_value() && epoch == epoch_) {
+                answered_at_ = clock_.now();
             }
         }
         if (frame.has_value()) {
@@ -290,7 +312,7 @@ private:
         }
         if (!lost) {
             const auto reading = snapshot_.read();
-            lost = reading.has_value() && clock_.now() - reading->measured_at >= config_.loss_bound;
+            lost = reading.has_value() && link_silent(*reading);
         }
         if (lost && latch_lost(epoch)) {
             ALPACA_LOG_ERROR(config_.log_tag, "Link lost: no answer to the state poll for " + loss_bound_text() +
@@ -344,6 +366,8 @@ private:
     PolledLinkHealth health_;
     // Bumped by reset() under health_mutex_: a loss verdict latches only in the connection it read.
     std::uint64_t epoch_ = 0;
+    // Task-clock time the last probe answered, in this epoch; freshness (`measured_at`) never reads it.
+    std::optional<TaskClock::clock::time_point> answered_at_;
     mutable std::atomic<bool> lost_{false};
     std::atomic<bool> lost_notified_{false};
     std::atomic<bool> paused_{false};

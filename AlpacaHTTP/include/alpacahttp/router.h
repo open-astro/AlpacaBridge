@@ -295,7 +295,9 @@ public:
     // abort_slew() are mount I/O, up to the transport timeout) and never
     // while holding any router lock (it takes only each driver's own
     // mutex_, so calling it under a router lock would be a new, undocumented
-    // lock-order edge).
+    // lock-order edge). open-astro#2771: it first stops every axis whose
+    // MoveAxis lease ran out, on every tick and whatever the interval is
+    // (<= 0 disables only the silence watchdog).
     void run_motion_watchdogs(std::chrono::steady_clock::time_point now);
 
     // open-astro#2419: watch the host realtime clock for a step against the

@@ -16,12 +16,14 @@
 #include <alpacacore/device_registry.h>
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/telescope_driver.h>
+#include <alpacacore/util/action_name.h>
 #include <alpacacore/util/alignment_mode.h>
 #include <alpacacore/util/atomic_file.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/hardware_config_refusal.h>
 #include <alpacacore/util/image_validation.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/move_axis_lease.h>
 #include <alpacacore/util/power_port_state_store.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
 #include <alpacacore/util/serial_io.h>
@@ -43,6 +45,7 @@
 #include <array>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -721,14 +724,18 @@ alpacahttp::Response refuse_full_client_registry(const alpacahttp::DeviceCall& c
 constexpr const char* kWebUiClientHeader = "X-AlpacaBridge-Client";
 constexpr const char* kWebUiClientValue = "web-ui";
 
-// The caller's registry identity plus whether it actually supplied a
-// ClientID — GET connected falls back to raw device state for ClientID-less
-// probes, which can't be told from the key alone once the peer address is
-// folded in.
-struct ClientKey {
-    std::string key;
-    bool has_client_id = false;
-};
+nlohmann::json make_log_level_payload() {
+    nlohmann::json payload;
+    payload["Level"] = log_level_to_string(alpacacore::logging::get_log_level());
+    payload["SupportedLevels"] = {"TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"};
+    return payload;
+}
+
+}  // namespace
+
+namespace alpacahttp {
+
+namespace {
 
 // Alpaca defines ClientID as a uint32. Anything else counts as absent (issue
 // #1738): the key is stored verbatim, so an arbitrary string would let one
@@ -747,6 +754,9 @@ bool is_uint32_client_id(std::string_view id) {
     return value <= std::numeric_limits<std::uint32_t>::max();
 }
 
+}  // namespace
+
+// Declared in router_helpers.h (open-astro#2771: the telescope routes key MoveAxis leases with it).
 ClientKey extract_client_key(const alpacahttp::Request& request) {
     ClientKey result;
     const auto accept = [&result](std::string id) {
@@ -787,17 +797,6 @@ ClientKey extract_client_key(const alpacahttp::Request& request) {
     return result;
 }
 
-nlohmann::json make_log_level_payload() {
-    nlohmann::json payload;
-    payload["Level"] = log_level_to_string(alpacacore::logging::get_log_level());
-    payload["SupportedLevels"] = {"TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"};
-    return payload;
-}
-
-} // namespace
-
-namespace alpacahttp {
-
 // open-astro#765: configuredevice answers 400 for a refusal that starts with this.
 constexpr const char* kHardwareConfigRefusal = alpacacore::util::kHardwareConfigRefusal;
 
@@ -816,6 +815,87 @@ namespace {
 std::string connect_failure_reason(const alpacacore::AlpacaDriver& device) {
     std::string reason = device.get_last_connect_error();
     return reason.empty() ? std::string("Connection failed") : reason;
+}
+
+// open-astro#2771: the moveaxislease Action's Parameters. An empty value ("" in a form, "{}" when the request sent
+// none, "\"\"" for an empty JSON string) reads the caller's lease and gives std::nullopt; a whole number of
+// seconds, bare or as a JSON string (a JSON-body value arrives dump()ed, quotes and all), sets it. Anything else,
+// or a number outside 0..30, is InvalidValue, which the caller checks before the connection.
+std::optional<int> parse_move_axis_lease(std::string_view text) {
+    using Book = alpacacore::util::MoveAxisLeaseBook;
+    const auto trim = [](std::string_view value) {
+        while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front())) != 0) {
+            value.remove_prefix(1);
+        }
+        while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back())) != 0) {
+            value.remove_suffix(1);
+        }
+        return value;
+    };
+    std::string_view value = trim(text);
+    if (value == "{}") {
+        return std::nullopt;
+    }
+    if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+        value = trim(value.substr(1, value.size() - 2));
+    }
+    if (value.empty()) {
+        return std::nullopt;
+    }
+    int seconds = -1;
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), seconds);
+    if (error != std::errc() || end != value.data() + value.size() || seconds < 0 || seconds > Book::kMaxLeaseSeconds) {
+        throw alpacacore::AlpacaException(
+            "moveaxislease takes a whole number of seconds from " + std::to_string(Book::kMinLeaseSeconds) + " to " +
+                std::to_string(Book::kMaxLeaseSeconds) + ", 0 to clear the lease, or nothing to read it",
+            alpacacore::AlpacaError::InvalidValue);
+    }
+    return seconds;
+}
+
+// open-astro#2771: a client that leaves a telescope (Connected=false, Disconnect) drops its MoveAxis lease, and the
+// last one out (`remaining` 0, the device disconnects) drops every lease and MoveAxis entry. Returns `remaining`.
+std::size_t end_move_axis_leases(alpacacore::AlpacaDriver& device, const std::string& client_key,
+                                 std::size_t remaining) {
+    if (auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(&device)) {
+        if (remaining == 0) {
+            telescope->move_axis_leases().clear();
+        } else {
+            telescope->move_axis_leases().set_lease(client_key, 0);
+        }
+    }
+    return remaining;
+}
+
+// open-astro#2771: Action("moveaxislease", ...) on a telescope, served here for every telescope driver. The value
+// check comes first (InvalidValue while disconnected too), then the connection. The lease belongs to the caller's
+// registry key (address + ClientID); the web UI's own requests never hold one.
+std::string move_axis_lease_action(alpacacore::TelescopeDriver& telescope, const Request& request,
+                                   std::string_view parameters) {
+    const std::optional<int> seconds = parse_move_axis_lease(parameters);
+    if (telescope.get_connecting() || !telescope.get_connected()) {
+        throw alpacacore::AlpacaException("moveaxislease: the telescope is not connected",
+                                          alpacacore::AlpacaError::NotConnected);
+    }
+    const std::string client = extract_client_key(request).key;
+    auto& book = telescope.move_axis_leases();
+    if (!seconds) {
+        return std::to_string(book.lease_seconds(client));
+    }
+    if (*seconds > 0 && request.get_header(kWebUiClientHeader) == kWebUiClientValue) {
+        throw alpacacore::AlpacaException("moveaxislease: the web UI does not hold MoveAxis leases",
+                                          alpacacore::AlpacaError::InvalidOperation);
+    }
+    if (!book.set_lease(client, *seconds)) {
+        throw alpacacore::AlpacaException(
+            "moveaxislease: " + std::to_string(alpacacore::util::MoveAxisLeaseBook::kMaxLeasedClients) +
+                " clients already hold a MoveAxis lease on this telescope",
+            alpacacore::AlpacaError::InvalidOperation);
+    }
+    util::log_info("MoveAxis lease on telescope #" + std::to_string(telescope.get_device_number()) + " for client " +
+                   util::escape_for_log(client) +
+                   (*seconds > 0 ? ": " + std::to_string(*seconds) + " s" : std::string(": cleared")));
+    return std::to_string(*seconds);
 }
 
 }  // namespace
@@ -1146,9 +1226,6 @@ void Router::store_learned_config(const nlohmann::json& entry, const nlohmann::j
 
 void Router::run_motion_watchdogs(std::chrono::steady_clock::time_point now) {
     const auto interval = motion_watchdog_interval();
-    if (interval <= std::chrono::milliseconds::zero()) {
-        return;
-    }
     // Snapshot as shared_ptr copies: the registry never calls back into the
     // router, and this loop must not hold any registry lock while it does
     // mount I/O (get_slewing()/abort_slew(), up to the transport timeout) --
@@ -1158,6 +1235,12 @@ void Router::run_motion_watchdogs(std::chrono::steady_clock::time_point now) {
     for (const auto& device : devices) {
         auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(device.get());
         if (telescope == nullptr) {
+            continue;
+        }
+        // open-astro#2771: a MoveAxis lease is the client's own opt-in, so it
+        // runs even with the silence watchdog disabled (interval 0). noexcept.
+        telescope->stop_expired_move_axis_leases(now);
+        if (interval <= std::chrono::milliseconds::zero()) {
             continue;
         }
         try {
@@ -2671,7 +2754,9 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
                         throw alpacacore::AlpacaException(connect_failure_reason(*device),
                                                           alpacacore::AlpacaError::DriverException);
                     }
-                } else if (!connected && client_ledger_->unregister_client(device.get(), client_key) == 0) {
+                } else if (!connected &&
+                           end_move_axis_leases(*device, client_key,
+                                                client_ledger_->unregister_client(device.get(), client_key)) == 0) {
                     // A lost-link getter can report false before driver cleanup.
                     // Deliver explicit disconnect even then, as PUT /disconnect
                     // does; the driver owns idempotency and runtime-state reset.
@@ -2702,8 +2787,17 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
         else if (method_name == "supportedactions") {
             if (request.method() == HttpMethod::GET) {
                 nlohmann::json actions = nlohmann::json::array();
+                bool lists_lease = false;
                 for (const auto& action : device->get_supported_actions()) {
+                    lists_lease = lists_lease ||
+                                  alpacacore::util::same_action_name(action, alpacacore::util::kMoveAxisLeaseAction);
                     actions.push_back(action);
+                }
+                // open-astro#2771: every telescope offers moveaxislease, listed while connected as the
+                // drivers' own Actions are.
+                if (!lists_lease && dynamic_cast<alpacacore::TelescopeDriver*>(device.get()) != nullptr &&
+                    !device->get_connecting() && device->get_connected()) {
+                    actions.push_back(std::string(alpacacore::util::kMoveAxisLeaseAction));
                 }
                 return call.ok(actions);
             }
@@ -2735,6 +2829,12 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
                 }
                 refuse_over_long("Action", action_name, kMaxActionNameBytes);
                 refuse_over_long("Parameters", action_parameters, kMaxActionParametersBytes);
+
+                auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(device.get());
+                if (telescope != nullptr &&
+                    alpacacore::util::same_action_name(action_name, alpacacore::util::kMoveAxisLeaseAction)) {
+                    return call.ok(move_axis_lease_action(*telescope, request, action_parameters));
+                }
 
                 std::string result = device->action(action_name, action_parameters);
                 return call.ok(result);
@@ -2896,7 +2996,9 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
                 }
                 // Last client out tears down the link; otherwise only this
                 // client's registration is dropped (issue #160).
-                if (client_ledger_->unregister_client(device.get(), extract_client_key(request).key) == 0) {
+                const std::string client_key = extract_client_key(request).key;
+                if (end_move_axis_leases(*device, client_key,
+                                         client_ledger_->unregister_client(device.get(), client_key)) == 0) {
                     device->disconnect();
                 }
                 return call.ok_void();
@@ -5113,4 +5215,4 @@ void Router::load_persisted_devices() {
     }
 }
 
-} // namespace alpacahttp
+}  // namespace alpacahttp
