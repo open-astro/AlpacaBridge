@@ -908,7 +908,8 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SkyWatcher t
                                                       "backlashStepsRA",
                                                       "backlashEnabledRA",
                                                       "backlashStepsDec",
-                                                      "backlashEnabledDec"};
+                                                      "backlashEnabledDec",
+                                                      "allowRawMotionCommands"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -1544,10 +1545,20 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the OnStep teles
     CHECK(v->build_option == "ALPACACORE_ENABLE_ONSTEP");
     CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
 
-    const std::vector<std::string_view> expected_keys{
-        "connectionType",    "mountIndex",        "portPath",     "baudRate",      "host",
-        "tcpPort",           "responseTimeoutMs", "siteLatitude", "siteLongitude", "siteElevation",
-        "syncTimeOnConnect", "apertureDiameter",  "focalLength"};
+    const std::vector<std::string_view> expected_keys{"connectionType",
+                                                      "mountIndex",
+                                                      "portPath",
+                                                      "baudRate",
+                                                      "host",
+                                                      "tcpPort",
+                                                      "responseTimeoutMs",
+                                                      "siteLatitude",
+                                                      "siteLongitude",
+                                                      "siteElevation",
+                                                      "syncTimeOnConnect",
+                                                      "apertureDiameter",
+                                                      "focalLength",
+                                                      "allowRawMotionCommands"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);

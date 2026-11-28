@@ -30,6 +30,7 @@
 #include <alpacacore/util/motion_policy.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
+#include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/utc_offset.h>
@@ -1221,23 +1222,30 @@ public:
         return get_connected() && util::is_findhome_sensor_search_action(action_name);
     }
 
+    // #2818: each Command* member sends only a read on the OnStep allow-list (util/raw_command_policy.h), whatever
+    // `raw` says, unless the device's "Allow raw motion commands" setting is on; anything else is InvalidOperation
+    // with nothing sent. The connection check stays first, so a disconnected driver answers NotConnected.
     std::string command_blind(std::string_view command, bool raw) override {
         (void)raw;
         StateLock lock(lock_gate_);
         check_connected();
-        wire().send_command_blind(std::string(command));
+        const std::string checked = util::checked_raw_command(
+            util::RawCommandProtocol::OnStep, util::kCommandBlindMember, command, allow_raw_motion_commands());
+        wire().send_command_blind(checked);
         return "";
     }
 
     bool command_bool(std::string_view command, bool raw) override {
         StateLock lock(lock_gate_);
         check_connected();
+        const std::string checked = util::checked_raw_command(
+            util::RawCommandProtocol::OnStep, util::kCommandBoolMember, command, allow_raw_motion_commands());
         const Wire protocol = wire();
         if (raw) {
-            std::string response = protocol.send_command(std::string(command));
+            std::string response = protocol.send_command(checked);
             return response == "1";
         }
-        protocol.send_command_blind(std::string(command));
+        protocol.send_command_blind(checked);
         return true;
     }
 
@@ -1245,7 +1253,9 @@ public:
         (void)raw;
         StateLock lock(lock_gate_);
         check_connected();
-        return wire().send_command(std::string(command));
+        const std::string checked = util::checked_raw_command(
+            util::RawCommandProtocol::OnStep, util::kCommandStringMember, command, allow_raw_motion_commands());
+        return wire().send_command(checked);
     }
 
     // Driver state the poll keeps current from the :GU# mount-type letter (decision 0010 OnStep row, #2214), no
