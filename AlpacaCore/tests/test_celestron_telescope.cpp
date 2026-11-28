@@ -2658,6 +2658,7 @@ TEST_CASE("Celestron Link - a write to a pulled mount loses the link at once and
         require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
     }
     SECTION("a fire-and-forget command") {
+        driver.set_allow_raw_motion_commands(true);  // #2818: M is a motion command, refused without the override
         require_alpaca_error([&] { (void)driver.command_blind("M", true); }, err::NotConnected);
     }
     check_lost(driver);
@@ -2695,6 +2696,7 @@ TEST_CASE("Celestron Link - a hangup in a fire-and-forget command's reply drain 
     auto& driver = *rig.driver;
     rig.connect();
     rig.mount->unplug_on(on_command('M'));  // the drain after the write hangs up instead of going quiet
+    driver.set_allow_raw_motion_commands(true);  // #2818: M is a motion command, refused without the override
     require_alpaca_error([&] { (void)driver.command_blind("M", true); }, err::NotConnected);
     check_lost(driver);
 }

@@ -1355,6 +1355,7 @@ TEST_CASE("SynScan Link - a write to a pulled mount loses the link at once and D
         require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
     }
     SECTION("a fire-and-forget command") {
+        driver.set_allow_raw_motion_commands(true);  // #2818: M is a motion command, refused without the override
         require_alpaca_error([&] { (void)driver.command_blind("M", true); }, err::NotConnected);
     }
     check_lost(driver);
@@ -1393,6 +1394,7 @@ TEST_CASE("SynScan Link - a hangup in a fire-and-forget command's reply drain fa
     auto& driver = rig.driver();
     connect_serial(rig);
     rig.fake().handset->unplug_on(on_command('M'));  // the drain after the write hangs up instead of going quiet
+    driver.set_allow_raw_motion_commands(true);  // #2818: M is a motion command, refused without the override
     require_alpaca_error([&] { (void)driver.command_blind("M", true); }, err::NotConnected);
     check_lost(driver);
     // The paused poll has not run since, so only the wrapper knows the link is lost: Connect still relinks.
