@@ -477,7 +477,10 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
             }
             else if (method_name == "park") {
                 telescope->park();
-                telescope->move_axis_leases().note_motion_ended();  // #2771
+                // #2771: noted after the call returns, so the window in which a lease expiry could still send its
+                // move_axis(axis, 0) stays short only because park() is an asynchronous initiator
+                // (ascom-contract "Telescope Park / MoveAxis(axis, 0) are asynchronous initiators").
+                telescope->move_axis_leases().note_motion_ended();
                 return call.ok_void();
             }
             else if (method_name == "unpark") {
@@ -486,7 +489,10 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
             }
             else if (method_name == "findhome") {
                 telescope->find_home();
-                telescope->move_axis_leases().note_motion_ended();  // #2771
+                // #2771: noted after the call returns, so the window in which a lease expiry could still send its
+                // move_axis(axis, 0) stays short only because find_home() is an asynchronous initiator
+                // (ascom-contract "Telescope Park / MoveAxis(axis, 0) are asynchronous initiators").
+                telescope->move_axis_leases().note_motion_ended();
                 return call.ok_void();
             }
             else if (method_name == "setpark") {

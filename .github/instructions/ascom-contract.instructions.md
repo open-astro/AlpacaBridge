@@ -355,7 +355,8 @@ the driver's own `move_axis(axis, 0)`, one ERROR line naming the device, axis an
 - **The client.** The key is the Connected registry's address + ClientID (`extract_client_key`, `router_helpers.h`).
   Only a MoveAxis from that key renews a lease; another client's requests, its polling included, do not. A MoveAxis
   from a client with no lease takes the axis over and drops its entry. A client's `Connected=false` or Disconnect drops
-  its lease; the last client out drops them all.
+  its lease; the last client out drops them all. A client that sets a lease without ever sending `Connected=true` keeps
+  it until it clears it with `0` or the last client leaves; the 256-client cap bounds how many such leases there can be.
 - **What ends it.** `MoveAxis(axis, 0)` drops that axis's entry. AbortSlew, Park, FindHome, every slew route and a
   disconnected telescope drop every entry, so an expiry never stops a GoTo that followed a leased MoveAxis; a MoveAxis
   still in the driver when one of those lands is not noted afterwards (the book's generation).
