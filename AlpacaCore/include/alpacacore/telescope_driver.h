@@ -385,6 +385,19 @@ public:
     virtual void set_aperture_diameter(double meters) = 0;
 
     /**
+     * @brief The device's "Allow raw motion commands" setting (config key allowRawMotionCommands, #2818).
+     *
+     * Not an ASCOM member and never reachable through Alpaca: the catalog factory injects the saved setting after
+     * construction, as it does the optics. While it is off (the default), a forwarding driver refuses every
+     * Command* string that is not on its protocol's read-only list (util/raw_command_policy.h). Atomic, so a
+     * Command* call reads it with no driver lock.
+     */
+    void set_allow_raw_motion_commands(bool allow) noexcept { allow_raw_motion_commands_.store(allow); }
+
+    /// See set_allow_raw_motion_commands().
+    bool allow_raw_motion_commands() const noexcept { return allow_raw_motion_commands_.load(); }
+
+    /**
      * @brief Get the telescope's aperture area in square meters.
      */
     virtual double get_aperture_area() const = 0;
@@ -857,6 +870,8 @@ private:
     // Held across the default per-axis GuideRate setters' get_guide_rate() and set_guide_rate() (#2465). Outermost:
     // taken before any driver lock those calls take, and by nothing else, so it adds no lock-order cycle.
     std::mutex guide_rate_axis_mutex_;
+    // #2818: see set_allow_raw_motion_commands(). Off until the catalog factory injects the saved setting.
+    std::atomic<bool> allow_raw_motion_commands_{false};
 };
 
 } // namespace alpacacore
