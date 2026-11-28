@@ -1894,6 +1894,25 @@ int main() {
         registry.unregister_device(alpacacore::DeviceType::Telescope, 9774);
     }
     {
+        // case: a Platform 7 Disconnect drops the caller's MoveAxis lease and no other client's (#2771)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9769);
+        EXPECT(registry.register_device(scope));
+        const std::string base = "/api/v1/telescope/9769";
+        const auto put = [&](const std::string& method, const std::string& body) {
+            return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.15").body());
+        };
+        EXPECT(put("/connect", "ClientID=1").value("ErrorNumber", -1) == 0);
+        EXPECT(put("/connect", "ClientID=2").value("ErrorNumber", -1) == 0);
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=5&ClientID=1").value("Value", "") == "5");
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=6&ClientID=2").value("Value", "") == "6");
+        EXPECT(put("/disconnect", "ClientID=1").value("ErrorNumber", -1) == 0);
+        EXPECT(scope->get_connected());  // client 2 still holds it
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=&ClientID=1").value("Value", "") == "0");
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=&ClientID=2").value("Value", "") == "6");
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9769);
+    }
+    {
         // case: a client that leaves a telescope drops its MoveAxis lease (#2771)
         auto& registry = alpacacore::management::DeviceRegistry::instance();
         auto scope = std::make_shared<TelescopeClockStubDriver>(9773);
