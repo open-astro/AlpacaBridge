@@ -908,7 +908,8 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SkyWatcher t
                                                       "backlashStepsRA",
                                                       "backlashEnabledRA",
                                                       "backlashStepsDec",
-                                                      "backlashEnabledDec"};
+                                                      "backlashEnabledDec",
+                                                      "allowRawMotionCommands"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);

@@ -103,6 +103,7 @@ void register_skywatcher_factory(DeviceCatalog& catalog) {
         if (const double focal = config.get(kSkyWatcherFocalLength); focal > 0.0) {
             telescope->set_focal_length(focal);
         }
+        telescope->set_allow_raw_motion_commands(config.get(kSkyWatcherAllowRawMotionCommands));
         return telescope;
     };
     catalog.add(std::move(factory));

@@ -405,6 +405,8 @@ TEST_CASE("SkyWatcher snapshot - a rate write does not hide a GOTO the poll meas
 
     // A GOTO-mode run the driver did not start (one that survived a relink,
     // say): no driver flag is set, so Slewing answers from the frame.
+    // ":G" is a motion command, refused by the raw command policy unless the device allows it (#2818).
+    driver->set_allow_raw_motion_commands(true);
     driver->command_blind(":G200", true);  // Dec axis to GOTO mode
     mount.hold_running(2, true);           // and ":f" reports it running
     step(clock, milliseconds(150));        // a poll measures it
