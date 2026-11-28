@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -33,7 +34,7 @@
 namespace alpacacore::util {
 
 /// The wire protocols whose drivers forward Command* strings.
-enum class RawCommandProtocol {
+enum class RawCommandProtocol : std::uint8_t {
     Ioptron,           ///< iOptron RS-232 command language v3.10
     ZwoAm,             ///< ZWO AM serial protocol v2.1 and the documented extensions
     OnStep,            ///< OnStepX command reference (LX200 superset)
