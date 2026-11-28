@@ -1983,8 +1983,11 @@ int main() {
                 .value("ErrorNumber", -1);
         };
         EXPECT(put("/action", "Action=moveaxislease&Parameters=2&ClientID=1") == 0);
+        // The synchronous slews need CanSlew; the stub's Slewing reads false at once, so their wait ends at once.
+        scope->can_slew_flags = true;
         for (const char* motion : {"/slewtocoordinatesasync?RightAscension=5&Declination=10", "/slewtotargetasync",
-                                   "/slewtoaltazasync?Altitude=45&Azimuth=90", "/park", "/findhome", "/abortslew"}) {
+                                   "/slewtoaltazasync?Altitude=45&Azimuth=90", "/park", "/findhome", "/abortslew",
+                                   "/slewtocoordinates?RightAscension=5&Declination=10", "/slewtotarget"}) {
             EXPECT(put("/moveaxis", "Axis=0&Rate=1.0&ClientID=1") == 0);
             EXPECT(put(motion, "ClientID=1") == 0);
             router.run_motion_watchdogs(std::chrono::steady_clock::now() + std::chrono::seconds(5));
