@@ -2364,10 +2364,14 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SynScan tele
     CHECK(v->build_option == "ALPACACORE_ENABLE_SYNSCAN");
     CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
 
-    const std::vector<std::string_view> expected_keys{
-        "connectionType", "mountIndex",    "synscanVersion",    "portPath",         "baudRate",
-        "host",           "tcpPort",       "responseTimeoutMs", "alignmentMode",    "siteLatitude",
-        "siteLongitude",  "siteElevation", "syncTimeOnConnect", "apertureDiameter", "focalLength"};
+    const std::vector<std::string_view> expected_keys{"connectionType",    "mountIndex",
+                                                      "synscanVersion",    "portPath",
+                                                      "baudRate",          "host",
+                                                      "tcpPort",           "responseTimeoutMs",
+                                                      "alignmentMode",     "siteLatitude",
+                                                      "siteLongitude",     "siteElevation",
+                                                      "syncTimeOnConnect", "apertureDiameter",
+                                                      "focalLength",       "allowRawMotionCommands"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -2399,13 +2403,24 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the SynScan telesc
     CHECK(driver->get_device_type() == DeviceType::Telescope);
     CHECK(driver->get_device_number() == 4);
     CHECK_FALSE(driver->get_connected());
+    // #2818: the raw-motion override is off unless the config turns it on, on the auto and direct paths.
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*driver).allow_raw_motion_commands());
 
     DeviceConfig serial;
     serial.set("connectionType", std::string{"serial"});
     serial.set("portPath", std::string{"/dev/ttyUSB-no-such-synscan"});
+    serial.set("allowRawMotionCommands", true);
     auto serial_driver = catalog.create(kSynScanKey, serial, 5);
     REQUIRE(serial_driver != nullptr);
     CHECK(serial_driver->get_device_number() == 5);
+    CHECK(dynamic_cast<TelescopeDriver&>(*serial_driver).allow_raw_motion_commands());
+
+    DeviceConfig automatic;
+    automatic.set("connectionType", std::string{"auto"});
+    automatic.set("allowRawMotionCommands", true);
+    auto auto_driver = catalog.create(kSynScanKey, automatic, 7);
+    REQUIRE(auto_driver != nullptr);
+    CHECK(dynamic_cast<TelescopeDriver&>(*auto_driver).allow_raw_motion_commands());
 
     DeviceConfig network;
     network.set("connectionType", std::string{"network"});
