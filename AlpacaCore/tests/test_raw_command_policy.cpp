@@ -123,7 +123,7 @@ TEST_CASE("Raw command policy: NexStar passes single-byte reads and read-only pa
     CHECK(refused(p, bytes({'P', 0x02, 0x10, 0x24, 0x09, 0x00, 0x00, 0x00})));        // MC_MOVE_POS
     CHECK(refused(p, bytes({'P', 0x01, 0x10, 0x0B, 0x00, 0x00, 0x00, 0x00})));        // level start: zero data, moves
     CHECK(refused(p, bytes({'P', 0x01, 0x10, 0x19, 0x00, 0x00, 0x00, 0x00})));        // seek index: zero data, moves
-    CHECK(refused(p, bytes({'P', 0x01, 0x10, 0x01, 0x05, 0x00, 0x00, 0x03})));  // a read command carrying data
+    CHECK(refused(p, bytes({'P', 0x01, 0x10, 0x01, 0x05, 0x00, 0x00, 0x03})));        // a read command carrying data
     CHECK(refused(p, "VR1234,5678"));  // a read byte must not carry a second command
     CHECK(refused(p, "M"));            // cancel GOTO changes motion behind the driver
 }
