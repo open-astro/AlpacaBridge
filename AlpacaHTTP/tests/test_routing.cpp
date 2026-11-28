@@ -18,6 +18,7 @@
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/host_clock_trust.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/motion_policy.h>
 #include <alpacacore/util/power_port_state_store.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
 #include <alpacacore/util/thermal_camera_choice.h>
@@ -74,12 +75,16 @@ namespace {
 
 alpacahttp::Response route_request(alpacahttp::Router& router, const std::string& method, const std::string& path,
                                    const std::string& body = std::string(),
-                                   const std::string& remote_addr = std::string()) {
+                                   const std::string& remote_addr = std::string(),
+                                   const std::string& extra_header = std::string()) {
     alpacahttp::Request request;
     request.set_remote_address(remote_addr);
     std::ostringstream raw;
     raw << method << " " << path << " HTTP/1.1\r\n";
     raw << "Host: localhost\r\n";
+    if (!extra_header.empty()) {
+        raw << extra_header << "\r\n";
+    }
     if (!body.empty()) {
         raw << "Content-Type: application/json\r\n";
         raw << "Content-Length: " << body.size() << "\r\n";
@@ -582,10 +587,18 @@ public:
     void sync_to_coordinates(double, double) override {}
     void sync_to_target() override {}
     void unpark() override {}
-    bool get_can_move_axis(int) const override { return false; }
-    void move_axis(int, double) override {}
+    // open-astro#2771: the MoveAxis calls the routes and the lease expiry make, and the AbortSlew count.
+    bool can_move_axis_flag = false;
+    bool get_can_move_axis(int) const override { return can_move_axis_flag; }
+    std::vector<std::pair<int, double>> moves;
+    void move_axis(int axis, double rate) override { moves.emplace_back(axis, rate); }
+    int axis_stops() const {
+        return static_cast<int>(
+            std::count_if(moves.begin(), moves.end(), [](const auto& move) { return move.second == 0.0; }));
+    }
     std::pair<double, double> get_axis_rate_range(int) const override { return {0.0, 0.0}; }
-    void abort_slew() override {}
+    int aborts = 0;
+    void abort_slew() override { ++aborts; }
     void slew_to_alt_az(double, double) override { ++sync_slew_calls; }
     void slew_to_alt_az_async(double, double) override {}
     void sync_to_alt_az(double, double) override {}
@@ -1824,6 +1837,171 @@ int main() {
             EXPECT(error_of(path) == 0);
         }
         registry.unregister_device(alpacacore::DeviceType::Telescope, 9775);
+    }
+
+    {
+        // case: moveaxislease checks its value first, reads back per client and is listed while connected (#2771)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9774);
+        EXPECT(registry.register_device(scope));
+        const std::string base = "/api/v1/telescope/9774";
+        const auto action = [&](const std::string& body, const std::string& header = std::string()) {
+            const auto response = route_request(router, "PUT", base + "/action", body, "192.0.2.10", header);
+            EXPECT(response.status_code() == 200);
+            return nlohmann::json::parse(response.body());
+        };
+        const auto code_of = [&](const std::string& body) { return action(body).value("ErrorNumber", -1); };
+        const auto value_of = [&](const std::string& body) {
+            const auto json = action(body);
+            EXPECT(json.value("ErrorNumber", -1) == 0);
+            return json.value("Value", std::string("<none>"));
+        };
+        const auto form = [](const std::string& parameters, int client) {
+            return "Action=moveaxislease&Parameters=" + parameters + "&ClientID=" + std::to_string(client);
+        };
+        const auto listed = [&] {
+            const auto json = nlohmann::json::parse(route_request(router, "GET", base + "/supportedactions").body());
+            return static_cast<int>(std::count(json.at("Value").begin(), json.at("Value").end(), "moveaxislease"));
+        };
+        // Disconnected: an out-of-range or malformed value is InvalidValue before the connection check; a
+        // good value and a read are NotConnected; the action is not listed.
+        for (const char* bad : {"31", "-1", "abc", "1.5", "5s", "\"31\"", "{\"a\":1}"}) {
+            EXPECT(code_of(form(bad, 1)) == 0x401);
+        }
+        EXPECT(code_of(R"({"Action":"moveaxislease","Parameters":31,"ClientID":1})") == 0x401);
+        EXPECT(code_of(form("5", 1)) == 0x407);
+        EXPECT(code_of(form("", 1)) == 0x407);
+        EXPECT(listed() == 0);
+        // Connected: listed once; the caller reads 0, sets 1..30 (form, JSON string, JSON number), reads its
+        // own lease back however it asks, and another ClientID reads its own (none).
+        scope->set_connected(true);
+        EXPECT(listed() == 1);
+        EXPECT(value_of(form("", 1)) == "0");
+        EXPECT(value_of(form("5", 1)) == "5");
+        EXPECT(value_of(form("", 1)) == "5");
+        EXPECT(value_of("Action=MoveAxisLease&ClientID=1") == "5");  // no Parameters: the router's "{}"
+        EXPECT(value_of(form("", 2)) == "0");
+        EXPECT(value_of(R"({"Action":"MOVEAXISLEASE","Parameters":"7","ClientID":1})") == "7");
+        EXPECT(value_of(R"({"Action":"moveaxislease","Parameters":30,"ClientID":1})") == "30");
+        EXPECT(value_of(R"({"Action":"moveaxislease","Parameters":"","ClientID":1})") == "30");
+        EXPECT(code_of(form("31", 1)) == 0x401);
+        EXPECT(value_of(form("", 1)) == "30");  // a refused value leaves the lease as it was
+        EXPECT(value_of(form("0", 1)) == "0");
+        EXPECT(value_of(form("", 1)) == "0");
+        // The web UI's own requests never hold a lease.
+        EXPECT(action(form("5", 3), "X-AlpacaBridge-Client: web-ui").value("ErrorNumber", -1) == 0x40B);
+        EXPECT(value_of(form("", 3)) == "0");
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9774);
+    }
+    {
+        // case: a client that leaves a telescope drops its MoveAxis lease (#2771)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9773);
+        EXPECT(registry.register_device(scope));
+        const std::string base = "/api/v1/telescope/9773";
+        const auto put = [&](const std::string& method, const std::string& body) {
+            return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.11").body());
+        };
+        EXPECT(put("/connected", "Connected=true&ClientID=1").value("ErrorNumber", -1) == 0);
+        EXPECT(put("/connected", "Connected=true&ClientID=2").value("ErrorNumber", -1) == 0);
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=5&ClientID=1").value("Value", "") == "5");
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=6&ClientID=2").value("Value", "") == "6");
+        EXPECT(put("/connected", "Connected=false&ClientID=1").value("ErrorNumber", -1) == 0);
+        EXPECT(scope->get_connected());  // client 2 still holds it
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=&ClientID=1").value("Value", "") == "0");
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=&ClientID=2").value("Value", "") == "6");
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9773);
+    }
+    {
+        // case: an unrenewed MoveAxis lease stops its axis once, even with the silence watchdog off (#2771)
+        // Another client's polling and requests never renew it; only the leasing client's own MoveAxis would.
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9772);
+        EXPECT(registry.register_device(scope));
+        scope->set_connected(true);
+        const auto saved_interval = router.motion_watchdog_interval();
+        router.set_motion_watchdog_interval(std::chrono::milliseconds(0));
+        const std::string base = "/api/v1/telescope/9772";
+        const auto put = [&](const std::string& method, const std::string& body) {
+            return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.12").body())
+                .value("ErrorNumber", -1);
+        };
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=3&ClientID=1") == 0);
+        EXPECT(put("/moveaxis", "Axis=1&Rate=2.0&ClientID=1") == 0);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int poll = 0; poll < 5; ++poll) {
+            route_request(router, "GET", base + "/slewing?ClientID=2", std::string(), "192.0.2.12");
+            route_request(router, "GET", base + "/rightascension?ClientID=2", std::string(), "192.0.2.12");
+        }
+        EXPECT(put("/moveaxis", "Axis=0&Rate=1.0&ClientID=2") == 0);  // another axis, another client
+        router.run_motion_watchdogs(t0 + std::chrono::seconds(2));
+        EXPECT(scope->axis_stops() == 0);
+        router.run_motion_watchdogs(t0 + std::chrono::seconds(3));
+        EXPECT(scope->axis_stops() == 1);
+        EXPECT(scope->moves.back() == std::make_pair(1, 0.0));
+        router.run_motion_watchdogs(t0 + std::chrono::seconds(4));
+        router.run_motion_watchdogs(t0 + std::chrono::seconds(60));
+        EXPECT(scope->axis_stops() == 1);  // one stop, and never client 2's unleased axis 0
+        EXPECT(scope->aborts == 0);
+        // MoveAxis(axis, 0) from the client ends its lease entry: nothing fires later.
+        EXPECT(put("/moveaxis", "Axis=1&Rate=2.0&ClientID=1") == 0);
+        EXPECT(put("/moveaxis", "Axis=1&Rate=0&ClientID=1") == 0);
+        const int stops = scope->axis_stops();
+        router.run_motion_watchdogs(std::chrono::steady_clock::now() + std::chrono::seconds(10));
+        EXPECT(scope->axis_stops() == stops);
+        router.set_motion_watchdog_interval(saved_interval);
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9772);
+    }
+    {
+        // case: a GoTo, Park, FindHome or AbortSlew after a leased MoveAxis is never stopped by its expiry (#2771)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9771);
+        EXPECT(registry.register_device(scope));
+        scope->set_connected(true);
+        const std::string base = "/api/v1/telescope/9771";
+        const auto put = [&](const std::string& method, const std::string& body) {
+            return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.13").body())
+                .value("ErrorNumber", -1);
+        };
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=2&ClientID=1") == 0);
+        for (const char* motion : {"/slewtocoordinatesasync?RightAscension=5&Declination=10", "/slewtotargetasync",
+                                   "/slewtoaltazasync?Altitude=45&Azimuth=90", "/park", "/findhome", "/abortslew"}) {
+            EXPECT(put("/moveaxis", "Axis=0&Rate=1.0&ClientID=1") == 0);
+            EXPECT(put(motion, "ClientID=1") == 0);
+            router.run_motion_watchdogs(std::chrono::steady_clock::now() + std::chrono::seconds(5));
+            EXPECT(scope->axis_stops() == 0);
+        }
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9771);
+    }
+    {
+        // case: silence stops a MoveAxis after the MoveAxis interval and a GoTo after the configured one (#2771)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9770);
+        EXPECT(registry.register_device(scope));
+        scope->set_connected(true);
+        scope->slewing_polls_left = 1000000;
+        const auto saved_interval = router.motion_watchdog_interval();
+        router.set_motion_watchdog_interval(std::chrono::seconds(30));
+        const std::string base = "/api/v1/telescope/9770";
+        const auto put = [&](const std::string& method, const std::string& body) {
+            return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.14").body())
+                .value("ErrorNumber", -1);
+        };
+        EXPECT(put("/moveaxis", "Axis=0&Rate=1.0&ClientID=1") == 0);  // no lease
+        const auto t0 = std::chrono::steady_clock::now();
+        router.run_motion_watchdogs(t0 + alpacacore::util::kMoveAxisSilenceStopInterval - std::chrono::seconds(1));
+        EXPECT(scope->aborts == 0);
+        router.run_motion_watchdogs(t0 + alpacacore::util::kMoveAxisSilenceStopInterval + std::chrono::seconds(1));
+        EXPECT(scope->aborts == 1);
+        EXPECT(put("/slewtocoordinatesasync?RightAscension=5&Declination=10", "ClientID=1") == 0);
+        const auto t1 = std::chrono::steady_clock::now();
+        router.run_motion_watchdogs(t1 + std::chrono::seconds(29));
+        EXPECT(scope->aborts == 1);
+        router.run_motion_watchdogs(t1 + std::chrono::seconds(31));
+        EXPECT(scope->aborts == 2);
+        router.set_motion_watchdog_interval(saved_interval);
+        scope->slewing_polls_left = 0;
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9770);
     }
 
     {
