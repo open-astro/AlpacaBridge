@@ -3565,7 +3565,7 @@ private:
     // util::kStopNotVerifiedText for Slewing, until the next command or a reconnect clears it. Every hook takes the
     // operation lock for its own exchange only. The body ends, sending nothing more, as soon as it is cancelled (a
     // disconnect, an AbortSlew that reaps it) or a newer claim or stop reached either axis.
-    void run_stop_verify(util::OperationContext& ctx, util::MotionClaim claim) const {
+    void run_stop_verify(util::OperationContext& ctx, const util::MotionClaim& claim) const {
         const auto owns_locked = [&] {
             if (connected_ && !link_lost() && ctx.stop_reason() == util::StopReason::None &&
                 motion_owner_.stop_reason(claim) == util::StopReason::None) {
