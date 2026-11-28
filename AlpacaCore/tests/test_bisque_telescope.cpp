@@ -3558,6 +3558,10 @@ TEST_CASE("Bisque motion owner - a MoveAxis, a Park or an AbortSlew during FindH
     CHECK_FALSE(rig.driver->get_at_home());
     // An AbortSlew or a MoveAxis stop retired the home: Slewing no longer reads it (#2809 review).
     if (leg >= 2) CHECK_FALSE(rig.driver->get_slewing());
+    if (leg == 3) {  // the MoveAxis stop retired the home, so a pulse is accepted again (#2809 review)
+        REQUIRE_NOTHROW(rig.driver->pulse_guide(2, 100));
+        CHECK(wait_for_pulse_guide_end(*rig.driver, std::chrono::steady_clock::now() + std::chrono::seconds(4)) == 0);
+    }
     if (leg == 0) REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
 }
 
