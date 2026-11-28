@@ -615,7 +615,7 @@ TEST_CASE("ZWO camera clock - BinX, NumX and StartX after AbortExposure wait for
 
             auto written =
                 std::async(std::launch::async, [&] { return error_code([&] { setter.write(*rig.camera); }); });
-            REQUIRE(rig.clock.wait_for_waiters(1, kRendezvous));  // waiting, not refused
+            REQUIRE(rig.clock.wait_for_waiters(1, kRendezvous));                     // waiting, not refused
             CHECK(rig.camera->get_camera_state() == alpacacore::CameraState::Idle);  // mutex_ is free meanwhile
             rig.clock.advance(milliseconds(3500));
             gate.open();
