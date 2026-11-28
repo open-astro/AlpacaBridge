@@ -436,6 +436,7 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
         if (request.method() == HttpMethod::PUT) {
             if (method_name == "abortslew") {
                 telescope->abort_slew();
+                telescope->move_axis_leases().note_motion_ended();  // #2771
                 return call.ok_void();
             }
             else if (method_name == "moveaxis") {
@@ -446,13 +447,20 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
                 int axis = call.get_int("Axis");
                 double rate = call.get_double("Rate");
                 util::log_info("moveaxis parsed: Axis=" + std::to_string(axis) + ", Rate=" + std::to_string(rate));
+                // open-astro#2771: note the MoveAxis the driver accepted against
+                // the caller's lease; the generation drops a note that an
+                // AbortSlew or a slew landing meanwhile already replaced.
+                const auto lease_generation = telescope->move_axis_leases().generation();
                 telescope->move_axis(axis, rate);
+                telescope->move_axis_leases().note_move_axis(extract_client_key(request).key, axis, rate,
+                                                             std::chrono::steady_clock::now(), lease_generation);
                 return call.ok_void();
             }
             else if (method_name == "slewtoaltazasync") {
                 double altitude = call.get_double("Altitude");
                 double azimuth = call.get_double("Azimuth");
                 telescope->slew_to_alt_az_async(altitude, azimuth);
+                telescope->move_axis_leases().note_motion_ended();  // #2771
                 return call.ok_void();
             }
             else if (method_name == "slewtoaltaz") {
@@ -469,6 +477,10 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
             }
             else if (method_name == "park") {
                 telescope->park();
+                // #2771: noted after the call returns, so the window in which a lease expiry could still send its
+                // move_axis(axis, 0) stays short only because park() is an asynchronous initiator
+                // (ascom-contract "Telescope Park / MoveAxis(axis, 0) are asynchronous initiators").
+                telescope->move_axis_leases().note_motion_ended();
                 return call.ok_void();
             }
             else if (method_name == "unpark") {
@@ -477,6 +489,10 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
             }
             else if (method_name == "findhome") {
                 telescope->find_home();
+                // #2771: noted after the call returns, so the window in which a lease expiry could still send its
+                // move_axis(axis, 0) stays short only because find_home() is an asynchronous initiator
+                // (ascom-contract "Telescope Park / MoveAxis(axis, 0) are asynchronous initiators").
+                telescope->move_axis_leases().note_motion_ended();
                 return call.ok_void();
             }
             else if (method_name == "setpark") {
@@ -488,11 +504,13 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
                 // async initiator, then a bounded wait for Slewing to clear.
                 require_can_slew(*telescope);
                 telescope->slew_to_target_async();
+                telescope->move_axis_leases().note_motion_ended();  // #2771
                 wait_for_slew_end(*telescope, sync_slew_wait_limit(), stopping_);
                 return call.ok_void();
             }
             else if (method_name == "slewtotargetasync") {
                 telescope->slew_to_target_async();
+                telescope->move_axis_leases().note_motion_ended();  // #2771
                 return call.ok_void();
             }
             else if (method_name == "slewtocoordinates") {
@@ -500,6 +518,7 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
                 double ra = call.get_double("RightAscension");
                 double dec = call.get_double("Declination");
                 telescope->slew_to_coordinates_async(ra, dec);
+                telescope->move_axis_leases().note_motion_ended();  // #2771
                 wait_for_slew_end(*telescope, sync_slew_wait_limit(), stopping_);
                 return call.ok_void();
             }
@@ -509,6 +528,7 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
                 // slew_to_coordinates_async sets targets internally; skip
                 // redundant set_target calls to avoid extra mutex round-trips.
                 telescope->slew_to_coordinates_async(ra, dec);
+                telescope->move_axis_leases().note_motion_ended();  // #2771
                 return call.ok_void();
             }
             else if (method_name == "synctotarget") {
