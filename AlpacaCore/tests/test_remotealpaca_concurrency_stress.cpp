@@ -61,8 +61,8 @@ namespace {
 namespace remote = alpacacore::vendor::remotealpaca;
 
 // One storm is 750 ms of wall clock. Under ASan + UBSan on arm64 a whole storm can pass without one command reaching a
-// connected driver (the nightly runs of 2026-11-24 and 2026-11-27), so a case that checks a command landed storms again
-// until `landed()` holds, at most eight times.
+// connected driver (the nightly runs of 2026-11-24, 2026-11-27 and 2026-11-28), so a case that checks a command landed
+// storms again until `landed()` holds, at most eight times.
 void storm_until(AlpacaDriver& driver, const std::function<void(AlpacaDriver&)>& operate,
                  const std::function<bool()>& landed) {
     for (int storm = 0; storm < 8 && !landed(); ++storm) {
@@ -649,7 +649,9 @@ TEST_CASE("Remote Alpaca filter wheel - concurrent connect/disconnect/operate st
     // Disconnect joins the command slot is refused ("try again", issue #1713).
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
                                             alpacacore::AlpacaError::InvalidOperation};
-    alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { operate_filterwheel(guard, d); });
+    storm_until(
+        *driver, [&guard](AlpacaDriver& d) { operate_filterwheel(guard, d); },
+        [&upstream] { return upstream.last_position_put() == "1"; });
 
     driver->set_connected(false);
     CHECK_FALSE(driver->get_connected());
@@ -702,7 +704,9 @@ TEST_CASE("Remote Alpaca filter wheel - refused-connection losses race connects,
     // A refused write is NotConnected (the loss is its answer); InvalidOperation as above.
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
                                             alpacacore::AlpacaError::InvalidOperation};
-    alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { operate_filterwheel(guard, d); });
+    storm_until(
+        *driver, [&guard](AlpacaDriver& d) { operate_filterwheel(guard, d); },
+        [&upstream] { return upstream.last_position_put() == "1"; });
 
     // The last connect() may still own its connection task (open-astro#326): settle instead of a bare Disconnect.
     CHECK(alpacacore::test::settle_connected(*driver, false));
@@ -978,7 +982,9 @@ TEST_CASE("Remote Alpaca camera - concurrent connect/disconnect/operate stress",
     // StartExposure while it exposes, and ImageArray before an image.
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
                                             alpacacore::AlpacaError::InvalidOperation};
-    alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { operate_camera(guard, d); });
+    storm_until(
+        *driver, [&guard](AlpacaDriver& d) { operate_camera(guard, d); },
+        [&upstream] { return upstream.calls("startexposure") > 0 && upstream.calls("imagearray") > 0; });
 
     driver->set_connected(false);
     CHECK_FALSE(driver->get_connected());
@@ -1064,7 +1070,9 @@ TEST_CASE("Remote Alpaca dome - concurrent connect/disconnect/operate stress", "
     // Disconnect joins the command slot is refused ("try again", issue #1713).
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
                                             alpacacore::AlpacaError::InvalidOperation};
-    alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { operate_dome(guard, d); });
+    storm_until(
+        *driver, [&guard](AlpacaDriver& d) { operate_dome(guard, d); },
+        [&upstream] { return upstream.calls("slewtoazimuth") > 0; });
 
     driver->set_connected(false);
     CHECK_FALSE(driver->get_connected());
@@ -1116,7 +1124,9 @@ TEST_CASE("Remote Alpaca dome - refused-connection losses race connects, disconn
     // A refused command is NotConnected (the loss is its answer); InvalidOperation as above.
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
                                             alpacacore::AlpacaError::InvalidOperation};
-    alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { operate_dome(guard, d); });
+    storm_until(
+        *driver, [&guard](AlpacaDriver& d) { operate_dome(guard, d); },
+        [&upstream] { return upstream.calls("abortslew") > 0; });
 
     // The last connect() may still own its connection task (open-astro#326): settle instead of a bare Disconnect.
     CHECK(alpacacore::test::settle_connected(*driver, false));
@@ -1167,7 +1177,9 @@ TEST_CASE("Remote Alpaca cover calibrator - concurrent connect/disconnect/operat
     // Disconnect joins the command slot is refused ("try again", issue #1713).
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
                                             alpacacore::AlpacaError::InvalidOperation};
-    alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { operate_covercalibrator(guard, d); });
+    storm_until(
+        *driver, [&guard](AlpacaDriver& d) { operate_covercalibrator(guard, d); },
+        [&upstream] { return upstream.calls("opencover") > 0; });
 
     driver->set_connected(false);
     CHECK_FALSE(driver->get_connected());
@@ -1222,7 +1234,9 @@ TEST_CASE("Remote Alpaca cover calibrator - refused-connection losses race conne
     // A refused command is NotConnected (the loss is its answer); InvalidOperation as above.
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
                                             alpacacore::AlpacaError::InvalidOperation};
-    alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { operate_covercalibrator(guard, d); });
+    storm_until(
+        *driver, [&guard](AlpacaDriver& d) { operate_covercalibrator(guard, d); },
+        [&upstream] { return upstream.calls("haltcover") > 0; });
 
     // The last connect() may still own its connection task (open-astro#326): settle instead of a bare Disconnect.
     CHECK(alpacacore::test::settle_connected(*driver, false));
