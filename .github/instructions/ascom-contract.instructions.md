@@ -108,7 +108,7 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
 
 - A refusal is an error: a slew, MoveAxis or Park the mount refuses is reported to the client, never re-sent or re-aimed at another target (#2395, #2510).
 - The driver never writes the mount's limits (altitude, meridian, horizon).
-- A missing or unknown reply is not acceptance: a command with no reply, or a reply the driver cannot parse, is a failure.
+- A missing or unknown reply is not acceptance: a motion command the driver sends from its own members (a slew, MoveAxis, Park, FindHome, a stop) with no reply, or a reply the driver cannot parse, is a failure. The raw `Command*` pass-through is not covered: `CommandBool` with `raw=false` still sends blind and returns true on iOptron, OnStep, NexStar and SynScan (#2858).
 - AbortSlew sends its stop before any check that can fail.
 - Raw pass-through never carries motion, limit, site or time commands by default (#2818, below).
 - A client treats a raised `Slewing` as a failed move.
