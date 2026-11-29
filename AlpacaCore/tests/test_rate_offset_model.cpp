@@ -44,8 +44,7 @@ TEST_CASE("RateOffsetModel - the position is the anchor plus the rates times the
     CHECK(before.dec_degrees == 30.0);
 }
 
-TEST_CASE("RateOffsetModel - RA wraps past 24 hours and Dec is clamped to +/-90 degrees",
-          "[util][rate-offset-model]") {
+TEST_CASE("RateOffsetModel - RA wraps past 24 hours and Dec is clamped to +/-90 degrees", "[util][rate-offset-model]") {
     FakeTaskClock clock;
     const auto t0 = clock.now();
     const RateOffsetAnchor high = rate_offset_position({23.99, 89.95, t0}, {0.002, 0.01}, t0 + 10s);
