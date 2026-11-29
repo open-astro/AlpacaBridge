@@ -254,12 +254,12 @@ struct ClockRig {
     }
 };
 
-// An RA one hour west of the meridian at the rig's longitude: the GOTO needs no meridian flip.
+// An RA one hour west of the meridian: the GOTO needs no forced meridian flip, which #2767 refuses. The driver takes
+// the site it reads back at Connect, and clock_reply() answers that read with longitude 0, not the rig's 151.2 deg.
 double west_of_meridian_ra_hours() {
     const double days = std::chrono::duration<double>(Clock::now().time_since_epoch()).count() / 86400.0;
     const double d = 2440587.5 + days - 2451545.0;
-    const double lst_degrees =
-        std::fmod(std::fmod(280.46061837 + 360.98564736629 * d + 151.215297, 360.0) + 360.0, 360.0);
+    const double lst_degrees = std::fmod(std::fmod(280.46061837 + 360.98564736629 * d, 360.0) + 360.0, 360.0);
     return std::fmod(lst_degrees / 15.0 - 1.0 + 24.0, 24.0);
 }
 

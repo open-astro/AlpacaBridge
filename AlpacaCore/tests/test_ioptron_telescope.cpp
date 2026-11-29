@@ -4554,6 +4554,34 @@ TEST_CASE("iOptron motion bound - a MoveAxis left running past its dead-man is s
     driver->set_connected(false);
 }
 
+// #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
+// silence interval.
+TEST_CASE("iOptron motion bound - a dead-man stop ends that MoveAxis in the lease book",
+          "[ioptron][telescope][unit][fake][goto-safety][move-axis-lease]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+    auto& book = driver->move_axis_leases();
+
+    const double rate = driver->get_axis_rate_range(0).second;
+    driver->move_axis(0, rate);
+    book.note_move_axis("client-1", 0, rate, std::chrono::steady_clock::now(), book.generation());
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(59));
+    CHECK(book.move_axis_running());
+    advance_polling(clock, std::chrono::seconds(2));
+    REQUIRE(wait_until([&] { return mount.count(":qR#") == 1; }));
+    poll_ticks(clock, 4);
+    REQUIRE(contains(slewing_failure(*driver), "MoveAxis ran for 60 s"));  // the cap's verified stop was kept
+    CHECK_FALSE(book.move_axis_running());
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron motion bound - a MoveAxis renewed before its dead-man keeps running",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
@@ -5676,5 +5704,33 @@ TEST_CASE("iOptron Command* sends a motion command once the device allows it",
     CHECK(mount.count(":MS2#") == 1);
     driver->command_blind(":SAL-89#", false);
     CHECK(mount.count(":SAL-89#") == 1);
+    driver->set_connected(false);
+}
+
+// ── Issue #2858: a raw read is answered on its own exchange ─────────────────────────────────────────────────────
+//
+// Sent blind, a read's reply that comes after the ack drain (50 ms over TCP) is read as the next command's reply.
+TEST_CASE("iOptron CommandBlind of a read waits for its reply (#2858)",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    mount.set_command_reply_delay(":GAL#", std::chrono::milliseconds(400));
+
+    CHECK(driver->command_blind(":GAL#", true).empty());
+    CHECK(driver->command_string(":GMT#", true) == "0030");
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron CommandBool with raw=false returns the reply (#2858)",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+
+    CHECK_FALSE(driver->command_bool(":GAL#", false));  // "+00", not "1"
+    CHECK_FALSE(driver->command_bool(":GAL#", true));
     driver->set_connected(false);
 }

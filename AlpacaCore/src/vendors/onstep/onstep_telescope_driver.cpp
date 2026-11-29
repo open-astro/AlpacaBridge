@@ -1231,22 +1231,24 @@ public:
         check_connected();
         const std::string checked = util::checked_raw_command(
             util::RawCommandProtocol::OnStep, util::kCommandBlindMember, command, allow_raw_motion_commands());
-        wire().send_command_blind(checked);
+        if (util::allowed_raw_read(util::RawCommandProtocol::OnStep, checked)) {
+            // A read has a reply. Sent blind, a reply later than the drain would answer the next exchange (#2858),
+            // so it goes out as an exchange and the reply is dropped.
+            (void)wire().send_command(checked);
+        } else {
+            wire().send_command_blind(checked);
+        }
         return "";
     }
 
+    // CommandBool reads its reply whatever `raw` says (#2858).
     bool command_bool(std::string_view command, bool raw) override {
+        (void)raw;
         StateLock lock(lock_gate_);
         check_connected();
         const std::string checked = util::checked_raw_command(
             util::RawCommandProtocol::OnStep, util::kCommandBoolMember, command, allow_raw_motion_commands());
-        const Wire protocol = wire();
-        if (raw) {
-            std::string response = protocol.send_command(checked);
-            return response == "1";
-        }
-        protocol.send_command_blind(checked);
-        return true;
+        return wire().send_command(checked) == "1";
     }
 
     std::string command_string(std::string_view command, bool raw) override {
@@ -3018,6 +3020,7 @@ private:
             ALPACA_LOG_WARN("OnStep", bound_error_);
             return;
         }
+        move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         bound_error_ = expired;
         manual_axis_slewing_[axis] = false;
         ALPACA_LOG_INFO("OnStep", bound_error_);

@@ -1876,6 +1876,23 @@ TEST_CASE("ZWO goto-safety - a MoveAxis that is not renewed is stopped after 60 
     CHECK(message.find("ran 60 s with no new MoveAxis") != std::string::npos);
 }
 
+// #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
+// silence interval.
+TEST_CASE("ZWO goto-safety - a MoveAxis cap stop ends that MoveAxis in the lease book",
+          "[zwo][telescope][async][goto-safety][move-axis-lease]") {
+    Rig rig;
+    rig.connect();
+    auto& book = rig.driver->move_axis_leases();
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));
+    book.note_move_axis("client-1", 0, 1.0, Clock::now(), book.generation());  // as the moveaxis route notes it
+    run_polls(rig, std::chrono::seconds(56));
+    CHECK(book.move_axis_running());
+    run_polls(rig, std::chrono::seconds(8), std::chrono::milliseconds(250));
+    REQUIRE(wait_until([&] { return rig.mount.count(":Qe") == 1 && rig.mount.count(":Qw") == 1; }, 5s));
+    REQUIRE(read_slewing(*rig.driver) == SlewingRead::Threw);  // the cap's verified stop was kept
+    CHECK_FALSE(book.move_axis_running());
+}
+
 TEST_CASE("ZWO goto-safety - a Park or FindHome after a jog is not stopped by the MoveAxis dead-man",
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;

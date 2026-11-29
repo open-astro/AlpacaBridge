@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -35,6 +36,8 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+#include "cgx_motion_bridge.h"
 
 namespace alpacacore::test {
 
@@ -59,6 +62,9 @@ namespace alpacacore::test {
 // clock (use_virtual_time(), advance()), a hook before each request (set_before_request(), where a case adds its WiFi
 // round trip) and sidereal tracking (set_tracking_rate(): a non-zero 0x06/0x07 rate drifts the axis at that rate, a
 // zero rate stops it); a GOTO ends a drift, which is the fake's assumption, not established controller behaviour.
+// ConformU mode (use_motion_model(), #2692): the motor commands move a CgxMotionBridge on the shared
+// FakeMountMotionModel instead (cgx_motion_bridge.h), on the model's clock; the motor-model knobs above (GOTO and home
+// durations, drifts, runaways, the tracking rate, stop settle reads) do not apply, the transport faults do.
 
 /// Loopback fake of a SkyPortal WiFi adapter on the AUX bus.
 class FakeCelestronAuxTcpAdapter {
@@ -104,6 +110,16 @@ public:
     FakeCelestronAuxTcpAdapter& operator=(const FakeCelestronAuxTcpAdapter&) = delete;
 
     bool ok() const { return port_ > 0; }
+    /// ConformU mode (#2692): from now on the motor commands move a CgxMotionBridge built from @p config.
+    void use_motion_model(FakeMountMotionModel::Config config) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        motion_ = std::make_unique<CgxMotionBridge>(std::move(config));
+    }
+    /// The ConformU-mode model, null before use_motion_model().
+    FakeMountMotionModel* motion() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return motion_ ? &motion_->model() : nullptr;
+    }
     int port() const { return port_; }
 
     void set_position(std::uint8_t axis, std::uint32_t position) {
@@ -471,6 +487,12 @@ private:
     // What the motor does with `request`, and the payload of its reply. Called under mutex_.
     std::vector<std::uint8_t> execute_locked(const vendor::celestron::AuxFrame& request) {
         if (request.destination != 0x10 && request.destination != 0x11) return {};
+        if (motion_) {
+            // A malformed payload is ACKed empty, as every write here (the adapter has no unanswered write).
+            if (auto modelled = motion_->execute(request.destination, request.command, request.payload);
+                modelled.handled)
+                return std::move(modelled.payload);
+        }
         auto& axis = axes_[request.destination];
         const auto now = now_locked();
         if (axis.going && now - axis.goto_started >= axis.goto_duration) settle_locked(axis);
@@ -559,6 +581,7 @@ private:
     std::mutex before_request_mutex_;  // not mutex_: the hook takes it (advance)
     std::function<void()> before_request_;
     double tracking_rate_ = 0.0;
+    std::unique_ptr<CgxMotionBridge> motion_;  // ConformU mode; mutex_
     std::chrono::steady_clock::time_point now_locked() const {
         return virtual_now_ ? *virtual_now_ : std::chrono::steady_clock::now();
     }

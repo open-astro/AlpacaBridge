@@ -788,7 +788,7 @@ build directory. PR preparation subsequently copied these exact report bytes
 to `AlpacaCore/conformu/QHY/miniCam8M/Linux-arm64.txt` and
 `AlpacaCore/conformu/QHY/miniCam8M CFW/Linux-arm64.txt`, respectively. Their
 SHA-256 values are `dfba00174af5e7c110281c537b5605b3d31c3994f00102495e7448c5258d3402`
-and `f677be7f9eb0550e62bc639c4c77c5199428955c1e67eca967547a541eb914fa`.
+and `f677be7f9eb0550e62bc639c4c77c5199428955c1e67eca967547a541eb914fa`. Both files were later replaced: the 6.0 refresh (#2135, #2136) holds ConformU 4.6.0-rc.1 runs there, so these hashes name the earlier reports in git history.
 
 One deleted device-017 descriptor remained before shutdown, so the SDK
 descriptor-retention limitation is unchanged. Removed only the experiment's

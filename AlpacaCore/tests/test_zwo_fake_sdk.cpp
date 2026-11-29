@@ -19,12 +19,14 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -95,8 +97,9 @@ TEST_CASE("ZWO USB Limit defaults clamp and only real connects write", "[zwo][ca
 // to its slowest (Fclk 24), and a frame-format or USB Limit write at that clock paces RAW16 at 23.95 MB/s instead of
 // the 17.20 MB/s USB Limit 40 allows; written under 100 ms the clock recovers (Fclk 41) and the pacing stays safe
 // when the exposure later goes long. The SDK reloads the last exposure from ASIconfig.xml at every open, and a
-// Bin or ROI change follows a long exposure, so every format write must see a short register.
-TEST_CASE("ZWO frame-format and USB Limit writes run with a sub-100 ms exposure register",
+// Bin or ROI change follows a long exposure, so the connect's and the setters' format writes must see a short
+// register. The exposure body's format rewrite follows its own exposure instead (#2850).
+TEST_CASE("ZWO connect and setter frame-format writes and the USB Limit write run with a sub-100 ms exposure register",
           "[zwo][camera][unit][usb-bandwidth]") {
     FakeZWOSDK sdk;
     constexpr long kSavedExposureUs = 1'000'000;  // what ASIconfig.xml held after a guiding session
@@ -133,6 +136,104 @@ TEST_CASE("ZWO frame-format and USB Limit writes run with a sub-100 ms exposure 
     REQUIRE_FALSE(at_bandwidth.empty());
     for (const long us : at_bandwidth) {
         CHECK(us < kSlowClockAboveUs);
+    }
+}
+
+// Issue #2850 (ASI120MM Mini, SDK 1.41 debug log, Raspberry Pi 4): a format written at the fast clock (the short
+// register of #2417) followed by a 2 s exposure, which drops the clock to 24 before the snap, never delivers the
+// frame (EXP_FAILED, then every frame fails until a power cycle): at bin 2, and at bin 1 after a frame and a frame
+// size change. 5.0.2 wrote the format at the long exposure's own clock and worked.
+TEST_CASE("ZWO frame format is written in the clock regime of the exposure it serves",
+          "[zwo][camera][unit][usb-bandwidth]") {
+    FakeZWOSDK sdk;
+    alpacacore::test::FakeTaskClock clock;
+    clock.advance(std::chrono::seconds(1));
+    sdk.exposure_clock = &clock;
+    constexpr long kSlowClockAboveUs = 100'000;
+    std::mutex hook_mutex;
+    long register_at_format = -1;
+    std::vector<std::pair<long, long>> format_and_trigger;  // register at the last format write, at the trigger
+    const auto exposure_register = [&] {
+        long value = -1;
+        bool is_auto = false;
+        sdk.raw_get_control_value(sdk.camera.camera_id, FakeZWOSDK::ControlType::Exposure, value, is_auto);
+        return value;
+    };
+    sdk.before_call = [&](const std::string& name) {
+        std::lock_guard lock(hook_mutex);
+        if (name == "set_roi_format") register_at_format = exposure_register();
+        if (name == "start_exposure") format_and_trigger.emplace_back(register_at_format, exposure_register());
+    };
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    connect_camera(*camera);
+    const auto expose = [&](double seconds) {
+        camera->start_exposure(seconds, true);
+        REQUIRE(alpacacore::test::step_until_exposure_end(*camera, clock).has_value());
+        REQUIRE(camera->get_image_ready());
+    };
+    SECTION("bin 2: long, short, long") {
+        camera->set_bin_x(2);
+        expose(2.0);
+        expose(0.05);
+        expose(2.0);
+        std::lock_guard lock(hook_mutex);
+        REQUIRE(format_and_trigger.size() == 3);
+        for (const auto& [at_format, at_trigger] : format_and_trigger) {
+            CHECK(at_format >= 0);
+            CHECK((at_format > kSlowClockAboveUs) == (at_trigger > kSlowClockAboveUs));
+        }
+    }
+    SECTION("bin 2: a format write between two long exposures") {
+        camera->set_bin_x(2);
+        expose(2.0);
+        camera->set_num_x(8);  // the full binned width; the setter writes the format at the fast clock again
+        expose(2.0);
+        std::lock_guard lock(hook_mutex);
+        REQUIRE(format_and_trigger.size() == 2);
+        for (const auto& [at_format, at_trigger] : format_and_trigger) {
+            CHECK(at_format > kSlowClockAboveUs);
+            CHECK(at_trigger > kSlowClockAboveUs);
+        }
+    }
+    SECTION("bin 1: the rewrite keeps an offset sub-frame's geometry") {
+        camera->set_num_x(8);
+        camera->set_num_y(4);
+        camera->set_start_x(8);  // the SDK would centre this sub-frame at (4, 2)
+        camera->set_start_y(4);
+        const auto set_format = sdk.raw_get_roi_format(sdk.camera.camera_id);
+        std::optional<FakeZWOSDK::ROIDescription> format_at_trigger;
+        std::optional<alpacacore::vendor::zwo::ZWOStartPos> start_at_trigger;
+        sdk.before_call = [&, previous = sdk.before_call](const std::string& name) {
+            previous(name);
+            if (name != "start_exposure") return;
+            std::lock_guard lock(hook_mutex);
+            format_at_trigger = sdk.raw_get_roi_format(sdk.camera.camera_id);
+            start_at_trigger = sdk.raw_get_start_pos(sdk.camera.camera_id);
+        };
+        expose(2.0);
+        std::lock_guard lock(hook_mutex);
+        REQUIRE(format_and_trigger.size() == 1);
+        CHECK(format_and_trigger[0].first > kSlowClockAboveUs);  // the body rewrote the format
+        REQUIRE(format_at_trigger.has_value());
+        REQUIRE(start_at_trigger.has_value());
+        CHECK(format_at_trigger->width == 8);
+        CHECK(format_at_trigger->height == 4);
+        CHECK(format_at_trigger->bin == 1);
+        CHECK(format_at_trigger->image_type == set_format.image_type);
+        CHECK(start_at_trigger->start_x == 8);
+        CHECK(start_at_trigger->start_y == 4);
+    }
+    SECTION("bin 1: a frame, a size change, then long and short exposures") {
+        expose(2.0);
+        camera->set_num_x(8);  // the setter writes the format at the fast clock again
+        expose(2.0);
+        expose(0.05);
+        std::lock_guard lock(hook_mutex);
+        REQUIRE(format_and_trigger.size() == 3);
+        for (const auto& [at_format, at_trigger] : format_and_trigger) {
+            CHECK(at_format >= 0);
+            CHECK((at_format > kSlowClockAboveUs) == (at_trigger > kSlowClockAboveUs));
+        }
     }
 }
 
@@ -1874,4 +1975,131 @@ TEST_CASE("ZWO Camera Driver - StartExposure below ExposureMin runs at the minim
     REQUIRE(camera->get_image_ready());
     CHECK(sdk.control_value(FakeZWOSDK::ControlType::Exposure) == sdk.exposure_min_us);
     camera->set_connected(false);
+}
+
+namespace {
+
+// Starts an exposure of @p us on the raw fake (an open link) and returns the virtual time until it read Success.
+std::chrono::milliseconds fake_ready_time(FakeZWOSDK& sdk, alpacacore::test::FakeTaskClock& clock, long us) {
+    const int id = sdk.camera.camera_id;
+    sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, us, false);
+    sdk.raw_start_exposure(id, false);
+    for (int ms = 0; ms < 20'000; ms += 1) {
+        if (sdk.raw_get_exposure_status(id) == FakeZWOSDK::ExposureStatus::Success) {
+            return std::chrono::milliseconds(ms);
+        }
+        clock.advance(std::chrono::milliseconds(1));
+    }
+    return std::chrono::milliseconds(-1);
+}
+
+}  // namespace
+
+// The rig's ASI533MC Pro and ASI120MM Mini as probed directly on 2026-11-26 and 2026-11-29 (FakeZWOSDK::CameraModel):
+// their own control ranges, readout overhead, the ASI120's early frame after a long-register format write, the
+// blocking ASIStopExposure that leaves the frame there, and the ASI533's cooler.
+TEST_CASE("FakeZWOSDK - the camera models answer as the rig's ASI533MC Pro and ASI120MM Mini",
+          "[zwo][camera][unit][fake-sdk]") {
+    alpacacore::test::FakeTaskClock clock;
+    clock.advance(std::chrono::seconds(1));
+    FakeZWOSDK sdk;
+    sdk.exposure_clock = &clock;
+    const int id = sdk.camera.camera_id;
+    using std::chrono::milliseconds;
+    const auto find_cap = [&](FakeZWOSDK::ControlType type) -> std::optional<FakeZWOSDK::ControlCaps> {
+        for (const auto& c : sdk.raw_get_control_caps(id)) {
+            if (c.type == type) return c;
+        }
+        return std::nullopt;
+    };
+
+    SECTION("ASI533MC Pro") {
+        const auto opened = sdk.open_camera_link(id);
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Temperature, 260, false);  // 26.0 C ambient
+        sdk.apply_model(FakeZWOSDK::asi533mc_pro(), clock);
+        REQUIRE(find_cap(FakeZWOSDK::ControlType::Gain).has_value());
+        CHECK(find_cap(FakeZWOSDK::ControlType::Gain)->max_value == 600);
+        CHECK(find_cap(FakeZWOSDK::ControlType::Offset)->default_value == 1);
+        CHECK(find_cap(FakeZWOSDK::ControlType::BandwidthOverload)->default_value == 50);
+        CHECK_FALSE(find_cap(FakeZWOSDK::ControlType::HighSpeedMode).has_value());
+        CHECK(fake_ready_time(sdk, clock, 10'000) == milliseconds(435));      // rig: 432 ms
+        CHECK(fake_ready_time(sdk, clock, 2'000'000) == milliseconds(2700));  // rig: 2693-2701 ms
+
+        // A 3 s exposure stopped 1 s in: the stop blocks 395 ms, then the frame reads Success.
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, 3'000'000, false);
+        sdk.raw_start_exposure(id, false);
+        clock.advance(milliseconds(1000));
+        auto stop = std::async(std::launch::async, [&] { sdk.raw_stop_exposure(id); });
+        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+        clock.advance(milliseconds(394));
+        CHECK(stop.wait_for(milliseconds(50)) == std::future_status::timeout);
+        clock.advance(milliseconds(1));
+        stop.get();
+        CHECK(sdk.raw_get_exposure_status(id) == FakeZWOSDK::ExposureStatus::Success);
+
+        // A 500 ms exposure stopped 50 ms in: the rig answered in 200 ms with no frame (not Success); the fake
+        // answers Failed, the harsher of the possible non-Success values.
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, 500'000, false);
+        sdk.raw_start_exposure(id, false);
+        clock.advance(milliseconds(50));
+        auto early_stop = std::async(std::launch::async, [&] { sdk.raw_stop_exposure(id); });
+        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+        clock.advance(milliseconds(200));
+        early_stop.get();
+        CHECK(sdk.raw_get_exposure_status(id) == FakeZWOSDK::ExposureStatus::Failed);
+
+        // Cooler, 26.0 C to a 21 C target: -3.0 C and 12 % after 60 s (rig: 23.0 C, 12 %), +0.8 C in 30 s off.
+        const auto read = [&](FakeZWOSDK::ControlType type) {
+            long value = 0;
+            bool is_auto = false;
+            sdk.raw_get_control_value(id, type, value, is_auto);
+            return value;
+        };
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::TargetTemperature, 21, false);
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::CoolerOn, 1, false);
+        clock.advance(std::chrono::seconds(60));
+        CHECK(read(FakeZWOSDK::ControlType::Temperature) == 230);
+        CHECK(read(FakeZWOSDK::ControlType::CoolerPower) == 12);
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::CoolerOn, 0, false);
+        clock.advance(std::chrono::seconds(30));
+        CHECK(read(FakeZWOSDK::ControlType::Temperature) == 238);  // rig: 23.8 C
+        CHECK(read(FakeZWOSDK::ControlType::CoolerPower) == 0);
+
+        // Polled once a second, as a driver waiting for its set point does, it still cools at 0.05 C/s.
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::CoolerOn, 1, false);
+        for (int s = 0; s < 20; ++s) {
+            clock.advance(std::chrono::seconds(1));
+            static_cast<void>(read(FakeZWOSDK::ControlType::Temperature));
+        }
+        CHECK(read(FakeZWOSDK::ControlType::Temperature) == Catch::Approx(228).margin(1));  // 23.81 - 1.0 C
+        sdk.close_camera_link(id, opened.link);
+    }
+    SECTION("ASI120MM Mini") {
+        sdk.apply_model(FakeZWOSDK::asi120mm_mini(), clock);
+        const auto opened = sdk.open_camera_link(id);
+        CHECK(find_cap(FakeZWOSDK::ControlType::Gain)->max_value == 100);
+        CHECK(find_cap(FakeZWOSDK::ControlType::Offset)->max_value == 20);
+        CHECK_FALSE(find_cap(FakeZWOSDK::ControlType::CoolerOn).has_value());
+        CHECK(fake_ready_time(sdk, clock, 10'000) == milliseconds(380));      // rig: 384 ms
+        CHECK(fake_ready_time(sdk, clock, 1'000'000) == milliseconds(1511));  // rig: 1511-1512 ms
+
+        // The register is already 2 s when the format is written: the next start delivers a frame early.
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, 2'000'000, false);
+        sdk.raw_set_roi_format(id, 16, 8, 1, FakeZWOSDK::ImageType::Raw16);
+        CHECK(fake_ready_time(sdk, clock, 2'000'000) == milliseconds(780));   // rig: 434-2340 ms
+        CHECK(fake_ready_time(sdk, clock, 2'000'000) == milliseconds(2511));  // the next one runs its length
+
+        // A 3 s exposure stopped 1.5 s in waits out the exposure plus 470 ms (rig: 1971 ms).
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, 3'000'000, false);
+        sdk.raw_start_exposure(id, false);
+        clock.advance(milliseconds(1500));
+        auto stop = std::async(std::launch::async, [&] { sdk.raw_stop_exposure(id); });
+        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+        clock.advance(milliseconds(1969));
+        CHECK(stop.wait_for(milliseconds(50)) == std::future_status::timeout);
+        clock.advance(milliseconds(1));
+        stop.get();
+        CHECK(sdk.raw_get_exposure_status(id) == FakeZWOSDK::ExposureStatus::Success);
+        sdk.close_camera_link(id, opened.link);
+    }
 }

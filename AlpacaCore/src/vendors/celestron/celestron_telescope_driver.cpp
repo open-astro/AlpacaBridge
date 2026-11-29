@@ -458,21 +458,23 @@ public:
         check_connected();
         const std::string wire = util::checked_raw_command(util::RawCommandProtocol::NexStar, util::kCommandBlindMember,
                                                            command, allow_raw_motion_commands());
-        CelestronProtocolWrapper::instance().send_command_blind(wire);
+        if (util::allowed_raw_read(util::RawCommandProtocol::NexStar, wire)) {
+            // A read has a reply. Sent blind, a reply later than the drain would answer the next exchange (#2858),
+            // so it goes out as an exchange and the reply is dropped.
+            (void)CelestronProtocolWrapper::instance().send_command(wire);
+        } else {
+            CelestronProtocolWrapper::instance().send_command_blind(wire);
+        }
         return "";
     }
 
+    // CommandBool reads its reply whatever `raw` says (#2858).
     bool command_bool(std::string_view command, bool raw) override {
+        (void)raw;
         check_connected();
         const std::string wire = util::checked_raw_command(util::RawCommandProtocol::NexStar, util::kCommandBoolMember,
                                                            command, allow_raw_motion_commands());
-        auto& protocol = CelestronProtocolWrapper::instance();
-        if (raw) {
-            std::string response = protocol.send_command(wire);
-            return response == "1";
-        }
-        protocol.send_command_blind(wire);
-        return true;
+        return CelestronProtocolWrapper::instance().send_command(wire) == "1";
     }
 
     std::string command_string(std::string_view command, bool raw) override {
@@ -668,6 +670,8 @@ public:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 check_connected();
+                // ITelescopeV4 (ConformU Parked:Tracking = true): refused while AtPark; false stays allowed (#2692).
+                check_not_fully_parked_locked("Tracking");
                 alignment = alignment_mode_locked();
                 read_site = alignment != AlignmentMode::AltAz && !site_info_valid_ && site_info_attempt_due_locked();
             }
@@ -1811,6 +1815,7 @@ public:
             ALPACA_LOG_WARN("Celestron", last_slew_error_);
             return;
         }
+        move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         manual_axis_slewing_[axis] = false;
         last_slew_error_ = expired;
@@ -2281,6 +2286,7 @@ public:
             flip_decision.flip = compute_flip(lock, ra, dec, ra_biased, flip_decision.ra_raw, flip_decision.dec_raw);
             check_connected();
             check_not_parked_locked("SlewToCoordinates");
+            if (flip_decision.flip) refuse_forced_flip("SlewToCoordinates");
         }
         claim_slew_locked();  // supersedes a slew, park or pulse body in flight; none is joined
         const util::MotionClaim mine = slew_claim_;
@@ -2362,6 +2368,7 @@ public:
 
             // The last read that can refuse the slew: nothing is claimed yet, so a throw leaves the mount as it was.
             do_flip = compute_flip(lock, ra, dec, ra_biased, flip_ra, flip_dec);
+            if (do_flip) refuse_forced_flip("SlewToCoordinatesAsync");
 
             {
                 char buf[256];
@@ -4187,7 +4194,9 @@ private:
     }
 
     // What the control path alone decides about Slewing, or nothing when the mount's own flag decides.
-    std::optional<bool> slewing_from_control_path_locked() const {
+    // `hold_counts` false: the blocking slew's landing poll, which asks the mount while the 8 s hold is still armed
+    // (decision 0022 rule 3, #2692).
+    std::optional<bool> slewing_from_control_path_locked(bool hold_counts = true) const {
         if (!last_slew_error_.empty()) {
             throw AlpacaException(last_slew_error_);
         }
@@ -4206,7 +4215,7 @@ private:
         if (slew_.running() || abort_verify_.running()) {  // abort_verify_: Slewing holds until the stop verifies
             return slewing_cached_;
         }
-        if (slew_hold_.active(clock_.now()) || homing_) {
+        if ((hold_counts && slew_hold_.active(clock_.now())) || homing_) {
             return true;  // homing: the status poll checks for completion
         }
         return std::nullopt;
@@ -4228,22 +4237,24 @@ private:
 
     // The control path (the slew-complete loops): asks the mount, with mutex_ free for the exchange.
     // `claim` is the slew's own motion claim (see poll_hardware_slewing()).
+    // Never reads the hold window: landing detection polls the mount (decision 0022 rule 3, #2692).
     bool get_slewing_fresh(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim) const {
-        if (const auto decided = slewing_from_control_path_locked()) {
+        if (const auto decided = slewing_from_control_path_locked(/*hold_counts=*/false)) {
             return *decided;
         }
-        return poll_hardware_slewing(lock, claim);
+        return poll_hardware_slewing(lock, claim, /*hold_counts=*/false);
     }
 
     // `claim` is the slew or Park this read serves: the blocking slew's wait passes its own, the Park hook its own, so
     // the read knows it owns the mount from what it was given, not from a comment. It is compared with the owner after
     // the read (lost_locked()), which stays lost for good after any later claim or cancel: never call this from the
     // status poll with a stale claim, or slewing_cached_ freezes.
-    bool poll_hardware_slewing(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim) const {
+    bool poll_hardware_slewing(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim,
+                               bool hold_counts = true) const {
         if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
             return true;
         }
-        if (slew_hold_.active(clock_.now())) {
+        if (hold_counts && slew_hold_.active(clock_.now())) {
             return true;
         }
         if (homing_) {
@@ -4638,6 +4649,15 @@ private:
         ALPACA_LOG_WARN("Celestron", std::string(buf));
     }
 
+    // #2767: the forced flip drives both motors with MC_GOTO_FAST, past the handset's own GOTO and its limits, and has
+    // no rig evidence yet. A GoTo that needs it is refused before the claim: nothing is sent and nothing is published.
+    [[noreturn]] static void refuse_forced_flip(const char* member) {
+        throw AlpacaException(std::string(member) +
+                                  " refused: the target needs a forced meridian flip through the motor pass-through, "
+                                  "which is disabled pending validation",
+                              AlpacaError::InvalidOperation);
+    }
+
     // Determines whether the mount needs a forced meridian flip to reach
     // the target.  Returns true if mc_goto_fast should be used with flipped
     // encoder coordinates; fills ra_raw/dec_raw accordingly (24-bit).
@@ -4676,7 +4696,8 @@ private:
                           "forced meridian flip: curr=%c dest=%d ha=%.2fh "
                           "ra_raw=0x%06X dec_raw=0x%06X",
                           hw_side, dest, ha, ra_raw_out, dec_raw_out);
-            ALPACA_LOG_WARN("Celestron", std::string(buf));
+            // INFO: a GoTo that needs the flip is a client-triggered refusal (#2767, decision 0007 rule 9).
+            ALPACA_LOG_INFO("Celestron", std::string(buf));
         }
         return true;
     }

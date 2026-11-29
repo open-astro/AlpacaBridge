@@ -1090,6 +1090,16 @@ private:
             sdk_running_ = false;
         }
         dev_.set_control_value(request.camera_id, ZWOControlType::Exposure, request.exposure_us, false);
+        // #2850 (ASI120MM Mini, SDK 1.41, Pi 4): a format written at one clock and snapped at the other never delivers
+        // the frame and wedges the camera until a power cycle (bin 2, and bin 1 after a frame and a size change), so
+        // the format is rewritten at the exposure's own clock. A long exposure then runs the slower RAW16 pacing.
+        const bool slow_clock = request.exposure_us > kSlowClockAboveUs;
+        if (slow_clock != format_clock_slow_.load()) {
+            const auto& f = request.frame;
+            dev_.set_roi_format(request.camera_id, f.effective_width, f.effective_height, f.bin, f.image_type);
+            dev_.set_start_pos(request.camera_id, f.start_x, f.start_y);
+            format_clock_slow_ = slow_clock;
+        }
         c.exposure_started();
         dev_.start_exposure(request.camera_id, request.is_dark);
         sdk_running_ = true;
@@ -1135,7 +1145,8 @@ private:
     // Exposing, the session's cancel without a join, and the body sends the SDK stop (stop_left_running) on its own
     // thread. ASIStopExposure blocks for the rest of a short exposure plus ~0.4 s, up to 3.18 s measured on an
     // ASI120MM Mini (#2721), so the client call returns within one status poll step instead. A failed SDK stop is
-    // logged by the body; the next StartExposure waits for that body (CaptureSession::kStartTimeout) or is refused.
+    // logged by the body. The next StartExposure, and a BinX/BinY, NumX/NumY or StartX/StartY write, waits for that
+    // body (kStopWait, 5 s) and is refused only if the stop outlasts it (#2831).
     void stop_exposure_impl(bool abort) {
         ensure_connected();
         {
@@ -1245,7 +1256,8 @@ private:
     // The status poll's step (Player One's readiness step) and the session's default margin (Player One's grace,
     // the SVBONY margin); each start passes kExposureRetries x duration + this (decision 0020 rule 4).
     static constexpr std::chrono::milliseconds kStatusPollInterval{50};
-    static constexpr long kFormatWriteExposureUs = 10'000;  // under the SDK's 100 ms slow-clock threshold
+    static constexpr long kSlowClockAboveUs = 100'000;  // SDK 1.41: a longer exposure register runs the slowest clock
+    static constexpr long kFormatWriteExposureUs = 10'000;  // under kSlowClockAboveUs
     // Issue #2414: how much earlier than its trigger plus the exposure a frame may be reported ready and still count
     // as fresh. A fresh frame cannot be ready before then except by the sensor rounding the exposure to whole lines
     // (well under 1 ms) and the camera's clock running fast against the host's (crystals hold 50-100 ppm; the 0.1 %
@@ -1258,6 +1270,9 @@ private:
         return kEarlyFrameTolerance + exposure / kEarlyFrameToleranceDivisor;
     }
     static constexpr std::chrono::seconds kWatchdogGrace{15};
+    // How long StartExposure and the geometry setters wait for an aborted body's ASIStopExposure: up to 3.18 s
+    // measured on an ASI120MM Mini (#2721), so the session's 2 s default refused abort-then-start there (#2831).
+    static constexpr std::chrono::milliseconds kStopWait{5000};
     // A leaf of the exposure path, never held with mutex_: orders the body's trigger with the driver's SDK stop, so an
     // exposure the driver stopped is never triggered after it, and a stopped one is not stopped twice. Lock order:
     // exposure_sdk_mutex_ -> session mutex -> SDK-wrapper mutex.
@@ -1266,6 +1281,9 @@ private:
     // the stop found no exposure. A body compares it with its own CaptureControl::token().
     // Atomic: AbortExposure writes it without exposure_sdk_mutex_ (#2721).
     std::atomic<std::uint64_t> stop_token_{0};
+    // Whether the last frame-format write ran at the slow clock (#2850): the setters' writes are fast (#2417), the
+    // exposure body's rewrite follows its exposure.
+    std::atomic<bool> format_clock_slow_{false};
     bool sdk_running_{false};  // the body triggered an SDK exposure nothing has stopped yet
 
     // Cleared by the timer after the last pending turn-off, so a fire-and-forget client that never polls
@@ -1495,10 +1513,11 @@ private:
     };
     mutable OpenCalls dev_;
     // Declared after every member the exposure body touches: destroyed first, so the body is joined before they die.
-    util::CaptureSession session_{"ZWO", clock_, kWatchdogGrace};
+    util::CaptureSession session_{"ZWO", clock_, kWatchdogGrace, kStopWait};
 
     // Decision 0020 rule 8: geometry is refused while an exposure starts, exposes or downloads, and while a cancelled
-    // or failed body is still returning (it may still be in the SDK); a Ready frame is dropped by the write
+    // or failed body is still returning (it may still be in the SDK) after the setter's kStopWait wait
+    // (session_.wait_until_idle(), taken before mutex_); a Ready frame is dropped by the write
     // (session_.discard_image(), which keeps LastExposure*). Caller holds mutex_.
     // Decision 0020 rule 9: the session answers for the reservation, Exposing, Download and a failed or cancelled
     // body still returning with no frame ready. Called by the geometry setters only (ZWO's narrower scope).
@@ -1736,8 +1755,9 @@ private:
     // ASI SDK 1.41 (rig SDK debug log, ASI120MM Mini): with the exposure register above 100 ms the SDK runs the
     // sensor at its slowest clock, and a frame-format or USB Limit write there paces RAW16 above the USB Limit
     // (23.95 MB/s at limit 40 instead of 17.20; frames lose bytes on a Pi 4 USB2 path). The SDK reloads the last
-    // exposure from ASIconfig.xml at every open, so the register is set short before those writes; the pacing then
-    // survives a long exposure, and each exposure writes its own value before it triggers.
+    // exposure from ASIconfig.xml at every open, so the register is set short before the connect's and the setters'
+    // writes. Each exposure writes its own value before it triggers and rewrites the format when its clock differs
+    // (#2850, trigger_exposure()), so the fast pacing holds for exposures up to 100 ms only.
     void shorten_exposure_register(int camera_id,
                                    const std::unordered_map<ZWOControlType, ZWOControlCaps>& control_caps) {
         long exposure_us = kFormatWriteExposureUs;
@@ -1745,6 +1765,7 @@ private:
             exposure_us = std::clamp(exposure_us, it->second.min_value, it->second.max_value);
         }
         dev_.set_control_value(camera_id, ZWOControlType::Exposure, exposure_us, false);
+        format_clock_slow_ = false;
     }
 
     // Runs with mutex_ released: the caps and the camera name come from the connect in flight.
@@ -1896,6 +1917,7 @@ private:
             throw AlpacaException("Asymmetric binning not supported", AlpacaError::InvalidValue);
         }
         ensure_connected();
+        (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
         if (!camera_id_.has_value()) {
             throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
@@ -1935,6 +1957,7 @@ private:
         if (width_opt) util::check_frame_size(*width_opt);
         if (height_opt) util::check_frame_size(*height_opt);
         ensure_connected();
+        (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
         if (!camera_id_.has_value()) {
             throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
@@ -1967,6 +1990,7 @@ private:
         if (start_x_opt) util::check_frame_start(*start_x_opt);
         if (start_y_opt) util::check_frame_start(*start_y_opt);
         ensure_connected();
+        (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
         if (!camera_id_.has_value()) {
             throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);

@@ -133,11 +133,17 @@ private:
 class CaptureSession {
 public:
     using Body = std::function<void(CaptureControl&)>;
-    /// The longest start() waits for the previous body to return.
+    /// The longest start() and wait_until_idle() wait for the previous body to return, unless the session is
+    /// built with its own bound (a driver whose SDK stop blocks longer, #2831).
     static constexpr std::chrono::milliseconds kStartTimeout{2000};
 
-    CaptureSession(std::string name, TaskClock& clock, std::chrono::nanoseconds watchdog_margin)
-        : name_(std::move(name)), clock_(clock), margin_(watchdog_margin), slot_(name_, generation_, clock) {}
+    CaptureSession(std::string name, TaskClock& clock, std::chrono::nanoseconds watchdog_margin,
+                   std::chrono::milliseconds start_timeout = kStartTimeout)
+        : name_(std::move(name)),
+          clock_(clock),
+          margin_(watchdog_margin),
+          start_timeout_(start_timeout),
+          slot_(name_, generation_, clock) {}
     CaptureSession(const CaptureSession&) = delete;
     CaptureSession& operator=(const CaptureSession&) = delete;
     ~CaptureSession() { disconnect_and_join(); }
@@ -145,7 +151,7 @@ public:
     /// Starts `body` for an exposure of `duration_seconds`. Throws
     /// NotConnected on a closed session (after disconnect_and_join(), until
     /// open()), and InvalidOperation while exposing, or when the previous body
-    /// or an abort's join has not finished within kStartTimeout; a refused
+    /// or an abort's join has not finished within the start bound; a refused
     /// start changes nothing. `watchdog_margin`, when given, replaces the
     /// constructor's margin for this exposure only (deadline = start +
     /// duration + margin), for a body whose length depends on the exposure
@@ -258,7 +264,7 @@ private:
         if (running_ > 0 || pending_ > 0) {
             // Bounded, with mutex_ released: only a body stranded in the SDK or a
             // join in flight keeps the session busy.
-            (void)clock_.wait_for(lock, cv_, kStartTimeout, [this, reservation] {
+            (void)clock_.wait_for(lock, cv_, start_timeout_, [this, reservation] {
                 return !open_ || is_exposing_locked() || (running_ == 0 && pending_ == 0) ||
                        (reservation != 0 && reserved_ != reservation);
             });
@@ -362,7 +368,7 @@ public:
 
     /// Cancels the exposure in flight like abort() but returns without joining its body, which ends on its own
     /// thread (a ZWO body's ASIStopExposure can block for seconds, #2721). start() waits for that body like any
-    /// other still running (kStartTimeout), and disconnect_and_join() joins it. A no-op when nothing is exposing.
+    /// other still running (the start bound), and disconnect_and_join() joins it. A no-op when nothing is exposing.
     void cancel() {
         std::unique_lock<std::mutex> lock(mutex_);
         if (!is_exposing_locked()) {
@@ -489,6 +495,21 @@ public:
     bool busy() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return running_ > 0 || pending_ > 0;
+    }
+    /// Waits, like start(), up to the start bound for a cancelled or failed body and any join in flight to end, so a
+    /// setting refused while busy() can go through after an abort (#2831). Returns at once while exposing or with a
+    /// frame Ready, and early on a close or a new exposure. True when the session is no longer busy. Call without the
+    /// driver mutex (rule 6).
+    bool wait_until_idle() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        apply_watchdog(lock);
+        const auto settled = [this] {
+            return !open_ || is_exposing_locked() || state_ == State::Ready || (running_ == 0 && pending_ == 0);
+        };
+        if (!settled()) {
+            (void)clock_.wait_for(lock, cv_, start_timeout_, settled);
+        }
+        return running_ == 0 && pending_ == 0;
     }
     /// Raises the kept failure as DriverException.
     bool image_ready() const {
@@ -652,6 +673,7 @@ private:
     const std::string name_;
     TaskClock& clock_;
     const std::chrono::nanoseconds margin_;
+    const std::chrono::milliseconds start_timeout_;
 
     mutable std::mutex mutex_;
     mutable std::condition_variable cv_;

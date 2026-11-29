@@ -853,6 +853,16 @@ std::optional<int> parse_move_axis_lease(std::string_view text) {
     return seconds;
 }
 
+// open-astro#2856: a Connect to a telescope that reads disconnected or connecting ends every MoveAxis its lease book
+// still holds: after a lost link nothing this server started runs on, and a relink stop may go out inside this
+// Connect. The 1 s timer does the same on its next tick; this covers a loss and a Connect that both fall between
+// two ticks.
+void end_move_axis_motion(alpacacore::AlpacaDriver& device) {
+    if (auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(&device)) {
+        telescope->move_axis_leases().note_motion_ended();
+    }
+}
+
 // open-astro#2771: a client that leaves a telescope (Connected=false, Disconnect) drops its MoveAxis lease, and the
 // last one out (`remaining` 0, the device disconnects) drops every lease and MoveAxis entry. Returns `remaining`.
 std::size_t end_move_axis_leases(alpacacore::AlpacaDriver& device, const std::string& client_key,
@@ -869,9 +879,10 @@ std::size_t end_move_axis_leases(alpacacore::AlpacaDriver& device, const std::st
 
 // open-astro#2771: Action("moveaxislease", ...) on a telescope, served here for every telescope driver. The value
 // check comes first (InvalidValue while disconnected too), then the connection. The lease belongs to the caller's
-// registry key (address + ClientID); the web UI's own requests never hold one.
+// registry key (address + ClientID); the web UI's own requests never hold one, and only a key the Connected
+// registry holds (`caller_registered`) sets one, so one host cycling ClientIDs cannot fill the book (#2857).
 std::string move_axis_lease_action(alpacacore::TelescopeDriver& telescope, const Request& request,
-                                   std::string_view parameters) {
+                                   std::string_view parameters, bool caller_registered) {
     const std::optional<int> seconds = parse_move_axis_lease(parameters);
     if (telescope.get_connecting() || !telescope.get_connected()) {
         throw alpacacore::AlpacaException("moveaxislease: the telescope is not connected",
@@ -885,6 +896,11 @@ std::string move_axis_lease_action(alpacacore::TelescopeDriver& telescope, const
     if (*seconds > 0 && request.get_header(kWebUiClientHeader) == kWebUiClientValue) {
         throw alpacacore::AlpacaException("moveaxislease: the web UI does not hold MoveAxis leases",
                                           alpacacore::AlpacaError::InvalidOperation);
+    }
+    if (*seconds > 0 && !caller_registered) {
+        // Asked before Connected=true: logged at DEBUG, so a host cycling ClientIDs adds no ERROR line (0007 rule 9).
+        throw alpacacore::AlpacaException::asked_too_early(
+            "moveaxislease: send Connected=true with this ClientID before setting a lease");
     }
     if (!book.set_lease(client, *seconds)) {
         throw alpacacore::AlpacaException(
@@ -2705,6 +2721,7 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
                     // disconnect queue behind the op mutex, as they did for
                     // the old 8 s.
                     warn_if_clock_undisciplined(*device);
+                    end_move_axis_motion(*device);
                     try {
                         device->connect();
                     } catch (const alpacacore::AlpacaException& e) {
@@ -2833,7 +2850,9 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
                 auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(device.get());
                 if (telescope != nullptr &&
                     alpacacore::util::same_action_name(action_name, alpacacore::util::kMoveAxisLeaseAction)) {
-                    return call.ok(move_axis_lease_action(*telescope, request, action_parameters));
+                    return call.ok(move_axis_lease_action(
+                        *telescope, request, action_parameters,
+                        client_ledger_->is_registered(device.get(), extract_client_key(request).key)));
                 }
 
                 std::string result = device->action(action_name, action_parameters);
@@ -2981,6 +3000,7 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
                     // (NINA 3.x) prefer this path, so the warning has to cover
                     // both or it never fires for them (open-astro#289).
                     warn_if_clock_undisciplined(*device);
+                    end_move_axis_motion(*device);
                     device->connect();
                 }
                 return call.ok_void();

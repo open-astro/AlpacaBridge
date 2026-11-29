@@ -76,9 +76,10 @@ TEST_CASE("MoveAxisLeaseBook - a motion end drops every entry and a MoveAxis not
     book.note_move_axis("a", 0, 1.0, t0, book.generation());
     const auto before = book.generation();  // a MoveAxis is in the driver when an AbortSlew or a GoTo lands
     book.note_motion_ended();
-    book.note_move_axis("a", 1, 1.0, t0, before);
     CHECK_FALSE(book.move_axis_running());
-    CHECK(book.take_expired(t0 + seconds(10)).empty());
+    book.note_move_axis("a", 1, 1.0, t0, before);
+    CHECK(book.move_axis_running());  // #2855: the late MoveAxis still runs on the mount, so it counts as running
+    CHECK(book.take_expired(t0 + seconds(10)).empty());  // but it never gets a lease
     CHECK(book.lease_seconds("a") == 2);  // the lease is the client's, not the motion's
 }
 
@@ -100,4 +101,23 @@ TEST_CASE("MoveAxisLeaseBook - clearing a lease drops its entries and the book i
     book.clear();
     CHECK(book.lease_seconds("client-0") == 0);
     CHECK_FALSE(book.move_axis_running());
+}
+
+// open-astro#2856: the driver's own stop of one axis (its MoveAxis cap) ends that axis only.
+TEST_CASE("MoveAxisLeaseBook - note_axis_stopped ends that axis's MoveAxis and lease entry only",
+          "[move-axis-lease][unit]") {
+    MoveAxisLeaseBook book;
+    REQUIRE(book.set_lease("a", 5));
+    book.note_move_axis("a", 0, 1.0, t0, book.generation());
+    book.note_move_axis("a", 1, 1.0, t0, book.generation());
+    const auto generation = book.generation();
+    book.note_axis_stopped(0);
+    CHECK(book.generation() == generation);  // a MoveAxis in the driver on another axis is still noted
+    const auto expired = book.take_expired(t0 + seconds(5));
+    REQUIRE(expired.size() == 1);  // axis 0 has no entry left to expire
+    CHECK(expired.front().axis == 1);
+    CHECK_FALSE(book.move_axis_running());
+    CHECK(book.lease_seconds("a") == 5);  // the lease stays with the client
+    book.note_axis_stopped(-1);           // outside 0..2: ignored
+    book.note_axis_stopped(3);
 }

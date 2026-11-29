@@ -528,21 +528,23 @@ public:
         require_connected();
         const std::string wire = util::checked_raw_command(util::RawCommandProtocol::SynScan, util::kCommandBlindMember,
                                                            command, allow_raw_motion_commands());
-        SynScanProtocolWrapper::instance().send_command_blind(wire);
+        if (util::allowed_raw_read(util::RawCommandProtocol::SynScan, wire)) {
+            // A read has a reply. Sent blind, a reply later than the drain would answer the next exchange (#2858),
+            // so it goes out as an exchange and the reply is dropped.
+            (void)SynScanProtocolWrapper::instance().send_command(wire);
+        } else {
+            SynScanProtocolWrapper::instance().send_command_blind(wire);
+        }
         return "";
     }
 
+    // CommandBool reads its reply whatever `raw` says (#2858).
     bool command_bool(std::string_view command, bool raw) override {
+        (void)raw;
         require_connected();
         const std::string wire = util::checked_raw_command(util::RawCommandProtocol::SynScan, util::kCommandBoolMember,
                                                            command, allow_raw_motion_commands());
-        auto& protocol = SynScanProtocolWrapper::instance();
-        if (raw) {
-            std::string response = protocol.send_command(wire);
-            return response == "1";
-        }
-        protocol.send_command_blind(wire);
-        return true;
+        return SynScanProtocolWrapper::instance().send_command(wire) == "1";
     }
 
     std::string command_string(std::string_view command, bool raw) override {
@@ -2946,6 +2948,7 @@ private:
             ALPACA_LOG_WARN("SynScan", last_slew_error_);
             return;
         }
+        move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         manual_axis_slewing_[axis] = false;
         if (restore.mode > 0) {
             if (restore.restored) {

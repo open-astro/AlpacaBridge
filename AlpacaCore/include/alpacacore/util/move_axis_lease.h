@@ -97,8 +97,9 @@ public:
      * @brief The generation to pass to note_move_axis() for a MoveAxis about to be sent.
      *
      * Read before the driver call: a note_motion_ended() that lands while the MoveAxis is in the driver (an
-     * AbortSlew or a GoTo from another client) moves the generation on, and the late note is then ignored, so a
-     * lease can never be granted to a MoveAxis that a later stop or GoTo already replaced.
+     * AbortSlew or a GoTo from another client) moves the generation on. The late note then gets no lease, so a lease
+     * can never be granted to a MoveAxis that a later stop or GoTo already replaced, but a non-zero rate still marks
+     * the axis running, so the MoveAxis silence interval applies to it (#2855).
      */
     std::uint64_t generation() const {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -110,8 +111,9 @@ public:
      *
      * A non-zero @p rate marks the axis as running under MoveAxis. When @p client holds a lease the axis gets the
      * deadline now + lease (a renewal moves it); a MoveAxis from a client with no lease drops the axis entry, since
-     * that client now drives the axis. A zero rate marks the axis stopped and drops its entry. Ignored when
-     * note_motion_ended() ran after @p generation was read, or for an axis outside 0..2.
+     * that client now drives the axis. A zero rate marks the axis stopped and drops its entry. Ignored for an axis
+     * outside 0..2. When note_motion_ended() ran after @p generation was read, a non-zero rate only marks the axis
+     * running, with no lease: the MoveAxis may have reached the mount after that stop (open-astro#2855).
      */
     void note_move_axis(const std::string& client, int axis, double rate, std::chrono::steady_clock::time_point now,
                         std::uint64_t generation) {
@@ -119,10 +121,13 @@ public:
             return;
         }
         const std::lock_guard<std::mutex> lock(mutex_);
+        const auto index = static_cast<std::size_t>(axis);
         if (generation != generation_) {
+            if (rate != 0.0) {
+                running_[index] = true;
+            }
             return;
         }
-        const auto index = static_cast<std::size_t>(axis);
         auto& entry = entries_[index];
         if (rate == 0.0) {
             running_[index] = false;
@@ -151,6 +156,22 @@ public:
         for (auto& entry : entries_) {
             entry.reset();
         }
+    }
+
+    /**
+     * @brief The driver itself stopped @p axis: its MoveAxis cap fired (open-astro#2856).
+     *
+     * Drops that axis's running flag and entry, as MoveAxis(axis, 0) does; the other axes and the generation stay.
+     * The driver calls it under its own state lock, where a renewal MoveAxis supersedes the cap, so a renewal is
+     * always noted after it. Ignored for an axis outside 0..2.
+     */
+    void note_axis_stopped(int axis) {
+        if (axis < 0 || axis >= kAxes) {
+            return;
+        }
+        const std::lock_guard<std::mutex> lock(mutex_);
+        running_[static_cast<std::size_t>(axis)] = false;
+        entries_[static_cast<std::size_t>(axis)].reset();
     }
 
     /// Drops every lease, entry and running flag: the device itself disconnected.
