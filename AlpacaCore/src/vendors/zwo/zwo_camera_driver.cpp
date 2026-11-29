@@ -1106,11 +1106,11 @@ private:
             sdk_running_ = false;
         }
         dev_.set_control_value(request.camera_id, ZWOControlType::Exposure, request.exposure_us, false);
-        // #2850 (ASI120MM Mini, SDK 1.41, Pi 4): a binned format written at one clock and snapped at the other never
-        // delivers the frame and wedges the camera until a power cycle, so a binned format is rewritten at the
-        // exposure's own clock. Bin 1 keeps the fast-clock format of #2417 across a long exposure.
+        // #2850 (ASI120MM Mini, SDK 1.41, Pi 4): a format written at one clock and snapped at the other never delivers
+        // the frame and wedges the camera until a power cycle (bin 2, and bin 1 after a frame and a size change), so
+        // the format is rewritten at the exposure's own clock. A long exposure then runs the slower RAW16 pacing.
         const bool slow_clock = request.exposure_us > kSlowClockAboveUs;
-        if (request.frame.bin > 1 && slow_clock != format_clock_slow_.load()) {
+        if (slow_clock != format_clock_slow_.load()) {
             const auto& f = request.frame;
             dev_.set_roi_format(request.camera_id, f.effective_width, f.effective_height, f.bin, f.image_type);
             dev_.set_start_pos(request.camera_id, f.start_x, f.start_y);
@@ -1293,7 +1293,7 @@ private:
     // Atomic: AbortExposure writes it without exposure_sdk_mutex_ (#2721).
     std::atomic<std::uint64_t> stop_token_{0};
     // Whether the last frame-format write ran at the slow clock (#2850): the setters' writes are fast (#2417), the
-    // exposure body's binned rewrite follows its exposure.
+    // exposure body's rewrite follows its exposure.
     std::atomic<bool> format_clock_slow_{false};
     bool sdk_running_{false};  // the body triggered an SDK exposure nothing has stopped yet
 
@@ -1790,8 +1790,8 @@ private:
     // sensor at its slowest clock, and a frame-format or USB Limit write there paces RAW16 above the USB Limit
     // (23.95 MB/s at limit 40 instead of 17.20; frames lose bytes on a Pi 4 USB2 path). The SDK reloads the last
     // exposure from ASIconfig.xml at every open, so the register is set short before the connect's and the setters'
-    // writes; at bin 1 the pacing then survives a long exposure. Each exposure writes its own value before it
-    // triggers, and at bin 2 and up rewrites the format at that exposure's clock (#2850, trigger_exposure()).
+    // writes. Each exposure writes its own value before it triggers and rewrites the format when its clock differs
+    // (#2850, trigger_exposure()), so the fast pacing holds for exposures up to 100 ms only.
     void shorten_exposure_register(int camera_id,
                                    const std::unordered_map<ZWOControlType, ZWOControlCaps>& control_caps) {
         long exposure_us = kFormatWriteExposureUs;

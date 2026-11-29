@@ -103,7 +103,7 @@ TEST_CASE("ZWO USB Limit defaults clamp and only real connects write", "[zwo][ca
 // the 17.20 MB/s USB Limit 40 allows; written under 100 ms the clock recovers (Fclk 41) and the pacing stays safe
 // when the exposure later goes long. The SDK reloads the last exposure from ASIconfig.xml at every open, and a
 // Bin or ROI change follows a long exposure, so the connect's and the setters' format writes must see a short
-// register. The exposure body's rewrite of a binned format follows its own exposure instead (#2850).
+// register. The exposure body's format rewrite follows its own exposure instead (#2850).
 TEST_CASE("ZWO connect and setter frame-format writes and the USB Limit write run with a sub-100 ms exposure register",
           "[zwo][camera][unit][usb-bandwidth]") {
     FakeZWOSDK sdk;
@@ -144,11 +144,11 @@ TEST_CASE("ZWO connect and setter frame-format writes and the USB Limit write ru
     }
 }
 
-// Issue #2850 (ASI120MM Mini, SDK 1.41 debug log, Raspberry Pi 4): a bin 2 format written at the fast clock (the short
+// Issue #2850 (ASI120MM Mini, SDK 1.41 debug log, Raspberry Pi 4): a format written at the fast clock (the short
 // register of #2417) followed by a 2 s exposure, which drops the clock to 24 before the snap, never delivers the
-// frame (EXP_FAILED, then every frame fails until a power cycle); 5.0.2 wrote that format at the long exposure's own
-// clock and worked. Bin 1 keeps the #2417 order: its format stays at the fast clock across a long exposure.
-TEST_CASE("ZWO binned frame format is written in the clock regime of the exposure it serves",
+// frame (EXP_FAILED, then every frame fails until a power cycle): at bin 2, and at bin 1 after a frame and a frame
+// size change. 5.0.2 wrote the format at the long exposure's own clock and worked.
+TEST_CASE("ZWO frame format is written in the clock regime of the exposure it serves",
           "[zwo][camera][unit][usb-bandwidth]") {
     FakeZWOSDK sdk;
     alpacacore::test::FakeTaskClock clock;
@@ -200,12 +200,17 @@ TEST_CASE("ZWO binned frame format is written in the clock regime of the exposur
             CHECK(at_trigger > kSlowClockAboveUs);
         }
     }
-    SECTION("bin 1: the format stays at the fast clock") {
+    SECTION("bin 1: a frame, a size change, then long and short exposures") {
         expose(2.0);
+        camera->set_num_x(8);  // the setter writes the format at the fast clock again
+        expose(2.0);
+        expose(0.05);
         std::lock_guard lock(hook_mutex);
-        REQUIRE(format_and_trigger.size() == 1);
-        CHECK(format_and_trigger[0].first >= 0);
-        CHECK(format_and_trigger[0].first < kSlowClockAboveUs);
+        REQUIRE(format_and_trigger.size() == 3);
+        for (const auto& [at_format, at_trigger] : format_and_trigger) {
+            CHECK(at_format >= 0);
+            CHECK((at_format > kSlowClockAboveUs) == (at_trigger > kSlowClockAboveUs));
+        }
     }
 }
 
