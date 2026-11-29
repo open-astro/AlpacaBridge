@@ -27,6 +27,8 @@
 // Every method returns nlohmann::json and throws WifiError on failure so the
 // router can map failures onto Alpaca error responses uniformly.
 
+#include <alpacacore/util/task_clock.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -119,8 +121,10 @@ std::string ssid_connection_id(std::string_view ssid, const std::optional<std::s
 class WifiManager {
 public:
     // state_dir: writable directory for persistence (wifi country), normally
-    // /var/lib/alpacabridge. Created lazily on first write.
-    explicit WifiManager(std::string state_dir);
+    // /var/lib/alpacabridge. Created lazily on first write. clock: the scan's
+    // settle wait goes through it; tests pass a FakeTaskClock (issue #2898).
+    explicit WifiManager(std::string state_dir,
+                         alpacacore::util::TaskClock& clock = alpacacore::util::default_task_clock());
     // Test seam for profile operations. The backend is borrowed and must
     // outlive the manager; other bus-backed operations are unavailable.
     WifiManager(std::string state_dir, detail::WifiProfileBackend& backend);
@@ -233,6 +237,7 @@ private:
     // Implementation helpers live in wifi_manager.cpp; they assume mutex_ is
     // held and a bus connection is open.
     std::string state_dir_;
+    alpacacore::util::TaskClock& clock_;
     std::mutex mutex_;
     // Serializes regdom apply + country-file persist as one unit; separate
     // from mutex_ so the netlink round-trip never blocks bus users.

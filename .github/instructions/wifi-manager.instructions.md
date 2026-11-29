@@ -50,6 +50,23 @@ Related decision: [LAN surface threat model](../../docs/decisions/0007-lan-surfa
   needs the real bus and refuses an injected backend). The fake must outlive the
   manager. Do not add production backends or route unrelated operations through
   it; injected instances refuse other operations before opening the system bus.
+- Everything else is tested over a fake NetworkManager, not the profile seam:
+  `AlpacaHTTP/tests/fake_nm_bus.cpp` defines every sd-bus call
+  `wifi_manager.cpp` makes, and `socket(AF_NETLINK, ...)`, `send` and
+  `if_nametoindex` for nl80211, over the model in `fake_nm_bus.h` (issue
+  #2898; a shared system library stubbed inside its one test binary, as
+  hidapi is for Astroasis). `test_wifi_manager` links no libsystemd and a
+  case checks it, so no test reaches the host's bus, NetworkManager or
+  regulatory domain. A new sd-bus or netlink call in the manager gets its
+  definition and model there, answered as NetworkManager and the kernel do,
+  on the harsher side ([decision 0015](../../docs/decisions/0015-sdk-seams.md)
+  rule 4). The scan's settle wait goes through the `TaskClock` the
+  constructor takes; tests step it with `FakeTaskClock`.
+- Every nl80211 request asks for an ACK, and the kernel sends it as its own
+  datagram after the reply; `genl_send_recv` reads through it, or the next
+  request on the socket reads that ACK as its answer (issue #2898: the
+  country write reported success on a refusal, and the AP-type check never
+  matched).
 - The client adapter preference is the adapter's permanent MAC
   (`PermHwAddress`, a typed "s" property, accepted only as six hex pairs),
   never an interface name (issue #856). An absent preferred adapter falls back
