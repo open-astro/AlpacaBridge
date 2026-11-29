@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -1748,7 +1749,11 @@ private:
 };
 
 DecodedFrame LibRawDecoder::decode(const std::vector<std::uint8_t>& raw_bytes) {
-    LibRaw processor;
+    // On the heap: a LibRaw is about 750 KB. Built with Ubuntu 24.04's gcc 13 (stack-clash protection and the stack
+    // protector on by default), a throw out of a function holding one on the stack is not unwound and ends the
+    // process in std::terminate, so a frame libraw refuses (a camera left on JPEG) killed the server (#2883).
+    const auto owner = std::make_unique<LibRaw>();
+    LibRaw& processor = *owner;
     int rc = processor.open_buffer(raw_bytes.data(), raw_bytes.size());
     if (rc != LIBRAW_SUCCESS) {
         throw AlpacaException(std::string("libraw failed to open captured frame: ") + libraw_strerror(rc),

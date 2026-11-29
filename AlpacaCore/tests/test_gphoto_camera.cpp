@@ -548,3 +548,29 @@ TEST_CASE("GPhoto LibRawDecoder - a LinearRaw DNG with no Bayer data is refused"
     dng.linear_raw = true;
     require_decode_failure(build_test_dng(dng), "libraw produced no Bayer data for this frame");
 }
+
+// A camera left on JPEG, or a corrupt file, hands the real decoder bytes libraw refuses. The refusal must fail the
+// priming capture and the exposure with their messages, never end the process (#2883: with LibRaw on the stack, a
+// build with Ubuntu 24.04's gcc 13 ended in std::terminate at the first refusal).
+TEST_CASE("GPhoto Camera Driver - a frame libraw refuses fails the exposure and the server runs on",
+          "[gphoto][camera][unit]") {
+    alpacacore::test::reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_connectable_camera(alpacacore::test::unique_test_model("Nikon DSC D5300")));
+    fake.capture_result.data = std::vector<std::uint8_t>(64, 0x5a);  // not a RAW file
+    alpacacore::vendor::gphoto::LibRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);  // the priming decode is refused: geometry stays unknown
+    REQUIRE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_bayer_offset_x(); }, alpacacore::AlpacaError::InvalidOperation);
+
+    driver->start_exposure(0.01, true);
+    std::string message;
+    CHECK(alpacacore::test::wait_until([&] {
+        return alpacacore::test::error_code_of([&] { (void)driver->get_image_ready(); }, &message) ==
+               alpacacore::AlpacaError::DriverException;
+    }));
+    CHECK(message.find("libraw failed to open captured frame: ") != std::string::npos);
+
+    driver->set_connected(false);
+}
