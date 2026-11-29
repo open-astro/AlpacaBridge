@@ -1085,7 +1085,7 @@ TEST_CASE("Gemini flat panel wrapper - each listed baud rate sets the line, any 
         auto config = panel_config(fake.slave_path(), gemini::FlatPanelModel::Lite);
         config.baud_rate = rate;
         CHECK(wrapper.connect(config) == "206");
-        struct termios tty{};
+        struct termios tty {};
         REQUIRE(tcgetattr(fake.keepalive_fd(), &tty) == 0);  // the keep-alive fd shares the driver's termios
         CHECK(cfgetospeed(&tty) == speed);
         wrapper.disconnect();

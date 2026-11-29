@@ -620,7 +620,7 @@ TEST_CASE("Gemini protocol wrapper - each listed baud rate sets the line, any ot
         config.serial_port = fake.slave_path();
         config.baud_rate = rate;
         REQUIRE(wrapper.connect(config) == 311);
-        struct termios tty{};
+        struct termios tty {};
         REQUIRE(tcgetattr(fake.keepalive_fd(), &tty) == 0);  // the keep-alive fd shares the driver's termios
         CHECK(cfgetospeed(&tty) == speed);
         wrapper.disconnect();

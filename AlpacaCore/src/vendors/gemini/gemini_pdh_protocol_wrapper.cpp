@@ -342,7 +342,7 @@ std::mutex g_wrapper_hooks_mutex;
 GeminiPdhWrapperHooks g_wrapper_hooks;  // guarded by g_wrapper_hooks_mutex
 
 // Copies the hook under the mutex and runs it with none held.
-void run_wrapper_hook(std::function<void()> GeminiPdhWrapperHooks::* member) {
+void run_wrapper_hook(std::function<void()> GeminiPdhWrapperHooks::*member) {
     std::function<void()> hook;
     {
         std::lock_guard<std::mutex> lock(g_wrapper_hooks_mutex);
