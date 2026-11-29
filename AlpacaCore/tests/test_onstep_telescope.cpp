@@ -1363,6 +1363,7 @@ TEST_CASE("OnStep Telescope Driver - a refused re-send stops nothing after a new
     std::condition_variable latch_cv;
     bool released = false;
     std::atomic<int> starts{0};
+    std::atomic<std::thread::id> resend_thread{};  // the newer move's re-send body
     alpacacore::vendor::onstep::set_move_axis_resend_spawn_for_testing(
         *driver, [&](std::function<void()> body) -> std::thread {
             if (starts.fetch_add(1) == 0) {
@@ -1370,7 +1371,9 @@ TEST_CASE("OnStep Telescope Driver - a refused re-send stops nothing after a new
                 latch_cv.wait(lock, [&] { return released; });
                 throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
             }
-            return std::thread(std::move(body));
+            std::thread resend(std::move(body));
+            resend_thread.store(resend.get_id());
+            return resend;
         });
 
     fake.guide_active->store(true);
@@ -1411,6 +1414,9 @@ TEST_CASE("OnStep Telescope Driver - a refused re-send stops nothing after a new
     }
     CHECK(fake.count(":Qe#") == 0);
     CHECK(fake.count(":Qw#") == 0);
+    // The re-send body reads the clock for its wait, then registers it: a step between the two is lost to it.
+    // resend_tick() steps once any task waits (the cap body may be first), so wait for the re-send body by name.
+    REQUIRE(fake.clock.wait_for_waiter_thread(resend_thread.load(), std::chrono::seconds(5)));
     fake.resend_tick();
     CHECK(fake.logged(":Mn#", 2));  // the newer move keeps its re-send
     driver->move_axis(1, 0.0);
