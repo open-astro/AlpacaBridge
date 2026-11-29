@@ -513,8 +513,9 @@ TEST_CASE("ZWO camera clock - AbortExposure returns while the SDK stop is still 
 }
 
 // Falsified by: zwo_camera_driver.cpp start_exposure() triggering a new exposure while the aborted body's
-// ASIStopExposure still runs (two SDK calls on one exposure at once), or the session refusing it after the stop ended.
-TEST_CASE("ZWO camera clock - StartExposure during the aborted body's SDK stop is refused, and runs after it",
+// ASIStopExposure still runs (two SDK calls on one exposure at once), or the ZWO session refusing it before its 5 s
+// bound (kStopWait), which covers the 3.18 s ASIStopExposure measured on an ASI120MM Mini (#2721, #2831).
+TEST_CASE("ZWO camera clock - StartExposure during the aborted body's SDK stop runs once the stop ends within 5 s",
           "[zwo][camera][unit][clock][capture-session]") {
     StopGate gate;
     WorkingRig rig;
@@ -524,21 +525,136 @@ TEST_CASE("ZWO camera clock - StartExposure during the aborted body's SDK stop i
     auto aborted = std::async(std::launch::async, [&] { rig.camera->abort_exposure(); });
     REQUIRE(gate.wait_entered(1));
     REQUIRE(returns_within(aborted, milliseconds(2000)));
+    aborted.get();
     const int starts = rig.sdk.call_count("start_exposure");
 
-    // CaptureSession::start() waits kStartTimeout (2 s, task clock) for the body still running, then refuses.
+    auto started =
+        std::async(std::launch::async, [&] { return error_code([&] { rig.camera->start_exposure(1.0, true); }); });
+    REQUIRE(rig.clock.wait_for_waiters(1, kRendezvous));
+    rig.clock.advance(milliseconds(3500));  // past the old 2 s bound, inside the stop
+    CHECK(rig.sdk.call_count("start_exposure") == starts);
+    gate.open();
+    CHECK(started.get() == -1);
+    CHECK(rig.sdk.wait_for_call_count("start_exposure", starts + 1, kRendezvous));
+    rig.camera->set_connected(false);
+}
+
+// Falsified by: capture_session.h start() refusing at the 2 s default instead of the session's own bound, or
+// zwo_camera_driver.cpp building its session without kStopWait (#2831).
+TEST_CASE("ZWO camera clock - StartExposure during an SDK stop longer than 5 s is refused, and runs after it",
+          "[zwo][camera][unit][clock][capture-session]") {
+    StopGate gate;
+    WorkingRig rig;
+    gate.attach(rig.sdk);
+    rig.camera->start_exposure(10.0, true);
+    REQUIRE(rig.clock.wait_for_wait_count(1, kRendezvous));
+    auto aborted = std::async(std::launch::async, [&] { rig.camera->abort_exposure(); });
+    REQUIRE(gate.wait_entered(1));
+    REQUIRE(returns_within(aborted, milliseconds(2000)));
+    aborted.get();
+    const int starts = rig.sdk.call_count("start_exposure");
+
     auto refused =
         std::async(std::launch::async, [&] { return error_code([&] { rig.camera->start_exposure(1.0, true); }); });
     REQUIRE(rig.clock.wait_for_waiters(1, kRendezvous));
-    rig.clock.advance(milliseconds(2000));
+    rig.clock.advance(milliseconds(4900));
+    CHECK(refused.wait_for(milliseconds(200)) == std::future_status::timeout);  // still waiting at 4.9 s
+    rig.clock.advance(milliseconds(100));
     CHECK(refused.get() == AlpacaError::InvalidOperation);
     CHECK(rig.sdk.call_count("start_exposure") == starts);
 
     gate.open();
-    aborted.get();
     // start() waits for the body that sent the stop to return, then runs.
     CHECK(error_code([&] { rig.camera->start_exposure(1.0, true); }) == -1);
     CHECK(rig.sdk.wait_for_call_count("start_exposure", starts + 1, kRendezvous));
+    rig.camera->set_connected(false);
+}
+
+namespace {
+
+// Starts a 10 s exposure, aborts it and returns with the body held in its ASIStopExposure.
+void abort_into_held_stop(WorkingRig& rig, StopGate& gate) {
+    gate.attach(rig.sdk);
+    rig.camera->start_exposure(10.0, true);
+    REQUIRE(rig.clock.wait_for_wait_count(1, kRendezvous));
+    auto aborted = std::async(std::launch::async, [&] { rig.camera->abort_exposure(); });
+    REQUIRE(gate.wait_entered(1));
+    REQUIRE(returns_within(aborted, milliseconds(2000)));
+    aborted.get();
+    REQUIRE(rig.camera->get_camera_state() == alpacacore::CameraState::Idle);
+}
+
+}  // namespace
+
+// Falsified by: zwo_camera_driver.cpp set_bin_locked(), set_roi_size_locked() or set_start_pos_locked() refusing at
+// once while the aborted body's SDK stop runs (they worked after an abort before #2829), or waiting under mutex_
+// (#2831).
+TEST_CASE("ZWO camera clock - BinX, NumX and StartX after AbortExposure wait for the SDK stop",
+          "[zwo][camera][unit][clock][capture-session]") {
+    struct Setter {
+        const char* name;
+        std::function<void(alpacacore::CameraDriver&)> before;
+        std::function<void(alpacacore::CameraDriver&)> write;
+        std::function<bool(alpacacore::CameraDriver&)> applied;
+    };
+    const std::vector<Setter> setters = {
+        {"BinX", [](alpacacore::CameraDriver&) {}, [](alpacacore::CameraDriver& c) { c.set_bin_x(2); },
+         [](alpacacore::CameraDriver& c) { return c.get_bin_x() == 2; }},
+        {"NumX", [](alpacacore::CameraDriver&) {}, [](alpacacore::CameraDriver& c) { c.set_num_x(8); },
+         [](alpacacore::CameraDriver& c) { return c.get_num_x() == 8; }},
+        {"StartX", [](alpacacore::CameraDriver& c) { c.set_num_x(8); },
+         [](alpacacore::CameraDriver& c) { c.set_start_x(8); },
+         [](alpacacore::CameraDriver& c) { return c.get_start_x() == 8; }},
+    };
+    for (const auto& setter : setters) {
+        SECTION(setter.name) {
+            StopGate gate;
+            WorkingRig rig;
+            setter.before(*rig.camera);
+            abort_into_held_stop(rig, gate);
+
+            auto written =
+                std::async(std::launch::async, [&] { return error_code([&] { setter.write(*rig.camera); }); });
+            REQUIRE(rig.clock.wait_for_waiters(1, kRendezvous));                     // waiting, not refused
+            CHECK(rig.camera->get_camera_state() == alpacacore::CameraState::Idle);  // mutex_ is free meanwhile
+            rig.clock.advance(milliseconds(3500));
+            gate.open();
+            CHECK(written.get() == -1);
+            CHECK(setter.applied(*rig.camera));
+            rig.camera->set_connected(false);
+        }
+    }
+}
+
+// Falsified by: zwo_camera_driver.cpp letting a geometry write through while the aborted body is still in the SDK
+// after the 5 s bound, or changing the geometry before it refuses (#2831).
+TEST_CASE("ZWO camera clock - BinX during an SDK stop longer than 5 s is refused and changes nothing",
+          "[zwo][camera][unit][clock][capture-session]") {
+    StopGate gate;
+    WorkingRig rig;
+    abort_into_held_stop(rig, gate);
+
+    auto refused = std::async(std::launch::async, [&] { return error_code([&] { rig.camera->set_bin_x(2); }); });
+    REQUIRE(rig.clock.wait_for_waiters(1, kRendezvous));
+    rig.clock.advance(milliseconds(5000));
+    CHECK(refused.get() == AlpacaError::InvalidOperation);
+    CHECK(rig.camera->get_bin_x() == 1);
+    gate.open();
+    rig.camera->set_connected(false);
+}
+
+// Falsified by: zwo_camera_driver.cpp making a geometry write wait while an exposure runs, instead of refusing it at
+// once (decision 0020 rule 8, #2831).
+TEST_CASE("ZWO camera clock - BinX during an exposure is refused at once",
+          "[zwo][camera][unit][clock][capture-session]") {
+    WorkingRig rig;
+    rig.camera->start_exposure(10.0, true);
+    REQUIRE(rig.clock.wait_for_wait_count(1, kRendezvous));
+    auto refused = std::async(std::launch::async, [&] { return error_code([&] { rig.camera->set_bin_x(2); }); });
+    REQUIRE(refused.wait_for(milliseconds(2000)) == std::future_status::ready);
+    CHECK(refused.get() == AlpacaError::InvalidOperation);
+    CHECK(rig.camera->get_bin_x() == 1);
+    rig.camera->abort_exposure();
     rig.camera->set_connected(false);
 }
 
