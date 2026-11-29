@@ -863,9 +863,29 @@ TEST_CASE("FakeZWOSDK - a USB 2.0 binned format written at the other sensor cloc
         sdk.raw_set_roi_format(id, 8, 4, 2, FakeZWOSDK::ImageType::Raw16);
         CHECK(trigger(sdk, clock, kSlowRegisterUs) == Status::Success);
     }
-    SECTION("bin 1 format at the fast clock, long snap: succeeds (#2417)") {
+    SECTION("bin 1 format at the fast clock, long snap, no frame before it: succeeds (#2417)") {
         sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, kFastRegisterUs, false);
         sdk.raw_set_roi_format(id, 16, 8, 1, FakeZWOSDK::ImageType::Raw16);
+        CHECK(trigger(sdk, clock, kSlowRegisterUs) == Status::Success);
+    }
+    SECTION("bin 1 after a frame and a size change, format at the fast clock, long snap: fails (#2850)") {
+        std::vector<std::uint8_t> buffer(16 * 8 * 2);
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, kFastRegisterUs, false);
+        sdk.raw_set_roi_format(id, 16, 8, 1, FakeZWOSDK::ImageType::Raw16);
+        REQUIRE(trigger(sdk, clock, kFastRegisterUs) == Status::Success);
+        sdk.raw_get_data_after_exposure(id, buffer.data(), static_cast<long>(buffer.size()));
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, kFastRegisterUs, false);
+        sdk.raw_set_roi_format(id, 8, 4, 1, FakeZWOSDK::ImageType::Raw16);
+        CHECK(trigger(sdk, clock, kSlowRegisterUs) == Status::Failed);
+        CHECK(trigger(sdk, clock, kFastRegisterUs) == Status::Failed);  // wedged
+    }
+    SECTION("bin 1 after a frame and a size change, format at the snap's own clock: succeeds") {
+        std::vector<std::uint8_t> buffer(16 * 8 * 2);
+        sdk.raw_set_roi_format(id, 16, 8, 1, FakeZWOSDK::ImageType::Raw16);
+        REQUIRE(trigger(sdk, clock, kFastRegisterUs) == Status::Success);
+        sdk.raw_get_data_after_exposure(id, buffer.data(), static_cast<long>(buffer.size()));
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, kSlowRegisterUs, false);
+        sdk.raw_set_roi_format(id, 8, 4, 1, FakeZWOSDK::ImageType::Raw16);
         CHECK(trigger(sdk, clock, kSlowRegisterUs) == Status::Success);
     }
     SECTION("a USB 3.0 camera keeps the plain behaviour") {

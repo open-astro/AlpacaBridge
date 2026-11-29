@@ -125,7 +125,9 @@ public:
     // sensor at its slowest clock (24, against 41 at 10 ms). A bin 2 format written at one clock and snapped at the
     // other never delivered its frame (EXP_FAILED), and every later frame at any bin failed until a power cycle;
     // reconnects did not clear it. On a camera whose is_usb3 is false such a start reports Failed and wedges the fake
-    // until replug(). Bin 1 is exempt: its format written at the fast clock serves a long exposure (#2417).
+    // until replug(), the only reset. Bin 1 failed the same way after a delivered frame and a frame-size change (the
+    // #2862 collaborator run on the Pi 4); a bin 1 format written with no frame before it, or at the same size, is
+    // exempt: its format written at the fast clock serves a long exposure (#2417).
     static constexpr long kSlowClockAboveUs{100'000};
 
     static CameraInfo default_camera() {
@@ -518,6 +520,7 @@ public:
     void raw_set_roi_format(int camera_id, int width, int height, int bin, ImageType type) {
         std::lock_guard lock(mutex_);
         require_open_locked(camera_id);
+        resized_after_frame_ = frame_delivered_ && (width != roi_.width || height != roi_.height);
         roi_ = {width, height, bin, type};
         // ASISetROIFormat centres the ROI on the sensor; the caller sets the start position again after it.
         start_pos_ = {(camera.max_width / bin - width) / 2, (camera.max_height / bin - height) / 2};
@@ -572,7 +575,8 @@ public:
         if (fail_every_exposure) status_ = ExposureStatus::Failed;
         if (!camera.is_usb3) {
             const bool snap_at_slow_clock = exposure_register_locked() > kSlowClockAboveUs;
-            if (roi_.bin > 1 && snap_at_slow_clock != format_at_slow_clock_) clock_wedged_ = true;
+            const bool clock_bound_format = roi_.bin > 1 || resized_after_frame_;
+            if (clock_bound_format && snap_at_slow_clock != format_at_slow_clock_) clock_wedged_ = true;
             if (clock_wedged_) status_ = ExposureStatus::Failed;
         }
         if (usb2_settle_clock != nullptr) {
@@ -668,6 +672,7 @@ public:
             if (error.empty()) {
                 const auto copy_size = std::min(static_cast<std::size_t>(buffer_size), frame_bytes.size());
                 if (copy_size > 0) std::memcpy(buffer, frame_bytes.data(), copy_size);
+                frame_delivered_ = true;
             }
         }
         {
@@ -917,6 +922,8 @@ private:
     ROIDescription roi_{};
     bool format_at_slow_clock_{false};  // the exposure register was above kSlowClockAboveUs at the last format write
     bool clock_wedged_{false};          // #2850: every exposure fails until replug()
+    bool frame_delivered_{false};       // a frame was downloaded since the fake was built
+    bool resized_after_frame_{false};   // the last format write changed the frame size after a delivered frame
     StartPosition start_pos_{};
     ExposureStatus status_{ExposureStatus::Idle};
     std::deque<ExposureStatus> status_script_;
