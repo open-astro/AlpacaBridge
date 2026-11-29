@@ -20,9 +20,11 @@
 #include <fcntl.h>
 #include <termios.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <variant>
@@ -814,4 +816,51 @@ TEST_CASE("Gemini focuser auto-detect - resolves the focuser at its index, refus
     const auto config = gemini::resolve_gemini_focuser_by_index(0);
     CHECK(config.serial_port == fake.slave_path());
     CHECK(config.type == gemini::ConnectionType::Serial);
+}
+
+TEST_CASE("Gemini Focuser Driver - destroying a connected focuser whose disconnect throws logs it and does not throw",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    auto driver = gemini::create_gemini_focuser(0, fake.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    std::vector<std::string> warnings;
+    bool thrown = false;
+    {
+        // The teardown has run when it logs; a throw there leaves the destructor's catch to report it.
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                               if (message == "Focuser disconnected" && !thrown) {
+                                                   thrown = true;
+                                                   throw std::runtime_error("boom");
+                                               }
+                                               if (level == alpacacore::logging::LogLevel::Warn) {
+                                                   warnings.emplace_back(message);
+                                               }
+                                           });
+        CHECK_NOTHROW(driver.reset());
+    }
+    CHECK(thrown);
+    CHECK(std::find(warnings.begin(), warnings.end(), "Error during focuser destruction: boom") != warnings.end());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("Gemini Focuser Driver - a Disconnect recorded before the connect task runs keeps the focuser down",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    auto driver = gemini::create_gemini_focuser(0, fake.slave_path());
+    // Hold the connect task at its entry log line, before it reaches set_connected(true), so the synchronous
+    // disconnect below runs while the task is in flight and finds the focuser down (no thread-start race).
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    driver->set_connected(false);  // recorded for the task in flight, nothing to tear down
+    held.release();
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.commands().empty());  // the task consumed the disconnect and never opened the port
 }

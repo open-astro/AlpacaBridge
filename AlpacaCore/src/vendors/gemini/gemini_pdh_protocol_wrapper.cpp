@@ -337,6 +337,26 @@ GeminiPdhScanHooks& scan_hooks() {
 
 void set_gemini_pdh_scan_hooks_for_testing(GeminiPdhScanHooks hooks) { scan_hooks() = std::move(hooks); }
 
+namespace {
+std::mutex g_wrapper_hooks_mutex;
+GeminiPdhWrapperHooks g_wrapper_hooks;  // guarded by g_wrapper_hooks_mutex
+
+// Copies the hook under the mutex and runs it with none held.
+void run_wrapper_hook(std::function<void()> GeminiPdhWrapperHooks::* member) {
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(g_wrapper_hooks_mutex);
+        hook = g_wrapper_hooks.*member;
+    }
+    if (hook) hook();
+}
+}  // namespace
+
+void set_gemini_pdh_wrapper_hooks_for_testing(GeminiPdhWrapperHooks hooks) {
+    std::lock_guard<std::mutex> lock(g_wrapper_hooks_mutex);
+    g_wrapper_hooks = std::move(hooks);
+}
+
 bool probe_gemini_pdh_port(const std::string& port_path) {
     if (const auto& on_probe = scan_hooks().on_probe) on_probe(port_path);
     return probe_pdh_port(port_path);
@@ -432,7 +452,11 @@ class GeminiPdhProtocolWrapper::Impl {
 public:
     explicit Impl(util::TaskClock& clock) : clock_(clock) {}
 
-    ~Impl() { disconnect(); }
+    ~Impl() {
+        // The teardown itself, not disconnect(): the on_disconnect test hook may throw.
+        std::lock_guard<std::mutex> transition(transition_mutex_);
+        teardown_locked_free();
+    }
 
     int connect(const PdhConnectionConfig& config) {
         std::lock_guard<std::mutex> transition(transition_mutex_);
@@ -510,6 +534,7 @@ public:
                     AlpacaError::NotConnected);
             }
 
+            run_wrapper_hook(&GeminiPdhWrapperHooks::before_version_request);
             const std::string version_reply = request(">V#", 'V', kRequestTimeoutMs);
             firmware = parse_int_or(strip_frame(version_reply).substr(2), -1);
             if (firmware < 0) {
@@ -555,6 +580,7 @@ public:
     }
 
     void disconnect() {
+        run_wrapper_hook(&GeminiPdhWrapperHooks::on_disconnect);
         std::lock_guard<std::mutex> transition(transition_mutex_);
         teardown_locked_free();
     }
@@ -818,6 +844,7 @@ private:
                 // this thread before it closes.
                 fd = link_.fd();
             }
+            run_wrapper_hook(&GeminiPdhWrapperHooks::reader_pass);
             int hangup = 0;
             // link_ itself, not a copy of its fd: the read feeds the link's verdict. Only this thread closes it
             // (release_lost_link_locked), and teardown joins this thread before it closes.

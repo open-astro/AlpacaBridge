@@ -29,6 +29,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 
 namespace alpacacore::vendor::gemini {
@@ -425,6 +426,32 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_by_index(int devi
 
 // --- Astro Automatic FlatPanel v2 (Rev2, motorized cover) ---
 
+namespace {
+using SlotSpawn = std::function<std::thread(std::string_view, std::function<void()>)>;
+std::mutex g_slot_spawn_mutex;
+SlotSpawn g_slot_spawn;  // set_gemini_flatpanel_slot_spawn_for_testing(); guarded by g_slot_spawn_mutex
+std::function<void()> g_calibrator_queued_hook;  // set_gemini_flatpanel_calibrator_queued_hook_for_testing(); same
+
+void run_calibrator_queued_hook() {
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
+        hook = g_calibrator_queued_hook;
+    }
+    if (hook) hook();
+}
+}  // namespace
+
+void set_gemini_flatpanel_calibrator_queued_hook_for_testing(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
+    g_calibrator_queued_hook = std::move(hook);
+}
+
+void set_gemini_flatpanel_slot_spawn_for_testing(SlotSpawn spawn) {
+    std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
+    g_slot_spawn = std::move(spawn);
+}
+
 class GeminiFlatPanelV2Driver : public CoverCalibratorDriver, protected alpacacore::AsyncConnectable {
 public:
     // Issue #358: hand the connect-failure reason to the router.
@@ -437,7 +464,18 @@ public:
           device_number_(device_number),
           config_(std::move(config)),
           connected_(false),
-          protocol_() {}
+          protocol_() {
+        SlotSpawn spawn;
+        {
+            std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
+            spawn = g_slot_spawn;
+        }
+        if (spawn) {
+            cover_op_.set_spawn_for_testing([spawn](std::function<void()> body) { return spawn("cover", body); });
+            calibrator_op_.set_spawn_for_testing(
+                [spawn](std::function<void()> body) { return spawn("calibrator", body); });
+        }
+    }
 
     ~GeminiFlatPanelV2Driver() override {
         // Cancel and join the cover and calibrator bodies first: both touch
@@ -1112,6 +1150,7 @@ private:
             calibrator_queue_.push_back({id, on, brightness});
             calibrator_pending_count_.fetch_add(1);
         }
+        run_calibrator_queued_hook();
         try {
             calibrator_op_.start([this](util::OperationContext& ctx) { drain_calibrator_queue(ctx); });
         } catch (...) {

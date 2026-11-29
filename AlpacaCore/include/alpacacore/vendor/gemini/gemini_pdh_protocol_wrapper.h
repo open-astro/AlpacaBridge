@@ -158,6 +158,17 @@ struct GeminiPdhScanHooks {
 };
 void set_gemini_pdh_scan_hooks_for_testing(GeminiPdhScanHooks hooks);
 
+/// Test seam: points inside the wrapper where a case sequences what would otherwise be a race. Each runs with no
+/// wrapper lock held except @p before_version_request, which runs inside connect() (transition lock only), after
+/// its last link check and before the >V# write. @p reader_pass runs on the reader thread after each top-of-loop
+/// link check, before the read. @p on_disconnect runs first in disconnect() and may throw. Empty members do nothing.
+struct GeminiPdhWrapperHooks {
+    std::function<void()> before_version_request;
+    std::function<void()> reader_pass;
+    std::function<void()> on_disconnect;
+};
+void set_gemini_pdh_wrapper_hooks_for_testing(GeminiPdhWrapperHooks hooks);
+
 /**
  * @brief Check whether a >H# reply identifies a Gemini power hub.
  *
