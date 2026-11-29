@@ -243,6 +243,18 @@ inline bool make_fd_unwritable(int fd) {
     return ok;
 }
 
+/// Make @p fd's next write fail with an errno that is not a lost link: /dev/full takes its place, so a write meets
+/// ENOSPC, which util::is_serial_loss_errno() does not count. The shape of a failed exchange on a healthy port. As
+/// make_fd_unwritable(), TIOCEXCL is released first and the owner's close() closes the stand-in.
+inline bool make_fd_full(int fd) {
+    (void)::ioctl(fd, TIOCNXCL);
+    const int full = ::open("/dev/full", O_WRONLY | O_CLOEXEC);
+    if (full < 0) return false;
+    const bool ok = ::dup2(full, fd) == fd;
+    ::close(full);
+    return ok;
+}
+
 /// Put a second fd on the tty at @p path, opened with @p flags, in @p fd's place: the shape of make_fd_unwritable() for
 /// a wrapper that flushes the tty's input before every command (tcflush() on /dev/null fails with ENOTTY before the
 /// write). A stand-in on the same tty keeps the flush working, so O_RDONLY makes the command's write meet EBADF and

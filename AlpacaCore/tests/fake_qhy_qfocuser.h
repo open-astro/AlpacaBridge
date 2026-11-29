@@ -34,6 +34,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -145,6 +146,13 @@ public:
     /// shape of a connect whose first state frame is lost.
     void set_state_muted(bool on) { state_muted_.store(on); }
 
+    /// Answer every command with id @p cmd_id with @p text from now on, in place of the firmware's reply: a reply
+    /// missing a field, or several objects in one write. An empty @p text leaves that command unanswered.
+    void set_reply(int cmd_id, const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        replies_[cmd_id] = text;
+    }
+
 private:
     void run() {
         std::string pending;
@@ -252,6 +260,11 @@ private:
             default:
                 return;  // unknown command: the firmware stays silent
         }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (const auto it = replies_.find(id); it != replies_.end()) reply = it->second;
+        }
+        if (reply.empty()) return;  // set_reply(id, ""): silent
         if (garbage_.load()) {
             pty_write_bounded(pty_.master_fd(), std::string(300, '{'), stop_);
             return;
@@ -279,6 +292,7 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<std::string> commands_;
+    std::map<int, std::string> replies_;  // set_reply(), guarded by mutex_
 
     std::atomic<int> position_{1000};
     std::atomic<int> target_{1000};

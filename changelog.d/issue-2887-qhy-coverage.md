@@ -1,0 +1,7 @@
+### Added (tests)
+
+- **QHY driver code runs in tests line for line**: QHY camera, integrated and QHYCFW3 filter wheels, Q-Focuser, the CFW3 and Q-Focuser serial protocol wrappers and the QHY catalog, issue #2887. New cases reach every line of the seven files through each module's own seam over the existing fakes. The CFW3 and Q-Focuser auto-detect scans (`enumerate_cfw3_ports`, `enumerate_qfocuser_ports`) and their by-index factories take the by-id, raw node and sysfs directories they read (`catalog::AttachedDeviceRoots`, defaulting to the real ones), so a case scans a fake tree whose nodes link to the pty fakes and never probes a port on the host. The CFW3 move slot and the camera's PulseGuide and telemetry slots get a spawn seam, so a case can refuse their thread.
+
+### Changed
+
+- **QHY drivers drop checks no input can reach**: issue #2887. Removed: a frame check in the camera's image builder that the frame validation before it already makes, the camera's 64-bit size overflow test, its asymmetric-bin refusal (BinX and BinY each set both axes), the "Normal" fallback of a readout mode list that is never empty, the empty-id and slot-count checks the connect already guarantees in the camera and both filter wheels, the Q-Focuser probe's transport check its first exchange repeats, the Q-Focuser wrapper's closed-port check and its unused `get_telemetry()` overload. A camera frame wider or taller than `INT_MAX` is now refused as a dimension overflow before the image is built. No other behaviour changes.

@@ -11,17 +11,24 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
+#include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/qhy/qhy_focuser_driver.h>
 #include <alpacacore/vendor/qhy/qhy_qfocuser_protocol_wrapper.h>
 #include <alpacacore/version.h>
+#include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
@@ -81,6 +88,15 @@ struct UnpluggablePort {
     UnpluggablePort(const UnpluggablePort&) = delete;
     UnpluggablePort& operator=(const UnpluggablePort&) = delete;
 };
+
+// The wrapper's connection to @p fake, with a short reply deadline for the cases that wait one out.
+alpacacore::vendor::qhy::QFocuserConnectionConfig wrapper_config(const alpacacore::test::FakeQhyQFocuser& fake,
+                                                                 int serial_timeout_ms = 3000) {
+    alpacacore::vendor::qhy::QFocuserConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    config.serial_timeout_ms = serial_timeout_ms;
+    return config;
+}
 
 }  // namespace
 
@@ -553,4 +569,217 @@ TEST_CASE("QHY Q-Focuser Driver - the probe skips a port that is not taking data
     // a probe that ignored the drain would spend, and the fake's handshake reply never counted.
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(2500));
     CHECK(stalled_info.firmware == 0);
+}
+
+TEST_CASE("FakeQhyQFocuser - set_reply answers a command with the given text, or leaves it unanswered",
+          "[qhy][focuser][unit][fake]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    alpacacore::vendor::qhy::QFocuserProtocolWrapper wrapper;
+    (void)wrapper.connect(wrapper_config(fake, 300));
+
+    fake.set_reply(5, "{\"idx\":5,\"pos\":42}");
+    CHECK(wrapper.get_position() == 42);
+    CHECK(wrapper.get_telemetry(300).voltage_v == Catch::Approx(12.5));  // only the command it names changes
+    fake.set_reply(5, "");
+    require_alpaca_error([&]() { (void)wrapper.get_position(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(fake.count("\"cmd_id\":5}") == 2);  // recorded, unanswered
+}
+
+TEST_CASE("QHY Q-Focuser Driver - Reply parser refuses junk after a value and a trailing comma",
+          "[qhy][focuser][unit]") {
+    using alpacacore::vendor::qhy::parse_qfocuser_reply;
+    CHECK(parse_qfocuser_reply("{\"idx\":5 \"pos\":7}").empty());
+    CHECK(parse_qfocuser_reply("{\"idx\":5,").empty());
+}
+
+TEST_CASE("QHY Q-Focuser Driver - the probe refuses a node that is not a tty", "[qhy][focuser][unit]") {
+    const auto path =
+        std::filesystem::temp_directory_path() / ("alpacacore-qfocuser-not-a-tty-" + std::to_string(::getpid()));
+    std::ofstream(path).put('\0');
+    alpacacore::vendor::qhy::QFocuserDeviceInfo info;
+    CHECK_FALSE(alpacacore::vendor::qhy::probe_qfocuser_port(path.string(), info));
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(path.string()));  // the probe claim went with the refusal
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("QHY Q-Focuser wrapper - a second connect while connected is InvalidOperation", "[qhy][focuser][unit]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    alpacacore::vendor::qhy::QFocuserProtocolWrapper wrapper;
+    (void)wrapper.connect(wrapper_config(fake));
+
+    require_alpaca_error([&]() { (void)wrapper.connect(wrapper_config(fake)); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    CHECK(wrapper.is_connected());
+    CHECK(fake.connects() == 1);
+}
+
+TEST_CASE("QHY Q-Focuser wrapper - a handshake that fails every attempt refuses with the last attempt's reason",
+          "[qhy][focuser][unit]") {
+    // Each attempt's exchange throws (a port that takes no data, #2030); the attempt is retried, then the connect
+    // fails naming the reason, with the port released.
+    alpacacore::test::FakeQhyQFocuser fake;
+    alpacacore::vendor::qhy::QFocuserProtocolWrapper wrapper;
+    std::string message;
+    {
+        alpacacore::test::StalledOutqGuard stalled;
+        CHECK(alpacacore::test::error_code_of([&]() { (void)wrapper.connect(wrapper_config(fake)); }, &message) ==
+              alpacacore::AlpacaError::NotConnected);
+    }
+    CHECK(message.find("handshake failed after 3 attempts") != std::string::npos);
+    CHECK(message.find("not taking data") != std::string::npos);
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("QHY Q-Focuser wrapper - a position or telemetry reply missing its fields is a DriverException",
+          "[qhy][focuser][unit]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    alpacacore::vendor::qhy::QFocuserProtocolWrapper wrapper;
+    (void)wrapper.connect(wrapper_config(fake));
+
+    fake.set_reply(5, "{\"idx\":5}");
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&]() { (void)wrapper.get_position(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message == "Q-Focuser position reply missing \"pos\"");
+
+    fake.set_reply(4, "{\"idx\":4,\"o_t\":23881,\"c_t\":18727}");
+    CHECK(alpacacore::test::error_code_of([&]() { (void)wrapper.get_telemetry(500); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message == "Q-Focuser telemetry reply missing o_t/c_t/c_r");
+    CHECK(wrapper.link_alive());
+}
+
+TEST_CASE("QHY Q-Focuser wrapper - a reply without idx is skipped for the one that follows it",
+          "[qhy][focuser][unit]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    alpacacore::vendor::qhy::QFocuserProtocolWrapper wrapper;
+    (void)wrapper.connect(wrapper_config(fake));
+
+    fake.set_reply(5, "{\"debug\":8}{\"idx\":5,\"pos\":7}");
+    CHECK(wrapper.get_position() == 7);
+}
+
+TEST_CASE("QHY Q-Focuser wrapper - a write that fails without a loss is a DriverException and keeps the link",
+          "[qhy][focuser][unit]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    alpacacore::vendor::qhy::QFocuserProtocolWrapper wrapper;
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    (void)wrapper.connect(wrapper_config(fake));
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::make_fd_full(fd));  // the command write meets ENOSPC
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&]() { (void)wrapper.get_position(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("Q-Focuser write failed") != std::string::npos);
+    CHECK(wrapper.link_alive());
+    CHECK(wrapper.is_connected());
+}
+
+TEST_CASE("QHY Q-Focuser wrapper - a reply read that fails is a lost link at once, with no second kick",
+          "[qhy][focuser][unit][link-lost]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    alpacacore::vendor::qhy::QFocuserProtocolWrapper wrapper;
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    (void)wrapper.connect(wrapper_config(fake));
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+    const int kicks_before = fake.kicks();
+    // Writes still reach the fake; the reply read meets EBADF.
+    REQUIRE(alpacacore::test::replace_fd_on_tty(fd, fake.slave_path(), O_WRONLY));
+
+    require_alpaca_error([&]() { (void)wrapper.get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK(alpacacore::test::wait_until([&] { return fake.kicks() == kicks_before + 1; }));
+    // A read failure that did not end the exchange would re-kick before the loss was seen.
+    CHECK_FALSE(
+        alpacacore::test::wait_until([&] { return fake.kicks() > kicks_before + 1; }, std::chrono::milliseconds(300)));
+}
+
+TEST_CASE("QHY Q-Focuser wrapper - a repeated idx with no fresh reply by the deadline returns the first match",
+          "[qhy][focuser][unit]") {
+    // #2042: the second position exchange in a row waits kFreshReplyWaitMs (50 ms) for a fresh reply. With a
+    // reply deadline inside that window, the deadline ends the wait and the first match stands.
+    alpacacore::test::FakeQhyQFocuser fake;
+    alpacacore::vendor::qhy::QFocuserProtocolWrapper wrapper;
+    (void)wrapper.connect(wrapper_config(fake, 49));
+
+    CHECK(wrapper.get_position() == 1000);
+    fake.set_position(1200);
+    CHECK(wrapper.get_position() == 1200);
+}
+
+TEST_CASE("QHY Q-Focuser Driver - a MaxStep below 1 reads 1", "[qhy][focuser][unit]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    alpacacore::vendor::qhy::QFocuserSettings settings;
+    settings.max_step = 0;
+    auto driver = alpacacore::vendor::qhy::create_qhy_focuser(0, fake.slave_path(), settings);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    CHECK(driver->get_max_step() == 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("QHY Q-Focuser Driver - TempComp reads false while connected", "[qhy][focuser][unit]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    auto driver = alpacacore::vendor::qhy::create_qhy_focuser(0, fake.slave_path());
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    CHECK_FALSE(driver->get_temp_comp_available());
+    CHECK_FALSE(driver->get_temp_comp());
+    driver->set_connected(false);
+}
+
+TEST_CASE("QHY Q-Focuser Driver - a setting the unit leaves unanswered refuses the connect and releases the port",
+          "[qhy][focuser][unit]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    fake.set_reply(7, "");  // the reverse setting goes unanswered
+    auto driver =
+        alpacacore::vendor::qhy::create_qhy_focuser_deferred(0, [&fake] { return wrapper_config(fake, 200); }, {});
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&]() { driver->set_connected(true); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("timed out waiting for reply to {\"cmd_id\":7") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("QHY Q-Focuser Driver - destroying a connected driver whose disconnect throws does not throw",
+          "[qhy][focuser][unit]") {
+    // The teardown runs no wire exchange that can throw; the log line it ends with can, through the sink.
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        alpacacore::logging::LogLevel level = alpacacore::logging::get_log_level();
+        ~SinkGuard() {
+            alpacacore::logging::set_log_sink(previous);
+            alpacacore::logging::set_log_level(level);
+        }
+    } sink_guard;
+    alpacacore::test::FakeQhyQFocuser fake;
+    auto driver = alpacacore::vendor::qhy::create_qhy_focuser(0, fake.slave_path());
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    std::vector<std::string> warnings;
+    alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Info);
+    alpacacore::logging::set_log_sink(
+        [&](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
+            if (message == "Q-Focuser disconnected") throw std::runtime_error("the sink refused the line");
+            if (level == alpacacore::logging::LogLevel::Warn) warnings.emplace_back(message);
+        });
+    REQUIRE_NOTHROW(driver.reset());
+    CHECK(std::find(warnings.begin(), warnings.end(),
+                    "Error during Q-Focuser destruction: the sink refused the line") != warnings.end());
+}
+
+TEST_CASE("QHY Q-Focuser wrapper - every exchange before a connect is NotConnected and sends nothing",
+          "[qhy][focuser][unit]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    alpacacore::vendor::qhy::QFocuserProtocolWrapper wrapper;
+    require_alpaca_error([&]() { (void)wrapper.get_position(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { (void)wrapper.get_telemetry(100); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { wrapper.halt(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(fake.commands().empty());
 }
