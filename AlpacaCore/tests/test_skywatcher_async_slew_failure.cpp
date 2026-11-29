@@ -536,6 +536,37 @@ void reconnect_through_refused_disconnect_stop(alpacacore::TelescopeDriver& driv
 
 }  // namespace
 
+// #2824: a Park deadline stop the board ignores does not verify: Slewing raises it, and the next connect owes the stop
+// (the disconnect's own stop is refused here, so only the owed stop can end the motion).
+TEST_CASE(
+    "SkyWatcher async - a park deadline stop the board ignores raises the not-verified text and is owed to the "
+    "next connect",
+    "[skywatcher][async][parkfailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.jump_axis_degrees(1, 20.0);
+    mount.jump_axis_degrees(2, 20.0);
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(10000)));
+    // Dec stalls, running in goto mode without moving, and the board ignores every ":L" on it.
+    mount.set_axis_running(2, true, /*speed_mode=*/false);
+    mount.ignore_instant_stops(2, 100);
+    std::string message;
+    REQUIRE(run_clock_until(
+        clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; },
+        std::chrono::milliseconds(320000)));
+    CHECK(message.find(std::string("the park did not end within 300 s; the stop failed (") +
+                       alpacacore::util::kStopNotVerifiedText + "), the mount may still be moving") !=
+          std::string::npos);
+    REQUIRE(mount.axis_running(2));
+    mount.ignore_instant_stops(2, 0);  // the board takes ":L" again
+    reconnect_through_refused_disconnect_stop(*driver, mount);
+    CHECK_FALSE(mount.axis_running(2));  // the stop owed since the deadline went out on the connect
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - a GoTo whose disconnect stop failed is stopped by the next connect",
           "[skywatcher][async][slewfailure][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;

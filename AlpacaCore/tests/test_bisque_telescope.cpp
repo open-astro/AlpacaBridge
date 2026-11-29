@@ -1653,7 +1653,7 @@ TEST_CASE("Bisque FindHome - returns at once and Slewing reads true until AtHome
 TEST_CASE("Bisque Park - a failed Park keeps its error in AtPark, AtHome and Slewing until a reconnect (#2809)",
           "[bisque][telescope][taskclock][park]") {
     ClockedBisque rig;
-    rig.mount.park_polls_needed = 100000;  // never parks: the poll times out after 120 s
+    rig.mount.park_polls_needed = 100000;  // never parks: the poll times out after 300 s (#2824)
     auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
     CHECK(parked.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
     const auto kept = [&] {
@@ -2191,7 +2191,7 @@ TEST_CASE("Bisque Telescope Driver spec audit - SiteElevation never set throws I
     CHECK(driver->get_site_elevation() == 42.0);
 }
 
-// #1838: park() sends Park and polls IsParked for up to 120 s before it sets parked_, so a slew in that window
+// #1838: park() sends Park and polls IsParked for up to 300 s before it sets parked_, so a slew in that window
 // passed the parked_ check and went to the wire. A park in progress refuses a slew like a parked mount.
 TEST_CASE("Bisque slew - a park in progress refuses both slew forms and sends no slew (#1838)",
           "[bisque][telescope][taskclock][park-race]") {
