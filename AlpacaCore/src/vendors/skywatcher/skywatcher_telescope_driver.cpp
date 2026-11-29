@@ -5993,7 +5993,7 @@ private:
     // Hardware/manual slewing state WITHOUT the parking_ override. The park
     // task's own wait_for_slew_complete must poll this variant: polling
     // get_slewing_locked() while parking_ is set can never see "stopped" and
-    // times out at 180s (AtPark stays false -- ConformU Park failure).
+    // times out at util::park_time_budget() (AtPark stays false -- ConformU Park failure).
     //
     // honor_force_window: client-facing reads (get_slewing_locked, the
     // FindHome already-at-home check) pass true, so Slewing reads true from
