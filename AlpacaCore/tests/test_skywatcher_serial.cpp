@@ -29,6 +29,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -41,6 +42,7 @@
 #include "driver_rig.h"
 #include "fake_pty_write.h"
 #include "fake_skywatcher_serial_board.h"
+#include "fake_task_clock.h"
 
 using alpacacore::test::FakeMountProfile;
 using alpacacore::test::FakeSkyWatcherSerialBoard;
@@ -1869,4 +1871,64 @@ TEST_CASE("FakeSkyWatcherBoard - answers :D and :h (#2084)", "[skywatcher][unit]
     CHECK(board.handle(":S1563412") == "=");
     CHECK(board.handle(":h1") == "=563412");
     CHECK(board.handle(":h2") == "=000080");  // untouched axis: kHome 0x800000
+}
+
+namespace {
+
+// Little-endian 24-bit hex, the board's encoding (":j" replies, ":S" and ":I" payloads).
+std::string sw_u24(uint32_t v) {
+    char out[7];
+    std::snprintf(out, sizeof out, "%02X%02X%02X", v & 0xFFu, (v >> 8) & 0xFFu, (v >> 16) & 0xFFu);
+    return out;
+}
+int64_t sw_count(const std::string& reply) {
+    REQUIRE(reply.size() == 7);
+    const auto byte = [&](int i) { return std::stoul(reply.substr(1 + 2 * i, 2), nullptr, 16); };
+    return static_cast<int64_t>(byte(0) | byte(1) << 8 | byte(2) << 16) - 0x800000;
+}
+bool sw_running(alpacacore::test::FakeSkyWatcherBoard& board) { return board.handle(":f1").at(2) == '1'; }
+
+}  // namespace
+
+// The rig board, moved directly on 2026-11-29 (FakeMountProfile::rig_mc347): a 2 degree fast goto is a triangle at
+// 47,100 counts/s^2 that lands exactly, ":f" reads running ~75 ms past the last count, and a 1 deg/s speed start
+// ramps at the same rate; ":K" and ":L" both coast v^2 / 2a.
+TEST_CASE("FakeSkyWatcherBoard - the rig profile accelerates, lands and brakes as the rig board did",
+          "[skywatcher][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSkyWatcherBoard board(FakeMountProfile::rig_mc347(), clock);
+    constexpr uint32_t kTwoDegrees = 51200;  // 9,216,000 counts per revolution
+    using std::chrono::milliseconds;
+
+    SECTION("a 2 degree goto") {
+        REQUIRE(board.handle(":G100") == "=");
+        REQUIRE(board.handle(":S1" + sw_u24(0x800000 + kTwoDegrees)) == "=");
+        REQUIRE(board.handle(":J1") == "=");
+        clock.advance(milliseconds(211));
+        CHECK(sw_count(board.handle(":j1")) == Catch::Approx(1046).margin(60));  // rig: +1046 at 211 ms
+        clock.advance(milliseconds(839));
+        CHECK(sw_count(board.handle(":j1")) == Catch::Approx(25969).margin(400));  // rig: +25969 at 1050 ms
+        clock.advance(milliseconds(1050));
+        CHECK(sw_count(board.handle(":j1")) == kTwoDegrees);  // landed by 2100 ms (rig: 2100 ms), still running
+        CHECK(sw_running(board));
+        clock.advance(milliseconds(80));
+        CHECK_FALSE(sw_running(board));  // rig: cleared at 2170 ms
+    }
+    for (const char* stop : {":K1", ":L1"}) {
+        SECTION(std::string("a 1 deg/s slew ended by ") + stop) {
+            REQUIRE(board.handle(":G130") == "=");
+            REQUIRE(board.handle(":I1" + sw_u24(625)) == "=");  // 16 MHz / 625 = 25,600 counts/s
+            REQUIRE(board.handle(":J1") == "=");
+            clock.advance(milliseconds(1500));
+            const int64_t at_stop = sw_count(board.handle(":j1"));
+            CHECK(at_stop == Catch::Approx(31485).margin(150));  // rig: +31485 at 1502 ms
+            REQUIRE(board.handle(stop) == "=");
+            clock.advance(milliseconds(560));
+            CHECK(sw_running(board));
+            clock.advance(milliseconds(70));
+            CHECK_FALSE(sw_running(board));  // rig: cleared after 615 ms
+            CHECK(sw_count(board.handle(":j1")) - at_stop == Catch::Approx(6991).margin(60));  // rig: coast 6991
+        }
+    }
+    SECTION("an axis 3 position read answers axis 1") { CHECK(board.handle(":j3") == board.handle(":j1")); }
 }
