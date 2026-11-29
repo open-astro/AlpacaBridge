@@ -1681,12 +1681,8 @@ TEST_CASE("Celestron CGX USB Telescope Driver - connects and homes both motor co
     mount.complete_axis_home(0x10);
     mount.complete_axis_home(0x11);
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (!driver->get_at_home() && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    REQUIRE(driver->get_at_home());
-    CHECK_FALSE(driver->get_slewing());
+    // The home body publishes AtHome, then its motion slot ends: wait for both, as every other home here does (#2851).
+    REQUIRE(wait_until([&] { return driver->get_at_home() && !driver->get_slewing(); }));
     CHECK(driver->get_declination() > 89.99);
 
     const auto retry_home = [&] {
