@@ -121,6 +121,14 @@ public:
     static constexpr long kEarlyFrameToleranceDivisor{1000};
     static constexpr std::chrono::milliseconds kUsb2FailWindow{500};
     static constexpr long kUsb2FailMinExposureUs{3'000'000};
+    // Issue #2850 (ASI120MM Mini, SDK 1.41 debug log, Raspberry Pi 4): an exposure register above 100 ms runs the
+    // sensor at its slowest clock (24, against 41 at 10 ms). A bin 2 format written at one clock and snapped at the
+    // other never delivered its frame (EXP_FAILED), and every later frame at any bin failed until a power cycle;
+    // reconnects did not clear it. On a camera whose is_usb3 is false such a start reports Failed and wedges the fake
+    // until replug(), the only reset. Bin 1 failed the same way after a delivered frame and a frame-size change (the
+    // #2862 collaborator run on the Pi 4); a bin 1 format written with no frame before it, or at the same size, is
+    // exempt: its format written at the fast clock serves a long exposure (#2417).
+    static constexpr long kSlowClockAboveUs{100'000};
 
     static CameraInfo default_camera() {
         CameraInfo info;
@@ -139,10 +147,6 @@ public:
         return info;
     }
 
-    // The camera the ConformU fake server serves (conformu_camera_factories.h): bins 1 to 4 listed under MaxBin 4 and a
-    // sensor whose binned size is a multiple of eight wide and even high at each of them, so every bin and the full
-    // frame at it is a frame the driver accepts (the default camera's 16 pixels leave 4 at bin 4, which the width
-    // alignment refuses). default_camera() keeps its 16 x 8 sensor: the unit cases pin its pixel patterns.
     // Measured behaviour of one real camera (the rig's ASI533MC Pro and ASI120MM Mini, Raspberry Pi 5, SDK 1.41, direct
     // SDK probes with the service stopped on 2026-11-26 and 2026-11-29). apply_model() makes the fake answer with it;
     // without one the fake keeps its plain behaviour. Geometry (camera.max_width and friends) is left to the test.
@@ -236,10 +240,16 @@ public:
         model_ = std::move(model);
     }
 
+    // The camera the ConformU fake server serves (conformu_camera_factories.h): bins 1 to 4 listed under MaxBin 4 and a
+    // sensor whose binned size is a multiple of eight wide and even high at each of them, so every bin and the full
+    // frame at it is a frame the driver accepts (the default camera's 16 pixels leave 4 at bin 4, which the width
+    // alignment refuses). default_camera() keeps its 16 x 8 sensor: the unit cases pin its pixel patterns. USB 2.0, so
+    // ConformU's binned exposures go through the #2850 clock rule (kSlowClockAboveUs).
     static CameraInfo conformu_camera() {
         CameraInfo info = default_camera();
         info.max_width = 192;
         info.max_height = 96;
+        info.is_usb3 = false;
         info.supported_bins = {1, 2, 3, 4};
         return info;
     }
@@ -343,6 +353,7 @@ public:
         std::lock_guard lock(mutex_);
         units_ = std::move(units);
         open_ids_.clear();
+        clock_wedged_ = false;  // the power cycle (#2850)
         removed = false;
         pulled = false;
     }
@@ -509,9 +520,11 @@ public:
     void raw_set_roi_format(int camera_id, int width, int height, int bin, ImageType type) {
         std::lock_guard lock(mutex_);
         require_open_locked(camera_id);
+        resized_after_frame_ = frame_delivered_ && (width != roi_.width || height != roi_.height);
         roi_ = {width, height, bin, type};
         // ASISetROIFormat centres the ROI on the sensor; the caller sets the start position again after it.
         start_pos_ = {(camera.max_width / bin - width) / 2, (camera.max_height / bin - height) / 2};
+        format_at_slow_clock_ = exposure_register_locked() > kSlowClockAboveUs;
         const auto exposure = controls_.find(ControlType::Exposure);
         long_format_pending_ =
             model_ && model_->early_frame_fraction > 0.0 && exposure != controls_.end() && exposure->second > 100'000;
@@ -560,6 +573,12 @@ public:
             ready_at_ = exposure_clock->now() + ready_after;
         }
         if (fail_every_exposure) status_ = ExposureStatus::Failed;
+        if (!camera.is_usb3) {
+            const bool snap_at_slow_clock = exposure_register_locked() > kSlowClockAboveUs;
+            const bool clock_bound_format = roi_.bin > 1 || resized_after_frame_;
+            if (clock_bound_format && snap_at_slow_clock != format_at_slow_clock_) clock_wedged_ = true;
+            if (clock_wedged_) status_ = ExposureStatus::Failed;
+        }
         if (usb2_settle_clock != nullptr) {
             const auto now = usb2_settle_clock->now();
             start_times_.push_back(now);
@@ -653,6 +672,7 @@ public:
             if (error.empty()) {
                 const auto copy_size = std::min(static_cast<std::size_t>(buffer_size), frame_bytes.size());
                 if (copy_size > 0) std::memcpy(buffer, frame_bytes.data(), copy_size);
+                frame_delivered_ = true;
             }
         }
         {
@@ -818,6 +838,11 @@ private:
         if (fail_close) throw AlpacaException("scripted close failure", AlpacaError::DriverException);
     }
 
+    long exposure_register_locked() const {
+        const auto it = controls_.find(ControlType::Exposure);
+        return it == controls_.end() ? 0 : it->second;
+    }
+
     // An id that is no longer attached answers ASI_ERROR_INVALID_ID, which the wrapper maps to NotConnected on a
     // per-device call, as it does ASI_ERROR_CAMERA_REMOVED.
     void require_open_locked(int camera_id) const {
@@ -895,6 +920,10 @@ private:
     bool bandwidth_auto_{false};
     std::vector<long> exposure_at_bandwidth_writes_;
     ROIDescription roi_{};
+    bool format_at_slow_clock_{false};  // the exposure register was above kSlowClockAboveUs at the last format write
+    bool clock_wedged_{false};          // #2850: every exposure fails until replug()
+    bool frame_delivered_{false};       // a frame was downloaded since the fake was built
+    bool resized_after_frame_{false};   // the last format write changed the frame size after a delivered frame
     StartPosition start_pos_{};
     ExposureStatus status_{ExposureStatus::Idle};
     std::deque<ExposureStatus> status_script_;

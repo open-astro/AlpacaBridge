@@ -770,7 +770,8 @@ void refused_start_keeps_move_axis(const std::function<void(alpacacore::Telescop
 
 TEST_CASE("Celestron slot - a refused goto start keeps a MoveAxis in motion reported",
           "[celestron][telescope][async][slot]") {
-    refused_start_keeps_move_axis([](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(6.5, 25.0); });
+    refused_start_keeps_move_axis(
+        [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(no_flip_ra_hours(), 25.0); });
 }
 
 TEST_CASE("Celestron slot - a refused park start keeps a MoveAxis in motion reported",
@@ -804,7 +805,8 @@ TEST_CASE("Celestron slot - a refused park start keeps AtHome after FindHome", "
 
 TEST_CASE("Celestron slot - a refused goto start stops the mount when it replaced a goto",
           "[celestron][telescope][async][slot]") {
-    refused_slot_start_stops_mount([](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(6.5, 25.0); });
+    refused_slot_start_stops_mount(
+        [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(no_flip_ra_hours(), 25.0); });
 }
 
 TEST_CASE("Celestron slot - a refused park start stops the mount when it replaced a goto",
@@ -880,7 +882,7 @@ TEST_CASE("Celestron sync - a blocking slew reaps a prior async slew task",
     std::atomic<bool> sync_done{false};
     std::optional<std::string> sync_error;
     std::thread syncer([&] {
-        sync_error = thrown_by([&] { driver->slew_to_coordinates(6.0, 22.0); });
+        sync_error = thrown_by([&] { driver->slew_to_coordinates(no_flip_ra_hours(), 22.0); });
         sync_done.store(true);
     });
     // #2518: the blocking slew's own GOTO reaching the fake proves it claimed the slot. Before that, virtual time
@@ -2502,12 +2504,15 @@ TEST_CASE("Celestron GOTO - a GOTO reply other than # is not a confirmed GOTO",
     auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     st->odd_goto_reply.store(true);
+    // Slewing raises the failure as soon as fail_slew() stores it, before its stop reaches the mount: the M is held
+    // 300 ms so the case waits for it instead of racing it (it failed CI that way on #2909).
+    st->stop_gate_ms.store(300);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
     std::string message;
     REQUIRE(wait_until([&] { return read_slewing(*driver, &message) != SlewingRead::True; }, 10s));
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
     CHECK(message.find("not confirmed") != std::string::npos);
-    CHECK(st->cancel_goto_count.load() >= 1);
+    CHECK(wait_until([&] { return st->cancel_goto_count.load() >= 1; }, 3s));  // the unconfirmed GOTO got a stop
     driver->set_connected(false);
 }
 
@@ -3010,5 +3015,75 @@ TEST_CASE("Celestron Command* - with Allow raw motion commands on a GOTO and a m
     require_alpaca_error([&] { (void)driver->command_blind(kRawGoto, true); },
                          alpacacore::AlpacaError::InvalidOperation);
     CHECK(st->goto_requests.load() == gotos + 1);
+    driver->set_connected(false);
+}
+
+// #2767: on this pier-W GEM a target one hour east of the meridian (HA = -1 h) needs the forced meridian flip, which
+// drives both motors with MC_GOTO_FAST past the handset's own GOTO and its limits. Until a rig run validates that path,
+// each GoTo that needs it is refused before anything is sent; a target that needs no flip still slews through the HC.
+namespace {
+
+int mc_goto_fast_count(FakeCelestronHandset& st) {
+    std::lock_guard<std::mutex> lock(st.command_mutex);
+    return static_cast<int>(std::count_if(st.commands.begin(), st.commands.end(), [](const std::string& command) {
+        return command.size() >= 4 && command[0] == 'P' && static_cast<unsigned char>(command[3]) == 0x02;
+    }));
+}
+
+}  // namespace
+
+TEST_CASE("Celestron NexStar - a GoTo that needs the forced meridian flip is refused and sends no motor GOTO",
+          "[celestron][telescope][async][goto-safety]") {
+    // A refusal a client can trigger is not logged at WARNING or above (decision 0007 rule 9).
+    std::atomic<int> flip_warnings{0};
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
+    } sink_guard;
+    alpacacore::logging::set_log_sink(
+        [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
+            if (level >= alpacacore::logging::LogLevel::Warn && component == "Celestron" &&
+                message.find("meridian flip") != std::string_view::npos) {
+                ++flip_warnings;
+            }
+        });
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const double ra_before = driver->get_right_ascension();
+    const double dec_before = driver->get_declination();
+    const double flip_ra = std::fmod(no_flip_ra_hours() + 2.0, 24.0);
+    driver->set_target_right_ascension(flip_ra);
+    driver->set_target_declination(20.0);
+
+    const std::vector<std::pair<const char*, std::function<void()>>> gotos = {
+        {"SlewToCoordinates", [&] { driver->slew_to_coordinates(flip_ra, 20.0); }},
+        {"SlewToCoordinatesAsync", [&] { driver->slew_to_coordinates_async(flip_ra, 20.0); }},
+        {"SlewToTarget", [&] { driver->slew_to_target(); }},
+        {"SlewToTargetAsync", [&] { driver->slew_to_target_async(); }},
+    };
+    for (const auto& [member, call] : gotos) {
+        INFO(member);
+        std::string message;
+        CHECK(alpacacore::test::error_code_of(call, &message) == alpacacore::AlpacaError::InvalidOperation);
+        CHECK(message.find("forced meridian flip") != std::string::npos);
+        CHECK(message.find("disabled pending validation") != std::string::npos);
+        CHECK_FALSE(driver->get_slewing());
+    }
+    // Nothing moved: no motor GOTO, no HC GOTO, and the mount reports where it was.
+    CHECK_FALSE(wait_until([&] { return st->goto_count.load() != 0; }, 300ms));
+    CHECK(mc_goto_fast_count(*st) == 0);
+    CHECK(st->goto_requests.load() == 0);
+    CHECK(driver->get_right_ascension() == ra_before);
+    CHECK(driver->get_declination() == dec_before);
+    CHECK(flip_warnings.load() == 0);
+
+    // A target that needs no flip slews as before: one HC GOTO, still no motor GOTO.
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
+    CHECK(wait_until([&] { return st->goto_count.load() == 1; }, 3s));
+    CHECK(st->goto_requests.load() == 1);
+    CHECK(mc_goto_fast_count(*st) == 0);
     driver->set_connected(false);
 }
