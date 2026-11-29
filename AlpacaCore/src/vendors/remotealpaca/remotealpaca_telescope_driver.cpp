@@ -69,6 +69,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -804,6 +805,14 @@ public:
     // Set while no command runs; a caller that waits for an earlier command calls it first.
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
 
+    void set_command_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        proxy_.set_command_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_move_axis_cap_spawn(const std::function<std::thread(std::function<void()>)>& spawn) {
+        for (auto& cap : move_axis_cap_) cap->set_spawn_for_testing(spawn);
+    }
+
 protected:
     // DeviceState's TimeStamp is when the served frame was measured, not the request time (decision 0010).
     std::optional<std::chrono::nanoseconds> device_state_age() const override {
@@ -825,7 +834,7 @@ private:
         }
     }
 
-    void refuse_synchronous_slew(const char* member, const char* async_member) const {
+    [[noreturn]] void refuse_synchronous_slew(const char* member, const char* async_member) const {
         proxy_.require_connected();
         throw AlpacaException(std::string(member) +
                                   " is deprecated in ITelescopeV4 and not proxied (CanSlew is false); "
@@ -1214,30 +1223,31 @@ private:
     // and the coordinate of each such axis is pinned then.
 
     util::StopVerifyHooks cap_hooks(int axis, util::OperationContext& cap) {
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, &cap] {
-            proxy_.run_command([this, axis, &cap](util::OperationContext&) {
-                // A cap a renewal, a stop, AbortSlew or a disconnect ended sends nothing (decision 0006 rule 6).
-                if (cap.stop_reason() != util::StopReason::None || !axis_moving(axis)) return;
-                proxy_.client().put("moveaxis", {{"Axis", std::to_string(axis)}, {"Rate", "0"}});
-            });
+        return {
+            .send_stop =
+                [this, axis, &cap] {
+                    proxy_.run_command([this, axis, &cap](util::OperationContext&) {
+                        // Ended by a renewal, a stop, AbortSlew or a disconnect: send nothing (decision 0006 rule 6).
+                        if (cap.stop_reason() != util::StopReason::None || !axis_moving(axis)) return;
+                        proxy_.client().put("moveaxis", {{"Axis", std::to_string(axis)}, {"Rate", "0"}});
+                    });
+                },
+            .read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
+                if (!proxy_.connected()) return std::nullopt;
+                if (other_axis_moving(axis)) return util::MotionStatusReading{false, proxy_.clock().now()};
+                const bool moving = proxy_.client().get_bool("slewing");
+                return util::MotionStatusReading{moving, proxy_.clock().now()};
+            },
+            .read_position = [this, axis]() -> std::optional<util::PositionReading> {
+                if (!proxy_.connected()) return std::nullopt;
+                RemoteAlpacaClient& client = proxy_.client();
+                util::MountPosition position{client.get_double("rightascension"), client.get_double("declination")};
+                // Pin the coordinate another axis of this server's moves (0 RA, 1 Dec); axis 2 moves neither.
+                if (axis != 0 && axis_moving(0)) position.ra_hours = 0.0;
+                if (axis != 1 && axis_moving(1)) position.dec_degrees = 0.0;
+                return util::PositionReading{position, proxy_.clock().now()};
+            },
         };
-        hooks.read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
-            if (!proxy_.connected()) return std::nullopt;
-            if (other_axis_moving(axis)) return util::MotionStatusReading{false, proxy_.clock().now()};
-            const bool moving = proxy_.client().get_bool("slewing");
-            return util::MotionStatusReading{moving, proxy_.clock().now()};
-        };
-        hooks.read_position = [this, axis]() -> std::optional<util::PositionReading> {
-            if (!proxy_.connected()) return std::nullopt;
-            RemoteAlpacaClient& client = proxy_.client();
-            util::MountPosition position{client.get_double("rightascension"), client.get_double("declination")};
-            // Pin the coordinate another axis of this server's moves (0 RA, 1 Dec); axis 2 moves neither.
-            if (axis != 0 && axis_moving(0)) position.ra_hours = 0.0;
-            if (axis != 1 && axis_moving(1)) position.dec_degrees = 0.0;
-            return util::PositionReading{position, proxy_.clock().now()};
-        };
-        return hooks;
     }
 
     // ── Connect ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1434,6 +1444,19 @@ void set_command_hook_for_testing(TelescopeDriver& driver, std::function<void()>
 void set_command_waiting_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
         remote->set_command_waiting_hook(std::move(hook));
+    }
+}
+
+void set_command_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
+        remote->set_command_spawn(std::move(spawn));
+    }
+}
+
+void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
+                                         std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
+        remote->set_move_axis_cap_spawn(spawn);
     }
 }
 
