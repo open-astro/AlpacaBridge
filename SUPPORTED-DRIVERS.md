@@ -40,7 +40,7 @@ This document lists all hardware vendors and device types that are verified to w
 
 ## Camera Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device of another Alpaca server through this one. `CameraState`, `ImageReady`, the temperatures and `CoolerPower` are the values of the last poll of the other server; `StartExposure` reads `CameraState` Exposing at once, and the image is downloaded from the other server as ImageBytes when a client reads `ImageArray` (an other server that serves `ImageArray` only as JSON is not supported). `AbortExposure` and `StopExposure` are sent even while the polls fail. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device of another Alpaca server through this one. `CameraState`, `ImageReady`, the temperatures and `CoolerPower` are the values of the last poll of the other server; `StartExposure` reads `CameraState` Exposing at once, and the image is downloaded from the other server as ImageBytes when a client reads `ImageArray` (an other server that serves `ImageArray` only as JSON is not supported). `AbortExposure` and `StopExposure` are sent even while the polls fail. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-camera-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 ### Altair
 
