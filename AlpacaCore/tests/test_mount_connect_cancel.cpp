@@ -356,4 +356,33 @@ TEST_CASE("Mount connect cancel - ZWO: a Disconnect ends a pending TCP connect",
         alpacacore::vendor::zwo::create_zwo_telescope_with_site(0, info, kLatitude, kLongitude, kElevation, false);
     require_cancelled(*driver, "ZWO mount");
 }
+
+// The sync gate (record_disconnect_if_connect_in_flight()) over a real driver: ZWO's set_connected(false) checks it
+// before it takes its transition lock, so a synchronous Connected=false during the pending connect returns at once and
+// cancels it. The other mount drivers take their transition lock first, so their sync disconnect waits for the connect.
+// Falsified by: async_connectable.h record_disconnect_if_connect_in_flight() not setting connect_cancel_ (the connect
+// waits out its 7000 ms timeout)
+TEST_CASE("Mount connect cancel - ZWO: a synchronous Connected=false ends a pending TCP connect",
+          "[zwo][network][issue2712]") {
+    SilentListener silent;
+    REQUIRE(silent.ok());
+    alpacacore::vendor::zwo::ConnectionInfo info;
+    info.type = alpacacore::vendor::zwo::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = silent.port();
+    auto driver =
+        alpacacore::vendor::zwo::create_zwo_telescope_with_site(0, info, kLatitude, kLongitude, kElevation, false);
+    driver->connect();
+    std::this_thread::sleep_for(300ms);
+    REQUIRE(driver->get_connecting());
+    const auto start = Clock::now();
+    driver->set_connected(false);
+    CHECK(Clock::now() - start < 500ms);  // recorded, nothing torn down
+    while (driver->get_connecting() && Clock::now() - start < 10s) std::this_thread::sleep_for(5ms);
+    const auto took = Clock::now() - start;
+    INFO("Connecting true for " << std::chrono::duration_cast<std::chrono::milliseconds>(took).count() << " ms");
+    CHECK(took < 1s);
+    CHECK(driver->get_last_connect_error() == "ZWO mount connection cancelled by Disconnect");
+    CHECK_FALSE(driver->get_connected());
+}
 #endif  // ALPACACORE_ENABLE_ZWO
