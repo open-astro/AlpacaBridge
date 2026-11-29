@@ -698,17 +698,19 @@ TEST_CASE("QHY Q-Focuser wrapper - a reply read that fails is a lost link at onc
         alpacacore::test::wait_until([&] { return fake.kicks() > kicks_before + 1; }, std::chrono::milliseconds(300)));
 }
 
-TEST_CASE("QHY Q-Focuser wrapper - a repeated idx with no fresh reply by the deadline returns the first match",
+TEST_CASE("QHY Q-Focuser wrapper - a repeated idx with no fresh reply returns the first match when the window ends",
           "[qhy][focuser][unit]") {
-    // #2042: the second position exchange in a row waits kFreshReplyWaitMs (50 ms) for a fresh reply. With a
-    // reply deadline inside that window, the deadline ends the wait and the first match stands.
+    // #2042: the second position exchange in a row keeps its first match and waits kFreshReplyWaitMs (50 ms) for
+    // a fresh one. The pty fake is not one behind and answers once, so no fresh reply ever comes: the window ends
+    // and the first match stands, whenever the reply arrives inside the 3 s reply deadline.
     alpacacore::test::FakeQhyQFocuser fake;
     alpacacore::vendor::qhy::QFocuserProtocolWrapper wrapper;
-    (void)wrapper.connect(wrapper_config(fake, 49));
+    (void)wrapper.connect(wrapper_config(fake));
 
     CHECK(wrapper.get_position() == 1000);
     fake.set_position(1200);
     CHECK(wrapper.get_position() == 1200);
+    CHECK(fake.count("\"cmd_id\":5}") == 2);
 }
 
 TEST_CASE("QHY Q-Focuser Driver - a MaxStep below 1 reads 1", "[qhy][focuser][unit]") {

@@ -4843,3 +4843,31 @@ TEST_CASE("QHY Camera Driver - a std::exception from the cooler OFF body is logg
     CHECK(logs.find("Cooler OFF cleanup failed") == "Cooler OFF cleanup failed: the OFF start was refused");
     CHECK(sdk.pwm_off_writes.load() == 0);
 }
+
+TEST_CASE("QHY Camera Driver - a reconnect to fewer readout modes while ReadoutMode waits for I/O is InvalidValue",
+          "[qhy][camera][unit]") {
+    // The setter checks the index under the state lock, then waits for the configuration I/O lock. The hook runs
+    // in that window: a disconnect and a reconnect to the same camera, now reporting one mode, land there, so the
+    // check under the I/O lock meets the shorter list.
+    auto fake = make_fake();  // two modes
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    REQUIRE(driver->get_readout_modes().size() == 2);
+    bool ran = false;
+    alpacacore::vendor::qhy::set_readout_mode_io_wait_hook_for_testing(*driver, [&] {
+        if (ran) return;
+        ran = true;
+        driver->set_connected(false);
+        fake.readout_modes = {"Full Resolution"};
+        driver->set_connected(true);
+    });
+
+    require_alpaca_error([&] { driver->set_readout_mode(1); }, AlpacaError::InvalidValue);
+    CHECK(ran);
+    CHECK(driver->get_readout_modes().size() == 1);
+    CHECK(driver->get_readout_mode() == 0);
+    CHECK(fake.call_count("set_readout_mode") == 0);
+    alpacacore::vendor::qhy::set_readout_mode_io_wait_hook_for_testing(*driver, nullptr);
+    driver->set_connected(false);
+}

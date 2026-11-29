@@ -631,29 +631,26 @@ private:
         const bool repeats = last_reply_idx_ >= 0 && (last_reply_idx_ == expected_idx || last_reply_idx_ == alt_idx);
         std::optional<std::map<std::string, std::string>> stale;
         std::int32_t stale_idx = -2;  // the stale reply's own idx: what the firmware holds when no fresh one comes
-        std::chrono::steady_clock::time_point fresh_deadline{};
         auto finish = [&](std::int32_t idx) { last_reply_idx_ = idx; };
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        // Cut to the fresh reply's window once a first match is held; the first match is returned after the loop.
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         while (std::chrono::steady_clock::now() < deadline) {
             bool link_dead = false;
             const auto slice_start = std::chrono::steady_clock::now();
             int slice_ms = kKickSliceMs;
             if (stale.has_value()) {
-                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(fresh_deadline - slice_start);
-                if (left.count() <= 0) {
-                    finish(stale_idx);
-                    return *stale;
-                }
-                slice_ms = static_cast<int>(std::min<long long>(slice_ms, left.count()));
+                // Read no further than the window's end.
+                const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - slice_start).count();
+                slice_ms = static_cast<int>(std::clamp<long long>(left, 0, slice_ms));
             }
             const std::string reply =
                 read_json_object([this](char* c, int ms) { return link_.read(c, 1, ms); }, slice_ms, link_dead);
             if (link_dead) fail_link_locked();
             if (reply.empty()) {
                 if (stale.has_value()) {
-                    // No fresh reply yet. The loop top returns the first match once the window has run out: the
-                    // link is not one behind (or the fresh reply was lost). No re-kick: a kick only re-transmits
-                    // what is already read.
+                    // No fresh reply yet. The first match is returned once the window has run out: the link is not
+                    // one behind (or the fresh reply was lost). No re-kick: a kick only re-transmits what is
+                    // already read.
                     continue;
                 }
                 // Fallback: the proactive kick did not clock the reply out
@@ -689,7 +686,8 @@ private:
                 if (repeats && !stale.has_value()) {
                     stale = std::move(fields);
                     stale_idx = idx;
-                    fresh_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kFreshReplyWaitMs);
+                    deadline = std::min(
+                        deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(kFreshReplyWaitMs));
                     continue;
                 }
                 finish(idx);

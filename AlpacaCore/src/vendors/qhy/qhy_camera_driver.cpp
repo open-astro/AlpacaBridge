@@ -415,6 +415,11 @@ private:
         exposure_range_valid_ = false;
         lock.unlock();
 
+        // Set by the publish below, read after it with no lock held.
+        uint64_t generation = 0;
+        bool has_cooler = false;
+        bool cooler_on = false;
+        uint64_t cooler_on_request = 0;
         sdk_.open_camera(id);
         // Roll back the ref-counted open if any init step throws: open_camera()
         // now shares one handle per camera_id with the CFW driver via an
@@ -465,7 +470,9 @@ private:
                     ALPACA_LOG_DEBUG("QHY", "Connect-time CURTEMP seed failed: " + std::string(e.what()));
                 }
             }
-            lock.lock();
+            // One hold of mutex_ publishes the state and flips Connected, as before. Its own guard releases mutex_
+            // when a step in it throws, so the rollback below never runs the SDK close under the state lock.
+            std::lock_guard<std::mutex> publish(mutex_);
             camera_id_ = id;
             camera_info_ = std::move(info);
             camera_info_valid_ = info_valid;
@@ -489,10 +496,12 @@ private:
             telemetry_ccd_temp_c_ = temperature;
             telemetry_temp_valid_ = temp_valid;
             telemetry_temp_unsupported_ = false;
+            connected_.store(true);
+            generation = ++connection_generation_;
+            has_cooler = camera_info_.has_cooler;
+            cooler_on = cooler_on_;
+            cooler_on_request = cooler_on_requests_;
         } catch (...) {
-            if (lock.owns_lock()) {
-                lock.unlock();
-            }
             try {
                 sdk_.close_camera(id);
             } catch (const std::exception& e) {
@@ -500,12 +509,6 @@ private:
             }
             throw;
         }
-        connected_.store(true);
-        const auto generation = ++connection_generation_;
-        const bool has_cooler = camera_info_.has_cooler;
-        const bool cooler_on = cooler_on_;
-        const uint64_t cooler_on_request = cooler_on_requests_;
-        lock.unlock();
         io_lock.unlock();
         transition_lock.unlock();
 
@@ -1003,14 +1006,17 @@ public:
     }
 
     void set_readout_mode(int mode) override {
+        std::function<void()> io_wait_hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
             if (mode < 0 || mode >= static_cast<int>(readout_modes_.size())) {
                 throw AlpacaException("Invalid readout mode index", AlpacaError::InvalidValue);
             }
+            io_wait_hook = readout_mode_io_wait_hook_;
         }
         check_configuration_write();
+        if (io_wait_hook) io_wait_hook();  // test seam: the window the check under io_mutex_ below guards
         std::lock_guard<std::mutex> io_lock(io_mutex_);
         std::unique_lock<std::mutex> lock(mutex_);
         ensure_connected();
@@ -1398,6 +1404,10 @@ public:
     void set_telemetry_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         telemetry_slot_.set_spawn_for_testing(std::move(spawn));
     }
+    void set_readout_mode_io_wait_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        readout_mode_io_wait_hook_ = std::move(hook);
+    }
 
 private:
     // What one exposure body needs, snapshotted by start_exposure under mutex_ with the reservation: the body reads
@@ -1744,6 +1754,8 @@ private:
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
     uint64_t connection_generation_{0};  // state lock; rejects obsolete worker-start tails
+    // Guarded by mutex_. Test seam (set_readout_mode_io_wait_hook_for_testing); empty in production.
+    std::function<void()> readout_mode_io_wait_hook_;
     bool disconnecting_{false};
 
     QHYControlRange exposure_range_{};  // Refreshed outside acquisitions; validation must not queue behind download.
@@ -2378,6 +2390,12 @@ void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread
 void set_telemetry_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* qhy = dynamic_cast<QHYCameraDriver*>(&driver)) {
         qhy->set_telemetry_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_readout_mode_io_wait_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
+    if (auto* qhy = dynamic_cast<QHYCameraDriver*>(&driver)) {
+        qhy->set_readout_mode_io_wait_hook_for_testing(std::move(hook));
     }
 }
 

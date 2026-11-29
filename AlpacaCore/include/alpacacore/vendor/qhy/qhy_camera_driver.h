@@ -112,4 +112,11 @@ void set_disconnect_stop_hook_for_testing(CameraDriver& driver, std::function<vo
 void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 void set_telemetry_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 
+/**
+ * @brief Test-only seam (#2887): ReadoutMode's setter runs `hook` after its range check under the state lock and
+ * before it takes the configuration I/O lock, with no driver lock held, so a case can disconnect and reconnect in
+ * that window. Empty by default. A driver that is not a QHY camera is ignored.
+ */
+void set_readout_mode_io_wait_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
+
 } // namespace alpacacore::vendor::qhy
