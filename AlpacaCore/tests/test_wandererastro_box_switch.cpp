@@ -237,7 +237,7 @@ TEST_CASE("WandererAstro Box Switch Driver - Silent link faults reads, frames re
     REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(1)));
     const auto sent_before = box.commands().size();
     CHECK(value_read_throws());
-    CHECK(driver->get_connected());  // the client decides whether to reconnect
+    CHECK(driver->get_connected());                 // the client decides whether to reconnect
     CHECK_FALSE(driver->get_link_fault().empty());  // surfaced to the management listing
     require_alpaca_error([&]() { (void)driver->get_switch_value(14); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { (void)driver->get_switch(7); }, alpacacore::AlpacaError::DriverException);
@@ -700,4 +700,113 @@ TEST_CASE("WandererAstro Box Switch Driver - EBADF on the device's fd loses the 
         wait_for_2262([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::milliseconds(2000)));
     CHECK_NOTHROW(driver->set_connected(false));
     CHECK(driver->get_link_fault().empty());  // decision 0009 rule 5: a Disconnect clears the reason
+}
+
+// ---------------------------------------------------------------------------
+// FakeSerialStreamer WandererBox mode (#2905): the opt-in box_outputs argument makes each output command the box
+// takes rewrite that output's frame field, so a switch write can be read back from the stream.
+// ---------------------------------------------------------------------------
+
+#include <fcntl.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+// A box-mode streamer: the frame follows the box's output commands.
+alpacacore::test::FakeSerialStreamer box_mode_streamer(const char* frame) {
+    return {frame, std::chrono::milliseconds(50), std::chrono::milliseconds(0), std::chrono::milliseconds(0), 0.0,
+            true};
+}
+
+// Writes each command, '\n'-terminated, on @p streamer's slave as the driver would, and waits until the fake has
+// recorded every one (a box-mode command is applied under the lock that records it).
+bool send_box_commands(const alpacacore::test::FakeSerialStreamer& streamer, const std::vector<std::string>& commands) {
+    const int fd = ::open(streamer.slave_path().c_str(), O_RDWR | O_NOCTTY);
+    if (fd < 0) return false;
+    termios tio{};
+    bool ok = ::tcgetattr(fd, &tio) == 0;
+    ::cfmakeraw(&tio);
+    ok = ok && ::tcsetattr(fd, TCSANOW, &tio) == 0;
+    for (const auto& command : commands) {
+        const std::string line = command + "\n";
+        ok = ok && ::write(fd, line.data(), line.size()) == static_cast<ssize_t>(line.size());
+    }
+    ::close(fd);
+    return ok && alpacacore::test::wait_until(
+                     [&] {
+                         return std::all_of(commands.begin(), commands.end(),
+                                            [&](const std::string& c) { return streamer.received(c); });
+                     },
+                     std::chrono::seconds(5));
+}
+
+}  // namespace
+
+// Falsified by: fake_serial_streamer.h apply_box_command writing a three-digit command to field family + 1.
+TEST_CASE("FakeSerialStreamer - box mode rewrites each output's frame field", "[wandererastro][switch][unit][fake]") {
+    auto box = box_mode_streamer(kBoxFrame);
+    REQUIRE(send_box_commands(
+        box, {"110", "120", "130", "140", "150", "100", "5010", "6128", "7255", "200", "210", "20095"}));
+    CHECK(
+        box.frame() ==
+        "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A0A0A0A0A0A0A10A128A255A0A0A95A\n");
+
+    REQUIRE(send_box_commands(box, {"111", "121", "131", "141", "151", "101", "5000", "201", "211", "20132"}));
+    CHECK(
+        box.frame() ==
+        "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A128A255A1A1A132A\n");
+}
+
+// Falsified by: fake_serial_streamer.h apply_box_command dropping the PWM value <= 255 check.
+TEST_CASE("FakeSerialStreamer - box mode ignores a value the box refuses", "[wandererastro][switch][unit][fake]") {
+    auto box = box_mode_streamer(kBoxFrame);
+    // PWM above 255, setpoints under 5.0 and over 13.2 V, a switch state of 2, unknown families and channels,
+    // a non-digit code; then one command the box takes, so every refused one has been read first.
+    REQUIRE(send_box_commands(box, {"5256", "20049", "20133", "102", "160", "220", "4100", "8100", "11x", "6077"}));
+    CHECK(box.frame() ==
+          "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A77A0A1A1A120A\n");
+}
+
+// Falsified by: fake_serial_streamer.h FakeSerialStreamer constructor defaulting box_outputs to true.
+TEST_CASE("FakeSerialStreamer - the fixed frame ignores a box command by default",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(50));
+    REQUIRE(send_box_commands(box, {"110", "5128", "20095"}));
+    CHECK(box.frame() == kBoxFrame);
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp:506 set_usb sending
+//   12 + group in place of 11 + group.
+TEST_CASE("WandererAstro Box Switch Driver - each output write comes back in the next frame",
+          "[wandererastro][switch][unit][fake]") {
+    auto box = box_mode_streamer(kBoxFrame);
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    // Every writable output (ids 2-13) to a value the fixed frame does not hold.
+    const std::vector<std::pair<int, double>> writes{{2, 0.0}, {3, 9.5}, {4, 10.0}, {5, 128.0}, {6, 255.0}, {7, 0.0},
+                                                     {8, 0.0}, {9, 0.0}, {10, 0.0}, {11, 0.0},  {12, 0.0},  {13, 0.0}};
+    for (const auto& [id, value] : writes) {
+        driver->set_switch_value(id, value);
+    }
+    REQUIRE(alpacacore::test::wait_until([&] { return box.received("150"); },
+                                         std::chrono::seconds(5)));  // the last write's command, USB2.0 4-6 off
+
+    // A reconnect drops the commanded values, so each read below is the box's streamed frame.
+    driver->set_connected(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    for (const auto& [id, value] : writes) {
+        INFO("switch " << id);
+        CHECK(driver->get_switch_value(id) == value);
+    }
+    CHECK(driver->get_switch_value(14) == 13.1);  // a sensor no write touches
+    driver->set_connected(false);
 }
