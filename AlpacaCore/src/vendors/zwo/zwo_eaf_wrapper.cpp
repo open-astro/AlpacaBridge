@@ -12,10 +12,10 @@
 
 #include <EAF_focuser.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/zwo/zwo_eaf_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_slots.h>
 
-#include <cstring>
 #include <iomanip>
 #include <sstream>
 
@@ -124,7 +124,7 @@ std::string read_serial_number(int focuser_id) {
 ZWOEAFFocuserInfo convert_focuser_info(const EAF_INFO& info) {
     ZWOEAFFocuserInfo out;
     out.focuser_id = info.ID;
-    out.name = info.Name;
+    out.name = util::sdk_text(info.Name);
     out.max_step = info.MaxStep;
     return out;
 }
@@ -275,7 +275,7 @@ std::string ZWOEAFSDKWrapper::get_firmware_version(int focuser_id) {
 std::string ZWOEAFSDKWrapper::get_type(int focuser_id) {
     EAF_TYPE type{};
     pimpl_->table_.call(focuser_id, [&] { throw_on_error(EAFGetType(focuser_id, &type), "EAFGetType"); });
-    return std::string(type.type, strnlen(type.type, sizeof(type.type)));
+    return util::sdk_text(type.type);
 }
 
 std::string ZWOEAFSDKWrapper::get_sdk_version() {

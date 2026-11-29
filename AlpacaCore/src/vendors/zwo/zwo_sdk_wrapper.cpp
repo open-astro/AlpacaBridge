@@ -12,6 +12,7 @@
 
 #include <ASICamera2.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/zwo/zwo_sdk_wrapper.h>
 
 #include <iomanip>
@@ -287,7 +288,7 @@ void open_and_init(int camera_id) {
 ZWOCameraInfo convert_camera_info(const ASI_CAMERA_INFO& info) {
     ZWOCameraInfo out;
     out.camera_id = info.CameraID;
-    out.name = info.Name;
+    out.name = util::sdk_text(info.Name);
     out.max_width = static_cast<int>(info.MaxWidth);
     out.max_height = static_cast<int>(info.MaxHeight);
     out.is_color = (info.IsColorCam == ASI_TRUE);
@@ -461,8 +462,8 @@ std::vector<ZWOControlCaps> ZWOSDKWrapper::get_control_caps(int camera_id) {
             }
             ZWOControlCaps caps_entry;
             caps_entry.type = mapped.value();
-            caps_entry.name = sdk_caps.Name;
-            caps_entry.description = sdk_caps.Description;
+            caps_entry.name = util::sdk_text(sdk_caps.Name);
+            caps_entry.description = util::sdk_text(sdk_caps.Description);
             caps_entry.max_value = sdk_caps.MaxValue;
             caps_entry.min_value = sdk_caps.MinValue;
             caps_entry.default_value = sdk_caps.DefaultValue;

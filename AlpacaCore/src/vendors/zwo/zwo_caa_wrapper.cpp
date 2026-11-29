@@ -12,6 +12,7 @@
 
 #include <CAA_API.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/zwo/zwo_caa_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_slots.h>
 
@@ -104,7 +105,7 @@ std::string read_serial_number(int rotator_id) {
 ZWOCAARotatorInfo convert_rotator_info(const CAA_INFO& info) {
     ZWOCAARotatorInfo out;
     out.rotator_id = info.ID;
-    out.name = info.Name;
+    out.name = util::sdk_text(info.Name);
     out.max_degree = static_cast<double>(info.MaxStep);
     return out;
 }
@@ -267,7 +268,7 @@ std::string ZWOCAASDKWrapper::get_firmware_version(int rotator_id) {
 std::string ZWOCAASDKWrapper::get_rotator_type(int rotator_id) {
     CAA_TYPE type{};
     pimpl_->table_.call(rotator_id, [&] { throw_on_error(CAAGetType(rotator_id, &type), "CAAGetType"); });
-    return type.type;
+    return util::sdk_text(type.type);
 }
 
 std::string ZWOCAASDKWrapper::get_sdk_version() {

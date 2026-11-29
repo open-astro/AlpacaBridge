@@ -12,6 +12,7 @@
 
 #include <EFW_filter.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/zwo/zwo_efw_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_slots.h>
 
@@ -94,7 +95,7 @@ std::string read_serial_number(int wheel_id) {
 ZWOEFWInfo convert_wheel_info(const EFW_INFO& info) {
     ZWOEFWInfo out;
     out.wheel_id = info.ID;
-    out.name = info.Name;
+    out.name = util::sdk_text(info.Name);
     out.slot_count = info.slotNum;
     return out;
 }
