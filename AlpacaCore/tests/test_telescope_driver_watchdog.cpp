@@ -468,3 +468,27 @@ TEST_CASE("TelescopeDriver watchdog - a MoveAxis gets the MoveAxis silence inter
     book.note_move_axis("client-1", 0, 1.0, t2, book.generation());
     CHECK(driver.stop_motion_if_client_silent(t2 + seconds(5), seconds(5)));
 }
+
+TEST_CASE("TelescopeDriver watchdog - a MoveAxis noted late after an AbortSlew gets the MoveAxis silence interval",
+          "[telescope][motion-watchdog][move-axis-lease][unit]") {
+    // open-astro#2855: the AbortSlew lands while the MoveAxis is in the driver, so the note is late. The axis still
+    // runs on the mount: no lease, but the 10 s silence stop, not the configured 30 s.
+    using std::chrono::seconds;
+    constexpr auto kConfigured = std::chrono::milliseconds(seconds(30));
+    WatchdogUnitStubDriver driver;
+    driver.slewing.store(true);
+    auto& book = driver.move_axis_leases();
+    REQUIRE(book.set_lease("client-1", 2));
+    const auto t0 = std::chrono::steady_clock::now();
+    driver.note_client_activity(t0);
+    const auto before = book.generation();  // the moveaxis route reads it, then calls move_axis()
+    book.note_motion_ended();               // another client's AbortSlew
+    book.note_move_axis("client-1", 0, 1.0, t0, before);
+    CHECK(book.move_axis_running());
+    CHECK(driver.stop_expired_move_axis_leases(t0 + seconds(5)) == 0);  // the late note got no lease
+    CHECK(driver.moves.empty());
+    CHECK_FALSE(driver.stop_motion_if_client_silent(t0 + alpacacore::util::kMoveAxisSilenceStopInterval - seconds(1),
+                                                    kConfigured));
+    CHECK(driver.stop_motion_if_client_silent(t0 + alpacacore::util::kMoveAxisSilenceStopInterval, kConfigured));
+    CHECK(driver.aborts.load() == 1);
+}

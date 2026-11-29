@@ -448,8 +448,9 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
                 double rate = call.get_double("Rate");
                 util::log_info("moveaxis parsed: Axis=" + std::to_string(axis) + ", Rate=" + std::to_string(rate));
                 // open-astro#2771: note the MoveAxis the driver accepted against
-                // the caller's lease; the generation drops a note that an
-                // AbortSlew or a slew landing meanwhile already replaced.
+                // the caller's lease. A note that an AbortSlew or a slew landing
+                // meanwhile already replaced gets no lease, but still marks the
+                // axis running (#2855).
                 const auto lease_generation = telescope->move_axis_leases().generation();
                 telescope->move_axis(axis, rate);
                 telescope->move_axis_leases().note_move_axis(extract_client_key(request).key, axis, rate,

@@ -384,7 +384,8 @@ the driver's own `move_axis(axis, 0)`, one ERROR line naming the device, axis an
   nothing, so one host cycling ClientIDs cannot fill the book (#2857). Reading and clearing need no registration.
 - **What ends it.** `MoveAxis(axis, 0)` drops that axis's entry. AbortSlew, Park, FindHome, every slew route and a
   disconnected telescope drop every entry, so an expiry never stops a GoTo that followed a leased MoveAxis; a MoveAxis
-  still in the driver when one of those lands is not noted afterwards (the book's generation).
+  still in the driver when one of those lands gets no lease afterwards (the book's generation), but still counts as
+  running for the MoveAxis silence interval (#2855).
 - **The timer.** The server's 1 s timer calls `TelescopeDriver::stop_expired_move_axis_leases()` for every telescope
   in `Router::run_motion_watchdogs()`, before and whatever the silence interval is: a lease runs with
   `motion_watchdog_seconds` 0. A stop that throws is logged; the 60 s MoveAxis cap and the silence watchdog stand behind it.
