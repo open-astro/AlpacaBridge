@@ -107,11 +107,6 @@ constexpr auto kMoveAxisResendInterval = std::chrono::seconds(7);
 // AbortSlew's stops, and Slewing raises the failure. The status poll checks it for an async slew, and the
 // synchronous slew's wait uses the same bound.
 constexpr auto kGotoTimeout = std::chrono::seconds(120);
-// #2406 (#2396 AB-4): while :GU# still shows motion after an AbortSlew, the status poll sends the stops again
-// every kAbortStopRound, kAbortStopRounds rounds in all (the AbortSlew included); motion after the last one makes
-// Slewing raise.
-constexpr auto kAbortStopRound = std::chrono::seconds(2);
-constexpr int kAbortStopRounds = 3;
 // open-astro#1430: how long Park and FindHome wait for the motion they stopped
 // to end, and how long they retry a park or home OnStepX refuses as "in motion"
 // (an axis brakes for about 0.4 s at 0.5 deg/s on the HM-17; a home that just
@@ -745,6 +740,7 @@ public:
         // are joined next without the driver locks (they take them to send).
         shutdown_connection();
         stop_status_poller();
+        abort_verify_.cancel_all_and_join();  // after the poll, whose tick may start it (#2698)
         clock_resync_.cancel_all_and_join();  // takes both driver locks to write (#2419)
         move_axis_resend_.cancel_all_and_join();
         stop_move_axis_caps();
@@ -921,6 +917,7 @@ public:
         // the new session. No poll body runs during a connect. The host clock re-sync is drained the same way.
         if (!connected || !connected_ || !protocol.link_alive()) {
             stop_status_poller();
+            abort_verify_.cancel_all_and_join();  // after the poll, whose tick may start it (#2698)
             clock_resync_.cancel_all_and_join();  // every reaper holds transition_mutex_ (or is the destructor)
             stop_move_axis_caps();                // a body mid-stop takes the operation lock, so no driver lock is held
         }
@@ -1782,7 +1779,7 @@ public:
     // #2406: the next motion command ends the stored failure and the AbortSlew stop check.
     void begin_motion_command_locked(bool keep_goto_bound = false) const {
         bound_error_.clear();
-        abort_stop_rounds_ = 0;
+        end_abort_verify_locked();
         if (!keep_goto_bound) {
             goto_deadline_.reset();
             goto_target_.reset();
@@ -2078,6 +2075,7 @@ public:
     }
 
     void slew_to_coordinates(double ra, double dec) override {
+        const AbortVerifyStarter start_abort_verify_after{*this};  // a stop the wait sent is checked (#2698)
         StateLock lock(lock_gate_);
         const TargetWrites targets = target_writes_locked();  // before any check reads the mount
         util::check_equatorial_slew(kCommandLimits, ra, dec, "SlewToCoordinates",
@@ -2096,6 +2094,7 @@ public:
 
     // Under the target slew's own name, so a refusal names the member called (#1379).
     void slew_to_target() override {
+        const AbortVerifyStarter start_abort_verify_after{*this};  // a stop the wait sent is checked (#2698)
         StateLock lock(lock_gate_);
         const TargetWrites targets = target_writes_locked();  // before any check reads the mount
         const auto [ra, dec] = target_or_throw_locked();
@@ -2408,6 +2407,8 @@ public:
     }
 
     void abort_slew() override {
+        // The stop check (#2698) starts once the lock below is released: declared first, destroyed last.
+        const AbortVerifyStarter start_abort_verify_after{*this};
         StateLock lock(lock_gate_);
         check_connected();
         check_not_parked_locked("AbortSlew", /*stop=*/true);
@@ -2444,12 +2445,11 @@ public:
         slew_hold_.clear();
         finish_slew_claim_locked();  // #2522: the stops went out, so PulseGuide is accepted again
         clear_manual_motion_locked();
-        clear_pulse_guides_locked();    // :Q# ends every guide, a pulse guide included (Guide::stop())
-        // #2406 (#2396 AB-4): a stop the mount did not hear counted as done. The status poll now checks it: while
-        // :GU# still shows motion it sends the stops again (check_abort_stop_locked()).
-        abort_stop_rounds_ = 1;
-        abort_next_round_ = clock_.now() + kAbortStopRound;
-        drop_poll_in_flight_locked();   // a tick that sampled the motion before the stops is dropped
+        clear_pulse_guides_locked();  // :Q# ends every guide, a pulse guide included (Guide::stop())
+        // #2406 (#2396 AB-4): a stop the mount did not hear counted as done. The stop check verifies it (#2698,
+        // run_abort_verify()).
+        request_abort_verify_locked();
+        drop_poll_in_flight_locked();  // a tick that sampled the motion before the stops is dropped
         // #2241: and the rate-offset model with it.
         drop_offset_model_locked();
         // ASCOM: after AbortSlew, tracking returns to its state before the
@@ -2495,6 +2495,7 @@ public:
     // refuses it while Tracking is true (#1377), since a tracking mount drifts off the
     // requested Alt/Az. It converts to RA/Dec and runs the same GOTO.
     void slew_to_alt_az(double altitude, double azimuth) override {
+        const AbortVerifyStarter start_abort_verify_after{*this};  // a stop the wait sent is checked (#2698)
         double ra = 0.0;
         double dec = 0.0;
         StateLock lock(lock_gate_);
@@ -4928,6 +4929,7 @@ private:
     // done when the connection is gone or `stopped()` (a cancel, decision 0006 rule 6).
     template <typename Stopped>
     void poll_tick(const Stopped& stopped, int tick) {
+        const AbortVerifyStarter start_abort_verify_after{*this};  // a stop a GOTO bound sent is checked (#2698)
         const bool full = tick % kSlowPollEvery == 0;
         util::PolledState<PolledFrame>::Token token{};
         PolledFrame frame;
@@ -5048,10 +5050,9 @@ private:
         }
     }
 
-    // #2406: the bounds the status poll enforces on each frame, under the operation lock its :GU# took: a GOTO past
-    // kGotoTimeout is stopped, and an AbortSlew the mount did not obey is sent again. The bound outlives a frame
-    // that shows no GOTO: the mount may start the GOTO only after that frame. It ends at its deadline, or with the
-    // next motion command.
+    // #2406: the bound the status poll enforces on each frame, under the operation lock its :GU# took: a GOTO past
+    // kGotoTimeout is stopped. The bound outlives a frame that shows no GOTO: the mount may start the GOTO only after
+    // that frame. It ends at its deadline, or with the next motion command.
     void check_motion_bounds_locked(const MountStatus& status) const {
         if (goto_deadline_ && clock_.now() >= *goto_deadline_) {
             if (status.is_slewing) {
@@ -5061,7 +5062,6 @@ private:
                 goto_target_.reset();  // a GOTO never seen running is no longer judged
             }
         }
-        check_abort_stop_locked(status);
     }
 
     // #2406: a GOTO of this driver has not landed: no frame has shown it end yet, or a :GU# showed it running and
@@ -5098,37 +5098,99 @@ private:
         stop_goto_locked(text);
     }
 
-    // #2406 (#2396 AB-4): `status` from a :GU# after the AbortSlew. No motion ends the check. Motion when a round is
-    // due sends the stops again, up to kAbortStopRounds in all; motion after the last round is a stored failure.
-    void check_abort_stop_locked(const MountStatus& status) const {
-        if (abort_stop_rounds_ == 0) {
-            return;
+    // ── The AbortSlew stop check (#2406, #2698) ─────────────────────────────────────────────────────────────────
+    // A stop that went out (AbortSlew's, or the one a GOTO bound or a far miss sent) is not a stopped mount, so the
+    // stop check follows it on its own slot (abort_verify_), through util::run_verified_stop(). Under mutex_ a stop
+    // only notes the request; the caller starts the check with no driver lock held (AbortVerifyStarter, decision
+    // 0006 rule 4). The next motion command, a disconnect or a lost link ends it.
+
+    void request_abort_verify_locked() const { abort_verify_pending_.store(true); }
+
+    // Every motion command ends the check of an older stop (begin_motion_command_locked()). cancel() never blocks, so
+    // mutex_ may be held (rule 10).
+    void end_abort_verify_locked() const {
+        abort_verify_pending_.store(false);
+        abort_verify_.cancel();
+    }
+
+    // Starts the stop check a locked stop asked for. Call with no driver lock held. A start the slot refuses is
+    // logged: the stops went out, and the check is the safety net on top of them.
+    void start_pending_abort_verify() const noexcept {
+        if (!abort_verify_pending_.load()) return;
+        try {
+            {
+                StateLock lock(lock_gate_, StateLock::Mode::State);
+                if (!abort_verify_pending_.exchange(false) || !connected_) return;
+            }
+            abort_verify_.start([this](util::OperationContext& ctx) { run_abort_verify(ctx); });
+        } catch (const std::exception& ex) {
+            ALPACA_LOG_WARN("OnStep", std::string("The AbortSlew stop check did not start: ") + ex.what());
+        } catch (...) {
+            ALPACA_LOG_WARN("OnStep", "The AbortSlew stop check did not start: unknown exception");
         }
-        const bool moving =
-            status.is_slewing || status.is_homing || (status.is_guide_active && !status.is_pulse_guide_active);
-        if (!moving) {
-            abort_stop_rounds_ = 0;
-            return;
+    }
+
+    // Starts the pending stop check when a scope that held the driver locks has ended.
+    struct AbortVerifyStarter {
+        const OnStepTelescopeDriver& driver;
+        ~AbortVerifyStarter() { driver.start_pending_abort_verify(); }
+    };
+
+    // The body of the stop check: the stops already went out, so the first send_stop is skipped. Every
+    // util::kStopVerifyPollInterval it reads :GU# and the position; the stop is verified when :GU# shows no GOTO, home
+    // search or guide move (a pulse guide is not motion) and two position reads util::kStillSampleSpacing apart agree.
+    // AbortSlew's stops go out again when a round ends unverified, util::kStopResendRounds stops in all. One that never
+    // verifies appends util::kStopNotVerifiedText to bound_error_, so a GOTO the 120 s bound stopped still says so.
+    // Every hook takes the operation lock for its own exchange only (decision 0016) and sends nothing once the check
+    // is cancelled (decision 0006 rule 6).
+    void run_abort_verify(util::OperationContext& ctx) const {
+        const auto owns_locked = [&] {
+            if (connected_ && link_alive() && ctx.stop_reason() == util::StopReason::None) {
+                return true;
+            }
+            abort_verify_.cancel();  // ends the body at its next wait; never blocks
+            return false;
+        };
+        bool first_stop_already_sent = true;
+        util::StopVerifyHooks hooks;
+        hooks.send_stop = [&] {
+            if (std::exchange(first_stop_already_sent, false)) return;
+            StateLock lock(lock_gate_);
+            if (!owns_locked()) return;
+            ALPACA_LOG_WARN("OnStep", "AbortSlew: the mount still reports motion; sending the stops again");
+            const std::string stop_error =
+                send_stops_locked(true, {0, 1, 2, 3}, [](const char* what, const std::string& error) {
+                    ALPACA_LOG_ERROR("OnStep", std::string("AbortSlew re-send failed (") + what + "): " + error);
+                });
+            if (!stop_error.empty()) {
+                throw AlpacaException(stop_error, AlpacaError::DriverException);
+            }
+        };
+        hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
+            StateLock lock(lock_gate_);
+            if (!owns_locked()) return std::nullopt;
+            const MountStatus status = wire().get_status();
+            const bool moving =
+                status.is_slewing || status.is_homing || (status.is_guide_active && !status.is_pulse_guide_active);
+            return util::MotionStatusReading{moving, clock_.now()};
+        };
+        hooks.read_position = [&]() -> std::optional<util::PositionReading> {
+            StateLock lock(lock_gate_);
+            if (!owns_locked()) return std::nullopt;
+            const Position position = wire().get_position();
+            return util::PositionReading{{position.ra_hours, position.dec_degrees}, clock_.now()};
+        };
+        try {
+            if (util::run_verified_stop(ctx, clock_, hooks)) {
+                ALPACA_LOG_DEBUG("OnStep", "AbortSlew: the stop is verified");
+            }
+        } catch (const AlpacaException& ex) {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            if (connected_ && ctx.stop_reason() == util::StopReason::None) {
+                bound_error_ = bound_error_.empty() ? std::string(ex.what()) : bound_error_ + "; " + ex.what();
+                ALPACA_LOG_ERROR("OnStep", bound_error_);
+            }
         }
-        if (clock_.now() < abort_next_round_) {
-            return;
-        }
-        if (abort_stop_rounds_ >= kAbortStopRounds) {
-            abort_stop_rounds_ = 0;
-            // Appended, so a GOTO the 120 s bound stopped still says so.
-            const std::string text =
-                "AbortSlew: the mount still reports motion after " + std::to_string(kAbortStopRounds) + " stops";
-            bound_error_ = bound_error_.empty() ? text : bound_error_ + "; " + text;
-            ALPACA_LOG_ERROR("OnStep", bound_error_);
-            return;
-        }
-        ++abort_stop_rounds_;
-        abort_next_round_ = clock_.now() + kAbortStopRound;
-        ALPACA_LOG_WARN("OnStep", "AbortSlew: the mount still reports motion; sending the stops again (round " +
-                                      std::to_string(abort_stop_rounds_) + ")");
-        (void)send_stops_locked(true, {0, 1, 2, 3}, [](const char* what, const std::string& error) {
-            ALPACA_LOG_ERROR("OnStep", std::string("AbortSlew re-send failed (") + what + "): " + error);
-        });
     }
 
     // #2406: a GOTO past kGotoTimeout. AbortSlew's stops go out, the stop is checked as after an AbortSlew, and
@@ -5151,8 +5213,7 @@ private:
         (void)send_stops_locked(true, {0, 1, 2, 3}, [](const char* what, const std::string& error) {
             ALPACA_LOG_ERROR("OnStep", std::string("Stop of a GOTO failed (") + what + "): " + error);
         });
-        abort_stop_rounds_ = 1;
-        abort_next_round_ = clock_.now() + kAbortStopRound;
+        request_abort_verify_locked();
     }
 
     // #2406: a :MS# with no digit before its reply timeout may still have started the GOTO, so :Q# goes out (best
@@ -5613,9 +5674,9 @@ private:
     // still moving after AbortSlew's last round). Slewing raises it as DriverException until the next motion
     // command, AbortSlew or connect (an async failure keeps its error, ascom-contract). Under mutex_.
     mutable std::string bound_error_;
-    // #2406: the AbortSlew stop rounds sent while :GU# still shows motion; 0 when no stop is being checked.
-    mutable int abort_stop_rounds_ = 0;
-    mutable std::chrono::steady_clock::time_point abort_next_round_{};
+    // #2698: a stop asked for its check (request_abort_verify_locked()); read without a lock by
+    // start_pending_abort_verify(), taken under mutex_.
+    mutable std::atomic<bool> abort_verify_pending_{false};
 
     bool does_refraction_ = false;
     // From :GXEE# at connect on OnStepX; empty when unknown or disconnected.
@@ -5815,6 +5876,10 @@ private:
     // relink and every connect, with no other driver lock held. Last: its body touches the members above.
     util::OperationGeneration clock_resync_generation_;
     util::AsyncOperation clock_resync_{"OnStep host clock re-sync", clock_resync_generation_, clock_};
+    // #2698: the AbortSlew stop check (run_abort_verify()), on a generation of its own: the next motion command
+    // cancels it (end_abort_verify_locked()). Joined with no driver lock held, after the status poll.
+    util::OperationGeneration abort_verify_generation_;
+    mutable util::AsyncOperation abort_verify_{"OnStep AbortSlew stop check", abort_verify_generation_, clock_};
 };
 
 std::unique_ptr<TelescopeDriver> create_onstep_telescope(int device_number, const ConnectionInfo& connection_info,

@@ -4593,6 +4593,12 @@ struct BoundedOnStep {
             REQUIRE(healthy);
         }
     }
+    // AbortSlew, then waits until its stop check (#2698) waits on the clock, so the next advance is the check's poll.
+    void abort_slew_checked() {
+        const auto before = clock.wait_count();
+        driver->abort_slew();
+        REQUIRE(clock.wait_for_wait_count(before + 1, std::chrono::seconds(5)));
+    }
 };
 
 }  // namespace
@@ -4657,7 +4663,7 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew the mount ignores is sent agai
     rig.mount->set_status("pEW180#");  // still slewing after every stop
     observe_slewing(*rig.driver, *rig.mount, rig.clock);
 
-    rig.driver->abort_slew();
+    rig.abort_slew_checked();
     CHECK(rig.mount->count(":Q#") == 1);
     rig.poll_after(std::chrono::seconds(2));
     CHECK(rig.mount->count(":Q#") == 2);
@@ -4675,14 +4681,43 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew the mount obeys is not sent ag
     rig.mount->set_status("pEW180#");
     observe_slewing(*rig.driver, *rig.mount, rig.clock);
 
-    rig.driver->abort_slew();
-    rig.poll_after(std::chrono::seconds(2));  // still braking: one more round
+    rig.abort_slew_checked();
+    rig.poll_after(std::chrono::seconds(1));  // still braking: one more round
     CHECK(rig.mount->count(":Q#") == 2);
     rig.mount->set_status("NpEW180#");  // stopped
-    rig.poll_after(std::chrono::seconds(2));
-    rig.poll_after(std::chrono::seconds(2));
+    for (int step = 0; step < 16; ++step) {
+        rig.poll_after(std::chrono::milliseconds(250));  // verified once two position reads 500 ms apart agree
+    }
     CHECK(rig.mount->count(":Q#") == 2);
     CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// #2698: AbortSlew runs util::run_verified_stop(): a :GU# that reads "no motion" while the position still moves is not
+// a verified stop. The stops go out again, and after the third Slewing raises util::kStopNotVerifiedText.
+TEST_CASE("OnStep Telescope Driver - an AbortSlew whose status reads stopped while the position moves is not verified",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(12.0, 45.0));
+    rig.mount->set_status("pEW180#");
+    observe_slewing(*rig.driver, *rig.mount, rig.clock);
+
+    rig.abort_slew_checked();
+    CHECK(rig.mount->count(":Q#") == 1);
+    rig.mount->set_status("NpEW180#");  // :GU# shows no motion at once
+    for (int step = 1; step <= 16; ++step) {
+        char dec[32];
+        std::snprintf(dec, sizeof(dec), "+45*%02d:00.000#", step);  // 60 arcsec of Dec per 250 ms: still moving
+        rig.mount->set_position("12:00:00.0000#", dec);
+        rig.poll_after(std::chrono::milliseconds(250));
+    }
+    CHECK(rig.mount->count(":Q#") == 3);
+    std::string message;
+    try {
+        (void)rig.driver->get_slewing();
+    } catch (const alpacacore::AlpacaException& ex) {
+        message = ex.what();
+    }
+    CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
 }
 
 TEST_CASE("OnStep Telescope Driver - a MoveAxis past its cap is stopped and Slewing raises",
@@ -5161,7 +5196,7 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew during a home search is checke
     BoundedOnStep rig;
     rig.mount->set_status("NphEW180#");  // homing
     rig.poll_after(std::chrono::seconds(1));
-    rig.driver->abort_slew();
+    rig.abort_slew_checked();
     CHECK(rig.mount->count(":Q#") == 1);
 
     SECTION("the mount ignores the stop: sent again, then Slewing raises") {
@@ -5175,8 +5210,9 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew during a home search is checke
     }
     SECTION("the home search stops: nothing is sent again") {
         rig.mount->set_status("NpEW180#");
-        rig.poll_after(std::chrono::seconds(2));
-        rig.poll_after(std::chrono::seconds(2));
+        for (int step = 0; step < 16; ++step) {
+            rig.poll_after(std::chrono::milliseconds(250));  // verified once two position reads 500 ms apart agree
+        }
         CHECK(rig.mount->count(":Q#") == 1);
         CHECK_FALSE(rig.driver->get_slewing());
     }
