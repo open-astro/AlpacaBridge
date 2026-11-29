@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/touptek/touptek_filterwheel_driver.h>
 #include <alpacacore/version.h>
 
@@ -19,7 +20,9 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -98,10 +101,6 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - Unsupported actions", "[touptek][fi
 
     CHECK(driver->get_supported_actions().empty());
     CHECK(driver->can_action("anything") == false);
-    CHECK_THROWS_AS(driver->action("test", ""), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_blind("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_bool("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_string("test", false), alpacacore::AlpacaException);
 
     require_alpaca_error([&]() { driver->action("noop", ""); }, alpacacore::AlpacaError::ActionNotImplemented);
     require_alpaca_error([&]() { driver->command_blind("noop", false); },
@@ -136,7 +135,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - Set position validation path", "[to
 
     // ASCOM precedence (per driver-lifecycle.instructions.md): range validation precedes the connection
     // check. A negative position is unconditionally invalid, so it is InvalidValue
-    // even while disconnected. The upper bound depends on slot_count_ (unknown
+    // even while disconnected. The upper bound depends on the slot count (unknown
     // until connect), so an in-range-but-unverifiable index reports NotConnected;
     // ConformU covers the connected out-of-range InvalidValue path on hardware.
     require_alpaca_error([&]() { driver->set_position(-1); }, alpacacore::AlpacaError::InvalidValue);
@@ -291,7 +290,8 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a reconnect clears the Position lin
 
 // Falsified by: touptek_filterwheel_driver.cpp reading Position without the cache's fault threshold (the third
 // failed read throws the raw injected failure, not "ToupTek AFW communications compromised"), or serving the
-// last good frame after a failed refill (the first failed read returns 0).
+// last good frame after a failed refill (the first failed read returns 0), or dropping its get_link_fault()
+// override (decision 0009 rule 5: the latched fault text reads empty).
 TEST_CASE("ToupTek AFW Filter Wheel Driver - failed Position reads are not served and latch a link fault",
           "[touptek][filterwheel][unit][position-cache]") {
     ConnectedAfw wheel;
@@ -313,12 +313,16 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - failed Position reads are not serve
     } catch (const alpacacore::AlpacaException& ex) {
         CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
         CHECK(std::string(ex.what()).find("communications compromised") != std::string::npos);
+        // Decision 0009 rule 5: get_link_fault() is the one fault text, the one the getter throws.
+        REQUIRE_FALSE(wheel.driver->get_link_fault().empty());
+        CHECK(std::string(ex.what()).find(wheel.driver->get_link_fault()) != std::string::npos);
     }
 
     // A good refill clears the latch with no reconnect, and its frame is served again.
     wheel.fake.throw_from.erase(kPositionCall);
     const int before = wheel.reads();
     CHECK(wheel.driver->get_position() == 0);
+    CHECK(wheel.driver->get_link_fault().empty());
     CHECK(wheel.driver->get_position() == 0);
     CHECK(wheel.reads() == before + 1);
 }
@@ -357,7 +361,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - get_names does not wait behind a sl
 
     const auto start = std::chrono::steady_clock::now();
     CHECK(wheel.driver->get_names().size() == 5);
-    CHECK(wheel.driver->get_name() == "FakeAFW");
+    CHECK(wheel.driver->get_name() == "ToupTek FakeAFW");
     CHECK(std::chrono::steady_clock::now() - start < 150ms);
     refill.get();
     slow->store(false);
@@ -374,7 +378,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a failed set_position invalidates t
     REQUIRE(wheel.reads() == 1);
 
     wheel.fake.throw_from.insert("set_filter_wheel_position");
-    CHECK_THROWS_AS(wheel.driver->set_position(3), alpacacore::AlpacaException);
+    require_alpaca_error([&] { wheel.driver->set_position(3); }, alpacacore::AlpacaError::DriverException);
     wheel.fake.throw_from.erase("set_filter_wheel_position");
     CHECK(wheel.driver->get_position() == 0);
     CHECK(wheel.reads() == 2);
@@ -407,4 +411,232 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - get_names does not wait behind a he
     CHECK(std::chrono::steady_clock::now() - start < 150ms);
     connect.get();
     driver->set_connected(false);
+}
+
+// Falsified by: touptek_filterwheel_driver.cpp set_connected(false) not calling slots_.clear_slot_count(), so a
+// Disconnect keeps the slot count and a names list of another length is still refused.
+TEST_CASE("ToupTek AFW Filter Wheel Driver - Names follow the slot count only while connected",
+          "[touptek][filterwheel][unit]") {
+    ConnectedAfw wheel;  // 5 slots
+    REQUIRE(wheel.driver->get_names().size() == 5);
+
+    const auto before = wheel.driver->get_names();
+    require_alpaca_error([&] { wheel.driver->set_names({"L", "R"}); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(wheel.driver->get_names() == before);
+
+    wheel.driver->set_names({"LRGBH"});
+    CHECK(wheel.driver->get_names() == std::vector<std::string>{"L", "R", "G", "B", "H"});
+
+    wheel.driver->set_connected(false);
+    REQUIRE_NOTHROW(wheel.driver->set_names({"L", "R"}));
+    REQUIRE_NOTHROW(wheel.driver->set_focus_offsets({1, 2, 3}));
+    CHECK(wheel.driver->get_names() == std::vector<std::string>{"L", "R"});
+    CHECK(wheel.driver->get_focus_offsets() == std::vector<int>{1, 2, 3});
+}
+
+// --- Line coverage (#2892): each case reaches its lines through FakeToupTekSDK ---
+
+namespace {
+
+namespace AlpacaError = alpacacore::AlpacaError;
+using alpacacore::test::error_code_of;
+using alpacacore::test::wait_until;
+using alpacacore::test::worker_code_of;
+
+alpacacore::test::FakeToupTekSDK::ToupFilterWheelInfo fake_wheel() {
+    alpacacore::test::FakeToupTekSDK::ToupFilterWheelInfo wheel;
+    wheel.id = "fake-afw-0";
+    wheel.name = "FakeAFW";
+    wheel.model_name = "AFW-M";
+    return wheel;
+}
+
+// set_connected(true) on a worker, stepping the 100 ms homing polls on the fake clock until it returns; the
+// Alpaca code it threw, 0 when it connected.
+int connect_stepping(alpacacore::FilterWheelDriver& driver, alpacacore::test::FakeTaskClock& clock) {
+    auto done = std::async(std::launch::async, [&] { return worker_code_of([&] { driver.set_connected(true); }); });
+    while (done.wait_for(1ms) != std::future_status::ready) clock.advance(100ms);
+    return done.get();
+}
+
+}  // namespace
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - the destructor of a connected wheel whose close throws does not throw",
+          "[touptek][filterwheel][unit][coverage]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.wheels.push_back(fake_wheel());
+    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
+    REQUIRE(connect_stepping(*driver, clock) == 0);
+    fake.fail_from("close_filter_wheel");
+    driver.reset();  // a throw out of the destructor would terminate the run
+    CHECK(fake.call_count("close_filter_wheel") == 1);
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - the connected UniqueID is built from the wheel's SDK id",
+          "[touptek][filterwheel][unit][coverage]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.wheels.push_back(fake_wheel());
+    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_index(4, 0, fake, clock);
+    CHECK(driver->get_unique_id() == "TOUPTEK_AFW_4");
+    REQUIRE(connect_stepping(*driver, clock) == 0);
+    CHECK(driver->get_unique_id() == "TOUPTEK_AFW_fake-afw-0");
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - an SDK version the library cannot name is no version",
+          "[touptek][filterwheel][unit][coverage]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_index(0, 0, fake);
+    fake.sdk_version = "unknown";
+    CHECK(driver->get_device_sdk_version() == std::nullopt);
+    fake.sdk_version = "";
+    CHECK(driver->get_device_sdk_version() == std::nullopt);
+    fake.sdk_version = "60.31488.20260519";
+    CHECK(driver->get_device_sdk_version() == std::optional<std::string>("60.31488.20260519"));
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a sync Disconnect before an async connect runs keeps the wheel down",
+          "[touptek][filterwheel][unit][coverage]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.wheels.push_back(fake_wheel());
+    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
+
+    // Park the async connect's thread in its first log line, before it reaches set_connected(true): the window
+    // where only AsyncConnectable knows a connect is in flight.
+    alpacacore::test::Latch parked;
+    const auto previous_sink = alpacacore::logging::get_log_sink();
+    const auto previous_level = alpacacore::logging::get_log_level();
+    alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Trace);
+    alpacacore::logging::set_log_sink(
+        [&parked](alpacacore::logging::LogLevel, std::string_view, std::string_view message) {
+            if (message == "run_connection_task: entry connect=true") parked.block();
+        });
+    driver->connect();
+    const bool entered = parked.wait_entered();
+    driver->set_connected(false);  // recorded against the in-flight connect, returns at once
+    parked.release();
+    alpacacore::logging::set_log_sink(previous_sink);
+    alpacacore::logging::set_log_level(previous_level);
+    REQUIRE(entered);
+
+    // Step the clock: a connect that wrongly ran waits on its homing polls.
+    REQUIRE(wait_until([&] {
+        clock.advance(100ms);
+        return !driver->get_connecting();
+    }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("open_filter_wheel_by_id") == 0);  // the newer Disconnect superseded the connect
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a wheel that reports no slots fails the connect and closes",
+          "[touptek][filterwheel][unit][coverage]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.wheels.push_back(fake_wheel());
+    fake.wheel_slot_count = 0;
+    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
+    CHECK(connect_stepping(*driver, clock) == AlpacaError::DriverException);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.ref_count("fake-afw-0") == 0);
+    CHECK(fake.physical_opens == fake.physical_closes);
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a home that never settles fails the connect after 60 polls",
+          "[touptek][filterwheel][unit][taskclock][coverage]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.wheels.push_back(fake_wheel());
+    fake.wheel_position_script = {-1};  // moving for ever
+    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
+    CHECK(connect_stepping(*driver, clock) == AlpacaError::DriverException);
+    CHECK(fake.call_count("get_filter_wheel_position") == 60);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.ref_count("fake-afw-0") == 0);
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a connected slot past the last is InvalidValue",
+          "[touptek][filterwheel][unit][coverage]") {
+    ConnectedAfw wheel;  // five slots
+    require_alpaca_error([&] { wheel.driver->set_position(5); }, AlpacaError::InvalidValue);
+    CHECK(wheel.fake.call_count("set_filter_wheel_position") == 0);
+    wheel.driver->set_position(4);
+    CHECK(wheel.fake.call_count("set_filter_wheel_position") == 1);
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - the connect refuses a missing, unknown or unnamed wheel",
+          "[touptek][filterwheel][unit][coverage]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    {
+        auto none = alpacacore::vendor::touptek::create_touptek_filterwheel_by_index(0, 0, fake, clock);
+        CHECK(connect_stepping(*none, clock) == AlpacaError::NotConnected);
+    }
+    fake.wheels.push_back(fake_wheel());
+    auto unknown = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "no-such-wheel", fake, clock);
+    CHECK(connect_stepping(*unknown, clock) == AlpacaError::NotConnected);
+    auto past_end = alpacacore::vendor::touptek::create_touptek_filterwheel_by_index(0, 1, fake, clock);
+    CHECK(connect_stepping(*past_end, clock) == AlpacaError::InvalidValue);
+    auto negative = alpacacore::vendor::touptek::create_touptek_filterwheel_by_index(0, -1, fake, clock);
+    CHECK(connect_stepping(*negative, clock) == AlpacaError::InvalidValue);
+    auto unnamed = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "", fake, clock);
+    CHECK(connect_stepping(*unnamed, clock) == AlpacaError::InvalidValue);
+    CHECK(fake.call_count("open_filter_wheel_by_id") == 0);
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a move that waits out a disconnect for the I/O lock is NotConnected",
+          "[touptek][filterwheel][unit][coverage]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.wheels.push_back(fake_wheel());
+    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
+    REQUIRE(connect_stepping(*driver, clock) == 0);
+
+    // The seam runs after the move passed its checks under the state lock and before it takes the I/O lock: a
+    // whole disconnect lands there, so the move must find the wheel closed under the I/O lock (#2037).
+    int disconnects = 0;
+    alpacacore::vendor::touptek::set_move_io_wait_hook_for_testing(*driver, [&] {
+        if (disconnects++ == 0) driver->set_connected(false);
+    });
+    std::string message;
+    CHECK(error_code_of([&] { driver->set_position(2); }, &message) == AlpacaError::NotConnected);
+    CHECK(message == "Filter wheel not connected");
+    CHECK(disconnects == 1);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("set_filter_wheel_position") == 0);  // the closed wheel was never moved
+    CHECK(fake.ref_count("fake-afw-0") == 0);
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a Position refill that waits out a disconnect is NotConnected",
+          "[touptek][filterwheel][unit][coverage]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.wheels.push_back(fake_wheel());
+    alpacacore::test::Latch move;
+    std::atomic<bool> hold{false};
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "set_filter_wheel_position" && hold.exchange(false)) move.block();
+    };
+    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
+    REQUIRE(connect_stepping(*driver, clock) == 0);
+
+    hold = true;
+    auto holder = std::async(std::launch::async, [&] { return worker_code_of([&] { driver->set_position(1); }); });
+    REQUIRE(move.wait_entered());  // the move holds the I/O lock inside the SDK call
+    const auto now_calls = clock.now_calls();
+    const int reads = fake.call_count("get_filter_wheel_position");
+    auto reader = std::async(std::launch::async, [&] { return worker_code_of([&] { (void)driver->get_position(); }); });
+    // The refill reads the cache clock under the cache mutex, then waits for the I/O lock.
+    REQUIRE(clock.wait_for_now_calls(now_calls + 1, 5s));
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }));
+    move.release();
+
+    CHECK(holder.get() == 0);
+    CHECK(reader.get() == AlpacaError::NotConnected);
+    disconnect.get();
+    CHECK(fake.call_count("get_filter_wheel_position") == reads);  // the closed wheel was never read
+    CHECK(fake.ref_count("fake-afw-0") == 0);
 }

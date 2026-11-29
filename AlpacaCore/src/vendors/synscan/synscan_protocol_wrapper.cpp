@@ -12,6 +12,7 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/nexstar_frame.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
@@ -34,17 +35,13 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <functional>
 #include <iomanip>
-#include <limits>
 #include <mutex>
-#include <optional>
 #include <set>
 #include <sstream>
 #include <thread>
-
-#ifndef _WIN32
-#include <filesystem>
-#endif
 
 namespace alpacacore::vendor::synscan {
 
@@ -62,16 +59,13 @@ constexpr int kSocketTimeoutMs = 200;
 // device holds, and lists one a SynScan mount holds without opening it.
 constexpr const char* kSerialOwner = "SynScan mount";
 
-#ifndef _WIN32
 // 9600 8N1 raw, no flow control: the handset's only rate.
 void configure_synscan_line(struct termios& tty, speed_t speed) { util::make_raw_8n1(tty, speed); }
-#endif
 
 // Probe a serial port for a SynScan hand controller using the echo command (Kx).
 // Returns HC firmware version string (e.g. "04.42.00") on success, empty on failure.
 // SynScan V command returns 6 hex-ASCII digits (e.g. "042A00#"), unlike NexStar binary format.
 std::string probe_synscan_port(const std::string& port_path) {
-#ifndef _WIN32
     // Probe claim, held for exactly this function: a connected device's port
     // is refused before it is opened, another scan's probe is waited for.
     std::string error;
@@ -152,13 +146,8 @@ std::string probe_synscan_port(const std::string& port_path) {
     }
 
     return "";
-#else
-    (void)port_path;
-    return "";
-#endif
 }
 
-#ifndef _WIN32
 // The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
 // on, so without this check it would open EVERY serial device on the box --
 // unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
@@ -167,8 +156,7 @@ std::string probe_synscan_port(const std::string& port_path) {
 bool raw_port_looks_like_synscan_candidate(const std::string& port_path) {
     auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
     if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(
-        *descriptor, {"Prolific", "PL2303", "067b", "FTDI", "CP210", "USB_Serial", "USB-Serial"});
+    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, synscan_usb_tokens());
 }
 
 // Issue #1202: whether the scan may probe @p resolved. A port another
@@ -191,14 +179,12 @@ bool synscan_candidate_free(const std::string& resolved, const std::string& name
     }
     return true;
 }
-#endif  // _WIN32
 
 } // anonymous namespace
 
 std::vector<SynScanPortInfo> enumerate_synscan_ports() {
     std::vector<SynScanPortInfo> results;
 
-#ifndef _WIN32
     // Resolved (canonical) paths already probed via by-id, so the raw-node
     // pass below never re-opens a port the by-id pass already tried.
     std::set<std::string> probed;
@@ -270,7 +256,6 @@ std::vector<SynScanPortInfo> enumerate_synscan_ports() {
             results.push_back({resolved, "", fw});
         }
     }
-#endif
 
     return results;
 }
@@ -305,81 +290,9 @@ int parse_hex_pair(std::string_view value, std::size_t offset) {
     return result;
 }
 
-int parse_mode_byte(const std::string& response) {
-    if (response.empty()) {
-        return 0;
-    }
-    unsigned char ch = static_cast<unsigned char>(response[0]);
-    if (ch >= static_cast<unsigned char>('0') && ch <= static_cast<unsigned char>('9')) {
-        return static_cast<int>(ch - static_cast<unsigned char>('0'));
-    }
-    return static_cast<int>(ch);
-}
-
-std::string build_hex(uint32_t value, std::size_t width) {
-    std::ostringstream oss;
-    oss << std::uppercase << std::setw(static_cast<int>(width)) << std::setfill('0') << std::hex << value;
-    return oss.str();
-}
-
-std::string trailing_hex(const std::string& value) {
-    std::size_t end = value.size();
-    while (end > 0 && !std::isxdigit(static_cast<unsigned char>(value[end - 1]))) {
-        --end;
-    }
-    std::size_t start = end;
-    while (start > 0 && std::isxdigit(static_cast<unsigned char>(value[start - 1]))) {
-        --start;
-    }
-    return value.substr(start, end - start);
-}
-
-std::string leading_hex(const std::string& value) {
-    std::size_t start = 0;
-    while (start < value.size() && !std::isxdigit(static_cast<unsigned char>(value[start]))) {
-        ++start;
-    }
-    std::size_t end = start;
-    while (end < value.size() && std::isxdigit(static_cast<unsigned char>(value[end]))) {
-        ++end;
-    }
-    return value.substr(start, end - start);
-}
-
-std::optional<std::pair<uint32_t, uint32_t>> parse_axis_pair_response(const std::string& response,
-                                                                       bool precise) {
-    const std::size_t expected_digits = precise ? 6 : 4;
-    auto comma = response.find(',');
-    if (comma == std::string::npos) {
-        return std::nullopt;
-    }
-
-    std::string left = trailing_hex(response.substr(0, comma));
-    std::string right = leading_hex(response.substr(comma + 1));
-    if (left.size() < expected_digits || right.size() < expected_digits) {
-        return std::nullopt;
-    }
-
-    // A precise field is eight digits, the position in the upper six and two
-    // ignored ones (issue #785): keep the field's last eight, then their first six.
-    const std::size_t field_digits = precise ? 8 : 4;
-    if (left.size() > field_digits) {
-        left = left.substr(left.size() - field_digits);
-    }
-    left.resize(expected_digits);
-    right.resize(expected_digits);
-
-    uint32_t first_raw = 0;
-    uint32_t second_raw = 0;
-    std::istringstream first_iss(left);
-    std::istringstream second_iss(right);
-    first_iss >> std::hex >> first_raw;
-    second_iss >> std::hex >> second_raw;
-    if (first_iss.fail() || second_iss.fail()) {
-        return std::nullopt;
-    }
-    return std::make_pair(first_raw, second_raw);
-}
+using util::build_hex;
+using util::parse_axis_pair_response;
+using util::parse_mode_byte;
 
 } // namespace
 
@@ -419,6 +332,7 @@ public:
         connection_info_ = info;
         last_connect_error_.clear();
         link_lost_.store(false);
+        interrupt_.store(false);
         set_fault("");
 
         bool success = false;
@@ -464,6 +378,13 @@ public:
     }
 
     bool link_alive() const noexcept { return !link_lost_.load(); }
+
+    void set_interrupt(bool interrupt) noexcept { interrupt_.store(interrupt); }
+
+    void set_send_fault(std::function<int(const std::string&)> hook) {
+        std::lock_guard<std::mutex> lock(send_fault_mutex_);
+        send_fault_ = std::move(hook);
+    }
 
     std::string link_fault() const {
         std::lock_guard<std::mutex> lock(fault_mutex_);
@@ -848,33 +769,8 @@ public:
     }
 
     void set_location(const LocationInfo& info) {
-        double lat = info.latitude_degrees;
-        double lon = info.longitude_degrees;
-
-        int lat_sign = lat < 0.0 ? 1 : 0;
-        int lon_sign = lon < 0.0 ? 1 : 0;
-        lat = std::abs(lat);
-        lon = std::abs(lon);
-
-        int lat_deg = static_cast<int>(lat);
-        int lat_min = static_cast<int>((lat - lat_deg) * 60.0);
-        int lat_sec = static_cast<int>((lat - lat_deg - lat_min / 60.0) * 3600.0);
-        int lon_deg = static_cast<int>(lon);
-        int lon_min = static_cast<int>((lon - lon_deg) * 60.0);
-        int lon_sec = static_cast<int>((lon - lon_deg - lon_min / 60.0) * 3600.0);
-
-        std::string cmd;
-        cmd.reserve(1 + 8);
-        cmd.push_back('W');
-        cmd.push_back(static_cast<char>(lat_deg));
-        cmd.push_back(static_cast<char>(lat_min));
-        cmd.push_back(static_cast<char>(lat_sec));
-        cmd.push_back(static_cast<char>(lat_sign));
-        cmd.push_back(static_cast<char>(lon_deg));
-        cmd.push_back(static_cast<char>(lon_min));
-        cmd.push_back(static_cast<char>(lon_sec));
-        cmd.push_back(static_cast<char>(lon_sign));
-        (void)send_command(cmd, true, 0);
+        // NexStar "W" (uppercase) sets the location: util::location_command() (nexstar_frame.h).
+        (void)send_command(util::location_command(info.latitude_degrees, info.longitude_degrees), true, 0);
     }
 
     TimeInfo get_time() {
@@ -926,48 +822,6 @@ public:
 
 private:
     bool connect_serial(const std::string& port_path, int baud_rate) {
-#ifdef _WIN32
-        std::string full_port = port_path;
-        if (full_port.rfind("\\\\.\\", 0) != 0) {
-            full_port = "\\\\.\\" + full_port;
-        }
-        serial_handle_ = CreateFileA(
-            full_port.c_str(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            nullptr,
-            OPEN_EXISTING,
-            0,
-            nullptr);
-        if (serial_handle_ == INVALID_HANDLE_VALUE) {
-            return false;
-        }
-        DCB dcb{};
-        dcb.DCBlength = sizeof(dcb);
-        if (!GetCommState(serial_handle_, &dcb)) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-            return false;
-        }
-        dcb.BaudRate = static_cast<DWORD>(baud_rate);
-        dcb.ByteSize = 8;
-        dcb.StopBits = ONESTOPBIT;
-        dcb.Parity = NOPARITY;
-        if (!SetCommState(serial_handle_, &dcb)) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-            return false;
-        }
-
-        COMMTIMEOUTS timeouts{};
-        timeouts.ReadIntervalTimeout = 50;
-        timeouts.ReadTotalTimeoutConstant = 50;
-        timeouts.ReadTotalTimeoutMultiplier = 10;
-        timeouts.WriteTotalTimeoutConstant = 50;
-        timeouts.WriteTotalTimeoutMultiplier = 10;
-        SetCommTimeouts(serial_handle_, &timeouts);
-        return true;
-#else
         speed_t speed = B9600;
         switch (baud_rate) {
             case 9600: speed = B9600; break;
@@ -1000,41 +854,9 @@ private:
         // is what echo_test()'s drain-past-stale-tokens loop is for.
         tcflush(serial_fd_, TCIOFLUSH);
         return true;
-#endif
     }
 
     bool connect_network(const std::string& host, int port) {
-#ifdef _WIN32
-        socket_handle_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (socket_handle_ == INVALID_SOCKET) {
-            return false;
-        }
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<unsigned short>(port));
-        addr.sin_addr.s_addr = inet_addr(host.c_str());
-        if (addr.sin_addr.s_addr == INADDR_NONE) {
-            // getaddrinfo is the reentrant replacement for gethostbyname.
-            addrinfo hints{};
-            hints.ai_family = AF_INET;
-            hints.ai_socktype = SOCK_STREAM;
-            addrinfo* result = nullptr;
-            if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 || !result) {
-                closesocket(socket_handle_);
-                socket_handle_ = INVALID_SOCKET;
-                return false;
-            }
-            addr.sin_addr = reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr;
-            freeaddrinfo(result);
-        }
-        if (::connect(socket_handle_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-            closesocket(socket_handle_);
-            socket_handle_ = INVALID_SOCKET;
-            return false;
-        }
-        configure_network_timeouts();
-        return true;
-#else
         constexpr int kConnectTimeoutMs = 7000;
         socket_fd_ = socket(AF_INET, SOCK_STREAM, 0);
         if (socket_fd_ < 0) {
@@ -1094,33 +916,18 @@ private:
         }
         configure_network_timeouts();
         return true;
-#endif
     }
 
     void disconnect_serial() {
-#ifdef _WIN32
-        if (serial_handle_ != INVALID_HANDLE_VALUE) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-        }
-#else
         serial_fd_ = -1;
         link_.close();
-#endif
     }
 
     void disconnect_network() {
-#ifdef _WIN32
-        if (socket_handle_ != INVALID_SOCKET) {
-            closesocket(socket_handle_);
-            socket_handle_ = INVALID_SOCKET;
-        }
-#else
         if (socket_fd_ >= 0) {
             close(socket_fd_);
             socket_fd_ = -1;
         }
-#endif
     }
 
     bool write_data(const std::string& data) {
@@ -1131,86 +938,54 @@ private:
     }
 
     bool write_serial(const std::string& data) {
-#ifdef _WIN32
-        const auto data_size = data.size();
-        if (data_size > std::numeric_limits<DWORD>::max()) {
-            return false;
-        }
-        // Loop until the whole payload is written so a short WriteFile (which can
-        // return TRUE with bytes_written < requested under backpressure) can't
-        // drop trailing bytes and corrupt framing (mirrors POSIX write_all).
-        std::size_t total = 0;
-        while (total < data_size) {
-            DWORD bytes_written = 0;
-            if (!WriteFile(serial_handle_, data.c_str() + total, static_cast<DWORD>(data_size - total), &bytes_written,
-                           nullptr) ||
-                bytes_written == 0) {
-                return false;
-            }
-            total += bytes_written;
-        }
-        return true;
-#else
-        return util::tty_write_all(serial_fd_, data);
-#endif
+        return link_.write_all(data);  // the util::SerialLink verdict judges a failure (#2262); errno is kept
     }
 
     bool write_network(const std::string& data) {
-#ifdef _WIN32
-        const auto data_size = data.size();
-        if (data_size > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        if (const int err = send_fault_for(data)) {
+            errno = err;  // as a failed send() leaves it, for fail_link_if_gone_locked()
             return false;
         }
-        // Loop over short sends so partial bytes can't corrupt the next
-        // command's framing (mirrors the POSIX send_all path below).
-        std::size_t total = 0;
-        while (total < data_size) {
-            int bytes_sent = send(socket_handle_, data.c_str() + total, static_cast<int>(data_size - total), 0);
-            if (bytes_sent <= 0) {
-                return false;
-            }
-            total += static_cast<std::size_t>(bytes_sent);
-        }
-        return true;
-#else
         // Loop over short sends; MSG_NOSIGNAL so a dropped peer can't SIGPIPE
         // the server.
         return util::send_all(socket_fd_, data.c_str(), data.length(), MSG_NOSIGNAL);
-#endif
+    }
+
+    int send_fault_for(const std::string& data) const {
+        std::function<int(const std::string&)> hook;
+        {
+            std::lock_guard<std::mutex> lock(send_fault_mutex_);
+            hook = send_fault_;
+        }
+        return hook ? hook(data) : 0;
     }
 
     // One reply read for both transports: util::read_until on the tty or
     // util::read_until_socket on the TCP fd. The wait is poll()-bounded, so the
     // old 10 ms pacing sleep is gone.
     util::ReadResult read_reply(const util::ReadSpec& spec, std::chrono::steady_clock::time_point deadline) {
-#ifndef _WIN32
         if (connection_type_ == ConnectionType::Serial) {
-            return util::read_until(serial_fd_, spec, deadline);
+            return util::read_until(link_, spec, deadline);
         }
         return util::read_until_socket(socket_fd_, spec, deadline);
-#else
-        (void)spec;
-        (void)deadline;
-        throw AlpacaException("SynScan mount reads are Linux-only");
-#endif
     }
 
-    // A hangup on a read. Over serial the port is gone (decision 0009 rule 2a): the link is lost at once. Over TCP it
-    // stays a DriverException, and the driver's fault latch and staleness bound decide.
+    // A hangup on a read (decision 0009 rule 2a): the port is gone over serial, the peer closed or reset the stream
+    // over TCP (EOF reads as ECONNRESET). Either way the link is lost at once.
     [[noreturn]] void throw_link_lost(int err) {
-        const std::string reason = std::string("SynScan ") +
-                                   (connection_type_ == ConnectionType::Serial ? "serial" : "network") +
-                                   " link lost (hangup): " + util::errno_string(err);
-        if (connection_type_ == ConnectionType::Serial) fail_link_locked(reason);
-        throw AlpacaException(reason);
+        fail_link_locked(std::string("SynScan ") + (connection_type_ == ConnectionType::Serial ? "serial" : "network") +
+                         " link lost (hangup): " + util::errno_string(err));
     }
 
-    // A failed write with EIO/ENXIO/ENODEV (`err`, the write's errno) is the serial port gone: the link is lost at
-    // once. EBADF is not one (a write meets it only on an fd we closed), nor is a write timeout. Serial only: a TCP
-    // send fails with a socket errno, and whatever it returns the network link keeps its fault latch.
+    // A failed write that says the link is gone (`err` the write's errno) loses it at once: over serial the
+    // util::SerialLink verdict (EIO/ENXIO/ENODEV/EBADF, #2262), over TCP util::socket_hangup_errno() (EPIPE,
+    // ECONNRESET, ENOTCONN, EBADF, ENOTSOCK). A write timeout, EHOSTUNREACH or ENETUNREACH is not: that stays a failed
+    // exchange for the fault latch.
     void fail_link_if_gone_locked(int err) {
-        if (connection_type_ == ConnectionType::Serial && (err == EIO || err == ENXIO || err == ENODEV)) {
-            fail_link_locked("SynScan serial link lost (write): " + util::errno_string(err));
+        if (connection_type_ == ConnectionType::Serial ? link_.lost() : util::socket_hangup_errno(err)) {
+            fail_link_locked(std::string("SynScan ") +
+                             (connection_type_ == ConnectionType::Serial ? "serial" : "network") +
+                             " link lost (write): " + util::errno_string(err));
         }
     }
 
@@ -1219,12 +994,24 @@ private:
     // exchange, so the link is connected; the driver calls the wrapper with its own mutexes free, so no driver lock is
     // taken under this one.
     [[noreturn]] void fail_link_locked(const std::string& reason) {
-        ALPACA_LOG_ERROR("SynScan", "Mount link lost on " + connection_info_.port_path + ": " + reason +
+        ALPACA_LOG_ERROR("SynScan", "Mount link lost on " + location_locked() + ": " + reason +
                                         " (port released; reconnect to resume)");
         set_fault(reason);
         link_lost_.store(true);
         disconnect_locked();
         throw AlpacaException(reason, AlpacaError::NotConnected);
+    }
+
+    std::string location_locked() const {
+        return connection_type_ == ConnectionType::Serial
+                   ? connection_info_.port_path
+                   : connection_info_.host + ":" + std::to_string(connection_info_.tcp_port);
+    }
+
+    // A read that set_interrupt(true) ended (#2070): the disconnect that raised it owns the link, so this is not a
+    // fault and not a loss. NotConnected, the code of an exchange on a closing link; no fault text, no latch.
+    [[noreturn]] static void throw_interrupted() {
+        throw AlpacaException("SynScan exchange interrupted: the link is closing", AlpacaError::NotConnected);
     }
 
     void set_fault(const std::string& text) {
@@ -1251,6 +1038,7 @@ private:
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         util::ReadSpec spec;
         spec.max_len = kMaxReplyLen;
+        spec.cancel = &interrupt_;  // a disconnect ends the read at once (#2070)
         // When binary_bytes > 0, read exactly that many raw bytes first
         // (no CR/LF filtering, no '#' detection) then drain the '#' terminator.
         // This prevents binary values like 0x23 ('#') or 0x0A/0x0D from being
@@ -1265,6 +1053,7 @@ private:
             spec.late_byte_grace = read_slice();
             const auto r = read_reply(spec, deadline);
             if (r.outcome == util::ReadOutcome::LinkDead) throw_link_lost(r.err);
+            if (r.outcome == util::ReadOutcome::Cancelled) throw_interrupted();
             if (r.outcome != util::ReadOutcome::Length) {
                 if (!require_hash_terminator) return r.bytes;
                 throw AlpacaException("Timeout waiting for SynScan response");
@@ -1290,6 +1079,8 @@ private:
                 throw_link_lost(r.err);
             case util::ReadOutcome::Overflow:
                 throw AlpacaException("SynScan response too long");
+            case util::ReadOutcome::Cancelled:
+                throw_interrupted();
             case util::ReadOutcome::Timeout:
                 if (!require_hash_terminator) return r.bytes;
                 throw AlpacaException("Timeout waiting for SynScan response");
@@ -1305,45 +1096,39 @@ private:
         spec.stop = util::ReadSpec::Stop::Length;
         spec.length = 1;
         spec.skip.clear();
+        spec.cancel = &interrupt_;  // a cancelled drain leaves the payload valid, like a missing '#'
         const auto r = read_reply(spec, deadline);
         if (r.outcome == util::ReadOutcome::LinkDead) throw_link_lost(r.err);
     }
 
     void configure_network_timeouts() {
-#ifdef _WIN32
-        DWORD timeout = kSocketTimeoutMs;
-        setsockopt(socket_handle_, SOL_SOCKET, SO_RCVTIMEO,
-                   reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-        setsockopt(socket_handle_, SOL_SOCKET, SO_SNDTIMEO,
-                   reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-#else
         timeval timeout{};
         timeout.tv_sec = 0;
         timeout.tv_usec = kSocketTimeoutMs * 1000;
         setsockopt(socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         setsockopt(socket_fd_, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-#endif
     }
 
 private:
     mutable std::mutex mutex_;
     bool connected_;
     std::atomic<bool> link_lost_{false};  // set by fail_link_locked(), cleared by the next connect()
+    // set_interrupt(): read without mutex_ by every reply read (ReadSpec::cancel), so a disconnect ends one in flight
+    // without waiting for the lock that read holds (#2070). Cleared by set_interrupt(false) and the next connect().
+    std::atomic<bool> interrupt_{false};
     // The loss reason for the driver's get_link_fault() (decision 0009 rule 5), cleared by the next connect(). Its own
     // leaf mutex, never held across an exchange, so a getter never waits on the wire.
     mutable std::mutex fault_mutex_;
     std::string fault_;
+    // set_send_fault_for_testing() (#2753); empty in production. Its own leaf mutex, never held across the hook.
+    mutable std::mutex send_fault_mutex_;
+    std::function<int(const std::string&)> send_fault_;
     ConnectionType connection_type_;
     ConnectionInfo connection_info_;
 
-#ifdef _WIN32
-    HANDLE serial_handle_;
-    SOCKET socket_handle_;
-#else
     util::SerialLink link_;
     int serial_fd_;  // link_.fd() while connected over serial, else -1
     int socket_fd_;
-#endif
     std::string last_connect_error_;
 };
 
@@ -1363,6 +1148,8 @@ void SynScanProtocolWrapper::disconnect() {
     pimpl_->disconnect();
 }
 
+void SynScanProtocolWrapper::set_interrupt(bool interrupt) noexcept { pimpl_->set_interrupt(interrupt); }
+
 bool SynScanProtocolWrapper::is_connected() const {
     return pimpl_->is_connected();
 }
@@ -1372,6 +1159,10 @@ std::string SynScanProtocolWrapper::last_connect_error() const { return pimpl_->
 bool SynScanProtocolWrapper::link_alive() const noexcept { return pimpl_->link_alive(); }
 
 std::string SynScanProtocolWrapper::link_fault() const { return pimpl_->link_fault(); }
+
+void SynScanProtocolWrapper::set_send_fault_for_testing(std::function<int(const std::string& command)> hook) {
+    pimpl_->set_send_fault(std::move(hook));
+}
 
 std::string SynScanProtocolWrapper::send_command(const std::string& command,
                                                  bool require_hash_terminator,
@@ -1465,6 +1256,12 @@ TimeInfo SynScanProtocolWrapper::get_time() {
 
 void SynScanProtocolWrapper::set_time(const TimeInfo& info) {
     pimpl_->set_time(info);
+}
+
+const std::vector<std::string>& synscan_usb_tokens() {
+    static const std::vector<std::string> tokens{"Prolific", "PL2303",     "067b",      "FTDI",
+                                                 "CP210",    "USB_Serial", "USB-Serial"};
+    return tokens;
 }
 
 } // namespace alpacacore::vendor::synscan

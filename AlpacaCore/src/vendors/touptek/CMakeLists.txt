@@ -1,11 +1,11 @@
 # ToupTek vendor support
-# Uses vendored SDK in external/ToupTek/toupcamsdk.20260519
+# Uses vendored SDK in external/ToupTek/toupcamsdk
 
 if(ALPACACORE_ENABLE_TOUPTEK)
     message(STATUS "Building ToupTek camera driver support")
 
     get_filename_component(ALPACACORE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
-    set(TOUPTEK_SDK_ROOT "${ALPACACORE_ROOT}/external/ToupTek/toupcamsdk.20260519")
+    set(TOUPTEK_SDK_ROOT "${ALPACACORE_ROOT}/external/ToupTek/toupcamsdk")
     set(TOUPTEK_SDK_INCLUDE "${TOUPTEK_SDK_ROOT}/inc")
 
     if(NOT EXISTS "${TOUPTEK_SDK_INCLUDE}/toupcam.h")
@@ -72,7 +72,6 @@ if(ALPACACORE_ENABLE_TOUPTEK)
         # StellaVita: ASCOM Switch driver for the on-board 12V DC power ports
         # (local GPIO via libgpiod), independent of the camera/focuser SDK.
         list(APPEND TOUPTEK_SOURCES
-            touptek_powerbox_wrapper.cpp
             touptek_switch_driver.cpp
         )
     else()

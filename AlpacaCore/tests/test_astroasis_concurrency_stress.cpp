@@ -17,13 +17,10 @@
 // operate calls, not just the connect-failure path (issue #606, #1380). The
 // transport is injected, so no case here opens a hidraw node.
 //
-// The enumeration-vs-connect case at the bottom stays on the real hidapi-backed
-// wrapper: it connects to the deliberately-nonexistent
-// "/dev/hidraw-alpacabridge-absent" (not the unit tests' "/dev/hidraw0", which
-// can exist on a dev box and would risk hid_open_path matching an unrelated HID
-// device -- hid_open_path does not check VID:PID), and it calls
-// enumerate_astroasis_focusers() for real, which is a read-only udev/libusb scan
-// for VID:PID 338F:A0F0. It opens nothing and commands nothing, on any device.
+// The enumeration-vs-connect case at the bottom runs the production hidapi
+// transport and bus scan, over the hidapi stubs of astroasis_hidapi_stubs.cpp
+// (fake_astroasis_hid.h): every hid_* call in this binary reaches the stub's
+// scripted bus, never libhidapi, so no case here opens a hidraw node either.
 
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/vendor/astroasis/astroasis_focuser_driver.h>
@@ -112,56 +109,51 @@ TEST_CASE("Astroasis focuser - destruction races an in-flight connect", "[astroa
 }
 
 // enumerate_astroasis_focusers() (the by-index factory, on an HTTP request
-// thread) racing Impl::connect() on separate wrapper instances. Both reach
-// hidapi's process-global state -- hid_init's ref-counted context, the backend
-// bus scan behind hid_enumerate/hid_open_path -- which the per-instance
-// Impl::mutex_ cannot order; hid_global_mutex() in the wrapper does.
+// thread) racing Impl::connect() on separate wrapper instances. On a real host
+// both reach hidapi's process-global state -- hid_init's ref-counted context,
+// the backend bus scan behind hid_enumerate/hid_open_path -- which the
+// per-instance Impl::mutex_ cannot order; hid_global_mutex() in the wrapper does.
+//
+// Here they reach the hidapi stub, with two focusers on its bus: each wrapper
+// opens its own, runs the full handshake (hid_write/hid_read_timeout) and closes
+// it (hid_close), while two enumerators scan the bus and free each list.
 //
 // Be clear about what this does NOT do: it will not fail on the unlocked
-// version. libhidapi is uninstrumented, so TSan sees nothing inside it, and an
-// hid_init/hid_enumerate race does not reliably fault. The serialization is
+// version. The stub serialises its own state under its own mutex, so neither
+// TSan nor a fault sees a missing hid_global_mutex(); that serialization is
 // correctness-by-construction, held by review against the wrapper's comment.
-//
-// Its coverage is also half a connect: with no device attached, hid_open_path
-// fails on the sentinel and connect() throws before the handshake, so the
-// hid_write/hid_read_timeout and hid_close halves are never reached (verified
-// by mutation -- holding the global lock across all of connect(), which would
-// self-deadlock in close_device_locked(), still passes here). What it does hold
-// is the pairing the finding named -- enumerate on one thread against
-// hid_init/hid_open_path on another, twice over, on distinct instances --
-// running clean and terminating: a smoke and liveness check over the paths that
-// are reachable without hardware.
+// What it does hold is the pairing the finding named -- enumerate on one thread
+// against hid_init/hid_open_path/hid_close on another, twice over, on distinct
+// instances -- running clean, terminating, and leaving no list unfreed and no
+// handle open.
 TEST_CASE("Astroasis focuser - enumeration races connect across instances", "[astroasis][focuser][stress]") {
     using namespace alpacacore::vendor::astroasis;
 
     constexpr int kIterations = 200;
-    // Enumeration is the expensive half: each pass is a real udev/libusb bus
-    // scan, and they are now all serialized on hid_global_mutex(), so the case
-    // costs (enumerator passes x scan time). That is near-zero in a CI
-    // container with no hidraw nodes, but tens of milliseconds per scan on a
-    // dev box or SBC with a populated USB tree -- where this also runs under
-    // RUN_TSAN=1 ./scripts/ci_preflight.sh. Fewer passes cost nothing here:
-    // what is being checked is that the two paths interleave without hanging,
-    // not throughput.
+    // Fewer scans than connects: what is checked is that the two paths
+    // interleave without hanging, not throughput.
     constexpr int kEnumerationIterations = 50;
     std::atomic<bool> start{false};
     std::atomic<int> enumerations{0};
     std::atomic<int> connect_attempts{0};
 
-    // Two wrappers, each connecting to the absent sentinel path (see the file
-    // header: never a real HID node, so this cannot touch attached hardware).
+    // Two focusers on the stub's bus, one per wrapper (the hidapi transport, no injected one).
+    auto state_a = std::make_shared<alpacacore::test::FakeHidState>();
+    auto state_b = std::make_shared<alpacacore::test::FakeHidState>();
+    alpacacore::test::HidapiStubBus bus({{"/stub/oasis-a", state_a}, {"/stub/oasis-b", state_b}});
     AstroasisProtocolWrapper first;
     AstroasisProtocolWrapper second;
+    std::atomic<int> connect_failures{0};
 
-    auto connector = [&](AstroasisProtocolWrapper& wrapper) {
+    auto connector = [&](AstroasisProtocolWrapper& wrapper, const char* path) {
         while (!start.load()) {
             std::this_thread::yield();
         }
         for (int i = 0; i < kIterations; ++i) {
             try {
-                wrapper.connect("/dev/hidraw-alpacabridge-absent");
+                wrapper.connect(path);
             } catch (const alpacacore::AlpacaException&) {
-                // Expected every time: hid_open_path fails on the sentinel.
+                connect_failures.fetch_add(1);
             }
             wrapper.disconnect();
             connect_attempts.fetch_add(1);
@@ -173,16 +165,13 @@ TEST_CASE("Astroasis focuser - enumeration races connect across instances", "[as
             std::this_thread::yield();
         }
         for (int i = 0; i < kEnumerationIterations; ++i) {
-            // Read-only VID:PID bus scan; the result depends on what is
-            // plugged in, so only the fact that it returns is asserted.
-            static_cast<void>(enumerate_astroasis_focusers());
-            enumerations.fetch_add(1);
+            if (enumerate_astroasis_focusers().size() == 2) enumerations.fetch_add(1);
         }
     };
 
     std::vector<std::thread> threads;
-    threads.emplace_back([&] { connector(first); });
-    threads.emplace_back([&] { connector(second); });
+    threads.emplace_back([&] { connector(first, "/stub/oasis-a"); });
+    threads.emplace_back([&] { connector(second, "/stub/oasis-b"); });
     threads.emplace_back(enumerator);
     threads.emplace_back(enumerator);
     start.store(true);
@@ -192,6 +181,11 @@ TEST_CASE("Astroasis focuser - enumeration races connect across instances", "[as
 
     CHECK(connect_attempts.load() == 2 * kIterations);
     CHECK(enumerations.load() == 2 * kEnumerationIterations);
+    CHECK(connect_failures.load() == 0);
     CHECK(first.is_connected() == false);
     CHECK(second.is_connected() == false);
+    CHECK(alpacacore::test::hidapi_stub_open_handles() == 0);
+    CHECK(alpacacore::test::hidapi_stub_live_enumerations() == 0);
+    CHECK(state_a->opens == kIterations);
+    CHECK(state_b->closes == kIterations);
 }

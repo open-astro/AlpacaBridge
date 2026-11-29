@@ -25,7 +25,31 @@ Related failure: [Release builds disabled HTTP assertions](../../docs/failures/0
 
 ### New test cases name their falsifying mutation
 
-A test case that has never failed pins nothing. Every case a PR adds or renames is listed in the PR body in a `## Falsified by` section after `## What Changed`, one line each: `- "<case name>": <path>:<line> <change>`, where `<path>:<line>` is production code (under `AlpacaCore/src`, `AlpacaCore/include`, `AlpacaHTTP/src`, `AlpacaHTTP/include` or `AlpacaHTTP/web`) and `<change>` (at least three words) is the one edit that makes the case fail. A test-helper path is accepted only when the case is about the helper (`Fake*`, `PtyPair`, `StressCallGuard`, `[stress-guard]`, `[driver_rig]`). New means a Catch2 registration macro, a `test('...')` in `AlpacaHTTP/tests/web/`, or a top-level `main()` block in an AlpacaHTTP hand-rolled test that opens with `// case: <name>`, whose name is absent from that file at the merge-base, unless the base declared it in a file that no longer does (a moved case); a renamed case is new. A hand-rolled file whose `main()` is flat (no scoped `    {` blocks) never produces a new case. A merge-down PR (head `merge-down/X.Y-to-<main|X.Z>` against that base, adding no commit that is not already on `stable/X.Y`; `scripts/merge_down.py`, `docs/beta-channel.md`) is exempt: its cases were listed on the fix PRs that landed them on `stable/X.Y`. `scripts/check_falsified_by.py` checks the shape only (`--self-test` covers the parser); the review chain applies the mutation and confirms the case fails.
+A test case that has never failed pins nothing. Every case a PR adds or renames is listed in the PR body in a `## Falsified by` section after `## What Changed`, one line each: `- "<case name>": <path>:<line> <change>`, where `<path>:<line>` is production code (under `AlpacaCore/src`, `AlpacaCore/include`, `AlpacaHTTP/src`, `AlpacaHTTP/include` or `AlpacaHTTP/web`) and `<change>` (at least three words) is the one edit that makes the case fail. A test-helper path is accepted only when the case is about the helper (`Fake*`, `PtyPair`, `StressCallGuard`, `[stress-guard]`, `[driver_rig]`). New means a Catch2 registration macro, a `test('...')` in `AlpacaHTTP/tests/web/`, or a top-level `main()` block in an AlpacaHTTP hand-rolled test that opens with `// case: <name>`, whose name is absent from that file at the merge-base, unless the base declared it in a file that no longer does (a moved case); a renamed case is new. A hand-rolled file whose `main()` is flat (no scoped `    {` blocks) never produces a new case. A merge-down PR (head `merge-down/X.Y-to-<main|X.Z>` against that base, adding no commit that is not already on `stable/X.Y`; `scripts/merge_down.py`, `docs/beta-channel.md`) is exempt: its cases were listed on the fix PRs that landed them on `stable/X.Y`. `scripts/check_falsified_by.py` checks the shape only (`--self-test` covers the parser); the review chain applies the mutation and confirms the case fails. A PR that adds or renames no case writes one `- None` bullet under the heading (optionally `- None: <reason>`); the checker reads it as no cases, and refuses it beside a case line.
+
+### Measure line coverage before pushing
+
+`scripts/coverage.sh` builds a coverage tree the way CI's coverage job does (`--coverage -O0 -g`,
+`-fprofile-update=atomic` through compiler wrappers, CI's gcovr excludes and filters) and writes the per-file table
+to `<build-dir>/coverage.txt` and the gcovr JSON to `<build-dir>/coverage.json`. It needs `gcovr` (apt). Use a new
+build directory, or one the script made: CMake caches the flags of the first configure. A second run there rebuilds
+incrementally and clears the old counters. For one vendor:
+
+```sh
+scripts/coverage.sh --filter 'AlpacaCore/src/vendors/astroasis/' \
+    --test 'AlpacaCore/tests/alpacacore_tests "[astroasis]"' AlpacaHTTP/build-cov-astroasis \
+    -- -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_ASTROASIS=ON
+```
+
+To see what CI's coverage ratchet will report, compare the JSON with a `main` push run's `coverage` artifact:
+`gh run download <run id> --repo open-astro/AlpacaBridge -n coverage -D /tmp/main-cov`, then
+`python3 scripts/coverage_ratchet.py --base /tmp/main-cov/combined-raw.json --pr <build-dir>/coverage.json --only '<the files the run is about>'`.
+The local run counts only the test command it is given, while CI merges the AlpacaCore and AlpacaHTTP suites of
+every vendor, so a run of part of the suite reaches less shared code (hence `--only`). The build hosts' gcc 14
+(Debian trixie) and CI's gcc 13 (Ubuntu 24.04) can count a line more or fewer in a file (the Astroasis focuser
+driver: 176 lines locally, 175 in CI), so compare a local run with another local run (the base commit, then your branch) when exact counts matter. The PR's CI report
+(all vendors, three shards merged) is the record; the [CI gates rules](ci-gates.instructions.md) say what the ratchet
+enforces.
 
 ### Required Test Cases for Every New Vendor Device Driver
 
@@ -33,7 +57,9 @@ Every new driver **must** ship with at least the following 8 unit test cases, pl
 
 Cases 3 and 4 are satisfied by the driver's registry entry in `contract_sweep.h`: the tier 1 contract sweep (`test_contract_sweep.cpp`) runs the NotConnected codes, the unsupported `Action` and `Command*` codes, and the error vocabulary of those calls for every entry. It covers case 6 only in part: InvalidValue before NotConnected on its static out-of-range probes, while disconnected, and an entry with no such probe registers no such case and states why in `no_invalid_probe_reason`; a guard case fails when a tier 1 case is registered with an empty probe list. It does not cover case 8: no sweep case calls a device-specific member the driver does not support. The per-file minimum is therefore cases 1 (Defaults), 2 (Device metadata, the strings only the vendor file knows), 5 (device-specific), 6 (the range checks the sweep's probes do not reach), 7 (state machine), 8 (unsupported members) and 9 (config round-trip). A vendor file may still carry 3 or 4 for a driver whose entry has an exception, and says why in a comment. Cases 3, 4 and 6 below describe what the sweep, or that file, must assert.
 
-Shared test helpers live in `AlpacaCore/tests/driver_rig.h` (namespace `alpacacore::test`): `require_alpaca_error(fn, code)`, `timed(fn)`, `parse_timestamp(text)`, `time_stamp_of(state)`, `tick(clock, period, bound)` (advance the fake clock one period and wait until the poller is parked again) and `connect_and_park(driver, clock, bound)` (connect, then wait for the poll to park). A wait-first variant, which waits for a waiter before the advance and does not wait for the poller to park again (`step` in `test_skywatcher_snapshot.cpp`, `tick` in `test_zwo_mount_identity.cpp`), stays in its file. A test file includes it and never defines its own copy, under any name, and a helper two files need goes there. The rule covers copied helpers: a timestamp parse written inline in a test body (for example in `test_celestron_focuser.cpp`, `test_zwo_telescope.cpp`) is not one, and moves to `parse_timestamp` when its test changes. A helper that adds a check of its own (message text, a label, a choice of codes) or swallows an error (`elapsed_of` in `test_touptek_focuser.cpp` and `time_of` in `test_touptek_fake_sdk.cpp`, each a `timed` that drops the `AlpacaException`) may stay in its file; `camera_percent_cooler_checks.h` keeps its `require_error_code` until the per-file cases the sweep covers move to it. A test of a driver whose Adoption row in [decision 0005](../../docs/decisions/0005-task-clock.md) is `adopted` waits through the fake clock (`wait_for_waiters`, `advance`), never `std::this_thread::sleep_for`; a sleep that stays carries a comment naming the real-time thing it waits for. The rule is rule 2 of decision 0005, which owns it. Tests written before their driver moved onto the clock still sleep (for example `test_skywatcher_motion_limits.cpp`, `test_qhy_camera.cpp`, `test_bisque_telescope.cpp`; gphoto in #1587); a change to the driver-timer waits of such a test moves them onto the fake clock.
+Shared test helpers live in `AlpacaCore/tests/driver_rig.h` (namespace `alpacacore::test`): `require_alpaca_error(fn, code)`, `error_code_of(fn)` (the Alpaca code `fn` throws, `0` when it returns, any other exception propagates; an optional `std::string*` receives the message), `worker_code_of(fn)` (the same, but on a worker thread a non-Alpaca exception returns `-1`; never call it on the test thread), `timed(fn)`, `parse_timestamp(text)`, `time_stamp_of(state)`, `tick(clock, period, bound)` (advance the fake clock one period and wait until the poller is parked again), `connect_and_park(driver, clock, bound)` (connect, then wait for the poll to park), `Latch` (a test seam blocks on it, for at most 2 s real time, until the case releases it) and `wait_until(pred, bound)` (polls `pred` every 1 ms of real time and returns whether it held within `bound`, 20 s by default; a passing wait returns at once, and a case that asserts something must not happen passes its own short bound). A wait-first variant, which waits for a waiter before the advance and does not wait for the poller to park again (`step` in `test_skywatcher_snapshot.cpp`, `tick` in `test_zwo_mount_identity.cpp`), stays in its file. A test file includes it and never defines its own copy, under any name, and a helper two files need goes there. The rule covers copied helpers: a timestamp parse written inline in a test body (for example in `test_celestron_focuser.cpp`, `test_zwo_telescope.cpp`) is not one, and moves to `parse_timestamp` when its test changes. `wait_until` is the one predicate wait: no test file other than `driver_rig.h` defines a free function named `wait_until`, `eventually`, `wait_for`, `spin_until` or `wait_until_true` that takes a predicate (`scripts/check_docs_drift.py` check 32, which reads free functions only); a local lambda of one of those names (the `wait_for` lambdas in `test_touptek_fake_sdk.cpp` and `test_altair_camera.cpp`) moves to `wait_until` when its test next changes, and so does an inline `for (... && !cond ...)` spin loop moves to `wait_until` when its test next changes. It waits for another thread to reach a state, never for a driver timer: a driver timer goes through the fake clock (decision 0005 rule 2, below). A helper that adds a check of its own (message text, a label, a choice of codes) or swallows an error (`elapsed_of` in `test_touptek_focuser.cpp` and `time_of` in `test_touptek_fake_sdk.cpp`, each a `timed` that drops the `AlpacaException`) may stay in its file; a copy that only returns the code a call throws is neither, and is `error_code_of` (on a worker thread, where an escaping exception ends the run, it is `worker_code_of`, unless a catch-all already wraps the thread body, as in `test_onstep_getter_locks.cpp` and `test_skywatcher_getter_locks.cpp`); `camera_percent_cooler_checks.h` keeps its `require_error_code` until the per-file cases the sweep covers move to it. A test of a driver whose Adoption row in [decision 0005](../../docs/decisions/0005-task-clock.md) is `adopted` waits through the fake clock (`wait_for_waiters`, `advance`), never `std::this_thread::sleep_for`; a sleep that stays carries a comment naming the real-time thing it waits for. The rule is rule 2 of decision 0005, which owns it. `wait_for_waiters(n)` counts every waiter, so it cannot tell the task under test from a thread that is always parked on the clock (a driver's status poll): a case that steps a task through its wait names the task's thread with `wait_for_waiter_thread(id, bound)` first, the thread taken from the driver's spawn seam (`start_ra_pulse_parked` in `test_synscan_async_slew_failure.cpp`). Tests written before their driver moved onto the clock still sleep (for example `test_skywatcher_motion_limits.cpp`, `test_qhy_camera.cpp`, `test_bisque_telescope.cpp`; gphoto in #1587); a change to the driver-timer waits of such a test moves them onto the fake clock.
+
+A case that must act inside a held connect (the #1757 "a Disconnect during a connect returns at once" cases) holds it with `ConnectHoldGate` (`AlpacaCore/tests/connect_hold_gate.h`), never with a timed hold or a timed opener thread, and waits for `wait_entered()` before it acts. A fake's connect-hold knob calls `connect_hold(d)`, which sleeps `d` with no gate alive and otherwise waits for the test's `release()` (at most `ConnectHoldGate::kCap`). Without the entry wait, a Disconnect recorded before the connect thread reaches the hold drops the connect at the driver's first cancel point; without the gate, a timed hold can end in a scheduler pause. Either way a correct driver fails on a loaded runner. The cap keeps a driver whose disconnect joins the connect failing its timing check instead of deadlocking.
 
 1. **Defaults** `"<Vendor> <Device> Driver - Defaults"` `[<vendor>][<device>][unit]`
    - Create driver with device number 0.
@@ -112,30 +138,22 @@ unit-testable without hardware (`test_touptek_fake_sdk.cpp`). Rules:
   `libusb_hotplug_register_callback` on any host without a working USB stack,
   so the real singleton cannot be touched on a test runner. Two extra rules
   apply there. **(a) No QHY fake method may block** — the camera driver's
-  exposure, temperature, cooler-off and telemetry workers join with a bounded
-  timeout and *detach* on expiry (telemetry since #323), and its pulse-guide
-  worker is detached by design, so a
-  blocking fake leaves detached threads calling into it after the test ends.
-  **(b) Those detachable workers must reach the seam through a captured
-  `QHYSDK*`, never through `this->sdk_`** — the workers still capture `this`
-  for everything else they touch; only the SDK call is required to go through
-  the raw pointer. **This narrows the use-after-free window; it does not close
-  it.** A detached worker that outlives the driver still dereferences `this`
-  afterwards (`connected_`, `mutex_`, the `exposure_superseded` re-check), and
-  that is UB whichever form the SDK call takes. What the raw pointer buys is
-  the *long* part of the window: the seam object is guaranteed to outlive
-  every driver built on it (rule 2 in `fake_qhy_sdk.h`), so a worker parked
-  inside a blocking SDK call — where it spends essentially all its time — is
-  not holding a reference into the driver for that whole duration. Reaching
-  the SDK via `sdk_` would instead touch the driver at the moment each call
-  returns, on top of the post-call touches. Treat detached workers as unsafe
-  and bound their lifetime; do not read this rule as making them safe.
+  exposure body (its `util::CaptureSession`) and its slot bodies (temperature,
+  telemetry, cooler-off, pulse guide) are joined with no time bound (#1736), so
+  a blocking fake makes the driver's disconnect or destructor wait for it.
+  **(b) Every body reaches the seam through `sdk_`**: none is detached since
+  #1736, so none outlives the driver, and the seam object outlives every driver
+  built on it (rule 2 in `fake_qhy_sdk.h`). The captured `QHYSDK*` that a
+  detachable worker once needed went with the last detach.
   Rule (a) has one sanctioned escape hatch: `FakeQHYSDK::before_call`, a hook that
   is null in every ordinary test and that a case sets deliberately to make one
   named fake method block (the three #339 cases use it to prove the
   slowest-forward watchdog, the cancel forward's own timing and the cancel
   overtake); a case that sets it owns the consequences and must release the
-  block before its driver is destroyed.
+  block before its driver is destroyed. The one timed block is opt-in too:
+  `FakeQHYSDK::set_timing_clock()`, null in every ordinary test, makes
+  `guide()` block for its pulse as `ControlQHYCCDGuide` does; the fake
+  ConformU host sets it (#2693).
 - **When a fake and the real SDK disagree, the fake must be the HARSHER of the
   two** (`fake_qhy_sdk.h`, issues #373/#365/#390). A fake that answers a
   plausible value where hardware answers a sentinel, or that settles instantly
@@ -177,6 +195,20 @@ unit-testable without hardware (`test_touptek_fake_sdk.cpp`). Rules:
   consecutive-run core but has a clock-deadline budget and a dual exit
   (target-reached OR stabilized) — forcing it onto the poll-budget API would
   fake a parameter. Unify if a third instance of that extended shape appears.
+
+### Vendor wrappers over a fake C library
+
+The seam fakes above replace a wrapper whole, so the wrapper itself (its SDK error-code mapping, struct conversion, slot lookups and open bookkeeping) never runs in a test. A fake of the C library below it runs it. There are two shapes; pick by what the C library is:
+
+- **A shared system C library that only one vendor's code calls** (libgpiod for the ASIAIR switches, hidapi for Astroasis, likely V4L2 for the iGuider): stub its functions inside `alpacacore_tests`, in one file that is the only one defining those symbols (`zwo_asiair_stubs.cpp`; `astroasis_hidapi_stubs.cpp` in #2879). Nothing else in the binary calls the library, so nothing loses the real one.
+- **A static vendor SDK `.a`** (ZWO, then QHY, SVBONY, Player One, libgphoto2 and the ToupTek family): the wrapper sources compile again into their own test executable and link against the fake in place of the `.a`, which cannot share a binary with the real static libraries `alpacacore_tests` links. ZWO is the first (#2878): `fake_zwo_c_api.cpp` and `fake_zwo_c_api.h`, cases in `test_zwo_c_api_wrappers.cpp`, executable `alpacacore_zwo_c_api_tests`. The rest of this section is this shape; the fake rules apply to both.
+
+A wrapper that already has a compile-time seam below it (the ToupTek family's `Api` traits, `test_toupcam_family_sdk.cpp`) keeps it.
+
+- **The fake.** One `.cpp` defines every C function the wrappers call, including the vendor headers so a signature drift is a compile error; it is the only file in its executable that may define them. A header is the cases' control surface: one state struct per library holding each unit in the SDK's own structs (slot order, plus the values the calls read and write and a `listed` flag for a pulled unit), `reset()`, and two tools every follower keeps. `script(fn, {codes})` makes the next calls of that function return those codes without doing the work (`kPass` answers normally), so a case fails the exact call it means. The call ledger records each call and the id it named, so a case asserts what the wrapper sent (a close after a failed init, no call after a retired link). The fake answers the SDK's error codes on the harsher side ([decision 0015](../../docs/decisions/0015-sdk-seams.md) rule 4): an unknown id, a unit not open, a pulled unit as the rig saw it. It keeps a `KNOWN PARITY GAPS` block, never blocks (rule 5), and is single-threaded: the cases call the wrapper from the test thread.
+- **Singletons.** A wrapper is a process-wide singleton, so its open table outlives a case: every case closes each link it opens (an RAII holder), and `reset()` throws when a unit is still open.
+- **Build.** The vendor's `CMakeLists.txt` publishes two properties on its target: `ALPACACORE_SDK_WRAPPER_SOURCES` (absolute paths of the sources that include an SDK header, plus any SDK-free source they need) and `ALPACACORE_SDK_INCLUDE_DIRS`. `AlpacaCore/tests/CMakeLists.txt` adds the executable with one call, `alpacacore_add_fake_c_api_tests(alpacacore_<vendor> <fake.cpp> <test.cpp>)` inside `if(TARGET alpacacore_<vendor>)`; the function links `alpacacore` and Catch2's main only, never a vendor library, so the fake's symbols never meet the real ones, and registers the cases with `catch_discover_tests`. ctest then runs them in every job that runs the suite (the coverage shards and ASan+UBSan included), and gcovr merges the wrapper lines of both executables by source path. Nothing is added to `TEST_SOURCES`, and `alpacacore_tests` is unchanged.
+- **What it finds.** Run the cases under ASan+UBSan before calling a wrapper clean. #2878 found C-string copies of fixed SDK char arrays (now `util::sdk_text()`) and loads of SDK enum values the C++ enum does not name (now `util::sdk_raw()`, `alpacacore/util/sdk_text.h`); both helpers are vendor-neutral. A wrapper line that only an exception can run (gcov `=====`, an NRVO local's cleanup on a closing brace or a lambda's header) is reshaped, not excluded: the converter takes its result by value, the lambda becomes a named function (#2878, #2894).
 
 ### pty-backed fakes: never write to the master with a blocking write
 

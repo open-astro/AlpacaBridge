@@ -1,0 +1,2 @@
+### Fixed
+- **Telescopes: a MoveAxis the server stopped itself no longer counts as running** (AlpacaCore, AlpacaHTTP, issue #2856): after the 60 s MoveAxis cap, the client-silence watchdog's own stop, or a Connect after a lost link (where a relink stop goes out), the MoveAxis lease book still read a MoveAxis running, so a later slew that no telescope route started would have been stopped after 10 s of client silence instead of the configured interval. Each of those stops now ends the MoveAxis in the book. Covered by fake and unit tests; ConformU not re-run.

@@ -12,8 +12,11 @@
 
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/async_operation.h>
+#include <alpacacore/util/camera_frame_request.h>
 #include <alpacacore/util/capture_session.h>
+#include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/frame_layout.h>
 #include <alpacacore/util/image_validation.h>
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/link_health.h>
@@ -63,10 +66,6 @@ std::pair<int, int> bayer_offsets(ZWOBayerPattern pattern) {
 
 bool supports_format(const std::vector<ZWOImageType>& formats, ZWOImageType type) {
     return std::find(formats.begin(), formats.end(), type) != formats.end();
-}
-
-bool supports_bin(const std::vector<int>& bins, int bin) {
-    return std::find(bins.begin(), bins.end(), bin) != bins.end();
 }
 
 // CWE-117: the serial and SDK error texts are device text; control characters never reach the log or a client.
@@ -137,11 +136,11 @@ public:
         const_cast<ZWOCameraDriver*>(this)->refresh_cached_camera_info_if_needed();
         std::lock_guard<std::mutex> lock(mutex_);
         if (camera_info_valid_ && !camera_info_.name.empty()) {
-            return camera_info_.name;
+            return util::branded_name("ZWO", camera_info_.name);
         }
         // Never read from the SDK: the model the entry is bound to (issue #1958).
         const std::string expected = expected_model();
-        return expected.empty() ? "ZWO Camera" : expected;
+        return expected.empty() ? "ZWO Camera" : util::branded_name("ZWO", expected);
     }
 
     DeviceType get_device_type() const override { return DeviceType::Camera; }
@@ -183,11 +182,7 @@ public:
         return lost_reason_;
     }
 
-    void connect() override { start_connection_task(true); }
-
-    void disconnect() override { start_connection_task(false); }
-
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override { apply_connected(connected); }
 
@@ -371,27 +366,8 @@ public:
         lost_reason_.clear();
     }
 
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
     int get_bayer_offset_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
         if (!camera_info_valid_ || !camera_info_.is_color) {
             throw AlpacaException("Bayer offsets not supported", AlpacaError::PropertyNotImplemented);
@@ -400,6 +376,7 @@ public:
     }
 
     int get_bayer_offset_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
         if (!camera_info_valid_ || !camera_info_.is_color) {
             throw AlpacaException("Bayer offsets not supported", AlpacaError::PropertyNotImplemented);
@@ -506,11 +483,13 @@ public:
     }
 
     double get_exposure_max() const override {
+        ensure_connected();
         auto caps = get_control_caps_or_throw(ZWOControlType::Exposure);
         return static_cast<double>(caps.max_value) / 1'000'000.0;
     }
 
     double get_exposure_min() const override {
+        ensure_connected();
         auto caps = get_control_caps_or_throw(ZWOControlType::Exposure);
         return static_cast<double>(caps.min_value) / 1'000'000.0;
     }
@@ -552,16 +531,19 @@ public:
     }
 
     int get_gain_max() const override {
+        ensure_connected();
         auto caps = get_control_caps_or_throw(ZWOControlType::Gain);
         return static_cast<int>(caps.max_value);
     }
 
     int get_gain_min() const override {
+        ensure_connected();
         auto caps = get_control_caps_or_throw(ZWOControlType::Gain);
         return static_cast<int>(caps.min_value);
     }
 
     std::vector<std::string> get_gains() const override {
+        ensure_connected();
         throw AlpacaException("Gain descriptions not supported", AlpacaError::PropertyNotImplemented);
     }
 
@@ -579,7 +561,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
-            if (exposure_starting_) {
+            if (session_.starting()) {
                 throw AlpacaException::asked_too_early("Exposure start is in progress");
             }
             image = session_.image();
@@ -593,7 +575,7 @@ public:
         ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
-        if (exposure_starting_) {
+        if (session_.starting()) {
             return false;  // the new start discards the previous frame
         }
         return session_.image_ready();
@@ -672,16 +654,19 @@ public:
     }
 
     int get_offset_max() const override {
+        ensure_connected();
         auto caps = get_control_caps_or_throw(ZWOControlType::Offset);
         return static_cast<int>(caps.max_value);
     }
 
     int get_offset_min() const override {
+        ensure_connected();
         auto caps = get_control_caps_or_throw(ZWOControlType::Offset);
         return static_cast<int>(caps.min_value);
     }
 
     std::vector<std::string> get_offsets() const override {
+        ensure_connected();
         throw AlpacaException("Offset descriptions not supported", AlpacaError::PropertyNotImplemented);
     }
 
@@ -707,6 +692,7 @@ public:
     void set_readout_mode(int mode) override {
         if (!can_get_control(ZWOControlType::HighSpeedMode)) {
             if (mode != 0) {
+                ensure_connected();  // the caps are empty while disconnected (#1919)
                 throw AlpacaException("Readout mode not supported", AlpacaError::NotImplemented);
             }
             return;
@@ -744,6 +730,7 @@ public:
     }
 
     void set_set_ccd_temperature(double temperature) override {
+        util::check_ccd_setpoint(temperature);
         ensure_connected();
         set_control_value_or_throw(ZWOControlType::TargetTemperature, static_cast<long>(std::lround(temperature)));
     }
@@ -763,10 +750,12 @@ public:
     void set_start_y(int start_y) override { set_start_pos_locked(std::nullopt, start_y); }
 
     double get_sub_exposure_duration() const override {
+        ensure_connected();
         throw AlpacaException("Sub-exposure duration not supported", AlpacaError::NotImplemented);
     }
 
     void set_sub_exposure_duration(double) override {
+        ensure_connected();
         throw AlpacaException("Sub-exposure duration not supported", AlpacaError::NotImplemented);
     }
 
@@ -783,6 +772,10 @@ public:
         }
         if (duration <= 0) {
             throw AlpacaException("Invalid pulse guide duration", AlpacaError::InvalidValue);
+        }
+        if (duration > kDefaultMaxPulseGuideMs) {  // #2292
+            throw AlpacaException("Pulse guide duration must be <= " + std::to_string(kDefaultMaxPulseGuideMs) + " ms",
+                                  AlpacaError::InvalidValue);
         }
 
         ZWOGuideDirection guide_direction = ZWOGuideDirection::North;
@@ -841,19 +834,18 @@ public:
     }
 
     void start_exposure(double duration, bool light) override {
-        // #2259: 0 (a bias frame) and anything below the SDK minimum run at the minimum (ExposureMin).
-        if (!std::isfinite(duration) || duration < 0.0) {
-            throw AlpacaException("Exposure duration must be finite and non-negative", AlpacaError::InvalidValue);
-        }
+        // #2259 canonical order (util/camera_frame_request.h): a duration invalid whatever the camera is, then the
+        // connection, then the camera's own range. 0 (a bias frame) and anything below the SDK minimum run at the
+        // minimum (ExposureMin).
+        const double requested_us = util::check_exposure_duration(duration);
         ensure_connected();
         auto caps = get_control_caps_or_throw(ZWOControlType::Exposure);
-        const double exposure_us_value = duration * 1'000'000.0;
-        if (!std::isfinite(exposure_us_value) || exposure_us_value > static_cast<double>(caps.max_value)) {
-            throw AlpacaException("Exposure duration out of range", AlpacaError::InvalidValue);
-        }
-        const long exposure_us = std::max(static_cast<long>(std::lround(exposure_us_value)), caps.min_value);
+        const long exposure_us = util::exposure_microseconds(requested_us, caps.min_value, caps.max_value);
 
         ExposureRequest request;
+        // Decision 0020 rule 9: reserved under mutex_ with the frame snapshot, so a geometry write cannot slip in
+        // before session_.start() has published Exposing; a second start or an exposure running is refused.
+        util::CaptureReservation reservation;
         request.exposure_us = exposure_us;
         request.is_dark = !light;
         {
@@ -865,9 +857,7 @@ public:
             if (!camera_id_.has_value()) {
                 throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
             }
-            if (exposure_starting_) {
-                throw AlpacaException("An exposure start is already in progress", AlpacaError::InvalidOperation);
-            }
+            reservation = session_.reserve();
             request.camera_id = camera_id_.value();
             request.frame = ExposureFrame{num_x_,
                                           num_y_,
@@ -881,17 +871,7 @@ public:
                                           image_type_};
             request.formats = camera_info_.supported_formats;
             request.usb3 = camera_info_valid_ && camera_info_.is_usb3;
-            // Holds the geometry setters (ensure_frame_geometry_mutable_locked) from this snapshot until
-            // session_.start() has published Exposing.
-            exposure_starting_ = true;
         }
-        struct StartingDone {
-            ZWOCameraDriver& driver;
-            ~StartingDone() {
-                std::lock_guard<std::mutex> lock(driver.mutex_);
-                driver.exposure_starting_ = false;
-            }
-        } starting_done{*this};
 
         const double exposure_s = static_cast<double>(exposure_us) / 1'000'000.0;
         // Decision 0020 rule 4: the deadline holds the first attempt, both retries, their pacing, the USB 2.0 settle
@@ -899,7 +879,12 @@ public:
         const auto margin = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::duration<double>(kExposureRetries * exposure_s)) +
                             kWatchdogGrace;
-        session_.start(exposure_s, [this, request](util::CaptureControl& c) { run_exposure(c, request); }, margin);
+        // An AbortExposure recorded while the start was reserved ends it here, before any body runs (rule 9).
+        if (session_.start(
+                std::move(reservation), exposure_s,
+                [this, request](util::CaptureControl& c) { run_exposure(c, request); }, margin)) {
+            ALPACA_LOG_DEBUG("ZWO", "StartExposure ended by an AbortExposure that arrived while it started");
+        }
     }
 
     void stop_exposure() override { stop_exposure_impl(false); }
@@ -1048,8 +1033,7 @@ private:
                 sdk_running_ = false;
             }
             last_download_ns_.store(clock_.now().time_since_epoch().count());
-            ImageArray image = build_image_array(buffer, request.frame);
-            util::validate_image_array(image);
+            ImageArray image = frame_image(buffer, request.frame);
             static_cast<void>(c.image_ready(std::make_shared<const ImageArray>(std::move(image))));
         } catch (const std::exception& e) {
             stop_left_running(id);
@@ -1183,6 +1167,13 @@ private:
                 throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
             }
         }
+        // An AbortExposure inside a StartExposure's start window is recorded; the session applies it as that start
+        // publishes the exposure (decision 0020 rule 9). It used to return and the exposure ran. Recorded before the
+        // state is read: a start that publishes Exposing in between makes record_abort() false and the read below
+        // sees that exposure, where a read first saw Idle and the abort was dropped.
+        if (abort && session_.record_abort()) {
+            return;
+        }
         const CameraState state = session_.camera_state();
         if (state == CameraState::Download) {
             if (abort) {
@@ -1192,7 +1183,7 @@ private:
             return;  // StopExposure is ignored once readout is in progress.
         }
         if (state != CameraState::Exposing) {
-            return;
+            return;  // nothing running and no start reserved (an abort in a start window was recorded above)
         }
         // The exposure that owns the session is the one stopped, and its stopping mark (a body failure the stop
         // causes is dropped, not kept, #1745) is set in the same session hold as its token is read (#2043), so a
@@ -1251,14 +1242,12 @@ private:
     int roi_height_effective_;
     // Offset of the client-requested start inside the padded SDK ROI (the
     // applied start is shifted left/up when the pad would overflow the
-    // sensor); build_image_array crops at this offset.
+    // sensor); frame_image crops at this offset.
     int roi_crop_x_;
     int roi_crop_y_;
     int start_x_;
     int start_y_;
 
-    // True from a StartExposure's settings snapshot until session_.start() has published Exposing (under mutex_).
-    bool exposure_starting_{false};
     static constexpr int kExposureRetries = 2;
     // See settle_after_usb2_download(): the body waits up to this long before the trigger.
     static constexpr std::chrono::milliseconds kUsb2PostDownloadSettle{600};
@@ -1541,19 +1530,9 @@ private:
     // or failed body is still returning (it may still be in the SDK) after the setter's kStopWait wait
     // (session_.wait_until_idle(), taken before mutex_); a Ready frame is dropped by the write
     // (session_.discard_image(), which keeps LastExposure*). Caller holds mutex_.
-    void ensure_frame_geometry_mutable_locked() const {
-        const CameraState state = session_.camera_state();
-        bool frame_ready = false;
-        try {
-            frame_ready = session_.image_ready();
-        } catch (const AlpacaException&) {
-            frame_ready = false;  // a kept failure: not ready
-        }
-        if (exposure_starting_ || state == CameraState::Exposing || state == CameraState::Download ||
-            (session_.busy() && !frame_ready)) {
-            throw AlpacaException("Cannot change camera ROI during an exposure", AlpacaError::InvalidOperation);
-        }
-    }
+    // Decision 0020 rule 9: the session answers for the reservation, Exposing, Download and a failed or cancelled
+    // body still returning with no frame ready. Called by the geometry setters only (ZWO's narrower scope).
+    void ensure_frame_geometry_mutable_locked() const { session_.ensure_settings_unlocked(); }
 
     // The SDK's ROI and start readback must match the exposure's frame. Takes no driver lock (the body calls it).
     void validate_frame_format(int camera_id, const ExposureFrame& frame, const std::vector<ZWOImageType>& formats) {
@@ -1572,37 +1551,24 @@ private:
 
     void reset_exposure_state_locked() {
         last_download_ns_.store(kNoDownload);
-        exposure_starting_ = false;
         // A disconnect racing an in-flight pulse must not leave
         // IsPulseGuiding=true for a freshly reconnected client.
         pulse_guiding_.store(false);
         pulse_guiding_end_ = {};
     }
 
+    // Whether the frame fits (#2261): the shared sensor check, then the ZWO alignment (width%8, height%2 after
+    // binning) must leave a frame. StartExposure refuses a frame that does not with one ZWO text; a setter only
+    // leaves the SDK window as it was.
     bool is_roi_valid_locked(int width, int height, int start_x, int start_y) const {
-        if (!camera_info_valid_) {
-            return false;
-        }
-        if (width <= 0 || height <= 0) {
-            return false;
-        }
-        int max_width = camera_info_.max_width / bin_x_;
-        int max_height = camera_info_.max_height / bin_y_;
-        if (width > max_width || height > max_height) {
-            return false;
-        }
-        if (start_x < 0 || start_y < 0) {
-            return false;
-        }
-        if (start_x + width > max_width || start_y + height > max_height) {
+        if (!camera_info_valid_ ||
+            util::frame_sensor_misfit(util::CameraFrame{bin_x_, bin_y_, width, height, start_x, start_y},
+                                      camera_info_.max_width / bin_x_, camera_info_.max_height / bin_y_) != nullptr) {
             return false;
         }
         int adjusted_width = 0;
         int adjusted_height = 0;
-        if (!adjust_roi_size_locked(width, height, adjusted_width, adjusted_height)) {
-            return false;
-        }
-        return true;
+        return adjust_roi_size_locked(width, height, adjusted_width, adjusted_height);
     }
 
     // Align UP to the SDK divisor (pad), per the ascom-contract.instructions.md "Camera ROI
@@ -1656,7 +1622,7 @@ private:
     // The padded ROI can push start+width past the sensor when the client
     // requests an edge-touching sub-frame; shift the applied start left/up so
     // the SDK window stays on-sensor while still covering the requested
-    // region, and record the crop offset so build_image_array reads
+    // region, and record the crop offset so frame_image reads
     // the requested pixels out of the padded buffer (ToupTek approach).
     void apply_start_pos_locked(int active_camera_id) {
         int max_width = camera_info_.max_width / bin_x_;
@@ -1954,21 +1920,24 @@ private:
         return fn(camera_id_.value());
     }
 
+    // #2259 canonical order for the geometry setters: the static value check, the connection, the camera's
+    // supported values, then the exposing check.
     void set_bin_locked(int bin_x, int bin_y) {
-        ensure_connected();
+        util::check_bin(bin_x);
+        util::check_bin(bin_y);
         if (bin_x != bin_y) {
             throw AlpacaException("Asymmetric binning not supported", AlpacaError::InvalidValue);
         }
+        ensure_connected();
         (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
         if (!camera_id_.has_value()) {
             throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
         }
+        util::check_bin_supported(
+            bin_x, camera_info_valid_ ? std::span<const int>(camera_info_.supported_bins) : std::span<const int>());
         ensure_frame_geometry_mutable_locked();
         const int active_camera_id = camera_id_.value();
-        if (!camera_info_valid_ || !supports_bin(camera_info_.supported_bins, bin_x)) {
-            throw AlpacaException("Bin value not supported", AlpacaError::InvalidValue);
-        }
         bin_x_ = bin_x;
         bin_y_ = bin_y;
         int max_width = camera_info_.max_width / bin_x_;
@@ -1997,6 +1966,8 @@ private:
     // concurrent setter for the other axis can no longer be clobbered by a stale
     // pre-lock get_num_x()/get_num_y() snapshot (lost-update TOCTOU).
     void set_roi_size_locked(std::optional<int> width_opt, std::optional<int> height_opt) {
+        if (width_opt) util::check_frame_size(*width_opt);
+        if (height_opt) util::check_frame_size(*height_opt);
         ensure_connected();
         (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2007,9 +1978,8 @@ private:
         const int active_camera_id = camera_id_.value();
         const int width = width_opt.value_or(num_x_);
         const int height = height_opt.value_or(num_y_);
-        if (width <= 0 || height <= 0) {
-            throw AlpacaException("ROI size must be positive", AlpacaError::InvalidValue);
-        }
+        util::check_frame_size(width);
+        util::check_frame_size(height);
         int adjusted_width = 0;
         int adjusted_height = 0;
         bool valid = adjust_roi_size_locked(width, height, adjusted_width, adjusted_height);
@@ -2029,6 +1999,8 @@ private:
     }
 
     void set_start_pos_locked(std::optional<int> start_x_opt, std::optional<int> start_y_opt) {
+        if (start_x_opt) util::check_frame_start(*start_x_opt);
+        if (start_y_opt) util::check_frame_start(*start_y_opt);
         ensure_connected();
         (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2039,9 +2011,8 @@ private:
         const int active_camera_id = camera_id_.value();
         const int start_x = start_x_opt.value_or(start_x_);
         const int start_y = start_y_opt.value_or(start_y_);
-        if (start_x < 0 || start_y < 0) {
-            throw AlpacaException("Start position must be non-negative", AlpacaError::InvalidValue);
-        }
+        util::check_frame_start(start_x);
+        util::check_frame_start(start_y);
         bool valid = is_roi_valid_locked(num_x_, num_y_, start_x, start_y);
         start_x_ = start_x;
         start_y_ = start_y;
@@ -2083,97 +2054,27 @@ private:
         return bytes;
     }
 
-    ImageArray build_image_array(const std::vector<std::uint8_t>& buffer, const ExposureFrame& frame) const {
-        const std::size_t required = image_buffer_size(frame);
-        if (buffer.size() < required) {
-            util::throw_invalid_camera_image("ZWO frame buffer is shorter than the reported ROI");
+    // The ImageArray of one downloaded frame: the SDK buffer is effective_width x effective_height, the window starts
+    // crop_x, crop_y into it, and an uncovered edge reads 0.
+    static ImageArray frame_image(const std::vector<std::uint8_t>& buffer, const ExposureFrame& frame) {
+        util::FrameFormat format = util::FrameFormat::Mono8;
+        switch (frame.image_type) {
+            case ZWOImageType::Raw8:
+            case ZWOImageType::Y8:
+                break;
+            case ZWOImageType::Raw16:
+                format = util::FrameFormat::Mono16;
+                break;
+            case ZWOImageType::Rgb24:
+                format = util::FrameFormat::Bgr24;  // ASI RGB24 frames are BGR; Alpaca channels are RGB.
+                break;
+            case ZWOImageType::Unknown:
+                util::throw_invalid_camera_image("ZWO frame format is unsupported");
         }
-        ImageArray image;
-        image.width = frame.width;
-        image.height = frame.height;
-        const int out_width = frame.width;
-        const int out_height = frame.height;
-        const int eff_width = frame.effective_width;
-        const int eff_height = frame.effective_height;
-        if (frame.image_type == ZWOImageType::Rgb24) {
-            image.rank = 3;
-            image.data.resize(util::validate_image_shape(image).element_count);
-            std::size_t buffer_stride = static_cast<std::size_t>(eff_width) * 3;
-            for (int row = 0; row < out_height; ++row) {
-                const std::int64_t src_row = static_cast<std::int64_t>(row) + frame.crop_y;
-                for (int col = 0; col < out_width; ++col) {
-                    const std::int64_t src_col = static_cast<std::int64_t>(col) + frame.crop_x;
-                    std::size_t out_base = (static_cast<std::size_t>(row) * static_cast<std::size_t>(out_width) +
-                                            static_cast<std::size_t>(col)) *
-                                           3;
-                    if (src_row < eff_height && src_col < eff_width) {
-                        const std::size_t src_base =
-                            static_cast<std::size_t>(src_row) * buffer_stride + static_cast<std::size_t>(src_col) * 3;
-                        if (src_base + 2 < buffer.size()) {
-                            // ASI RGB24 frames are BGR; Alpaca channels are RGB.
-                            image.data[out_base] = buffer[src_base + 2];
-                            image.data[out_base + 1] = buffer[src_base + 1];
-                            image.data[out_base + 2] = buffer[src_base];
-                            continue;
-                        }
-                    }
-                    image.data[out_base] = 0;
-                    image.data[out_base + 1] = 0;
-                    image.data[out_base + 2] = 0;
-                }
-            }
-            return image;
-        }
-
-        image.rank = 2;
-        image.data.resize(util::validate_image_shape(image).element_count);
-        if (frame.image_type == ZWOImageType::Raw16) {
-            for (int row = 0; row < out_height; ++row) {
-                for (int col = 0; col < out_width; ++col) {
-                    std::size_t out_index = static_cast<std::size_t>(row) * static_cast<std::size_t>(out_width) +
-                                            static_cast<std::size_t>(col);
-                    const std::int64_t src_row = static_cast<std::int64_t>(row) + frame.crop_y;
-                    const std::int64_t src_col = static_cast<std::int64_t>(col) + frame.crop_x;
-                    if (src_row < eff_height && src_col < eff_width) {
-                        const std::size_t offset =
-                            (static_cast<std::size_t>(src_row) * static_cast<std::size_t>(eff_width) +
-                             static_cast<std::size_t>(src_col)) *
-                            2;
-                        if (offset + 1 < buffer.size()) {
-                            const std::uint16_t value = static_cast<std::uint16_t>(buffer[offset]) |
-                                                        static_cast<std::uint16_t>(buffer[offset + 1] << 8);
-                            image.data[out_index] = static_cast<std::int32_t>(value);
-                            continue;
-                        }
-                    }
-                    image.data[out_index] = 0;
-                }
-            }
-            return image;
-        }
-
-        if (frame.image_type != ZWOImageType::Raw8 && frame.image_type != ZWOImageType::Y8) {
-            util::throw_invalid_camera_image("ZWO frame format is unsupported");
-        }
-        for (int row = 0; row < out_height; ++row) {
-            for (int col = 0; col < out_width; ++col) {
-                std::size_t out_index =
-                    static_cast<std::size_t>(row) * static_cast<std::size_t>(out_width) + static_cast<std::size_t>(col);
-                const std::int64_t src_row = static_cast<std::int64_t>(row) + frame.crop_y;
-                const std::int64_t src_col = static_cast<std::int64_t>(col) + frame.crop_x;
-                if (src_row < eff_height && src_col < eff_width) {
-                    const std::size_t buffer_index =
-                        static_cast<std::size_t>(src_row) * static_cast<std::size_t>(eff_width) +
-                        static_cast<std::size_t>(src_col);
-                    if (buffer_index < buffer.size()) {
-                        image.data[out_index] = buffer[buffer_index];
-                        continue;
-                    }
-                }
-                image.data[out_index] = 0;
-            }
-        }
-        return image;
+        const util::FrameLayout layout{format, static_cast<std::size_t>(frame.effective_width), frame.effective_width,
+                                       frame.effective_height};
+        const util::FrameWindow window{frame.crop_x, frame.crop_y, frame.width, frame.height};
+        return util::build_frame_image(buffer, layout, window, util::FrameEdgeRule::ZeroFill, "ZWO");
     }
 };
 

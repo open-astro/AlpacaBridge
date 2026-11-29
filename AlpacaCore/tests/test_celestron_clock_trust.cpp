@@ -38,10 +38,8 @@
 #include <vector>
 
 #include "catch2_compat.h"
-#include "driver_rig.h"
-
-#ifndef _WIN32
 #include "celestron_landing_model.h"
+#include "driver_rig.h"
 #include "fake_mount_server.h"
 #include "fake_task_clock.h"
 
@@ -148,15 +146,7 @@ std::string clock_reply(ClockMount& st, const std::string& chunk) {
     }
 }
 
-template <typename Pred>
-bool eventually(Pred pred) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!pred()) {
-        if (std::chrono::steady_clock::now() > deadline) return false;
-        std::this_thread::yield();
-    }
-    return true;
-}
+using alpacacore::test::wait_until;
 
 // The Celestron log lines at Info and above, for the case's lifetime.
 class CelestronLog {
@@ -264,12 +254,12 @@ struct ClockRig {
     }
 };
 
-// An RA one hour west of the meridian at the rig's longitude: the GOTO needs no meridian flip.
+// An RA one hour west of the meridian: the GOTO needs no forced meridian flip, which #2767 refuses. The driver takes
+// the site it reads back at Connect, and clock_reply() answers that read with longitude 0, not the rig's 151.2 deg.
 double west_of_meridian_ra_hours() {
     const double days = std::chrono::duration<double>(Clock::now().time_since_epoch()).count() / 86400.0;
     const double d = 2440587.5 + days - 2451545.0;
-    const double lst_degrees =
-        std::fmod(std::fmod(280.46061837 + 360.98564736629 * d + 151.215297, 360.0) + 360.0, 360.0);
+    const double lst_degrees = std::fmod(std::fmod(280.46061837 + 360.98564736629 * d, 360.0) + 360.0, 360.0);
     return std::fmod(lst_degrees / 15.0 - 1.0 + 24.0, 24.0);
 }
 
@@ -315,7 +305,7 @@ TEST_CASE("Celestron host clock - a host clock that becomes trusted while connec
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kBecameTrusted);
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);
     CHECK(distance(rig.driver->get_utc_date(), Clock::now()) < std::chrono::seconds(5));
     CHECK(log.contains("Host clock became trusted; the mount clock was set from the host clock"));
@@ -331,7 +321,7 @@ TEST_CASE("Celestron host clock - a host clock step while connected re-syncs the
     REQUIRE(rig.st->time_writes.load() == 1);
 
     rig.driver->on_host_clock_changed(kStepped);
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->alignment_queries.load() == 1);  // the re-sync asked, and an unaligned hand controller gets "H"
     CHECK(rig.st->time_writes.load() == 2);
     CHECK(log.contains("Host clock stepped by 5000 ms; the mount clock was set from the host clock"));
@@ -359,7 +349,7 @@ TEST_CASE("Celestron host clock - a re-sync leaves an aligned hand controller's 
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kBecameTrusted);
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->alignment_queries.load() == 1);
     CHECK(rig.st->time_writes.load() == 0);
     CHECK(rig.written.load() == 0);
@@ -387,7 +377,7 @@ TEST_CASE("Celestron host clock - a re-sync whose alignment query fails writes n
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kBecameTrusted);
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->alignment_queries.load() == 1);
     CHECK(rig.st->time_writes.load() == 0);
     CHECK(rig.written.load() == 0);
@@ -450,16 +440,16 @@ TEST_CASE("Celestron host clock - a re-sync waits out a MoveAxis and writes once
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kStepped);
-    REQUIRE(eventually([&] { return log.contains(kWaitsForMotion); }));
-    REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the paused poll and the re-sync
+    REQUIRE(wait_until([&] { return log.contains(kWaitsForMotion); }));
+    REQUIRE(rig.clock.wait_for_waiters(3, std::chrono::seconds(5)));  // poll, re-sync, MoveAxis cap
     CHECK(rig.st->time_writes.load() == 0);
     rig.advance(std::chrono::seconds(1));  // still moving: it checks again and waits again
-    REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));
+    REQUIRE(rig.clock.wait_for_waiters(3, std::chrono::seconds(5)));
     CHECK(rig.st->time_writes.load() == 0);
 
     rig.driver->move_axis(0, 0.0);
     rig.advance(std::chrono::seconds(1));
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);
     CHECK(distance(rig.driver->get_utc_date(), Clock::now()) < std::chrono::seconds(5));
     rig.driver->set_connected(false);
@@ -476,17 +466,17 @@ TEST_CASE("Celestron host clock - a re-sync waiting out a MoveAxis asks the alig
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kStepped);
-    REQUIRE(eventually([&] { return log.contains(kWaitsForMotion); }));
+    REQUIRE(wait_until([&] { return log.contains(kWaitsForMotion); }));
     for (int poll = 0; poll < 3; ++poll) {
-        REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the paused poll and the re-sync
+        REQUIRE(rig.clock.wait_for_waiters(3, std::chrono::seconds(5)));  // poll, re-sync, MoveAxis cap
         rig.advance(std::chrono::seconds(1));                             // still moving: no wire turn
     }
-    REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));
+    REQUIRE(rig.clock.wait_for_waiters(3, std::chrono::seconds(5)));
     CHECK(rig.st->alignment_queries.load() == queries_before);
 
     rig.driver->move_axis(0, 0.0);
     rig.advance(std::chrono::seconds(1));
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->alignment_queries.load() == queries_before + 1);
     CHECK(rig.st->time_writes.load() == 1);
     rig.driver->set_connected(false);
@@ -506,13 +496,13 @@ TEST_CASE("Celestron host clock - a MoveAxis that starts after the re-sync was d
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kBecameTrusted);
-    REQUIRE(eventually([&] { return log.contains(kWaitsForMotion) || rig.finished.load() == 1; }));
-    REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));
+    REQUIRE(wait_until([&] { return log.contains(kWaitsForMotion) || rig.finished.load() == 1; }));
+    REQUIRE(rig.clock.wait_for_waiters(3, std::chrono::seconds(5)));  // poll, re-sync, MoveAxis cap
     CHECK(rig.st->time_writes.load() == 0);
 
     rig.driver->move_axis(1, 0.0);
     rig.advance(std::chrono::seconds(1));
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);
     rig.at_step(nullptr);
     rig.driver->set_connected(false);
@@ -532,13 +522,13 @@ TEST_CASE("Celestron host clock - a MoveAxis that starts just before the re-sync
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kBecameTrusted);
-    REQUIRE(eventually([&] { return log.contains(kWaitsForMotion) || rig.finished.load() == 1; }));
-    REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));
+    REQUIRE(wait_until([&] { return log.contains(kWaitsForMotion) || rig.finished.load() == 1; }));
+    REQUIRE(rig.clock.wait_for_waiters(3, std::chrono::seconds(5)));  // poll, re-sync, MoveAxis cap
     CHECK(rig.st->time_writes.load() == 0);
 
     rig.driver->move_axis(1, 0.0);
     rig.advance(std::chrono::seconds(1));
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);
     rig.at_step(nullptr);
     rig.driver->set_connected(false);
@@ -559,7 +549,7 @@ TEST_CASE("Celestron host clock - a re-sync waits out a GOTO and writes once it 
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kStepped);
-    REQUIRE(eventually([&] { return log.contains(kWaitsForMotion); }));
+    REQUIRE(wait_until([&] { return log.contains(kWaitsForMotion); }));
     REQUIRE(rig.clock.wait_for_waiters(3, std::chrono::seconds(5)));  // the paused poll, the slew and the re-sync
     CHECK(rig.st->time_writes.load() == 0);
     for (int step = 0; step < 8; ++step) rig.advance(std::chrono::milliseconds(250));  // 2 s, still under way
@@ -601,7 +591,7 @@ TEST_CASE("Celestron host clock - a re-sync after a GOTO that landed with no cli
     rig.st->aligned = false;  // the re-sync leaves an aligned hand controller alone
 
     rig.driver->on_host_clock_changed(kStepped);
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 2);
     CHECK(log.count(kWaitsForMotion) == 0);
     CHECK(distance(rig.driver->get_utc_date(), Clock::now()) < std::chrono::seconds(5));
@@ -620,7 +610,7 @@ TEST_CASE("Celestron host clock - a re-sync waits out a PulseGuide and writes on
     REQUIRE(rig.driver->get_is_pulse_guiding());
 
     rig.driver->on_host_clock_changed(kStepped);
-    REQUIRE(eventually([&] { return log.contains(kWaitsForMotion); }));
+    REQUIRE(wait_until([&] { return log.contains(kWaitsForMotion); }));
     REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));
     rig.advance(std::chrono::seconds(1));
     rig.advance(std::chrono::seconds(1));  // 2 s in: the pulse and its completion delay are still running
@@ -649,7 +639,7 @@ TEST_CASE(
     rig.at_step([&](cel::ClockResyncStep step) {
         if (step != cel::ClockResyncStep::PulseSent || fired.exchange(true)) return;
         rig.driver->on_host_clock_changed(kStepped);
-        waited = eventually([&] { return log.contains(kWaitsForMotion) || rig.finished.load() == 1; });
+        waited = wait_until([&] { return log.contains(kWaitsForMotion) || rig.finished.load() == 1; });
         writes_meanwhile = rig.st->time_writes.load();
     });
     rig.driver->pulse_guide(0, 2000);
@@ -681,13 +671,13 @@ TEST_CASE("Celestron host clock - a client UTCDate write still waiting for the w
             alpacacore::util::HostClockTrust::mark_set("test");
             rig.driver->on_host_clock_changed(kBecameTrusted);
         } else if (step == cel::ClockResyncStep::Exchange && !body_waited.exchange(true)) {
-            (void)eventually([&] { return client_done.load(); });
+            (void)wait_until([&] { return client_done.load(); });
         }
     });
 
     rig.driver->set_utc_date(client);
     client_done = true;
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);  // the client's alone
     CHECK(rig.written.load() == 0);
     CHECK(distance(rig.driver->get_utc_date(), client) < std::chrono::seconds(5));
@@ -712,7 +702,7 @@ TEST_CASE(
         if (step != cel::ClockResyncStep::ClientWritten) return;
         alpacacore::util::HostClockTrust::mark_set("test");
         rig.driver->on_host_clock_changed(kBecameTrusted);
-        body_done = eventually([&] { return rig.finished.load() == 1; });
+        body_done = wait_until([&] { return rig.finished.load() == 1; });
     });
 
     rig.driver->set_utc_date(client);
@@ -743,7 +733,7 @@ TEST_CASE("Celestron host clock - a host clock change as a set_connected() call 
 
     rig.driver->set_connected(true);  // already connected: returns at once
     REQUIRE(fired.load());
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);
     CHECK(distance(rig.driver->get_utc_date(), Clock::now()) < std::chrono::seconds(5));
     rig.at_step(nullptr);
@@ -773,14 +763,14 @@ TEST_CASE("Celestron host clock - a change whose gate try fails during a set_con
             alpacacore::util::HostClockTrust::mark_set("test");
             rig.driver->on_host_clock_changed(kBecameTrusted);
         });
-        REQUIRE(eventually([&] { return hook_busy.load(); }));
+        REQUIRE(wait_until([&] { return hook_busy.load(); }));
     });
 
     rig.driver->set_connected(true);  // already connected: returns at once
     release_hook = true;
     timer.join();
     REQUIRE(fired.load());
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);
     CHECK(distance(rig.driver->get_utc_date(), Clock::now()) < std::chrono::seconds(5));
     rig.at_step(nullptr);
@@ -807,7 +797,7 @@ TEST_CASE("Celestron host clock - a host clock change as a set_connected() call 
 
     rig.driver->set_connected(true);  // already connected: returns at once
     REQUIRE(fired.load());
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);
     CHECK(distance(rig.driver->get_utc_date(), Clock::now()) < std::chrono::seconds(5));
     rig.at_step(nullptr);
@@ -833,15 +823,15 @@ TEST_CASE("Celestron host clock - a re-sync superseded after its write still pub
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kBecameTrusted);
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));  // the first body; the second is waiting
-    REQUIRE(eventually([&] { return log.contains(kWaitsForMotion); }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));  // the first body; the second is waiting
+    REQUIRE(wait_until([&] { return log.contains(kWaitsForMotion); }));
     CHECK(rig.st->time_writes.load() == 1);
     CHECK(distance(rig.driver->get_utc_date(), Clock::now()) < std::chrono::seconds(5));  // the mount's clock
 
-    REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the paused poll and the second body
+    REQUIRE(rig.clock.wait_for_waiters(3, std::chrono::seconds(5)));  // poll, second body, MoveAxis cap
     rig.driver->move_axis(0, 0.0);
     rig.advance(std::chrono::seconds(1));
-    REQUIRE(eventually([&] { return rig.finished.load() == 2; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 2; }));
     CHECK(rig.st->time_writes.load() == 2);
     CHECK(distance(rig.driver->get_utc_date(), Clock::now()) < std::chrono::seconds(5));
     rig.at_step(nullptr);
@@ -858,10 +848,10 @@ TEST_CASE("Celestron host clock - a re-sync leaves the mount clock alone when a 
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kStepped);
-    REQUIRE(eventually([&] { return log.contains(kWaitsForMotion); }));
-    REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));
+    REQUIRE(wait_until([&] { return log.contains(kWaitsForMotion); }));
+    REQUIRE(rig.clock.wait_for_waiters(3, std::chrono::seconds(5)));
     rig.clock.advance(std::chrono::minutes(15));
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 0);
     CHECK(log.count("the mount was still moving after 15 min", alpacacore::logging::LogLevel::Warn) == 1);
     rig.driver->move_axis(0, 0.0);
@@ -882,7 +872,7 @@ TEST_CASE("Celestron host clock - a client UTCDate write before the re-sync's wr
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kBecameTrusted);
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);  // the client's alone
     CHECK(rig.written.load() == 0);
     CHECK(distance(rig.driver->get_utc_date(), client) < std::chrono::seconds(5));
@@ -905,7 +895,7 @@ TEST_CASE("Celestron host clock - a client UTCDate write after the re-sync's wri
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kBecameTrusted);
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 2);
     CHECK(distance(rig.driver->get_utc_date(), client) < std::chrono::seconds(5));
     rig.at_step(nullptr);
@@ -921,8 +911,8 @@ TEST_CASE("Celestron host clock - a disconnect ends a waiting re-sync and a reco
     rig.driver->move_axis(0, 1.0);
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kStepped);
-    REQUIRE(eventually([&] { return log.contains(kWaitsForMotion); }));
-    REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));
+    REQUIRE(wait_until([&] { return log.contains(kWaitsForMotion); }));
+    REQUIRE(rig.clock.wait_for_waiters(3, std::chrono::seconds(5)));
 
     rig.driver->set_connected(false);  // joins the waiting body
     CHECK(rig.finished.load() == 1);
@@ -951,7 +941,7 @@ TEST_CASE("Celestron host clock - a host clock change during a held connect re-s
     connecting.join();
     REQUIRE(rig.driver->get_connected());
 
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);
     CHECK(distance(rig.driver->get_utc_date(), Clock::now()) < std::chrono::seconds(5));
     rig.driver->set_connected(false);
@@ -967,7 +957,7 @@ TEST_CASE("Celestron host clock - a failed re-sync write is logged and leaves Co
 
     alpacacore::util::HostClockTrust::mark_set("test");
     rig.driver->on_host_clock_changed(kBecameTrusted);
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 1);
     CHECK(log.count("the mount clock re-sync failed", alpacacore::logging::LogLevel::Warn) == 1);
     CHECK(rig.driver->get_connected());
@@ -976,9 +966,10 @@ TEST_CASE("Celestron host clock - a failed re-sync write is logged and leaves Co
     rig.driver->set_connected(false);
 }
 
-// A blocking SlewToCoordinates publishes Slewing before its pier read and its GOTO. When either throws, the slew is
-// stopped and its flags cleared, as an async body's failure does: a stale slewing_cached_ or slew_force_until_ held
-// every later re-sync for its whole bound and then gave up.
+// A blocking SlewToCoordinates publishes Slewing before its pier read and its GOTO. A pier read that throws puts back
+// what the publish overwrote (decision 0022 rule 2: nothing was sent), and a GOTO that throws stops the mount
+// (stop_after_failed_goto_locked()): either way no stale slewing_cached_ or hold is left to hold every later re-sync
+// for its whole bound.
 TEST_CASE("Celestron host clock - a blocking SlewToCoordinates whose dispatch throws holds no later re-sync",
           "[celestron][clock][telescope][unit]") {
     alpacacore::test::HostClockTrustGuard trusted(true);
@@ -991,11 +982,11 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates whose dispatch th
     CHECK_THROWS(rig.driver->slew_to_coordinates(west_of_meridian_ra_hours(), -40.0));
     rig.st->p_mute = false;
     rig.st->aligned = false;  // the re-sync leaves an aligned hand controller alone
-    // The failure is kept for Slewing, as the async body's is, until the next motion command.
-    CHECK_THROWS(rig.driver->get_slewing());
+    // The pier read sent nothing, so Slewing reads what it read before the call.
+    CHECK_FALSE(rig.driver->get_slewing());
 
     rig.driver->on_host_clock_changed(kStepped);
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 2);
     CHECK(log.count(kWaitsForMotion) == 0);
     rig.driver->set_connected(false);
@@ -1026,17 +1017,15 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates that times out ho
         rig.clock.advance(std::chrono::seconds(1));
         (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));
     }
-    REQUIRE(eventually([&] { return done.load(); }));
+    REQUIRE(wait_until([&] { return done.load(); }));
     slewing.join();
     rig.st->aligned = false;  // the re-sync leaves an aligned hand controller alone
     CHECK(error.find("Slew timed out") != std::string::npos);
     CHECK_THROWS(rig.driver->get_slewing());  // the failure is kept for Slewing
 
     rig.driver->on_host_clock_changed(kStepped);
-    REQUIRE(eventually([&] { return rig.finished.load() == 1; }));
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
     CHECK(rig.st->time_writes.load() == 2);
     CHECK(log.count(kWaitsForMotion) == 0);
     rig.driver->set_connected(false);
 }
-
-#endif  // _WIN32

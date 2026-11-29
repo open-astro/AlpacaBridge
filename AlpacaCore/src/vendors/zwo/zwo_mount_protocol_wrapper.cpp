@@ -17,6 +17,7 @@
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/sexagesimal.h>
 #include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/vendor/zwo/zwo_mount_protocol_wrapper.h>
 #include <arpa/inet.h>
@@ -42,7 +43,6 @@
 #include <filesystem>
 #include <functional>
 #include <iomanip>
-#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -194,162 +194,6 @@ std::string trim_copy(std::string value) {
     return value;
 }
 
-bool parse_hms(const std::string& value, double& hours) {
-    static const std::regex kPattern(R"(^\s*(\d{1,3})[:](\d{1,2})[:](\d{1,2})\s*$)");
-    std::smatch match;
-    if (!std::regex_match(value, match, kPattern)) {
-        return false;
-    }
-
-    const int h = std::stoi(match[1].str());
-    const int m = std::stoi(match[2].str());
-    const int s = std::stoi(match[3].str());
-    if (m > 59 || s > 59) {
-        return false;
-    }
-
-    hours = static_cast<double>(h) + static_cast<double>(m) / 60.0 + static_cast<double>(s) / 3600.0;
-    return true;
-}
-
-bool parse_angle_triplet(const std::string& value, bool require_sign, double& degrees_out) {
-    if (value.empty()) {
-        return false;
-    }
-
-    std::size_t pos = 0;
-    bool negative = false;
-    if (value[pos] == '+' || value[pos] == '-') {
-        negative = value[pos] == '-';
-        ++pos;
-    } else if (require_sign) {
-        return false;
-    }
-
-    std::vector<int> parts;
-    int current = 0;
-    bool in_number = false;
-    for (; pos < value.size(); ++pos) {
-        const unsigned char ch = static_cast<unsigned char>(value[pos]);
-        if (std::isdigit(ch)) {
-            current = (current * 10) + (ch - static_cast<unsigned char>('0'));
-            in_number = true;
-            continue;
-        }
-        if (in_number) {
-            parts.push_back(current);
-            current = 0;
-            in_number = false;
-        }
-    }
-    if (in_number) {
-        parts.push_back(current);
-    }
-
-    if (parts.size() < 3) {
-        return false;
-    }
-    if (parts[1] > 59 || parts[2] > 59) {
-        return false;
-    }
-
-    double degrees = static_cast<double>(parts[0]) +
-                     static_cast<double>(parts[1]) / 60.0 +
-                     static_cast<double>(parts[2]) / 3600.0;
-    if (negative) {
-        degrees = -degrees;
-    }
-
-    degrees_out = degrees;
-    return true;
-}
-
-std::string format_hms(double hours) {
-    if (!std::isfinite(hours)) {
-        return "00:00:00";
-    }
-    double wrapped = std::fmod(hours, 24.0);
-    if (wrapped < 0.0) {
-        wrapped += 24.0;
-    }
-
-    int total_seconds = static_cast<int>(std::round(wrapped * 3600.0));
-    total_seconds %= (24 * 3600);
-    if (total_seconds < 0) {
-        total_seconds += 24 * 3600;
-    }
-
-    const int h = total_seconds / 3600;
-    const int m = (total_seconds % 3600) / 60;
-    const int s = total_seconds % 60;
-
-    std::ostringstream oss;
-    oss << std::setfill('0') << std::setw(2) << h << ':'
-        << std::setfill('0') << std::setw(2) << m << ':'
-        << std::setfill('0') << std::setw(2) << s;
-    return oss.str();
-}
-
-std::string format_angle_colon(double degrees, int width_degrees) {
-    if (!std::isfinite(degrees)) {
-        degrees = 0.0;
-    }
-
-    const char sign = degrees < 0.0 ? '-' : '+';
-    const double abs_deg = std::abs(degrees);
-    int total_seconds = static_cast<int>(std::round(abs_deg * 3600.0));
-    const int d = total_seconds / 3600;
-    const int m = (total_seconds % 3600) / 60;
-    const int s = total_seconds % 60;
-
-    std::ostringstream oss;
-    oss << sign
-        << std::setfill('0') << std::setw(width_degrees) << d << ':'
-        << std::setfill('0') << std::setw(2) << m << ':'
-        << std::setfill('0') << std::setw(2) << s;
-    return oss.str();
-}
-
-std::string format_angle_star_colon(double degrees, int width_degrees) {
-    if (!std::isfinite(degrees)) {
-        degrees = 0.0;
-    }
-
-    const char sign = degrees < 0.0 ? '-' : '+';
-    const double abs_deg = std::abs(degrees);
-    int total_seconds = static_cast<int>(std::round(abs_deg * 3600.0));
-    const int d = total_seconds / 3600;
-    const int m = (total_seconds % 3600) / 60;
-    const int s = total_seconds % 60;
-
-    std::ostringstream oss;
-    oss << sign
-        << std::setfill('0') << std::setw(width_degrees) << d << '*'
-        << std::setfill('0') << std::setw(2) << m << ':'
-        << std::setfill('0') << std::setw(2) << s;
-    return oss.str();
-}
-
-std::string format_angle_star(double degrees, int width_degrees) {
-    if (!std::isfinite(degrees)) {
-        degrees = 0.0;
-    }
-
-    const char sign = degrees < 0.0 ? '-' : '+';
-    const double abs_deg = std::abs(degrees);
-    int total_seconds = static_cast<int>(std::round(abs_deg * 3600.0));
-    const int d = total_seconds / 3600;
-    const int m = (total_seconds % 3600) / 60;
-    const int s = total_seconds % 60;
-
-    std::ostringstream oss;
-    oss << sign
-        << std::setfill('0') << std::setw(width_degrees) << d << '*'
-        << std::setfill('0') << std::setw(2) << m << ':'
-        << std::setfill('0') << std::setw(2) << s;
-    return oss.str();
-}
-
 // Protocol uses inverted sign for UTC offsets (UTC+8 is encoded as -08:00).
 int parse_protocol_timezone_to_utc_minutes(const std::string& value) {
     static const std::regex kPattern(R"(^\s*([+-])(\d{1,2})(?::(\d{1,2}))?\s*$)");
@@ -394,7 +238,6 @@ std::string format_utc_minutes_to_protocol_timezone(int utc_offset_minutes) {
 // device holds, and lists one a ZWO mount holds without opening it.
 constexpr const char* kSerialOwner = "ZWO mount";
 
-#ifndef _WIN32
 // Registry lock is a leaf: only memory operations, never DNS, socket I/O, other locks or joins.
 // Explicit pairs keep their existing sharing policy; Auto and probes require an unused endpoint.
 class NetworkEndpointClaim {
@@ -460,7 +303,7 @@ private:
     };
     static Registry& registry() {
         // Static wrappers may release their claims at process exit.
-        static auto* reg = new Registry();  // NOLINT(cppcoreguidelines-owning-memory)
+        static auto* reg = new Registry();  // NOLINT(cppcoreguidelines-owning-memory): never destroyed (exit order)
         return *reg;
     }
 };
@@ -497,7 +340,6 @@ bool zwo_mount_candidate_free(const std::string& port, const std::string& name, 
 
 // 8N1 raw, no flow control.
 void configure_mount_line(struct termios& tty, speed_t speed) { util::make_raw_8n1(tty, speed); }
-#endif
 
 // The model a probe reports, or "" when the endpoint is not a ZWO mount: any terminated, non-error :GVP# answer,
 // proven by a valid :GMA# serial (decision 0017 rule 8 refuses the wrong device; an unlisted model is not one, #2204).
@@ -510,11 +352,6 @@ std::string identify_mount(const Query& query) {
 }
 
 std::string probe_serial_mount(const std::string& port_path, int timeout_ms) {
-#ifdef _WIN32
-    (void)port_path;
-    (void)timeout_ms;
-    return "";
-#else
     // Probe claim, held for exactly this function: a connected device's port
     // is refused before it is opened, another scan's probe is waited for.
     std::string error;
@@ -525,11 +362,10 @@ std::string probe_serial_mount(const std::string& port_path, int timeout_ms) {
         ALPACA_LOG_DEBUG("ZWO", "Auto-detect: skipping " + port_path + ": " + error);
         return "";
     }
-    const int fd = link.fd();
-
-    // One query: the trimmed reply up to its '#', or nothing when it never terminates.
+    // One query: the trimmed reply up to its '#', or nothing when it never terminates. The probe's reads and writes go
+    // through its link (util::SerialLink, #2262); a probe judges only the bytes it got, as before.
     const auto query = [&](const std::string& command) -> std::optional<std::string> {
-        if (!util::tty_write_all(fd, command)) return std::nullopt;
+        if (!link.write_all(command)) return std::nullopt;
 
         // This read is reached via enumerate_zwo_mounts() called from
         // Impl::connect(Auto), which deliberately holds mutex_ across the
@@ -544,23 +380,16 @@ std::string probe_serial_mount(const std::string& port_path, int timeout_ms) {
         // The old loop kept every byte up to the '#', so the cap only bounds a runaway stream.
         spec.max_len = 4096;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-        // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection)
-        const auto reply = util::read_until(fd, spec, deadline);
+        // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): poll() bounded by the deadline
+        const auto reply = util::read_until(link, spec, deadline);
         const std::size_t hash = reply.bytes.find('#');
         if (hash == std::string::npos) return std::nullopt;
         return trim_copy(reply.bytes.substr(0, hash));
     };
     return identify_mount(query);
-#endif
 }
 
 std::string probe_network_mount(const std::string& host, int port, int timeout_ms) {
-#ifdef _WIN32
-    (void)host;
-    (void)port;
-    (void)timeout_ms;
-    return "";
-#else
     const auto deadline = util::TcpDeadline::in(timeout_ms);
     sockaddr_in addr{};
     if (!resolve_network_endpoint(host, port, addr, deadline).empty()) return "";
@@ -617,7 +446,6 @@ std::string probe_network_mount(const std::string& host, int port, int timeout_m
         return trim_copy(std::move(response));
     };
     return identify_mount(query);
-#endif
 }
 
 }  // namespace
@@ -626,9 +454,7 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(const std::vector<ZWODeviceInfo>
     std::vector<ZWODeviceInfo> results;
     for (auto candidate : candidates) {
         if (candidate.type == ConnectionType::Serial) {
-#ifndef _WIN32
             if (!zwo_mount_candidate_free(candidate.port_path, candidate.label, results)) continue;
-#endif
             candidate.model_name = probe_serial_mount(candidate.port_path, probe_timeout_ms);
         } else if (candidate.type == ConnectionType::Network) {
             candidate.model_name = probe_network_mount(candidate.host, candidate.tcp_port, probe_timeout_ms);
@@ -644,7 +470,6 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms) {
     // Probes own temporary links; the serial registry keeps them off connected siblings' ports.
     std::vector<ZWODeviceInfo> results;
 
-#ifndef _WIN32
     // USB: scan /dev/serial/by-id for symlinks naming ZWO (e.g.
     // usb-ZWO_Systems_ZWO_Device_123456-if00), probe each with :GVP.
     // list_serial_by_id() and canonical()'s error_code overload below skip a
@@ -693,7 +518,6 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms) {
             }
         }
     }
-#endif
 
     // WiFi: the mount's hand-controller access point (protocol docs:
     // IP 192.168.4.1, port 4030). Reachable when this host is on the mount AP.
@@ -716,29 +540,11 @@ public:
           discovery_candidates_(std::move(discovery_candidates)),
           resolver_(std::move(resolver)),
           connected_(false),
-          connection_type_(ConnectionType::Serial)
-#ifdef _WIN32
-          ,
-          serial_handle_(INVALID_HANDLE_VALUE),
-          socket_handle_(INVALID_SOCKET)
-#else
-          ,
+          connection_type_(ConnectionType::Serial),
           serial_fd_(-1),
-          socket_fd_(-1)
-#endif
-    {
-#ifdef _WIN32
-        WSADATA wsa_data;
-        WSAStartup(MAKEWORD(2, 2), &wsa_data);
-#endif
-    }
+          socket_fd_(-1) {}
 
-    ~Impl() {
-        disconnect();
-#ifdef _WIN32
-        WSACleanup();
-#endif
-    }
+    ~Impl() { disconnect(); }
 
     bool connect(const ConnectionInfo& info) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -834,12 +640,17 @@ public:
         }
         reply_owed_ = false;
         link_lost_.store(false);
+        // A connect, failed or done, starts with a clear verdict; a loss in the handshake that follows latches.
+        link_.clear_loss();
         return ok;
     }
 
     void disconnect() {
         std::lock_guard<std::mutex> lock(mutex_);
         disconnect_locked();
+        // An explicit Disconnect forgets the link's verdict (decision 0009 rule 5); try_disconnect(), the port release
+        // after a loss, keeps it.
+        link_.clear_loss();
     }
 
     bool link_lost() const { return link_lost_.load(); }
@@ -1029,12 +840,10 @@ private:
     // kOwedReplyQuietMs after the reply's '#', and the earlier bound still holds after the '#': a line that keeps
     // sending cannot hold the lock past it. It waits in kReadPollDelay slices and throws NotConnected as soon
     // as the link closes, before anything is written. An exchange with nothing owed pays nothing.
-    // Returns true when the owed reply arrived. POSIX only; on Windows the plain input purge in
-    // discard_pending_input() remains.
+    // Returns true when the owed reply arrived.
     bool settle_owed_reply(std::chrono::steady_clock::time_point cap) {
         if (!reply_owed_) return false;
         bool terminated = false;
-#ifndef _WIN32
         using Clock = std::chrono::steady_clock;
         const int fd = connection_type_ == ConnectionType::Serial ? serial_fd_ : socket_fd_;
         const auto deadline = std::min(owed_until_, cap);
@@ -1050,7 +859,7 @@ private:
             char buf[128];
             ssize_t count = 0;
             if (connection_type_ == ConnectionType::Serial) {
-                count = util::tty_read(fd, buf, sizeof(buf), slice_ms);
+                count = link_.read(buf, sizeof(buf), slice_ms);
             } else {
                 pollfd pfd = {fd, POLLIN, 0};
                 const int ready = ::poll(&pfd, 1, slice_ms);
@@ -1073,9 +882,6 @@ private:
             if (std::memchr(buf, '#', static_cast<std::size_t>(count)) != nullptr) terminated = true;
             if (terminated) quiet_until = Clock::now() + std::chrono::milliseconds(kOwedReplyQuietMs);
         }
-#else
-        (void)cap;
-#endif
         reply_owed_ = false;
         if (closing_.load()) throw AlpacaException("ZWO mount connection is closing", AlpacaError::NotConnected);
         if (link_lost_.load()) throw AlpacaException("ZWO mount transport lost", AlpacaError::NotConnected);
@@ -1090,35 +896,23 @@ private:
     // `saw_hash` (optional) is set when the dropped input held a '#'.
     void discard_pending_input(bool* saw_hash = nullptr) {
         if (connection_type_ == ConnectionType::Serial) {
-#ifdef _WIN32
-            if (!PurgeComm(serial_handle_, PURGE_RXCLEAR))
-                throw AlpacaException("Failed to discard ZWO mount serial input");
-#else
             if (saw_hash != nullptr) {
                 // Look at what is queued before it is flushed (non-blocking), so a consumed reply is noticed.
                 char peek[128];
                 ssize_t got;
                 int reads = 0;
-                while (reads++ < 16 && (got = util::tty_read(serial_fd_, peek, sizeof(peek), 0)) > 0) {
+                while (reads++ < 16 && (got = link_.read(peek, sizeof(peek), 0)) > 0) {
                     if (std::memchr(peek, '#', static_cast<std::size_t>(got)) != nullptr) *saw_hash = true;
                 }
             }
             if (tcflush(serial_fd_, TCIFLUSH) != 0) {
+                link_.note_error(errno);  // an fd call the link's members do not cover
                 note_transport_error();
                 throw AlpacaException("Failed to discard ZWO mount serial input");
             }
-#endif
             return;
         }
         char discarded[256];
-#ifdef _WIN32
-        u_long available = 0;
-        while (ioctlsocket(socket_handle_, FIONREAD, &available) == 0 && available > 0) {
-            if (recv(socket_handle_, discarded, static_cast<int>(std::min<u_long>(available, sizeof(discarded))), 0) <=
-                0)
-                break;
-        }
-#else
         ssize_t count;
         do {
             count = recv(socket_fd_, discarded, sizeof(discarded), MSG_DONTWAIT);
@@ -1128,16 +922,20 @@ private:
         } while (count > 0 || (count < 0 && errno == EINTR));
         if (count == 0) link_lost_.store(true);
         if (count < 0) note_transport_error();
-#endif
     }
 
+    // Publishes a lost transport on link_lost_ after a failed exchange. Over serial the verdict is the link's
+    // (util::SerialLink, #2262: EIO, ENXIO, ENODEV and EBADF on its fd, judged by link_.read(), link_.write_all() and
+    // util::read_until(link_, ...)); this wrapper keeps no serial errno list. Over TCP the socket errnos below are a
+    // loss (decision 0009 point 2a).
     void note_transport_error() {
-#ifndef _WIN32
-        if (errno == EIO || errno == ENXIO || errno == ENODEV || errno == EBADF || errno == ENOTSOCK ||
-            errno == ENOTCONN || errno == ECONNRESET || errno == EPIPE) {
+        if (connection_type_ == ConnectionType::Serial) {
+            if (link_.lost()) link_lost_.store(true);
+            return;
+        }
+        if (errno == EBADF || errno == ENOTSOCK || errno == ENOTCONN || errno == ECONNRESET || errno == EPIPE) {
             link_lost_.store(true);
         }
-#endif
     }
 
     void disconnect_locked() {
@@ -1157,52 +955,6 @@ private:
     }
 
     bool connect_serial(const std::string& port_path, int baud_rate) {
-#ifdef _WIN32
-        std::wstring wport_path(port_path.begin(), port_path.end());
-        serial_handle_ = CreateFileW(
-            wport_path.c_str(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            nullptr,
-            OPEN_EXISTING,
-            0,
-            nullptr);
-
-        if (serial_handle_ == INVALID_HANDLE_VALUE) {
-            return false;
-        }
-
-        DCB dcb = {0};
-        dcb.DCBlength = sizeof(DCB);
-        if (!GetCommState(serial_handle_, &dcb)) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-            return false;
-        }
-
-        dcb.BaudRate = baud_rate;
-        dcb.ByteSize = 8;
-        dcb.Parity = NOPARITY;
-        dcb.StopBits = ONESTOPBIT;
-        dcb.fDtrControl = DTR_CONTROL_ENABLE;
-        dcb.fRtsControl = RTS_CONTROL_ENABLE;
-
-        if (!SetCommState(serial_handle_, &dcb)) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-            return false;
-        }
-
-        COMMTIMEOUTS timeouts = {0};
-        timeouts.ReadIntervalTimeout = 50;
-        timeouts.ReadTotalTimeoutConstant = 100;
-        timeouts.ReadTotalTimeoutMultiplier = 10;
-        timeouts.WriteTotalTimeoutConstant = 100;
-        timeouts.WriteTotalTimeoutMultiplier = 10;
-        SetCommTimeouts(serial_handle_, &timeouts);
-
-        return true;
-#else
         speed_t speed = B9600;
         switch (baud_rate) {
         case 1200: speed = B1200; break;
@@ -1230,62 +982,14 @@ private:
         }
         serial_fd_ = link_.fd();
         return true;
-#endif
     }
 
     void disconnect_serial() {
-#ifdef _WIN32
-        if (serial_handle_ != INVALID_HANDLE_VALUE) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-        }
-#else
         serial_fd_ = -1;
         link_.close();
-#endif
     }
 
     bool connect_network(const std::string& host, int port, bool automatic) {
-#ifdef _WIN32
-        if (port < 1 || port > static_cast<int>(std::numeric_limits<u_short>::max())) {
-            return false;
-        }
-        socket_handle_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (socket_handle_ == INVALID_SOCKET) {
-            return false;
-        }
-
-        sockaddr_in addr {};
-        std::memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<u_short>(port));
-
-        addrinfo hints {};
-        std::memset(&hints, 0, sizeof(hints));
-        hints.ai_family = AF_INET;
-        hints.ai_socktype = SOCK_STREAM;
-        addrinfo* result = nullptr;
-        if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0) {
-            closesocket(socket_handle_);
-            socket_handle_ = INVALID_SOCKET;
-            return false;
-        }
-
-        addr.sin_addr = (reinterpret_cast<sockaddr_in*>(result->ai_addr))->sin_addr;
-        freeaddrinfo(result);
-
-        if (::connect(socket_handle_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
-            closesocket(socket_handle_);
-            socket_handle_ = INVALID_SOCKET;
-            return false;
-        }
-
-        configure_network_timeouts();
-
-        u_long mode = 0;
-        ioctlsocket(socket_handle_, FIONBIO, &mode);
-        return true;
-#else
         const std::string endpoint = host + ":" + std::to_string(port);
         const auto fail = [&](const std::string& why) {
             last_connect_error_ = "could not connect to " + endpoint + ": " + why;
@@ -1335,22 +1039,14 @@ private:
         configure_network_timeouts();
         network_claim_ = std::move(claim);
         return true;
-#endif
     }
 
     void disconnect_network() {
-#ifdef _WIN32
-        if (socket_handle_ != INVALID_SOCKET) {
-            closesocket(socket_handle_);
-            socket_handle_ = INVALID_SOCKET;
-        }
-#else
         if (socket_fd_ >= 0) {
             close(socket_fd_);
             socket_fd_ = -1;
         }
         network_claim_.reset();
-#endif
     }
 
     bool write_data(const std::string& data) {
@@ -1361,67 +1057,22 @@ private:
     }
 
     bool write_serial(const std::string& data) {
-#ifdef _WIN32
-        const auto data_size = data.size();
-        if (data_size > std::numeric_limits<DWORD>::max()) {
-            return false;
-        }
-        // Loop until the whole payload is written so a short WriteFile (which can
-        // return TRUE with bytes_written < requested under backpressure) can't
-        // drop trailing bytes and corrupt framing (mirrors POSIX write_all).
-        std::size_t total = 0;
-        while (total < data_size) {
-            DWORD bytes_written = 0;
-            if (!WriteFile(serial_handle_, data.c_str() + total, static_cast<DWORD>(data_size - total), &bytes_written,
-                           nullptr) ||
-                bytes_written == 0) {
-                return false;
-            }
-            total += bytes_written;
-        }
-        return true;
-#else
-        return util::tty_write_all(serial_fd_, data);
-#endif
+        return link_.write_all(data);  // the util::SerialLink verdict judges a failure (#2262); errno is kept
     }
 
     bool write_network(const std::string& data) {
-#ifdef _WIN32
-        const auto data_size = data.size();
-        if (data_size > static_cast<size_t>(std::numeric_limits<int>::max())) {
-            return false;
-        }
-        // Loop over short sends so partial bytes can't corrupt the next
-        // command's framing (mirrors the POSIX send_all path below).
-        std::size_t total = 0;
-        while (total < data_size) {
-            const int bytes_sent = send(socket_handle_, data.c_str() + total, static_cast<int>(data_size - total), 0);
-            if (bytes_sent <= 0) {
-                return false;
-            }
-            total += static_cast<std::size_t>(bytes_sent);
-        }
-        return true;
-#else
         // Loop over short sends; MSG_NOSIGNAL so a dropped peer can't SIGPIPE
         // the server.
         return util::send_all(socket_fd_, data.c_str(), data.size(), MSG_NOSIGNAL);
-#endif
     }
 
-    // One reply read for both transports: util::read_until on the tty or
+    // One reply read for both transports: util::read_until on the serial link or
     // util::read_until_socket on the TCP fd, poll()-bounded (no pacing sleep).
     util::ReadResult read_reply(const util::ReadSpec& spec, std::chrono::steady_clock::time_point deadline) {
-#ifndef _WIN32
         if (connection_type_ == ConnectionType::Serial) {
-            return util::read_until(serial_fd_, spec, deadline);
+            return util::read_until(link_, spec, deadline);  // the link judges a LinkDead read (#2262)
         }
         return util::read_until_socket(socket_fd_, spec, deadline);
-#else
-        (void)spec;
-        (void)deadline;
-        throw AlpacaException("ZWO mount reads are Linux-only");
-#endif
     }
 
     std::string read_response(bool require_hash_terminator, int timeout_ms, bool reply_expected,
@@ -1448,7 +1099,8 @@ private:
             if (r.outcome == util::ReadOutcome::LinkDead) {
                 errno = r.err;
                 note_transport_error();
-                link_lost_.store(true);
+                // Over serial read_until(link_, ...) judged it; over TCP a LinkDead read is a loss whatever its errno.
+                if (connection_type_ != ConnectionType::Serial) link_lost_.store(true);
             }
             if (link_lost_.load()) throw AlpacaException("ZWO mount transport lost", AlpacaError::NotConnected);
             return r;
@@ -1509,22 +1161,12 @@ private:
     void configure_network_timeouts() {
         constexpr int kSocketTimeoutMs = 200;
         constexpr int kTcpNoDelay = 1;
-#ifdef _WIN32
-        const DWORD timeout = kSocketTimeoutMs;
-        setsockopt(socket_handle_, SOL_SOCKET, SO_RCVTIMEO,
-                   reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-        setsockopt(socket_handle_, SOL_SOCKET, SO_SNDTIMEO,
-                   reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-        setsockopt(socket_handle_, IPPROTO_TCP, TCP_NODELAY,
-                   reinterpret_cast<const char*>(&kTcpNoDelay), sizeof(kTcpNoDelay));
-#else
         timeval timeout {};
         timeout.tv_sec = 0;
         timeout.tv_usec = kSocketTimeoutMs * 1000;
         setsockopt(socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         setsockopt(socket_fd_, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
         setsockopt(socket_fd_, IPPROTO_TCP, TCP_NODELAY, &kTcpNoDelay, sizeof(kTcpNoDelay));
-#endif
     }
 
 private:
@@ -1546,15 +1188,10 @@ private:
     std::condition_variable yield_cv_;
     std::chrono::steady_clock::time_point owed_until_{};
 
-#ifdef _WIN32
-    HANDLE serial_handle_;
-    SOCKET socket_handle_;
-#else
     util::SerialLink link_;
     std::unique_ptr<NetworkEndpointClaim> network_claim_;
     int serial_fd_;  // link_.fd() while connected over serial, else -1
     int socket_fd_;
-#endif
     std::string last_connect_error_;
 };
 
@@ -1607,7 +1244,7 @@ std::string ZWOMountProtocolWrapper::get_mount_info() {
     }
     if (!is_zwo_mount_model(response)) {
         ALPACA_LOG_WARN("ZWO", "Mount reports an unlisted model '" + sanitize_for_log(response) +
-                                   "'; connecting as ZWO Mount, unvalidated");
+                                   "'; connecting as ZWO Telescope, unvalidated");
     }
     return response;
 }
@@ -1634,15 +1271,19 @@ EquatorialCoordinates ZWOMountProtocolWrapper::get_current_equatorial(int timeou
 
     const std::string ra_response = send_command(":GR", true, timeout_ms_override);
     throw_if_mount_error(ra_response, ":GR");
-    if (!parse_hms(ra_response, out.ra_hours)) {
+    const auto ra = util::parse_hms(ra_response);
+    if (!ra) {
         throw AlpacaException("Invalid RA response from ZWO mount", AlpacaError::DriverException);
     }
+    out.ra_hours = *ra;
 
     const std::string dec_response = send_command(":GD", true, timeout_ms_override);
     throw_if_mount_error(dec_response, ":GD");
-    if (!parse_angle_triplet(dec_response, true, out.dec_degrees)) {
+    const auto dec = util::parse_angle_triplet(dec_response, true);
+    if (!dec) {
         throw AlpacaException("Invalid Dec response from ZWO mount", AlpacaError::DriverException);
     }
+    out.dec_degrees = *dec;
 
     return out;
 }
@@ -1652,15 +1293,19 @@ HorizontalCoordinates ZWOMountProtocolWrapper::get_current_horizontal() {
 
     const std::string az_response = send_command(":GZ");
     throw_if_mount_error(az_response, ":GZ");
-    if (!parse_angle_triplet(az_response, false, out.azimuth_degrees)) {
+    const auto az = util::parse_angle_triplet(az_response, false);
+    if (!az) {
         throw AlpacaException("Invalid Azimuth response from ZWO mount", AlpacaError::DriverException);
     }
+    out.azimuth_degrees = *az;
 
     const std::string alt_response = send_command(":GA");
     throw_if_mount_error(alt_response, ":GA");
-    if (!parse_angle_triplet(alt_response, true, out.altitude_degrees)) {
+    const auto alt = util::parse_angle_triplet(alt_response, true);
+    if (!alt) {
         throw AlpacaException("Invalid Altitude response from ZWO mount", AlpacaError::DriverException);
     }
+    out.altitude_degrees = *alt;
 
     return out;
 }
@@ -1670,15 +1315,19 @@ EquatorialCoordinates ZWOMountProtocolWrapper::get_target_equatorial() {
 
     const std::string ra_response = send_command(":Gr");
     throw_if_mount_error(ra_response, ":Gr");
-    if (!parse_hms(ra_response, out.ra_hours)) {
+    const auto ra = util::parse_hms(ra_response);
+    if (!ra) {
         throw AlpacaException("Invalid target RA response from ZWO mount", AlpacaError::DriverException);
     }
+    out.ra_hours = *ra;
 
     const std::string dec_response = send_command(":Gd");
     throw_if_mount_error(dec_response, ":Gd");
-    if (!parse_angle_triplet(dec_response, true, out.dec_degrees)) {
+    const auto dec = util::parse_angle_triplet(dec_response, true);
+    if (!dec) {
         throw AlpacaException("Invalid target Dec response from ZWO mount", AlpacaError::DriverException);
     }
+    out.dec_degrees = *dec;
 
     return out;
 }
@@ -1688,7 +1337,7 @@ void ZWOMountProtocolWrapper::set_target_ra(double ra_hours) {
         throw AlpacaException("RA must be in [0,24) hours", AlpacaError::InvalidValue);
     }
 
-    const std::string command = ":Sr" + format_hms(ra_hours);
+    const std::string command = ":Sr" + util::format_hms(ra_hours);
     const std::string response = send_command(command, false);
     throw_if_mount_error(response, ":Sr");
     // #2408: an empty reply did not confirm the target, so the GOTO that follows would aim at whatever the mount held.
@@ -1705,7 +1354,7 @@ void ZWOMountProtocolWrapper::set_target_dec(double dec_degrees) {
         throw AlpacaException("Dec must be in [-90,+90] degrees", AlpacaError::InvalidValue);
     }
 
-    const std::string command = ":Sd" + format_angle_colon(dec_degrees, 2);
+    const std::string command = ":Sd" + util::format_dms(dec_degrees, 2, ':');
     const std::string response = send_command(command, false);
     throw_if_mount_error(response, ":Sd");
     // #2408: an empty reply did not confirm the target, so the GOTO that follows would aim at whatever the mount held.
@@ -1725,8 +1374,7 @@ void ZWOMountProtocolWrapper::sync_target_equatorial(double ra_hours, double dec
         throw AlpacaException("Dec must be in [-90,+90] degrees", AlpacaError::InvalidValue);
     }
 
-    const std::string command = ":SMMC" + format_hms(ra_hours) + "&" +
-                                format_angle_star_colon(dec_degrees, 2);
+    const std::string command = ":SMMC" + util::format_hms(ra_hours) + "&" + util::format_dms(dec_degrees, 2, '*');
     const std::string response = trim_copy(send_command(command, false));
     throw_if_mount_error(response, ":SMMC");
     if (response.empty() || response == "N/A") {
@@ -1993,7 +1641,7 @@ double ZWOMountProtocolWrapper::set_guide_rate(double guide_rate) {
     const double scaled = guide_rate * 15.0;
     send_rate(scaled, 1);
     // open-astro#2462: return what the mount reports after the x15 send, so the caller can see a write it did not
-    // take. Only a mount that answers no readable :Ggr at all keeps the request (the connect assumes 1.00x for it).
+    // take. Only a mount that answers no readable :Ggr at all keeps the request (its connect publishes no rate, #2314).
     try {
         return get_guide_rate();
     } catch (const std::exception& e) {
@@ -2016,10 +1664,13 @@ SiteInfo ZWOMountProtocolWrapper::get_site_info() {
     const std::string lat = response.substr(0, separator);
     const std::string lon = response.substr(separator + 1);
 
-    if (!parse_angle_triplet(lat, true, info.latitude_degrees) ||
-        !parse_angle_triplet(lon, true, info.longitude_degrees)) {
+    const auto latitude = util::parse_angle_triplet(lat, true);
+    const auto longitude = util::parse_angle_triplet(lon, true);
+    if (!latitude || !longitude) {
         throw AlpacaException("Unable to parse site coordinates", AlpacaError::DriverException);
     }
+    info.latitude_degrees = *latitude;
+    info.longitude_degrees = *longitude;
 
     // ZWO wire longitude is west-positive; SiteInfo follows ASCOM's east-positive convention.
     info.longitude_degrees = -info.longitude_degrees;
@@ -2036,8 +1687,8 @@ std::string site_info_command(const SiteInfo& info) {
         throw AlpacaException("Longitude must be in [-180,+180]", AlpacaError::InvalidValue);
     }
 
-    const std::string lat = format_angle_star(info.latitude_degrees, 2);
-    const std::string lon = format_angle_star(-info.longitude_degrees, 3);
+    const std::string lat = util::format_dms(info.latitude_degrees, 2, '*');
+    const std::string lon = util::format_dms(-info.longitude_degrees, 3, '*');
     return ":SMGE" + lat + "&" + lon;
 }
 
@@ -2169,11 +1820,11 @@ double ZWOMountProtocolWrapper::get_sidereal_time_hours() {
     const std::string response = send_command(":GS");
     throw_if_mount_error(response, ":GS");
 
-    double hours = 0.0;
-    if (!parse_hms(response, hours)) {
+    const auto hours = util::parse_hms(response);
+    if (!hours) {
         throw AlpacaException("Invalid sidereal time response", AlpacaError::DriverException);
     }
-    return hours;
+    return *hours;
 }
 
 char ZWOMountProtocolWrapper::get_mount_direction() {

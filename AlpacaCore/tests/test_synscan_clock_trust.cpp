@@ -17,8 +17,6 @@
 // on_host_clock_changed() once the host clock is trusted or steps. These cases force the trust answer through the
 // ClientUtcWarning probe seam and wait on the driver's task clock (FakeTaskClock), never on a sleep.
 
-#ifndef _WIN32
-
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/host_clock_trust.h>
@@ -747,4 +745,25 @@ TEST_CASE("SynScan host clock - a reconnect drops a host clock change left pendi
     CHECK(rig.done.size() == 0);
 }
 
-#endif  // !_WIN32
+// #2685: call_stepping() steps the task clock only while the call, or a thread it started, is parked on it; the paused
+// poll was parked before the call and does not count. So a call held in real time (a slow wire reply on a slow runner)
+// never moves the clock and cannot age the paused poll's held frame past util::kLinkStalenessBound. The call below
+// waits in real time for 300 ms, or until the clock is 31 s on: a helper that steps the clock whatever the call is
+// doing moves it while the call is off it, and the RightAscension read can then find the frame lost.
+TEST_CASE("SynScan host clock - a stepped call held in real time does not age the paused poll's frame (#2685)",
+          "[synscan][clock][driver_rig]") {
+    TrustGuard trust(true);
+    Rig rig(false);
+    rig.connect();
+    const auto start = rig.clock.now();
+    REQUIRE_NOTHROW(alpacacore::test::call_stepping(rig.clock, [&] {
+        const auto give_up = std::chrono::steady_clock::now() + milliseconds(300);
+        while (rig.clock.now() < start + std::chrono::seconds(31) && std::chrono::steady_clock::now() < give_up) {
+            std::this_thread::sleep_for(milliseconds(1));
+        }
+        CHECK_NOTHROW(rig.driver->get_right_ascension());
+    }));
+    // The call never parked, so the clock must not have moved at all (the paused poll is a parked waiter, but it is
+    // not the call): a bounded rate would still latch the loss on a call held for 13 s.
+    CHECK(rig.clock.now() - start < milliseconds(50));
+}

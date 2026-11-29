@@ -72,14 +72,21 @@ inline const Field<bool> kCelestronSyncTimeOnConnect{.key = "syncTimeOnConnect",
 // Applied only when > 0, as the router arm did.
 inline const Field<double> kCelestronApertureDiameter{.key = "apertureDiameter", .default_value = 0.0, .min = 0.0};
 inline const Field<double> kCelestronFocalLength{.key = "focalLength", .default_value = 0.0, .min = 0.0};
+// #2818: off refuses every Command* string not on the NexStar read allow-list. NexStar only: the CGX driver refuses
+// every Command* and ignores it. Set from the web UI only, never through Alpaca.
+inline const Field<bool> kCelestronAllowRawMotionCommands{
+    .key = "allowRawMotionCommands", .default_value = false, .applies_when = AppliesWhen{"protocol", "nexstar"}};
 
 inline const std::vector<FieldRef>& celestron_telescope_fields() {
     static const std::vector<FieldRef> fields{
-        kCelestronProtocol.ref(),          kCelestronConnectionType.ref(),    kCelestronMountIndex.ref(),
-        kCelestronPortPath.ref(),          kCelestronBaudRate.ref(),          kCelestronHost.ref(),
-        kCelestronTcpPort.ref(),           kCelestronResponseTimeoutMs.ref(), kCelestronAlignmentMode.ref(),
-        kCelestronSiteLatitude.ref(),      kCelestronSiteLongitude.ref(),     kCelestronSiteElevation.ref(),
-        kCelestronSyncTimeOnConnect.ref(), kCelestronApertureDiameter.ref(),  kCelestronFocalLength.ref()};
+        kCelestronProtocol.ref(),          kCelestronConnectionType.ref(),
+        kCelestronMountIndex.ref(),        kCelestronPortPath.ref(),
+        kCelestronBaudRate.ref(),          kCelestronHost.ref(),
+        kCelestronTcpPort.ref(),           kCelestronResponseTimeoutMs.ref(),
+        kCelestronAlignmentMode.ref(),     kCelestronSiteLatitude.ref(),
+        kCelestronSiteLongitude.ref(),     kCelestronSiteElevation.ref(),
+        kCelestronSyncTimeOnConnect.ref(), kCelestronApertureDiameter.ref(),
+        kCelestronFocalLength.ref(),       kCelestronAllowRawMotionCommands.ref()};
     return fields;
 }
 

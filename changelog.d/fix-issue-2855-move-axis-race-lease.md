@@ -1,0 +1,2 @@
+### Fixed
+- **Telescopes: a MoveAxis that races another client's AbortSlew or GoTo now gets the 10 s silence stop** (AlpacaCore, issue #2855): a MoveAxis still in the driver when another client's AbortSlew or GoTo landed was dropped from the MoveAxis lease book entirely, so if it reached the mount it ran under the configured 30 s client-silence stop instead of the 10 s MoveAxis one. It now counts as a running MoveAxis (still with no lease). Covered by `test_telescope_driver_watchdog.cpp` and `test_move_axis_lease.cpp`. ConformU not re-run.

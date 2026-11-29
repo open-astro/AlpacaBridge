@@ -19,6 +19,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -29,6 +30,7 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "fake_task_clock.h"
 #include "fake_zwo_sdk.h"
 #include "locked_zwo_sdk.h"
@@ -37,7 +39,9 @@
 namespace {
 
 using alpacacore::AlpacaException;
+using alpacacore::test::error_code_of;
 using alpacacore::test::FakeZWOSDK;
+using alpacacore::test::worker_code_of;
 using alpacacore::vendor::zwo::create_zwo_camera;
 namespace AlpacaError = alpacacore::AlpacaError;
 
@@ -54,15 +58,6 @@ std::vector<std::uint8_t> make_raw16_frame(int width, int height) {
         bytes[static_cast<std::size_t>(i) * 2 + 1] = static_cast<std::uint8_t>(value >> 8);
     }
     return bytes;
-}
-
-int error_code(const std::function<void()>& fn) {
-    try {
-        fn();
-    } catch (const AlpacaException& ex) {
-        return ex.error_code();
-    }
-    return -1;
 }
 
 }  // namespace
@@ -294,7 +289,7 @@ TEST_CASE("ZWO USB Limit applies explicit values and rejects unsupported setting
             CHECK(sdk.call_count("set_bandwidth") == 0);
         }
     } else {
-        CHECK(error_code([&] { camera->set_connected(true); }) == AlpacaError::DriverException);
+        CHECK(error_code_of([&] { camera->set_connected(true); }) == AlpacaError::DriverException);
         CHECK_FALSE(camera->get_connected());
         CHECK(sdk.open_count() == 0);
         CHECK(sdk.call_count("set_bandwidth") == 0);
@@ -356,7 +351,7 @@ TEST_CASE("ZWO USB Limit readback mismatches warn only for the implicit default"
         if (explicit_setting) binding.usb_bandwidth = 40;
         auto camera = alpacacore::vendor::zwo::create_zwo_camera_bound(0, binding, sdk);
         if (explicit_setting) {
-            CHECK(error_code([&] { camera->set_connected(true); }) == AlpacaError::DriverException);
+            CHECK(error_code_of([&] { camera->set_connected(true); }) == AlpacaError::DriverException);
             CHECK_FALSE(camera->get_connected());
             CHECK(sdk.open_count() == 0);
             CHECK(sdk.call_count("open_camera") == sdk.call_count("close_camera"));
@@ -381,8 +376,8 @@ TEST_CASE("ZWO fake SDK - LastExposure publishes only acquisition success", "[zw
     sdk.exposure_clock = &alpacacore::util::default_task_clock();
     auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
     const auto expect_unset = [&](int code) {
-        CHECK(error_code([&] { static_cast<void>(camera->get_last_exposure_duration()); }) == code);
-        CHECK(error_code([&] { static_cast<void>(camera->get_last_exposure_start_time()); }) == code);
+        CHECK(error_code_of([&] { static_cast<void>(camera->get_last_exposure_duration()); }) == code);
+        CHECK(error_code_of([&] { static_cast<void>(camera->get_last_exposure_start_time()); }) == code);
     };
     expect_unset(AlpacaError::NotConnected);
     connect_camera(*camera);
@@ -397,7 +392,7 @@ TEST_CASE("ZWO fake SDK - LastExposure publishes only acquisition success", "[zw
     camera->start_exposure(0.01, true);
     sdk.set_exposure_status_error("first acquisition failed");
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
     expect_unset(AlpacaError::InvalidOperation);
 
     sdk.auto_complete_exposure = true;
@@ -414,7 +409,7 @@ TEST_CASE("ZWO fake SDK - LastExposure publishes only acquisition success", "[zw
     };
     camera->set_connected(true);  // redundant connection is not a new session
     expect_a();
-    CHECK(error_code([&] { camera->start_exposure(-1.0, true); }) == AlpacaError::InvalidValue);
+    CHECK(error_code_of([&] { camera->start_exposure(-1.0, true); }) == AlpacaError::InvalidValue);
     expect_a();
     sdk.auto_complete_exposure = false;
     camera->start_exposure(0.02, true);
@@ -423,11 +418,11 @@ TEST_CASE("ZWO fake SDK - LastExposure publishes only acquisition success", "[zw
     camera->abort_exposure();
     expect_a();
     CHECK_FALSE(camera->get_image_ready());
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
     camera->start_exposure(0.03, true);  // after the start, as above
     sdk.set_exposure_status_error("later acquisition failed");
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
     expect_a();
     sdk.auto_complete_exposure = true;
     camera->start_exposure(0.04, true);
@@ -441,8 +436,8 @@ TEST_CASE("ZWO fake SDK - LastExposure publishes only acquisition success", "[zw
     sdk.download_error = "late transfer failure";
     camera->start_exposure(0.05, true);
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
     CHECK(camera->get_last_exposure_duration() == 0.04);
     CHECK(camera->get_last_exposure_start_time() == start_b);
     camera->set_connected(false);
@@ -484,7 +479,7 @@ TEST_CASE("ZWO fake SDK - LastExposure timing follows each SDK trigger", "[zwo][
     REQUIRE(sdk.wait_for_call_count("start_exposure", 3, std::chrono::seconds(5)));  // the retry
     REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
     REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
     CHECK(camera->get_last_exposure_start_time() == start_a);
     clock.advance(std::chrono::milliseconds(500));
     REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
@@ -554,7 +549,7 @@ TEST_CASE("ZWO fake SDK - a retry that would run past the client's exposure wait
     CHECK(camera->get_camera_state() == alpacacore::CameraState::Idle);
     const std::string message = kept_failure(*camera);
     CHECK(message.find("a retry would run past the client's exposure wait") != std::string::npos);
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
 
     // The next StartExposure clears the kept failure and starts a fresh budget.
     sdk.auto_complete_exposure = true;
@@ -730,7 +725,7 @@ TEST_CASE("ZWO fake SDK - a camera that keeps delivering early frames fails the 
     CHECK(rig.camera->get_camera_state() == alpacacore::CameraState::Idle);
     const std::string message = kept_failure(*rig.camera);
     CHECK(message.find("began before the exposure started after SDK retries") != std::string::npos);
-    CHECK(error_code([&] { static_cast<void>(rig.camera->get_image_array()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(rig.camera->get_image_array()); }) == AlpacaError::DriverException);
 
     // The next StartExposure clears the kept failure, and an on-time frame is served.
     rig.camera->start_exposure(0.5, true);
@@ -804,7 +799,7 @@ TEST_CASE("ZWO fake SDK - an early frame with no time left for a retake fails th
     const std::string message = kept_failure(*rig.camera);
     CHECK(message.find("began before the exposure started; a retry would run past the client's exposure wait") !=
           std::string::npos);
-    CHECK(error_code([&] { static_cast<void>(rig.camera->get_image_array()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(rig.camera->get_image_array()); }) == AlpacaError::DriverException);
 }
 
 TEST_CASE("ZWO fake SDK - exhausted retries never publish candidate metadata", "[zwo][camera][unit][last-exposure]") {
@@ -825,15 +820,15 @@ TEST_CASE("ZWO fake SDK - exhausted retries never publish candidate metadata", "
                                     FakeZWOSDK::ExposureStatus::Failed});
         camera->start_exposure(0.02, true);
         REQUIRE(alpacacore::test::wait_exposure_end(*camera, clock));
-        CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
-        CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+        CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+        CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
         if (prior_success) {
             CHECK(camera->get_last_exposure_duration() == 0.01);
             CHECK(camera->get_last_exposure_start_time() == prior_start);
         } else {
-            CHECK(error_code([&] { static_cast<void>(camera->get_last_exposure_duration()); }) ==
+            CHECK(error_code_of([&] { static_cast<void>(camera->get_last_exposure_duration()); }) ==
                   AlpacaError::InvalidOperation);
-            CHECK(error_code([&] { static_cast<void>(camera->get_last_exposure_start_time()); }) ==
+            CHECK(error_code_of([&] { static_cast<void>(camera->get_last_exposure_start_time()); }) ==
                   AlpacaError::InvalidOperation);
         }
     }
@@ -850,8 +845,8 @@ TEST_CASE("ZWO fake SDK - LastExposure is committed with the frame after the dow
     sdk.hold_download();
     camera->start_exposure(0.01, true);
     const bool download_started = sdk.wait_for_download(std::chrono::seconds(2));
-    const int held_duration = error_code([&] { static_cast<void>(camera->get_last_exposure_duration()); });
-    const int held_start = error_code([&] { static_cast<void>(camera->get_last_exposure_start_time()); });
+    const int held_duration = error_code_of([&] { static_cast<void>(camera->get_last_exposure_duration()); });
+    const int held_start = error_code_of([&] { static_cast<void>(camera->get_last_exposure_start_time()); });
     sdk.release_download();
     REQUIRE(download_started);
     CHECK(held_duration == AlpacaError::InvalidOperation);
@@ -864,7 +859,7 @@ TEST_CASE("ZWO fake SDK - LastExposure is committed with the frame after the dow
     sdk.download_error = "transfer failed after acquisition";
     camera->start_exposure(0.02, true);
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
     CHECK(camera->get_last_exposure_duration() == 0.01);
     CHECK(camera->get_last_exposure_start_time() == good_start);
 }
@@ -885,16 +880,16 @@ TEST_CASE("ZWO fake SDK - retry trigger failure stays failed without publishing"
     REQUIRE(alpacacore::test::wait_exposure_end(*camera, clock));
     const int starts = sdk.call_count("start_exposure");
     CHECK(starts == 2);
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
     CHECK(sdk.call_count("get_data_after_exposure") == 0);
     clock.advance(std::chrono::seconds(1));
     sdk.set_exposure_status(FakeZWOSDK::ExposureStatus::Failed);
     static_cast<void>(camera->get_camera_state());
     CHECK(sdk.call_count("start_exposure") == starts);
-    CHECK(error_code([&] { static_cast<void>(camera->get_last_exposure_duration()); }) ==
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_last_exposure_duration()); }) ==
           AlpacaError::InvalidOperation);
-    CHECK(error_code([&] { static_cast<void>(camera->get_last_exposure_start_time()); }) ==
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_last_exposure_start_time()); }) ==
           AlpacaError::InvalidOperation);
     sdk.auto_complete_exposure = true;
     camera->start_exposure(0.02, true);
@@ -926,7 +921,7 @@ TEST_CASE("ZWO fake SDK - a cancelled body never re-triggers the exposure",
     CHECK(clock.waiter_count() == 0);
     CHECK(camera->get_camera_state() == alpacacore::CameraState::Idle);
     CHECK_FALSE(camera->get_image_ready());  // an abort keeps no failure
-    CHECK(error_code([&] { static_cast<void>(camera->get_last_exposure_duration()); }) ==
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_last_exposure_duration()); }) ==
           AlpacaError::InvalidOperation);
 }
 
@@ -940,7 +935,7 @@ TEST_CASE("ZWO fake SDK - lazy download preserves padded ROI pixels", "[zwo][cam
     camera->set_start_x(9);  // the padded eight-pixel ROI shifts left and crops one column
     camera->set_start_y(5);  // the effective ROI shifts upward and crops one source row
     sdk.frame_bytes = make_raw16_frame(8, 4);
-    CHECK(error_code([&] { camera->start_exposure(std::numeric_limits<double>::quiet_NaN(), true); }) ==
+    CHECK(error_code_of([&] { camera->start_exposure(std::numeric_limits<double>::quiet_NaN(), true); }) ==
           AlpacaError::InvalidValue);
     camera->start_exposure(0.001, true);
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
@@ -965,7 +960,7 @@ TEST_CASE("ZWO fake SDK - lazy download preserves padded ROI pixels", "[zwo][cam
     CHECK(sdk.call_count("get_data_after_exposure") == 1);
     camera->set_num_x(8);  // a geometry write drops the Ready frame (issue #1981)
     CHECK_FALSE(camera->get_image_ready());
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
 }
 
 TEST_CASE("ZWO fake SDK - full-frame binned dimensions survive ROI alignment", "[zwo][camera][unit]") {
@@ -999,6 +994,79 @@ TEST_CASE("ZWO fake SDK - full-frame binned dimensions survive ROI alignment", "
     }
 }
 
+TEST_CASE("FakeZWOSDK - the ConformU camera takes every bin up to MaxBin and a full frame at each",
+          "[zwo][camera][unit]") {
+    // Falsified by: conformu_camera() with the default 16-pixel sensor (a full frame at bin 4 is 4 wide, which the
+    // width alignment refuses) or without bin 3 listed under MaxBin 4.
+    FakeZWOSDK sdk;
+    sdk.camera = FakeZWOSDK::conformu_camera();
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+
+    REQUIRE(camera->get_max_bin_x() == 4);
+    for (int bin = 1; bin <= camera->get_max_bin_x(); ++bin) {
+        INFO("bin " << bin);
+        camera->set_bin_x(bin);
+        camera->set_bin_y(bin);
+        camera->set_num_x(camera->get_camera_x_size() / bin);
+        camera->set_num_y(camera->get_camera_y_size() / bin);
+        CHECK(error_code_of([&] { camera->start_exposure(0.001, true); }) == 0);
+        REQUIRE(alpacacore::test::wait_exposure_end(*camera));
+        const auto image = camera->get_image_array();
+        CHECK(image.width == camera->get_camera_x_size() / bin);
+        CHECK(image.height == camera->get_camera_y_size() / bin);
+    }
+}
+
+// The wrapper reports each camera's SDK slot (zwo_sdk_wrapper.cpp enumerate_cameras, get_camera_info_by_id,
+// get_camera_info_by_index), and the dew heater's index binding matches on it (#2697). Falsified by: any of the three
+// FakeZWOSDK lookups leaving slot_index at its -1 default.
+TEST_CASE("FakeZWOSDK - enumeration and the index lookup report each camera's SDK slot", "[zwo][camera][unit]") {
+    alpacacore::test::FakeZWOSDK sdk;
+    sdk.set_units({{3, "serial-a"}, {7, "serial-b"}});
+    const auto cameras = sdk.enumerate_cameras();
+    REQUIRE(cameras.size() == 2);
+    CHECK(cameras[0].camera_id == 3);
+    CHECK(cameras[0].slot_index == 0);
+    CHECK(cameras[1].camera_id == 7);
+    CHECK(cameras[1].slot_index == 1);
+    alpacacore::vendor::zwo::ZWOCameraInfo info;
+    REQUIRE(sdk.get_camera_info_by_index(1, info));
+    CHECK(info.camera_id == 7);
+    CHECK(info.slot_index == 1);
+    // The fake's by-id lookup answers only an open camera (a known parity gap, fake_zwo_sdk.h).
+    const auto opened = sdk.open_camera_link(7);
+    info = {};
+    CHECK((sdk.get_camera_info_by_id(7, info) && info.slot_index == 1));
+    sdk.close_camera_link(7, opened.link);
+}
+
+TEST_CASE("FakeZWOSDK - a target temperature outside the SDK's range is refused as InvalidValue",
+          "[zwo][camera][unit]") {
+    // Falsified by: the TargetTemperature caps spanning -500 to 300 and the fake storing any value (-273.25 C and
+    // 100 C accepted), or a range that refuses the ends it lists (-40 C and +30 C).
+    FakeZWOSDK sdk;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+
+    camera->set_set_ccd_temperature(-10.0);
+    for (const double setpoint : {-273.25, -40.5, 30.5, 100.0}) {
+        INFO("set point " << setpoint);
+        CHECK(error_code_of([&] { camera->set_set_ccd_temperature(setpoint); }) == AlpacaError::InvalidValue);
+        CHECK(camera->get_set_ccd_temperature() == -10.0);
+    }
+    for (const double setpoint : {-40.0, 30.0}) {
+        INFO("set point " << setpoint);
+        camera->set_set_ccd_temperature(setpoint);
+        CHECK(camera->get_set_ccd_temperature() == setpoint);
+    }
+    // The fake refuses an out-of-range write where the SDK clamps it (ASICamera2.h:443, decision 0015 rule 4): the
+    // driver's own caps check is what stops a set point on a real camera, never the SDK.
+    CHECK(error_code_of([&] {
+              sdk.raw_set_control_value(sdk.camera.camera_id, FakeZWOSDK::ControlType::TargetTemperature, 100, false);
+          }) == AlpacaError::InvalidValue);
+}
+
 // Rule 10 (issue #1981): an SDK error while setting the exposure register or triggering the exposure no longer raises
 // from StartExposure; it ends the exposure and ImageReady raises it. The new start discarded the earlier image; the
 // earlier LastExposure* stay.
@@ -1019,11 +1087,11 @@ TEST_CASE("ZWO fake SDK - an SDK error at the exposure start surfaces through Im
         } else {
             sdk.fail_exposure_start = true;
         }
-        CHECK(error_code([&] { camera->start_exposure(0.002, true); }) == -1);
+        CHECK(error_code_of([&] { camera->start_exposure(0.002, true); }) == 0);
         REQUIRE(alpacacore::test::wait_exposure_end(*camera));
         CHECK(camera->get_camera_state() == alpacacore::CameraState::Idle);
-        CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
-        CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+        CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+        CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
         CHECK(camera->get_last_exposure_duration() == 0.001);
         CHECK(camera->get_last_exposure_start_time() == start);
     }
@@ -1035,7 +1103,7 @@ TEST_CASE("ZWO fake SDK - post-open connect failure closes the handle and can re
     sdk.camera.supported_formats.clear();
     auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
 
-    CHECK(error_code([&] { camera->set_connected(true); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { camera->set_connected(true); }) == AlpacaError::DriverException);
     CHECK_FALSE(camera->get_connected());
     CHECK(sdk.open_count() == 0);
     CHECK(sdk.call_count("close_camera") == 1);
@@ -1090,7 +1158,7 @@ TEST_CASE("ZWO fake SDK - geometry changes preserve last-exposure metadata", "[z
     camera->stop_exposure();
     check_history();
     CHECK_FALSE(camera->get_image_ready());
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
 }
 
 TEST_CASE("ZWO fake SDK - ImageArray while exposing is asked too early", "[zwo][camera][unit]") {
@@ -1129,7 +1197,7 @@ TEST_CASE("ZWO fake SDK - overlapping start is rejected without replacing the ac
 
     CHECK_FALSE(camera->get_image_ready());
     const int starts = sdk.call_count("start_exposure");
-    CHECK(error_code([&] { camera->start_exposure(0.002, true); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { camera->start_exposure(0.002, true); }) == AlpacaError::InvalidOperation);
     CHECK(sdk.call_count("start_exposure") == starts);
     CHECK_FALSE(camera->get_image_ready());
 
@@ -1144,7 +1212,7 @@ TEST_CASE("ZWO fake SDK - overlapping start is rejected without replacing the ac
     sdk.hold_download();
     camera->start_exposure(0.003, true);
     const bool download_started = sdk.wait_for_download(std::chrono::seconds(2));
-    const int code_in_download = error_code([&] { camera->start_exposure(0.004, true); });
+    const int code_in_download = error_code_of([&] { camera->start_exposure(0.004, true); });
     sdk.release_download();
     REQUIRE(download_started);
     CHECK(code_in_download == AlpacaError::InvalidOperation);
@@ -1178,25 +1246,25 @@ TEST_CASE("ZWO fake SDK - ImageReady is false from StartExposure until the new f
         gate_cv.notify_all();
         gate_cv.wait_for(lock, std::chrono::seconds(2), [&] { return release_start; });  // bounded: no hang if red
     };
-    const int start_code = error_code([&] { camera->start_exposure(0.002, true); });
+    const int start_code = error_code_of([&] { camera->start_exposure(0.002, true); });
     bool trigger_held = false;
     {
         std::unique_lock lock(gate_mutex);
         trigger_held = gate_cv.wait_for(lock, std::chrono::seconds(2), [&] { return start_entered; });
     }
     const bool returned_before_trigger = !release_start;
-    const int ready_code = error_code([&] { CHECK_FALSE(camera->get_image_ready()); });
-    const int array_code = error_code([&] { static_cast<void>(camera->get_image_array()); });
+    const int ready_code = error_code_of([&] { CHECK_FALSE(camera->get_image_ready()); });
+    const int array_code = error_code_of([&] { static_cast<void>(camera->get_image_array()); });
     {
         std::lock_guard lock(gate_mutex);
         release_start = true;
     }
     gate_cv.notify_all();
 
-    CHECK(start_code == -1);
+    CHECK(start_code == 0);
     CHECK(trigger_held);
     CHECK(returned_before_trigger);
-    CHECK(ready_code == -1);
+    CHECK(ready_code == 0);
     CHECK(array_code == AlpacaError::InvalidOperation);
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
     CHECK(camera->get_image_ready());
@@ -1242,13 +1310,13 @@ TEST_CASE("ZWO fake SDK - lazy download failure stays visible and later exposure
     camera->start_exposure(0.001, true);
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
 
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
     CHECK(sdk.call_count("get_data_after_exposure") == 1);
 
     camera->abort_exposure();  // idle: the kept failure stays until the next start (issue #1981)
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
 
     sdk.download_error.clear();
     sdk.frame_bytes = make_raw16_frame(16, 8);
@@ -1272,16 +1340,16 @@ TEST_CASE("ZWO fake SDK - status read failure and exhausted retries stay visible
     sdk.set_exposure_status_error("scripted status-read failure");
     camera->start_exposure(0.001, true);
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
 
     sdk.set_exposure_status_error("");
     sdk.script_exposure_status(
         {FakeZWOSDK::ExposureStatus::Failed, FakeZWOSDK::ExposureStatus::Failed, FakeZWOSDK::ExposureStatus::Failed});
     camera->start_exposure(0.001, true);
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));  // the second retry waits 250 ms of real time
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
     CHECK(sdk.call_count("start_exposure") == 4);
 
     camera->start_exposure(0.001, true);
@@ -1306,8 +1374,8 @@ TEST_CASE("ZWO fake SDK - reconnect clears status, ROI and transfer failures", "
         }
         camera->start_exposure(0.001, true);
         REQUIRE(alpacacore::test::wait_exposure_end(*camera));
-        CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
-        CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+        CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+        CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
 
         camera->set_connected(false);
         sdk.set_exposure_status_error("");
@@ -1315,7 +1383,7 @@ TEST_CASE("ZWO fake SDK - reconnect clears status, ROI and transfer failures", "
         sdk.download_error.clear();
         camera->set_connected(true);
         CHECK_FALSE(camera->get_image_ready());
-        CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
+        CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
 
         camera->start_exposure(0.001, true);
         REQUIRE(alpacacore::test::wait_exposure_end(*camera));
@@ -1370,14 +1438,14 @@ TEST_CASE("ZWO fake SDK - a download failure is kept: ImageReady raises and is n
     bool ever_ready = false;
     int code = 0;
     const bool raised = alpacacore::test::zwo_eventually([&] {
-        code = error_code([&] { ever_ready = camera->get_image_ready() || ever_ready; });
-        return code != -1;
+        code = error_code_of([&] { ever_ready = camera->get_image_ready() || ever_ready; });
+        return code != 0;
     });
     CHECK(raised);
     CHECK_FALSE(ever_ready);
     CHECK(code == AlpacaError::DriverException);
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
     CHECK(sdk.call_count("get_data_after_exposure") == 1);
 }
 
@@ -1399,13 +1467,13 @@ TEST_CASE("ZWO fake SDK - concurrent ImageArray reads return the one downloaded 
     alpacacore::ImageArray second;
     std::atomic<int> first_code{-1};
     std::atomic<int> second_code{-1};
-    std::thread first_reader([&] { first_code.store(error_code([&] { first = camera->get_image_array(); })); });
-    std::thread second_reader([&] { second_code.store(error_code([&] { second = camera->get_image_array(); })); });
+    std::thread first_reader([&] { first_code.store(worker_code_of([&] { first = camera->get_image_array(); })); });
+    std::thread second_reader([&] { second_code.store(worker_code_of([&] { second = camera->get_image_array(); })); });
     first_reader.join();
     second_reader.join();
 
-    CHECK(first_code.load() == -1);
-    CHECK(second_code.load() == -1);
+    CHECK(first_code.load() == 0);
+    CHECK(second_code.load() == 0);
     CHECK(sdk.call_count("get_data_after_exposure") == 1);
     CHECK(sdk.call_count("get_roi_format") == roi_reads);
     CHECK(first.data == second.data);
@@ -1424,8 +1492,8 @@ TEST_CASE("ZWO fake SDK - mismatched ROI metadata cannot publish ready", "[zwo][
         sdk.roi_readback_override = roi;
         camera->start_exposure(0.001, true);
         REQUIRE(alpacacore::test::wait_exposure_end(*camera));
-        CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
-        CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+        CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+        CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
         CHECK(sdk.call_count("get_data_after_exposure") == 0);
     }
 
@@ -1433,8 +1501,8 @@ TEST_CASE("ZWO fake SDK - mismatched ROI metadata cannot publish ready", "[zwo][
     sdk.start_readback_override = FakeZWOSDK::StartPosition{1, 0};
     camera->start_exposure(0.001, true);
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
     CHECK(sdk.call_count("get_data_after_exposure") == 0);
 
     sdk.start_readback_override.reset();
@@ -1454,7 +1522,7 @@ TEST_CASE("ZWO fake SDK - abort rejects an in-flight lazy download", "[zwo][came
     camera->start_exposure(0.001, true);
 
     const bool download_started = sdk.wait_for_download(std::chrono::seconds(2));
-    const int abort_code = error_code([&] { camera->abort_exposure(); });
+    const int abort_code = error_code_of([&] { camera->abort_exposure(); });
     const int stop_calls = sdk.call_count("stop_exposure");
     sdk.release_download();
 
@@ -1481,12 +1549,12 @@ TEST_CASE("ZWO fake SDK - stop leaves an in-flight lazy download alone", "[zwo][
     camera->start_exposure(0.001, true);
 
     const bool download_started = sdk.wait_for_download(std::chrono::seconds(2));
-    const int stop_code = error_code([&] { camera->stop_exposure(); });
+    const int stop_code = error_code_of([&] { camera->stop_exposure(); });
     const int stop_calls = sdk.call_count("stop_exposure");
     sdk.release_download();
 
     CHECK(download_started);
-    CHECK(stop_code == -1);
+    CHECK(stop_code == 0);
     CHECK(stop_calls == 0);
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
     CHECK(camera->get_image_ready());
@@ -1536,7 +1604,7 @@ TEST_CASE("ZWO fake SDK - disconnect waits for the lazy download before close", 
     CHECK(close_waited);
     CHECK(cached_getter_unblocked);
     CHECK(cached_bin.load() == 1);
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::NotConnected);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::NotConnected);
     CHECK_FALSE(sdk.closed_during_download());
     CHECK(sdk.open_count() == 0);
 }
@@ -1679,7 +1747,7 @@ TEST_CASE("ZWO fake SDK - an open of a held id whose serial changed closes it an
     CHECK(sdk.call_count("init_camera") == 2);
     CHECK(sdk.open_count() == 1);
     // The first holder's link is retired: its call is refused.
-    CHECK(error_code([&] { sdk.with_link(id, first.link, [&] { (void)sdk.get_roi_format(id); }); }) ==
+    CHECK(error_code_of([&] { sdk.with_link(id, first.link, [&] { (void)sdk.get_roi_format(id); }); }) ==
           AlpacaError::NotConnected);
 }
 
@@ -1692,7 +1760,7 @@ TEST_CASE("ZWO fake SDK - a close that throws still lets the next open initialis
     const int id = sdk.camera.camera_id;
     const auto first = sdk.open_camera_link(id);
     sdk.fail_close = true;
-    CHECK(error_code([&] { sdk.close_camera_link(id, first.link); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { sdk.close_camera_link(id, first.link); }) == AlpacaError::DriverException);
     sdk.fail_close = false;
 
     const auto again = sdk.open_camera_link(id);
@@ -1815,7 +1883,7 @@ TEST_CASE("ZWO fake SDK - a failed exposure keeps its message until the next Sta
             message = ex.what();
         }
         CHECK(message.find("camera exposure failed after SDK retries") != std::string::npos);
-        CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
+        CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::DriverException);
         CHECK(camera->get_camera_state() == alpacacore::CameraState::Idle);
     };
     expect_failure();
@@ -1844,7 +1912,7 @@ TEST_CASE("ZWO fake SDK - AbortExposure during the download is refused and the f
     camera->start_exposure(0.001, true);
     const bool download_started = sdk.wait_for_download(std::chrono::seconds(2));
     const auto state = camera->get_camera_state();
-    const int abort_code = error_code([&] { camera->abort_exposure(); });
+    const int abort_code = error_code_of([&] { camera->abort_exposure(); });
     const int stop_calls = sdk.call_count("stop_exposure");
     sdk.release_download();
 
@@ -1867,12 +1935,12 @@ TEST_CASE("ZWO fake SDK - StopExposure during the download is ignored", "[zwo][c
     sdk.hold_download();
     camera->start_exposure(0.001, true);
     const bool download_started = sdk.wait_for_download(std::chrono::seconds(2));
-    const int stop_code = error_code([&] { camera->stop_exposure(); });
+    const int stop_code = error_code_of([&] { camera->stop_exposure(); });
     const int stop_calls = sdk.call_count("stop_exposure");
     sdk.release_download();
 
     REQUIRE(download_started);
-    CHECK(stop_code == -1);
+    CHECK(stop_code == 0);
     CHECK(stop_calls == 0);
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
     CHECK(camera->get_image_ready());
@@ -1903,8 +1971,8 @@ TEST_CASE("ZWO fake SDK - a reconnect after a link loss clears the kept failure 
     REQUIRE(camera->get_connected());
     CHECK(camera->get_camera_state() == alpacacore::CameraState::Idle);
     CHECK_FALSE(camera->get_image_ready());  // no kept failure
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
-    CHECK(error_code([&] { static_cast<void>(camera->get_last_exposure_duration()); }) ==
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_last_exposure_duration()); }) ==
           AlpacaError::InvalidOperation);
     camera->set_connected(false);
 }
@@ -1919,19 +1987,19 @@ TEST_CASE("ZWO fake SDK - a geometry write is refused while exposing and drops a
     connect_camera(*camera);
     camera->start_exposure(0.001, true);
     REQUIRE(sdk.wait_for_call_count("get_exposure_status", 1, std::chrono::seconds(2)));  // triggered, now polling
-    CHECK(error_code([&] { camera->set_bin_x(2); }) == AlpacaError::InvalidOperation);
-    CHECK(error_code([&] { camera->set_num_x(7); }) == AlpacaError::InvalidOperation);
-    CHECK(error_code([&] { camera->set_start_x(1); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { camera->set_bin_x(2); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { camera->set_num_x(7); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { camera->set_start_x(1); }) == AlpacaError::InvalidOperation);
     CHECK(camera->get_bin_x() == 1);
 
     sdk.set_exposure_status(FakeZWOSDK::ExposureStatus::Success);
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
     REQUIRE(camera->get_image_ready());
     const auto start = camera->get_last_exposure_start_time();
-    CHECK(error_code([&] { camera->set_num_x(7); }) == -1);
+    CHECK(error_code_of([&] { camera->set_num_x(7); }) == 0);
     CHECK(camera->get_num_x() == 7);
     CHECK_FALSE(camera->get_image_ready());
-    CHECK(error_code([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::InvalidOperation);
     CHECK(camera->get_last_exposure_duration() == 0.001);
     CHECK(camera->get_last_exposure_start_time() == start);
 }
@@ -1951,9 +2019,136 @@ TEST_CASE("ZWO Camera Driver - StartExposure below ExposureMin runs at the minim
     auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
     connect_camera(*camera);
     CHECK(camera->get_exposure_min() == static_cast<double>(sdk.exposure_min_us) / 1'000'000.0);
-    CHECK(error_code([&] { camera->start_exposure(duration, true); }) == -1);
+    CHECK(error_code_of([&] { camera->start_exposure(duration, true); }) == 0);
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
     REQUIRE(camera->get_image_ready());
     CHECK(sdk.control_value(FakeZWOSDK::ControlType::Exposure) == sdk.exposure_min_us);
     camera->set_connected(false);
+}
+
+namespace {
+
+// Starts an exposure of @p us on the raw fake (an open link) and returns the virtual time until it read Success.
+std::chrono::milliseconds fake_ready_time(FakeZWOSDK& sdk, alpacacore::test::FakeTaskClock& clock, long us) {
+    const int id = sdk.camera.camera_id;
+    sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, us, false);
+    sdk.raw_start_exposure(id, false);
+    for (int ms = 0; ms < 20'000; ms += 1) {
+        if (sdk.raw_get_exposure_status(id) == FakeZWOSDK::ExposureStatus::Success) {
+            return std::chrono::milliseconds(ms);
+        }
+        clock.advance(std::chrono::milliseconds(1));
+    }
+    return std::chrono::milliseconds(-1);
+}
+
+}  // namespace
+
+// The rig's ASI533MC Pro and ASI120MM Mini as probed directly on 2026-11-26 and 2026-11-29 (FakeZWOSDK::CameraModel):
+// their own control ranges, readout overhead, the ASI120's early frame after a long-register format write, the
+// blocking ASIStopExposure that leaves the frame there, and the ASI533's cooler.
+TEST_CASE("FakeZWOSDK - the camera models answer as the rig's ASI533MC Pro and ASI120MM Mini",
+          "[zwo][camera][unit][fake-sdk]") {
+    alpacacore::test::FakeTaskClock clock;
+    clock.advance(std::chrono::seconds(1));
+    FakeZWOSDK sdk;
+    sdk.exposure_clock = &clock;
+    const int id = sdk.camera.camera_id;
+    using std::chrono::milliseconds;
+    const auto find_cap = [&](FakeZWOSDK::ControlType type) -> std::optional<FakeZWOSDK::ControlCaps> {
+        for (const auto& c : sdk.raw_get_control_caps(id)) {
+            if (c.type == type) return c;
+        }
+        return std::nullopt;
+    };
+
+    SECTION("ASI533MC Pro") {
+        const auto opened = sdk.open_camera_link(id);
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Temperature, 260, false);  // 26.0 C ambient
+        sdk.apply_model(FakeZWOSDK::asi533mc_pro(), clock);
+        REQUIRE(find_cap(FakeZWOSDK::ControlType::Gain).has_value());
+        CHECK(find_cap(FakeZWOSDK::ControlType::Gain)->max_value == 600);
+        CHECK(find_cap(FakeZWOSDK::ControlType::Offset)->default_value == 1);
+        CHECK(find_cap(FakeZWOSDK::ControlType::BandwidthOverload)->default_value == 50);
+        CHECK_FALSE(find_cap(FakeZWOSDK::ControlType::HighSpeedMode).has_value());
+        CHECK(fake_ready_time(sdk, clock, 10'000) == milliseconds(435));      // rig: 432 ms
+        CHECK(fake_ready_time(sdk, clock, 2'000'000) == milliseconds(2700));  // rig: 2693-2701 ms
+
+        // A 3 s exposure stopped 1 s in: the stop blocks 395 ms, then the frame reads Success.
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, 3'000'000, false);
+        sdk.raw_start_exposure(id, false);
+        clock.advance(milliseconds(1000));
+        auto stop = std::async(std::launch::async, [&] { sdk.raw_stop_exposure(id); });
+        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+        clock.advance(milliseconds(394));
+        CHECK(stop.wait_for(milliseconds(50)) == std::future_status::timeout);
+        clock.advance(milliseconds(1));
+        stop.get();
+        CHECK(sdk.raw_get_exposure_status(id) == FakeZWOSDK::ExposureStatus::Success);
+
+        // A 500 ms exposure stopped 50 ms in: the rig answered in 200 ms with no frame (not Success); the fake
+        // answers Failed, the harsher of the possible non-Success values.
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, 500'000, false);
+        sdk.raw_start_exposure(id, false);
+        clock.advance(milliseconds(50));
+        auto early_stop = std::async(std::launch::async, [&] { sdk.raw_stop_exposure(id); });
+        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+        clock.advance(milliseconds(200));
+        early_stop.get();
+        CHECK(sdk.raw_get_exposure_status(id) == FakeZWOSDK::ExposureStatus::Failed);
+
+        // Cooler, 26.0 C to a 21 C target: -3.0 C and 12 % after 60 s (rig: 23.0 C, 12 %), +0.8 C in 30 s off.
+        const auto read = [&](FakeZWOSDK::ControlType type) {
+            long value = 0;
+            bool is_auto = false;
+            sdk.raw_get_control_value(id, type, value, is_auto);
+            return value;
+        };
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::TargetTemperature, 21, false);
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::CoolerOn, 1, false);
+        clock.advance(std::chrono::seconds(60));
+        CHECK(read(FakeZWOSDK::ControlType::Temperature) == 230);
+        CHECK(read(FakeZWOSDK::ControlType::CoolerPower) == 12);
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::CoolerOn, 0, false);
+        clock.advance(std::chrono::seconds(30));
+        CHECK(read(FakeZWOSDK::ControlType::Temperature) == 238);  // rig: 23.8 C
+        CHECK(read(FakeZWOSDK::ControlType::CoolerPower) == 0);
+
+        // Polled once a second, as a driver waiting for its set point does, it still cools at 0.05 C/s.
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::CoolerOn, 1, false);
+        for (int s = 0; s < 20; ++s) {
+            clock.advance(std::chrono::seconds(1));
+            static_cast<void>(read(FakeZWOSDK::ControlType::Temperature));
+        }
+        CHECK(read(FakeZWOSDK::ControlType::Temperature) == Catch::Approx(228).margin(1));  // 23.81 - 1.0 C
+        sdk.close_camera_link(id, opened.link);
+    }
+    SECTION("ASI120MM Mini") {
+        sdk.apply_model(FakeZWOSDK::asi120mm_mini(), clock);
+        const auto opened = sdk.open_camera_link(id);
+        CHECK(find_cap(FakeZWOSDK::ControlType::Gain)->max_value == 100);
+        CHECK(find_cap(FakeZWOSDK::ControlType::Offset)->max_value == 20);
+        CHECK_FALSE(find_cap(FakeZWOSDK::ControlType::CoolerOn).has_value());
+        CHECK(fake_ready_time(sdk, clock, 10'000) == milliseconds(380));      // rig: 384 ms
+        CHECK(fake_ready_time(sdk, clock, 1'000'000) == milliseconds(1511));  // rig: 1511-1512 ms
+
+        // The register is already 2 s when the format is written: the next start delivers a frame early.
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, 2'000'000, false);
+        sdk.raw_set_roi_format(id, 16, 8, 1, FakeZWOSDK::ImageType::Raw16);
+        CHECK(fake_ready_time(sdk, clock, 2'000'000) == milliseconds(780));   // rig: 434-2340 ms
+        CHECK(fake_ready_time(sdk, clock, 2'000'000) == milliseconds(2511));  // the next one runs its length
+
+        // A 3 s exposure stopped 1.5 s in waits out the exposure plus 470 ms (rig: 1971 ms).
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, 3'000'000, false);
+        sdk.raw_start_exposure(id, false);
+        clock.advance(milliseconds(1500));
+        auto stop = std::async(std::launch::async, [&] { sdk.raw_stop_exposure(id); });
+        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+        clock.advance(milliseconds(1969));
+        CHECK(stop.wait_for(milliseconds(50)) == std::future_status::timeout);
+        clock.advance(milliseconds(1));
+        stop.get();
+        CHECK(sdk.raw_get_exposure_status(id) == FakeZWOSDK::ExposureStatus::Success);
+        sdk.close_camera_link(id, opened.link);
+    }
 }

@@ -49,6 +49,22 @@ constexpr auto kRelinkMotionPreserveWindow = std::chrono::seconds(5);
 // (nobody watching a live axis at all) has no other backstop.
 constexpr auto kClientSilenceStopInterval = std::chrono::seconds(30);
 
+// open-astro#2771: the silence interval while a MoveAxis runs, the backstop for a client that jogs without a
+// MoveAxis lease (util/move_axis_lease.h). The watchdog uses the shorter of this and the configured interval while
+// any axis runs under MoveAxis, and the configured one (kClientSilenceStopInterval) for a GoTo. A jog is short and
+// the client is watching it, so a long quiet spell means the client is gone: at iOptron's Polar Align rate (about
+// 2.13 deg/s) 30 s is about 64 deg of RA, 10 s about 21 deg. Any client's request counts as activity. The value
+// sits above both pieces of evidence the maintainer asked for on #2771:
+//  - ConformU: while an axis moves under MoveAxis, ConformU sends no request for MOVE_AXIS_TIME = 2000 ms
+//    (TelescopeTester.cs line 46; WaitFor() makes no device call), then MoveAxis(axis, 0). In the committed
+//    telescope reports the longest gap between log lines while an axis moves (from "set a movement rate of <rate>"
+//    to "Successfully stopped movement") is 3.22 s on the Fake reports and 4.92 s on any rig (Wave 100i, Wi-Fi);
+//    the longest gap anywhere in the MoveAxis block is 4.11 s (Fake iOptron), 7.41 s (Fake ZWO), 8.75 s (AM5 USB)
+//    and 9.43 s (AM5 Wi-Fi), each the "tracking state retained" pass, which runs two 2 s moves and their Slewing
+//    polls between two log lines, so the request gaps inside it are 2 s too.
+//  - N.I.N.A.: DevicePollingInterval defaults to 2 s (NINA.Profile/ApplicationSettings.cs, SetDefaultValues()).
+constexpr auto kMoveAxisSilenceStopInterval = std::chrono::seconds(10);
+
 // open-astro#2405: what "the mount is still" means to the shared motion guards (util/motion_guards.h), for the
 // verified stop and the landing gate alike. A status flag alone is never enough: the iOptron HAE29C reports
 // "stopped" 1-2 s before the motion ends (#2396 rig evidence, one GoTo read stopped with Dec still 4.7 deg from its
@@ -76,11 +92,18 @@ constexpr auto kMaxSlewDuration = std::chrono::seconds(300);
 constexpr double kSlewDeadlineFactor = 2.0;
 constexpr auto kSlewDeadlineMargin = std::chrono::seconds(10);
 
+// open-astro#2823: the home-search bound. A home search (FindHome, the Sky-Watcher AutoHome, the CGX home and its
+// meridian route, the iOptron :MH# go-to-home) has no target distance, so slew_time_budget() does not describe it.
+// 300 s is the longest per-phase bound a driver had before (the Sky-Watcher AutoHome), so no search that ended before
+// ends early now; a search still running then is stopped with the verified stop. OnStep keeps its own park/home bound
+// from the mount's base slew rate (#2296), and the iOptron zero sensor search its own 120 s bound (#2420, #2432).
+constexpr auto kMaxHomeSearchDuration = std::chrono::seconds(300);
+
 // open-astro#2405: the MoveAxis dead-man. A MoveAxis runs until the client stops it, so a client that crashed or
 // lost its link leaves the axis moving. 60 s is longer than any manual centring move and far shorter than the time
 // an axis needs to reach a hard stop; the operator may set 5 to 300 s per device. This cap does not replace the
-// client-silence watchdog (kClientSilenceStopInterval) and fixes no silence interval of its own: a shorter silence
-// interval while a MoveAxis runs (#2396 AB-9) stays possible.
+// client-silence watchdog (kClientSilenceStopInterval, kMoveAxisSilenceStopInterval while a MoveAxis runs, #2771)
+// or the client's own MoveAxis lease (util/move_axis_lease.h).
 constexpr auto kMaxMoveAxisDuration = std::chrono::seconds(60);
 constexpr auto kMoveAxisDurationMin = std::chrono::seconds(5);
 constexpr auto kMoveAxisDurationMax = std::chrono::seconds(300);

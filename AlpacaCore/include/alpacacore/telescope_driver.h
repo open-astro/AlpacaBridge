@@ -17,7 +17,9 @@
 #include <alpacacore/util/host_clock_trust.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_policy.h>
+#include <alpacacore/util/move_axis_lease.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -86,7 +88,7 @@ public:
         auto add = [&state](const char* name, auto getter) {
             try {
                 state.push_back({name, DeviceStateValue{getter()}});
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
+            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): an unknown member is omitted
                 // Not currently known -- or an unwrapped vendor error -- so omit per the DeviceState contract.
             }
         };
@@ -209,6 +211,9 @@ public:
      *            points and need no wall-clock sleeps.
      * @param interval The configured silence limit. <= 0 disables the
      *            watchdog entirely (no check, no atomic even touched).
+     *            While an axis runs under MoveAxis (move_axis_leases())
+     *            the limit is the shorter of this and
+     *            util::kMoveAxisSilenceStopInterval (open-astro#2771).
      * @return true if this call found the mount slewing with no client
      *         activity for at least @p interval and at least one stop call
      *         succeeded. false covers every other outcome, including a
@@ -222,6 +227,11 @@ public:
         }
         if (!silence_check_pending_.load()) {
             return false;
+        }
+        // open-astro#2771: a MoveAxis is a jog the client is watching, so it gets the shorter silence interval; a
+        // GoTo keeps the configured one.
+        if (move_axis_leases_.move_axis_running()) {
+            interval = std::min(interval, std::chrono::milliseconds(util::kMoveAxisSilenceStopInterval));
         }
         if (in_flight_requests_.load() > 0) {
             // A request for this device (one that
@@ -304,12 +314,12 @@ public:
         try {
             abort_slew();
             any_stop_succeeded = true;
-        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the per-axis stop below still runs
             // The per-axis stop below is the actual backstop (issue #521
             // review: a MoveAxis(axis, 0) alone can be a silent no-op on
             // some vendors, which is why BOTH run) -- swallow so a throwing
             // abort_slew() does not skip it.
-        } catch (...) {  // NOLINT(bugprone-empty-catch)
+        } catch (...) {  // NOLINT(bugprone-empty-catch): the per-axis stop below still runs
         }
         for (int axis = 0; axis < 2; ++axis) {
             bool can_move = false;
@@ -326,12 +336,12 @@ public:
             try {
                 move_axis(axis, 0.0);
                 any_stop_succeeded = true;
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
+            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a timer thread must not throw
                 // Swallow rather than let it escape from a background timer
                 // thread and terminate the process (driver-lifecycle.instructions.md concurrency
                 // checklist: an async tail that can throw must be caught
                 // inline).
-            } catch (...) {  // NOLINT(bugprone-empty-catch)
+            } catch (...) {  // NOLINT(bugprone-empty-catch): a timer thread must not throw
             }
         }
         if (!any_stop_succeeded) {
@@ -341,7 +351,62 @@ public:
                                               ": every stop call failed, will retry.");
             return false;
         }
+        // open-astro#2856: this stop ended every MoveAxis, as an AbortSlew does, so a later slew no route started gets
+        // the configured interval.
+        move_axis_leases_.note_motion_ended();
         return true;
+    }
+
+    /**
+     * @brief This telescope's per-client MoveAxis lease book (open-astro#2771).
+     *
+     * The router keeps it: the `moveaxislease` Action sets and reads a client's lease, a MoveAxis the driver
+     * accepted is noted against it, and AbortSlew, Park, FindHome, every slew and a disconnect end the MoveAxis
+     * entries, as do the stops no route sends (open-astro#2856): the silence watchdog's own stop, a Connect (the
+     * router) and a driver's MoveAxis cap, which calls note_axis_stopped() under its state lock. Its mutex is a leaf;
+     * no driver lock is ever taken under it.
+     */
+    util::MoveAxisLeaseBook& move_axis_leases() noexcept { return move_axis_leases_; }
+    const util::MoveAxisLeaseBook& move_axis_leases() const noexcept { return move_axis_leases_; }
+
+    /**
+     * @brief Stop every axis whose MoveAxis lease ran out by @p now (open-astro#2771).
+     *
+     * Called by the server's 1 s timer thread, as stop_motion_if_client_silent() is, whether or not the silence
+     * watchdog is enabled: the lease is the client's own opt-in. Each expired axis gets one ERROR line naming the
+     * device, the axis and the client, then the driver's own axis stop, move_axis(axis, 0). Nothing escapes: a
+     * failed stop is logged, and the 60 s MoveAxis cap and the silence watchdog still stand behind it. A
+     * disconnected telescope drops its entries and stops nothing.
+     * @return the number of axes whose stop returned normally.
+     */
+    int stop_expired_move_axis_leases(std::chrono::steady_clock::time_point now) noexcept {
+        try {
+            // get_connecting() first, as the router reads them (alpaca-http-conformance: never get_connected()
+            // while a connect task runs).
+            if (get_connecting() || !get_connected()) {
+                move_axis_leases_.note_motion_ended();
+                return 0;
+            }
+            int stopped = 0;
+            for (const auto& expired : move_axis_leases_.take_expired(now)) {
+                const std::string what =
+                    get_name() + " #" + std::to_string(get_device_number()) + " axis " + std::to_string(expired.axis);
+                ALPACA_LOG_ERROR("telescope", "MoveAxis lease expired on " + what + ": client " + expired.client +
+                                                  " did not renew its MoveAxis; stopping the axis.");
+                try {
+                    move_axis(expired.axis, 0.0);
+                    ++stopped;
+                } catch (const std::exception& ex) {
+                    ALPACA_LOG_ERROR("telescope", "MoveAxis lease stop failed on " + what + ": " + ex.what());
+                } catch (...) {
+                    ALPACA_LOG_ERROR("telescope", "MoveAxis lease stop failed on " + what + ".");
+                }
+            }
+            return stopped;
+        } catch (...) {  // NOLINT(bugprone-empty-catch): a timer thread must not throw
+            // get_connected(), get_name() or an allocation threw: nothing to stop that this tick can reach.
+            return 0;
+        }
     }
 
     /**
@@ -383,6 +448,19 @@ public:
      * @brief Set the telescope's aperture diameter in meters.
      */
     virtual void set_aperture_diameter(double meters) = 0;
+
+    /**
+     * @brief The device's "Allow raw motion commands" setting (config key allowRawMotionCommands, #2818).
+     *
+     * Not an ASCOM member and never reachable through Alpaca: the catalog factory injects the saved setting after
+     * construction, as it does the optics. While it is off (the default), a forwarding driver refuses every
+     * Command* string that is not on its protocol's read-only list (util/raw_command_policy.h). Atomic, so a
+     * Command* call reads it with no driver lock.
+     */
+    void set_allow_raw_motion_commands(bool allow) noexcept { allow_raw_motion_commands_.store(allow); }
+
+    /// See set_allow_raw_motion_commands().
+    bool allow_raw_motion_commands() const noexcept { return allow_raw_motion_commands_.load(); }
 
     /**
      * @brief Get the telescope's aperture area in square meters.
@@ -854,9 +932,14 @@ private:
     // watchdog interval is never mistaken for
     // silence while the client is actively waiting on it.
     std::atomic<int> in_flight_requests_{0};
+    // open-astro#2771: the per-client MoveAxis leases and which axes run under MoveAxis. Its own leaf mutex, never
+    // held across a driver call.
+    util::MoveAxisLeaseBook move_axis_leases_;
     // Held across the default per-axis GuideRate setters' get_guide_rate() and set_guide_rate() (#2465). Outermost:
     // taken before any driver lock those calls take, and by nothing else, so it adds no lock-order cycle.
     std::mutex guide_rate_axis_mutex_;
+    // #2818: see set_allow_raw_motion_commands(). Off until the catalog factory injects the saved setting.
+    std::atomic<bool> allow_raw_motion_commands_{false};
 };
 
 } // namespace alpacacore

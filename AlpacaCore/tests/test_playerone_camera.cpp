@@ -23,7 +23,10 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -39,16 +42,7 @@
 namespace {
 
 using alpacacore::test::require_alpaca_error;
-
-template <typename Predicate>
-bool eventually(Predicate&& predicate, std::chrono::seconds timeout = std::chrono::seconds(2)) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (predicate()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    return predicate();
-}
+using alpacacore::test::wait_until;
 
 // Records which interface method it received and the camera id, so the forward
 // sweep below proves every LockedPlayerOneSDK override lands on its own
@@ -214,20 +208,6 @@ TEST_CASE("Player One Camera Driver - Device metadata", "[playerone][camera][uni
     CHECK(driver->get_unique_id() == "PLAYERONE_3");
 }
 
-TEST_CASE("Player One Camera Driver - Not connected throws", "[playerone][camera][unit]") {
-    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0);
-
-    CHECK_THROWS_AS(driver->get_ccd_temperature(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->get_gain(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->set_gain(100), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->get_offset(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->start_exposure(1.0, true), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->stop_exposure(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->abort_exposure(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->pulse_guide(0, 100), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->get_image_array(), alpacacore::AlpacaException);
-}
-
 TEST_CASE("Player One Camera Driver - Disconnected state", "[playerone][camera][unit]") {
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0);
 
@@ -267,16 +247,18 @@ TEST_CASE("Player One Camera Driver - Actions", "[playerone][camera][unit]") {
     require_alpaca_error([&]() { driver->action("GetFanPower", ""); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->action("SetFanPower", "50"); }, alpacacore::AlpacaError::NotConnected);
 
-    CHECK_THROWS_AS(driver->command_blind("", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_bool("", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_string("", false), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)driver->command_blind("", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&] { (void)driver->command_bool("", false); }, alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&] { (void)driver->command_string("", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
 }
 
 TEST_CASE("Player One Camera Driver - Sub-exposure not supported", "[playerone][camera][unit]") {
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0);
 
-    CHECK_THROWS_AS(driver->get_sub_exposure_duration(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->set_sub_exposure_duration(1.0), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)driver->get_sub_exposure_duration(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_sub_exposure_duration(1.0); }, alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("Player One Camera Driver - ASCOM Error Codes", "[playerone][camera][unit]") {
@@ -291,6 +273,20 @@ TEST_CASE("Player One Camera Driver - ASCOM Error Codes", "[playerone][camera][u
     require_alpaca_error([&]() { driver->abort_exposure(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_image_array(); }, alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("Player One Camera Driver - an out-of-range readout mode is InvalidValue connected or not",
+          "[playerone][camera][unit]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    REQUIRE(driver->get_readout_modes().size() == 1);
+    require_alpaca_error([&] { driver->set_readout_mode(1); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->set_readout_mode(-1); }, alpacacore::AlpacaError::InvalidValue);
+    driver->set_connected(true);
+    require_alpaca_error([&] { driver->set_readout_mode(1); }, alpacacore::AlpacaError::InvalidValue);
+    driver->set_readout_mode(0);
+    CHECK(driver->get_readout_mode() == 0);
+    driver->set_connected(false);
 }
 
 TEST_CASE("Player One Camera Driver - Rejects non-finite inputs and overflowing ROI starts",
@@ -341,7 +337,7 @@ TEST_CASE("Player One Camera Driver - StopExposure is not implemented and leaves
     // driver must refuse StopExposure without touching the SDK and without
     // ending the exposure the client is still waiting on.
     driver->start_exposure(10.0, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 1; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
     const int stops_before = sdk.stop_count();
     require_alpaca_error([&] { driver->stop_exposure(); }, alpacacore::AlpacaError::MethodNotImplemented);
     CHECK(sdk.stop_count() == stops_before);
@@ -349,7 +345,7 @@ TEST_CASE("Player One Camera Driver - StopExposure is not implemented and leaves
 
     // The exposure still completes and publishes its frame.
     sdk.set_image_ready(true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             return driver->get_image_ready();
         } catch (...) {
@@ -376,7 +372,7 @@ TEST_CASE("Player One Camera Driver - AbortExposure discards the frame and keeps
 
     sdk.set_image_ready(false);
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 1; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
     driver->abort_exposure();
     require_alpaca_error([&] { (void)driver->get_last_exposure_duration(); },
                          alpacacore::AlpacaError::InvalidOperation);
@@ -385,7 +381,7 @@ TEST_CASE("Player One Camera Driver - AbortExposure discards the frame and keeps
 
     sdk.set_image_ready(true);
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             return driver->get_image_ready();
         } catch (...) {
@@ -401,7 +397,7 @@ TEST_CASE("Player One Camera Driver - AbortExposure discards the frame and keeps
 
     sdk.set_image_ready(false);
     driver->start_exposure(10.0, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 3; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 3; }));
     REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Exposing);
     const int stops_before_abort = sdk.stop_count();
     driver->abort_exposure();
@@ -419,7 +415,7 @@ TEST_CASE("Player One Camera Driver - AbortExposure discards the frame and keeps
     // The camera is ready for the next exposure after an abort.
     sdk.set_image_ready(true);
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             return driver->get_image_ready();
         } catch (...) {
@@ -452,7 +448,7 @@ TEST_CASE("Player One Camera Driver - Rejects malformed frames and recovers", "[
                                         std::pair{12, 8}, std::pair{16, 6}, std::pair{20, 8}, std::pair{16, 10}}) {
         sdk.set_returned_size(width, height);
         driver->start_exposure(0.001, true);
-        REQUIRE(eventually(failed));
+        REQUIRE(wait_until(failed));
         require_alpaca_error([&] { static_cast<void>(driver->get_image_array()); },
                              alpacacore::AlpacaError::DriverException);
     }
@@ -464,7 +460,7 @@ TEST_CASE("Player One Camera Driver - Rejects malformed frames and recovers", "[
     sdk.set_returned_size(16, 8);
     sdk.set_frame_data({0x34, 0x12});
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually(failed));
+    REQUIRE(wait_until(failed));
     require_alpaca_error([&] { static_cast<void>(driver->get_image_array()); },
                          alpacacore::AlpacaError::DriverException);
 
@@ -473,7 +469,7 @@ TEST_CASE("Player One Camera Driver - Rejects malformed frames and recovers", "[
     frame[1] = 0x12;
     sdk.set_frame_data(std::move(frame));
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             return driver->get_image_ready();
         } catch (...) {
@@ -491,7 +487,7 @@ TEST_CASE("Player One Camera Driver - Rejects malformed frames and recovers", "[
 
     sdk.set_returned_size(0, 8);
     driver->start_exposure(0.002, true);
-    REQUIRE(eventually(failed));
+    REQUIRE(wait_until(failed));
     ALPACA_REQUIRE_APPROX(driver->get_last_exposure_duration(), 0.001);
     CHECK(driver->get_last_exposure_start_time() == successful_start);
     require_alpaca_error([&] { static_cast<void>(driver->get_image_array()); },
@@ -515,7 +511,7 @@ TEST_CASE("Player One Camera Driver - Rejects exposure format readback mismatch"
         }
         return false;
     };
-    REQUIRE(eventually(failed));
+    REQUIRE(wait_until(failed));
     require_alpaca_error([&] { static_cast<void>(driver->get_image_array()); },
                          alpacacore::AlpacaError::DriverException);
     driver->set_connected(false);
@@ -536,7 +532,7 @@ TEST_CASE("Player One Camera Driver - Readiness failure is raised by image reade
         }
         return false;
     };
-    REQUIRE(eventually(failed));
+    REQUIRE(wait_until(failed));
     require_alpaca_error([&] { static_cast<void>(driver->get_image_array()); },
                          alpacacore::AlpacaError::DriverException);
     driver->set_connected(false);
@@ -551,7 +547,7 @@ TEST_CASE("Player One Camera Driver - Failed SDK stop keeps settings locked", "[
     driver->set_connected(true);
     driver->start_exposure(0.001, true);
 
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             static_cast<void>(driver->get_image_ready());
         } catch (const alpacacore::AlpacaException& e) {
@@ -582,7 +578,7 @@ TEST_CASE("Player One Camera Driver - Readiness timeout is raised by image reade
         }
         return false;
     };
-    REQUIRE(eventually(failed));
+    REQUIRE(wait_until(failed));
     require_alpaca_error([&] { (void)driver->get_last_exposure_duration(); },
                          alpacacore::AlpacaError::InvalidOperation);
     require_alpaca_error([&] { (void)driver->get_last_exposure_start_time(); },
@@ -599,15 +595,15 @@ TEST_CASE("Player One Camera Driver - Late frame stays failed after watchdog", "
     driver->set_connected(true);
     driver->start_exposure(0.001, true);
 
-    REQUIRE(eventually([&] { return sdk.image_data_started(); }));
-    REQUIRE(eventually([&] { return driver->get_camera_state() == alpacacore::CameraState::Idle; },
+    REQUIRE(wait_until([&] { return sdk.image_data_started(); }));
+    REQUIRE(wait_until([&] { return driver->get_camera_state() == alpacacore::CameraState::Idle; },
                        std::chrono::seconds(2)));
     require_alpaca_error([&] { static_cast<void>(driver->get_image_ready()); },
                          alpacacore::AlpacaError::DriverException);
     sdk.set_hold_image_data(false);
-    REQUIRE(eventually([&] { return sdk.image_data_finished(); }));
+    REQUIRE(wait_until([&] { return sdk.image_data_finished(); }));
     const int unchanged_width = driver->get_num_x();
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             driver->set_num_x(unchanged_width);
             return true;
@@ -638,13 +634,13 @@ TEST_CASE("Player One Camera Driver - Abort stop race reports readout as invalid
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
     driver->set_connected(true);
     driver->start_exposure(1.0, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 1; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
     sdk.set_stop_failure(true);
     sdk.set_ready_on_stop_failure(true);
 
     require_alpaca_error([&] { driver->abort_exposure(); }, alpacacore::AlpacaError::InvalidOperation);
     sdk.set_stop_failure(false);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             return driver->get_image_ready();
         } catch (...) {
@@ -673,7 +669,7 @@ TEST_CASE("Player One Camera Driver - Aligns, pads, crops and bins requested ROI
     }
     sdk.set_frame_data(std::move(aligned_frame));
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             return driver->get_image_ready();
         } catch (...) {
@@ -707,7 +703,7 @@ TEST_CASE("Player One Camera Driver - Aligns, pads, crops and bins requested ROI
     }
     sdk.set_frame_data(std::move(larger_frame));
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             return driver->get_image_ready();
         } catch (...) {
@@ -751,7 +747,7 @@ TEST_CASE("Player One Camera Driver - Rejects dirty ROI readback below requested
         }
         return false;
     };
-    REQUIRE(eventually(failed));
+    REQUIRE(wait_until(failed));
     CHECK(sdk.exposure_start_count() == 0);
     require_alpaca_error([&] { static_cast<void>(driver->get_image_array()); },
                          alpacacore::AlpacaError::DriverException);
@@ -771,7 +767,7 @@ TEST_CASE("Player One Camera Driver - Decodes RAW8 and Mono8 frame data", "[play
         frame[16 * 3 + 7] = 0xf1;
         sdk.set_frame_data(std::move(frame));
         driver->start_exposure(0.001, true);
-        REQUIRE(eventually([&] {
+        REQUIRE(wait_until([&] {
             try {
                 return driver->get_image_ready();
             } catch (...) {
@@ -809,7 +805,7 @@ TEST_CASE("Player One Camera Driver - Disconnect interrupts held download before
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
     driver->set_connected(true);
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] { return sdk.image_data_started(); }));
+    REQUIRE(wait_until([&] { return sdk.image_data_started(); }));
 
     std::exception_ptr disconnect_error;
     std::thread disconnecter([&] {
@@ -819,7 +815,7 @@ TEST_CASE("Player One Camera Driver - Disconnect interrupts held download before
             disconnect_error = std::current_exception();
         }
     });
-    const bool stop_woke_download = eventually([&] { return sdk.stop_count() > 0; });
+    const bool stop_woke_download = wait_until([&] { return sdk.stop_count() > 0; });
     sdk.set_hold_image_data(false);
     disconnecter.join();
     REQUIRE(disconnect_error == nullptr);
@@ -836,7 +832,7 @@ TEST_CASE("Player One Camera Driver - Failed disconnect stop is bounded and retr
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk, std::chrono::milliseconds(250));
     driver->set_connected(true);
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] { return sdk.image_data_started(); }));
+    REQUIRE(wait_until([&] { return sdk.image_data_started(); }));
     sdk.set_stop_failure(true);
 
     const auto started = std::chrono::steady_clock::now();
@@ -864,7 +860,7 @@ TEST_CASE("Player One Camera Driver - Destructor closes camera after persistent 
         auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk, std::chrono::milliseconds(80));
         driver->set_connected(true);
         driver->start_exposure(0.001, true);
-        REQUIRE(eventually([&] { return sdk.image_data_started(); }));
+        REQUIRE(wait_until([&] { return sdk.image_data_started(); }));
     }
     CHECK_FALSE(sdk.close_during_download());
     CHECK(sdk.open_count() == sdk.close_count());
@@ -877,7 +873,7 @@ TEST_CASE("Player One Camera Driver - Invalid replacement exposure preserves cur
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
     driver->set_connected(true);
     driver->start_exposure(1.0, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 1; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
     const int stops_before = sdk.stop_count();
 
     require_alpaca_error([&] { driver->start_exposure(20.0, true); }, alpacacore::AlpacaError::InvalidValue);
@@ -895,7 +891,7 @@ TEST_CASE("Player One Camera Driver - StartExposure during an exposure is refuse
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
     driver->set_connected(true);
     driver->start_exposure(1.0, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 1; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
     const int stops_before = sdk.stop_count();
     require_alpaca_error([&] { driver->start_exposure(1.0, true); }, alpacacore::AlpacaError::InvalidOperation);
     CHECK(sdk.stop_count() == stops_before);
@@ -911,13 +907,13 @@ TEST_CASE("Player One Camera Driver - StartExposure after abort or a finished fr
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
     driver->set_connected(true);
     driver->start_exposure(1.0, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 1; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
     driver->abort_exposure();
 
     driver->start_exposure(1.0, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 2; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 2; }));
     sdk.set_image_ready(true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             return driver->get_image_ready();
         } catch (...) {
@@ -927,7 +923,7 @@ TEST_CASE("Player One Camera Driver - StartExposure after abort or a finished fr
 
     sdk.set_image_ready(false);
     driver->start_exposure(1.0, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 3; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 3; }));
     driver->abort_exposure();
     driver->set_connected(false);
 }
@@ -940,7 +936,7 @@ TEST_CASE("Player One Camera Driver - StartExposure after a failed exposure succ
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
     driver->set_connected(true);
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             static_cast<void>(driver->get_image_ready());
         } catch (const alpacacore::AlpacaException& e) {
@@ -953,7 +949,7 @@ TEST_CASE("Player One Camera Driver - StartExposure after a failed exposure succ
     sdk.set_stop_failure(false);
     sdk.set_readiness_error(false);
     CHECK_NOTHROW(driver->start_exposure(1.0, true));
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 2; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 2; }));
     driver->abort_exposure();
     driver->set_connected(false);
 }
@@ -972,14 +968,14 @@ TEST_CASE("Player One Camera Driver - Download SDK exceptions are reported and r
         }
         return false;
     };
-    REQUIRE(eventually(failed));
+    REQUIRE(wait_until(failed));
     require_alpaca_error([&] { static_cast<void>(driver->get_image_array()); },
                          alpacacore::AlpacaError::DriverException);
 
     sdk.set_download_failure(false);
     sdk.set_frame_data(std::vector<std::uint8_t>(16 * 8 * 2, 0));
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             return driver->get_image_ready();
         } catch (...) {
@@ -1000,7 +996,7 @@ TEST_CASE("Player One Camera Driver - Reconnect clears a kept exposure failure a
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
     driver->set_connected(true);
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             return driver->get_image_ready();
         } catch (...) {
@@ -1010,7 +1006,7 @@ TEST_CASE("Player One Camera Driver - Reconnect clears a kept exposure failure a
 
     sdk.set_download_failure(true);
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             static_cast<void>(driver->get_image_ready());
         } catch (const alpacacore::AlpacaException& e) {
@@ -1053,7 +1049,7 @@ TEST_CASE("Player One Camera Driver - Validates RGB24 frames", "[playerone][came
     }
     sdk.set_frame_data(std::move(frame));
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             return driver->get_image_ready();
         } catch (...) {
@@ -1095,7 +1091,7 @@ TEST_CASE("Player One Camera Driver - Pulse-off failure remains observable", "[p
     driver->set_connected(true);
     driver->pulse_guide(0, 1);
 
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             static_cast<void>(driver->get_is_pulse_guiding());
         } catch (const alpacacore::AlpacaException& e) {
@@ -1131,6 +1127,26 @@ std::unique_ptr<alpacacore::CameraDriver> make_clocked_driver(alpacacore::test::
 
 }  // namespace
 
+// Issue #2292: a PulseGuide Duration had no upper bound; above kDefaultMaxPulseGuideMs it is InvalidValue, before any
+// pulse starts.
+TEST_CASE("Player One Camera Driver - a PulseGuide longer than the bound is InvalidValue and starts no pulse (#2292)",
+          "[playerone][camera][unit][issue2292]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_has_st4_port(true);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    int code = 0;
+    try {
+        driver->pulse_guide(0, alpacacore::kDefaultMaxPulseGuideMs + 1);
+    } catch (const alpacacore::AlpacaException& ex) {
+        code = ex.error_code();
+    }
+    CHECK(code == alpacacore::AlpacaError::InvalidValue);
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+    CHECK(sdk.pulse_off_count() == 0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Player One Camera Driver - pulse guide timer waits on the task clock",
           "[playerone][camera][unit][taskclock]") {
     alpacacore::test::FakePlayerOneSDK sdk;
@@ -1145,7 +1161,7 @@ TEST_CASE("Player One Camera Driver - pulse guide timer waits on the task clock"
     CHECK(driver->get_is_pulse_guiding());
     CHECK(sdk.pulse_off_count() == 0);
     clock.advance(1ms);
-    CHECK(eventually([&] { return !driver->get_is_pulse_guiding(); }));
+    CHECK(wait_until([&] { return !driver->get_is_pulse_guiding(); }));
     CHECK(sdk.pulse_off_count() == 1);
     driver->set_connected(false);
 }
@@ -1183,7 +1199,7 @@ TEST_CASE("Player One Camera Driver - exposure deadline reads the task clock", "
     auto driver = make_clocked_driver(sdk, clock);
 
     driver->start_exposure(1.0, true);  // deadline: 1 s exposure + 15 s grace
-    REQUIRE(eventually([&] { return sdk.image_data_started(); }));
+    REQUIRE(wait_until([&] { return sdk.image_data_started(); }));
     REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Download);
     clock.advance(15999ms);
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Download);
@@ -1217,7 +1233,7 @@ TEST_CASE("Player One Camera Driver - readiness poll sleeps on the task clock",
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Exposing);
     CHECK(driver->get_percent_completed() == Catch::Approx(25.0));
     clock.advance(50ms);
-    CHECK(eventually([&] { return driver->get_image_ready(); }));
+    CHECK(wait_until([&] { return driver->get_image_ready(); }));
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
     CHECK(driver->get_last_exposure_duration() == Catch::Approx(1.0));
     CHECK(driver->get_last_exposure_start_time() >= before_start);
@@ -1241,7 +1257,7 @@ TEST_CASE("Player One Camera Driver - readiness poll gives up at the deadline on
     clock.advance(49ms);  // 99 ms: the body wakes at 100 ms, not yet
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Exposing);
     clock.advance(1ms);  // 100 ms: the session watchdog fails the exposure
-    CHECK(eventually([&] {
+    CHECK(wait_until([&] {
         try {
             static_cast<void>(driver->get_image_ready());
         } catch (const alpacacore::AlpacaException& e) {
@@ -1353,7 +1369,7 @@ TEST_CASE("Player One Camera Driver - StartExposure rejects NaN, infinity and a 
     CHECK_FALSE(driver->get_image_ready());  // no failure was kept either
 
     driver->start_exposure(0.001, true);  // the refusals left the session usable
-    CHECK(eventually([&] { return driver->get_image_ready(); }));
+    CHECK(wait_until([&] { return driver->get_image_ready(); }));
     driver->set_connected(false);
 }
 
@@ -1374,8 +1390,8 @@ TEST_CASE("Player One Camera Driver - a cancelled exposure body stops the SDK ex
 
     clock.advance(100ms);
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);  // the watchdog cancels the body
-    CHECK(eventually([&] { return sdk.stop_count() == 1; }));
-    CHECK(eventually([&] {
+    CHECK(wait_until([&] { return sdk.stop_count() == 1; }));
+    CHECK(wait_until([&] {
         try {
             driver->set_start_x(0);  // the exposure is no longer running: the settings unlock
             return true;
@@ -1388,8 +1404,8 @@ TEST_CASE("Player One Camera Driver - a cancelled exposure body stops the SDK ex
     CHECK(sdk.open_count() == sdk.close_count());
 }
 
-// A disconnect closes the session before the pulse stop that can still refuse it: the camera stays connected, so
-// the session must open again or every StartExposure would raise NotConnected on a connected camera.
+// A disconnect runs the pulse stop that can still refuse it before it closes the session: the camera stays connected
+// with the session open, or every StartExposure would raise NotConnected on a connected camera.
 TEST_CASE("Player One Camera Driver - a disconnect that leaves the camera connected leaves the session open",
           "[playerone][camera][unit]") {
     alpacacore::test::FakePlayerOneSDK sdk;
@@ -1398,13 +1414,13 @@ TEST_CASE("Player One Camera Driver - a disconnect that leaves the camera connec
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
     driver->set_connected(true);
     driver->pulse_guide(0, 1);
-    REQUIRE(eventually([&] { return sdk.pulse_off_count() == 1; }));
+    REQUIRE(wait_until([&] { return sdk.pulse_off_count() == 1; }));
 
     require_alpaca_error([&] { driver->set_connected(false); }, alpacacore::AlpacaError::DriverException);
     REQUIRE(driver->get_connected());
 
     driver->start_exposure(0.001, true);
-    CHECK(eventually([&] { return driver->get_image_ready(); }));
+    CHECK(wait_until([&] { return driver->get_image_ready(); }));
     sdk.set_pulse_off_failure(false);
     driver->set_connected(false);
     CHECK_FALSE(driver->get_connected());
@@ -1417,12 +1433,12 @@ TEST_CASE("Player One Camera Driver - a refused disconnect keeps the Ready frame
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
     driver->set_connected(true);
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] { return driver->get_image_ready(); }));
+    REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
     const double duration = driver->get_last_exposure_duration();
 
     sdk.set_pulse_off_failure(true);
     driver->pulse_guide(0, 1);
-    REQUIRE(eventually([&] { return sdk.pulse_off_count() == 1; }));
+    REQUIRE(wait_until([&] { return sdk.pulse_off_count() == 1; }));
     require_alpaca_error([&] { driver->set_connected(false); }, alpacacore::AlpacaError::DriverException);
     REQUIRE(driver->get_connected());
 
@@ -1444,10 +1460,10 @@ TEST_CASE("Player One Camera Driver - a refused disconnect after a stopped expos
 
     sdk.set_pulse_off_failure(true);
     driver->pulse_guide(0, 1);
-    REQUIRE(eventually([&] { return sdk.pulse_off_count() == 1; }));
+    REQUIRE(wait_until([&] { return sdk.pulse_off_count() == 1; }));
     sdk.set_image_ready(false);
     driver->start_exposure(10.0, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 1; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
     require_alpaca_error([&] { driver->set_connected(false); }, alpacacore::AlpacaError::DriverException);
     REQUIRE(driver->get_connected());
 
@@ -1587,6 +1603,34 @@ TEST_CASE("FakePlayerOneSDK behind LockedPlayerOneSDK - forwards values and out-
     CHECK(fake.close_count() == 1);
 }
 
+TEST_CASE("FakePlayerOneSDK - on a timing clock an image is ready only after the exposure",
+          "[playerone][camera][unit][fake-sdk]") {
+    // #2693: the ConformU host's model. POAImageReady turns true only once POA_EXPOSURE has passed since the start.
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakePlayerOneSDK fake;
+    fake.set_timing_clock(&clock);
+    fake.open_camera(17);
+    fake.set_config_int(17, /*config_id=*/0, 2'000'000, false);  // POA_EXPOSURE, microseconds
+    fake.start_exposure(17, /*single_frame=*/true);
+    CHECK_FALSE(fake.image_ready(17));
+    clock.advance(std::chrono::milliseconds(1999));
+    CHECK_FALSE(fake.image_ready(17));
+    clock.advance(std::chrono::milliseconds(1));
+    CHECK(fake.image_ready(17));
+    fake.close_camera(17);
+}
+
+TEST_CASE("FakePlayerOneSDK - the camera reports a pixel size", "[playerone][camera][unit][fake-sdk]") {
+    // #2693: POACameraProperties::pixelSize is never 0 on a camera; ConformU refuses a PixelSizeX of 0.
+    alpacacore::test::FakePlayerOneSDK fake;
+    const auto cameras = fake.enumerate_cameras();
+    REQUIRE_FALSE(cameras.empty());
+    CHECK(cameras.front().pixel_size_um > 0.0);
+    fake.open_camera(17);
+    CHECK(fake.get_camera_properties_by_id(17).pixel_size_um == cameras.front().pixel_size_um);
+    fake.close_camera(17);
+}
+
 TEST_CASE("Player One Camera Driver - FakePlayerOneSDK exposure behind LockedPlayerOneSDK",
           "[playerone][camera][unit][fake-sdk]") {
     alpacacore::test::FakePlayerOneSDK fake;
@@ -1598,7 +1642,7 @@ TEST_CASE("Player One Camera Driver - FakePlayerOneSDK exposure behind LockedPla
     REQUIRE(driver->get_connected());
 
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] {
+    REQUIRE(wait_until([&] {
         try {
             return driver->get_image_ready();
         } catch (...) {
@@ -1625,7 +1669,7 @@ TEST_CASE("Player One Camera Driver - LastExposure describes only successful fra
 
     sdk.set_hold_image_data(true);
     driver->start_exposure(0.001, true);
-    REQUIRE(eventually([&] { return sdk.image_data_started(); }));
+    REQUIRE(wait_until([&] { return sdk.image_data_started(); }));
     require_unset(alpacacore::AlpacaError::InvalidOperation);
     CHECK_FALSE(driver->get_image_ready());
     sdk.set_download_failure(true);
@@ -1638,12 +1682,12 @@ TEST_CASE("Player One Camera Driver - LastExposure describes only successful fra
         }
         return false;
     };
-    REQUIRE(eventually(failed));
+    REQUIRE(wait_until(failed));
     require_unset(alpacacore::AlpacaError::InvalidOperation);
 
     sdk.set_download_failure(false);
     driver->start_exposure(0.002, true);
-    REQUIRE(eventually([&] { return driver->get_image_ready(); }));
+    REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
     const auto start_a = driver->get_last_exposure_start_time();
     const auto require_a = [&] {
         CHECK(driver->get_last_exposure_duration() == Catch::Approx(0.002));
@@ -1658,19 +1702,19 @@ TEST_CASE("Player One Camera Driver - LastExposure describes only successful fra
 
     sdk.set_hold_image_data(true);
     driver->start_exposure(0.003, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 3 && sdk.image_data_started(); }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 3 && sdk.image_data_started(); }));
     require_a();
     CHECK_FALSE(driver->get_image_ready());
     sdk.set_download_failure(true);
     sdk.set_hold_image_data(false);
-    REQUIRE(eventually(failed));
+    REQUIRE(wait_until(failed));
     require_a();
     require_alpaca_error([&] { (void)driver->get_image_array(); }, alpacacore::AlpacaError::DriverException);
 
     sdk.set_download_failure(false);
     const auto before_b = std::chrono::system_clock::now();
     driver->start_exposure(0.004, true);
-    REQUIRE(eventually([&] { return driver->get_image_ready(); }));
+    REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
     CHECK(driver->get_last_exposure_duration() == Catch::Approx(0.004));
     CHECK(driver->get_last_exposure_start_time() >= before_b);
     driver->set_connected(false);
@@ -1688,19 +1732,19 @@ TEST_CASE("Player One Camera Driver - LastExposure uses SDK microseconds and pos
     driver->set_num_x(12);
     sdk.set_hold_start_readback(true);
     driver->start_exposure(0.0010006, true);
-    const bool reached_setup = eventually([&] { return sdk.start_readback_started(); });
+    const bool reached_setup = wait_until([&] { return sdk.start_readback_started(); });
     const auto after_setup_wait = std::chrono::system_clock::now();
     // Always release before asserting so a failure cannot strand the worker in destruction.
     sdk.set_hold_start_readback(false);
     REQUIRE(reached_setup);
-    REQUIRE(eventually([&] { return driver->get_image_ready(); }));
+    REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
     CHECK(sdk.get_config_int(17, 0) == 1001);
     CHECK(driver->get_last_exposure_duration() == Catch::Approx(0.001001));
     CHECK(driver->get_last_exposure_start_time() >= after_setup_wait);
     CHECK(driver->get_last_exposure_start_time() <= std::chrono::system_clock::now());
 
     driver->start_exposure(0.0, false);
-    REQUIRE(eventually([&] { return driver->get_image_ready(); }));
+    REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
     CHECK(sdk.get_config_int(17, 0) == 1);
     CHECK(driver->get_last_exposure_duration() == Catch::Approx(0.000001));
     driver->set_connected(false);
@@ -1716,7 +1760,7 @@ TEST_CASE("Player One Camera Driver - PercentCompleted only while Exposing", "[p
     SECTION("idle before the first exposure") { alpacacore::test::require_percent_completed_unavailable(*driver); }
     SECTION("idle after a completed exposure") {
         driver->start_exposure(0.001, true);
-        REQUIRE(eventually([&] {
+        REQUIRE(wait_until([&] {
             try {
                 return driver->get_image_ready();
             } catch (...) {
@@ -1728,8 +1772,8 @@ TEST_CASE("Player One Camera Driver - PercentCompleted only while Exposing", "[p
     SECTION("idle after a failed download") {
         sdk.set_download_failure(true);
         driver->start_exposure(0.001, true);
-        REQUIRE(eventually([&] { return sdk.exposure_start_count() == 1; }));
-        REQUIRE(eventually([&] {
+        REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
+        REQUIRE(wait_until([&] {
             try {
                 (void)driver->get_image_ready();
                 return false;
@@ -1742,7 +1786,7 @@ TEST_CASE("Player One Camera Driver - PercentCompleted only while Exposing", "[p
     SECTION("while exposing") {
         sdk.set_image_ready(false);
         driver->start_exposure(10.0, true);
-        REQUIRE(eventually([&] { return sdk.exposure_start_count() == 1; }));
+        REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
         alpacacore::test::require_percent_completed_available(*driver);
         driver->abort_exposure();
     }
@@ -1836,9 +1880,9 @@ TEST_CASE("Player One Camera Driver - settings stay locked while a cancelled bod
     std::thread canceller;
     SECTION("watchdog timeout") {
         driver->start_exposure(0.020, true);
-        REQUIRE(eventually([&] { return sdk.start_readback_started(); }));
+        REQUIRE(wait_until([&] { return sdk.start_readback_started(); }));
         clock.advance(500ms);  // past the 20 ms + 80 ms deadline
-        CHECK(eventually([&] {
+        CHECK(wait_until([&] {
             try {
                 static_cast<void>(driver->get_image_ready());
             } catch (const alpacacore::AlpacaException&) {
@@ -1849,9 +1893,9 @@ TEST_CASE("Player One Camera Driver - settings stay locked while a cancelled bod
     }
     SECTION("AbortExposure") {
         driver->start_exposure(10.0, true);
-        REQUIRE(eventually([&] { return sdk.start_readback_started(); }));
+        REQUIRE(wait_until([&] { return sdk.start_readback_started(); }));
         canceller = std::thread([&] { driver->abort_exposure(); });
-        REQUIRE(eventually([&] { return driver->get_camera_state() == alpacacore::CameraState::Idle; }));
+        REQUIRE(wait_until([&] { return driver->get_camera_state() == alpacacore::CameraState::Idle; }));
     }
     // Release the held readback before asserting so a failure cannot strand the body in destruction.
     const auto refused = [&](const std::function<void()>& fn) {
@@ -1870,7 +1914,7 @@ TEST_CASE("Player One Camera Driver - settings stay locked while a cancelled bod
     CHECK(bin_refused);
     CHECK(num_refused);
     if (canceller.joinable()) canceller.join();
-    CHECK(eventually([&] {
+    CHECK(wait_until([&] {
         try {
             driver->set_start_x(client_start_x + 1);
             return true;
@@ -1879,6 +1923,56 @@ TEST_CASE("Player One Camera Driver - settings stay locked while a cancelled bod
         }
     }));
     CHECK(driver->get_start_x() == client_start_x + 1);
+    driver->set_connected(false);
+}
+
+// Issue #2260 (decision 0020 rule 9): an AbortExposure that arrives while a StartExposure is reserved, waiting in
+// session_.start() behind a body the watchdog left in setup, is recorded and stops that exposure once Exposing is
+// published. The driver dropped it: abort_exposure() returned when the state was not Exposing, and the new exposure
+// ran to its end and served a frame.
+TEST_CASE("Player One Camera Driver - an AbortExposure during a StartExposure still in flight is not dropped",
+          "[playerone][camera][unit][capture-session][taskclock]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock, 80ms);
+    driver->set_num_x(12);  // makes the ROI dirty so the body reads the start position back
+    sdk.set_hold_start_readback(true);
+    driver->start_exposure(0.020, true);
+    REQUIRE(wait_until([&] { return sdk.start_readback_started(); }));
+    clock.advance(500ms);  // past the 20 ms + 80 ms deadline: the watchdog fails it, its body stays in setup
+    REQUIRE(wait_until([&] { return driver->get_camera_state() == alpacacore::CameraState::Idle; }));
+
+    // The second StartExposure reserves its start and waits in session_.start() for the held body.
+    std::atomic<int> start_error{-1};
+    std::thread starter([&] {
+        try {
+            driver->start_exposure(0.020, true);
+            start_error = 0;
+        } catch (const alpacacore::AlpacaException& e) {
+            start_error = e.error_code();
+        }
+    });
+    const bool start_waiting = clock.wait_for_waiter_thread(starter.get_id(), 5s);
+    std::atomic<bool> abort_returned{false};
+    if (start_waiting) {
+        driver->abort_exposure();  // the start window: nothing is Exposing yet
+        abort_returned = true;
+    }
+    sdk.set_hold_start_readback(false);  // the first body returns; the waiting start goes on
+    starter.join();
+    REQUIRE(start_waiting);
+    CHECK(abort_returned);
+    CHECK(start_error.load() == 0);
+    // The session applied the recorded abort as the start published the exposure, so its body never ran: the camera is
+    // Idle with no frame at once, with no clock step and no real-time wait (#2337 flaked on a 5 ms sleep loop here).
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    bool frame = false;
+    try {
+        frame = driver->get_image_ready();
+    } catch (const alpacacore::AlpacaException&) {
+        frame = false;
+    }
+    CHECK_FALSE(frame);
     driver->set_connected(false);
 }
 
@@ -1907,14 +2001,14 @@ TEST_CASE("Player One Camera Driver - A slow failing AbortExposure stop leaves t
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk, std::chrono::seconds(30));
     driver->set_connected(true);
     driver->start_exposure(5.0, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 1; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
 
     CHECK_THROWS(driver->abort_exposure());
     REQUIRE(sdk.stop_count() == 1);
     sdk.set_stop_failure(false);
     const int polls = sdk.image_ready_polls();
     // A body that still owns the session keeps polling; one that gave up does not.
-    CHECK(eventually([&] { return sdk.image_ready_polls() >= polls + 2; }));
+    CHECK(wait_until([&] { return sdk.image_ready_polls() >= polls + 2; }));
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Exposing);
     CHECK_FALSE(driver->get_image_ready());
     driver->abort_exposure();
@@ -1931,13 +2025,13 @@ TEST_CASE("Player One Camera Driver - A download failure after a failed AbortExp
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk, std::chrono::seconds(30));
     driver->set_connected(true);
     driver->start_exposure(5.0, true);
-    REQUIRE(eventually([&] { return sdk.exposure_start_count() == 1; }));
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
 
     CHECK_THROWS(driver->abort_exposure());
     sdk.set_stop_failure(false);
     sdk.set_download_failure(true);
     sdk.set_image_ready(true);
-    CHECK(eventually([&] {
+    CHECK(wait_until([&] {
         try {
             static_cast<void>(driver->get_image_ready());
         } catch (const alpacacore::AlpacaException&) {
@@ -1989,7 +2083,7 @@ TEST_CASE("Player One Camera Driver - Name and identity getters answer while a c
     connector.join();
     REQUIRE(entered);
     CHECK(camera->get_connected());
-    CHECK(camera->get_name() == sdk.camera_name());
+    CHECK(camera->get_name() == "Player One " + sdk.camera_name());  // the fake's name has no brand
     camera->set_connected(false);
 }
 
@@ -2003,7 +2097,7 @@ TEST_CASE("Player One Camera Driver - Name on a disconnected camera never enumer
     FakePlayerOneSDK sdk;
     FakeTaskClock clock;
     auto camera = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk, std::chrono::seconds(30), clock);
-    const std::string expected = sdk.camera_name();
+    const std::string expected = "Player One " + sdk.camera_name();  // the fake's name has no brand
 
     std::atomic<int> enumerate_calls{0};
     std::atomic<bool> release{false};
@@ -2027,7 +2121,7 @@ TEST_CASE("Player One Camera Driver - Name on a disconnected camera never enumer
 TEST_CASE("Player One Camera Driver - Name survives connect and disconnect", "[playerone][camera][unit]") {
     alpacacore::test::FakePlayerOneSDK sdk;
     auto camera = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
-    const std::string expected = sdk.camera_name();
+    const std::string expected = "Player One " + sdk.camera_name();  // the fake's name has no brand
     CHECK(camera->get_name() == expected);
     camera->set_connected(true);
     CHECK(camera->get_name() == expected);
@@ -2071,4 +2165,725 @@ TEST_CASE("Player One Camera Driver - a reconnect keeps the cooler state a clien
     CHECK_FALSE(driver->get_cooler_on());
     CHECK(driver->get_set_ccd_temperature() == Catch::Approx(-10.0));
     driver->set_connected(false);
+}
+
+// --- Line coverage (#2886) ------------------------------------------------------
+
+namespace {
+
+using alpacacore::test::FakePlayerOneSDK;
+using alpacacore::vendor::playerone::PlayerOneBayerPattern;
+using alpacacore::vendor::playerone::PlayerOneGuideDirection;
+using alpacacore::vendor::playerone::PlayerOneImageFormat;
+
+// Waits for the exposure to end and returns the failure ImageReady raises, "" when it ended with a frame.
+std::string exposure_outcome(const alpacacore::CameraDriver& driver) {
+    std::string failure;
+    const bool ended = wait_until([&] {
+        try {
+            return driver.get_image_ready();
+        } catch (const alpacacore::AlpacaException& e) {
+            failure = e.what();
+            return true;
+        }
+    });
+    REQUIRE(ended);
+    return failure;
+}
+
+std::string message_of(const std::function<void()>& fn) {
+    std::string message;
+    static_cast<void>(alpacacore::test::error_code_of(fn, &message));
+    return message;
+}
+
+}  // namespace
+
+// The hook runs first in every call, with the call's own name: here it throws, so even a call on a closed camera
+// reports the hook's exception, not the fake's own refusal. pulse_guide_on() records its direction.
+TEST_CASE("FakePlayerOneSDK - before_call runs first in every SDK call with its name",
+          "[playerone][camera][unit][fake-sdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.before_call = [](const std::string& call) { throw std::runtime_error(call); };
+    int w = 0;
+    int h = 0;
+    std::uint8_t byte = 0;
+    const std::vector<std::pair<std::string, std::function<void()>>> calls = {
+        {"get_sdk_version", [&] { (void)sdk.get_sdk_version(); }},
+        {"enumerate_cameras", [&] { (void)sdk.enumerate_cameras(); }},
+        {"open_camera", [&] { sdk.open_camera(17); }},
+        {"init_camera", [&] { sdk.init_camera(17); }},
+        {"close_camera", [&] { sdk.close_camera(17); }},
+        {"get_camera_properties_by_id", [&] { (void)sdk.get_camera_properties_by_id(17); }},
+        {"probe_config_caps", [&] { (void)sdk.probe_config_caps(17); }},
+        {"get_config_int", [&] { (void)sdk.get_config_int(17, 1); }},
+        {"set_config_int", [&] { sdk.set_config_int(17, 1, 0, false); }},
+        {"get_config_float", [&] { (void)sdk.get_config_float(17, 1); }},
+        {"get_config_bool", [&] { (void)sdk.get_config_bool(17, 1); }},
+        {"set_config_float", [&] { sdk.set_config_float(17, 1, 0.0, false); }},
+        {"set_config_bool", [&] { sdk.set_config_bool(17, 1, false, false); }},
+        {"get_image_format", [&] { (void)sdk.get_image_format(17); }},
+        {"set_image_format", [&] { sdk.set_image_format(17, PlayerOneImageFormat::Raw8); }},
+        {"get_image_size", [&] { sdk.get_image_size(17, w, h); }},
+        {"set_image_size", [&] { sdk.set_image_size(17, 8, 4); }},
+        {"get_image_start_pos", [&] { sdk.get_image_start_pos(17, w, h); }},
+        {"set_image_start_pos", [&] { sdk.set_image_start_pos(17, 0, 0); }},
+        {"get_image_bin", [&] { (void)sdk.get_image_bin(17); }},
+        {"set_image_bin", [&] { sdk.set_image_bin(17, 1); }},
+        {"start_exposure", [&] { sdk.start_exposure(17, true); }},
+        {"stop_exposure", [&] { sdk.stop_exposure(17); }},
+        {"get_camera_state", [&] { (void)sdk.get_camera_state(17); }},
+        {"image_ready", [&] { (void)sdk.image_ready(17); }},
+        {"get_image_data", [&] { (void)sdk.get_image_data(17, &byte, 1, 1); }},
+        {"pulse_guide_on", [&] { sdk.pulse_guide_on(17, PlayerOneGuideDirection::North); }},
+        {"pulse_guide_off", [&] { sdk.pulse_guide_off(17, PlayerOneGuideDirection::North); }},
+        {"get_temperature_c", [&] { (void)sdk.get_temperature_c(17); }},
+        {"get_cooler_on", [&] { (void)sdk.get_cooler_on(17); }},
+        {"set_cooler_on", [&] { sdk.set_cooler_on(17, true); }},
+        {"get_target_temp_c", [&] { (void)sdk.get_target_temp_c(17); }},
+        {"set_target_temp_c", [&] { sdk.set_target_temp_c(17, 0); }},
+        {"get_cooler_power_percent", [&] { (void)sdk.get_cooler_power_percent(17); }},
+        {"get_egain", [&] { (void)sdk.get_egain(17); }},
+        {"get_heater_power_percent", [&] { (void)sdk.get_heater_power_percent(17); }},
+        {"set_heater_power_percent", [&] { sdk.set_heater_power_percent(17, 0); }},
+        {"get_fan_power_percent", [&] { (void)sdk.get_fan_power_percent(17); }},
+        {"set_fan_power_percent", [&] { sdk.set_fan_power_percent(17, 0); }},
+    };
+    for (const auto& [name, call] : calls) {
+        std::string thrown;
+        try {
+            call();
+        } catch (const std::runtime_error& e) {
+            thrown = e.what();
+        }
+        CHECK(thrown == name);
+    }
+
+    sdk.before_call = nullptr;
+    sdk.open_camera(17);
+    CHECK_FALSE(sdk.last_pulse_direction().has_value());
+    sdk.pulse_guide_on(17, PlayerOneGuideDirection::West);
+    CHECK(sdk.last_pulse_direction() == PlayerOneGuideDirection::West);
+    sdk.close_camera(17);
+}
+
+// A capability probe that fails leaves a camera with no optional controls: the connect goes on, and every member
+// that needs a probed control refuses.
+TEST_CASE("Player One Camera Driver - a failed capability probe connects a camera with no optional controls",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_temperature_control_available(true);
+    sdk.before_call = [](const std::string& call) {
+        if (call == "probe_config_caps") throw std::runtime_error("scripted probe failure");
+    };
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    require_alpaca_error([&] { (void)driver->get_exposure_max(); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { (void)driver->get_exposure_min(); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { driver->set_gain(1); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)driver->get_gain_max(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)driver->get_gain_min(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)driver->get_offset(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { driver->set_offset(1); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)driver->get_offset_max(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)driver->get_offset_min(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)driver->get_set_ccd_temperature(); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { driver->set_set_ccd_temperature(-10.0); }, alpacacore::AlpacaError::NotImplemented);
+    CHECK(message_of([&] { driver->start_exposure(0.001, true); }) == "Exposure not supported");
+    CHECK(sdk.exposure_start_count() == 0);
+    driver->set_connected(false);
+}
+
+// The post-init identity refresh and the format, bin and ROI writes are best effort: a std::exception from any of
+// them is logged and the connect reads back the full frame. The three readbacks also survive a non-standard
+// exception.
+TEST_CASE("Player One Camera Driver - connect survives failed optional SDK writes and readbacks",
+          "[playerone][camera][unit]") {
+    for (const bool non_standard : {false, true}) {
+        CAPTURE(non_standard);
+        FakePlayerOneSDK sdk;
+        std::atomic<bool> connecting{true};
+        sdk.before_call = [&, non_standard](const std::string& call) {
+            if (!connecting.load()) return;
+            const bool readback = call == "get_image_size" || call == "get_image_start_pos" || call == "get_image_bin";
+            const bool best_effort = call == "get_camera_properties_by_id" || call == "set_image_format" ||
+                                     call == "set_image_bin" || call == "set_image_start_pos";
+            if (readback && non_standard) throw 42;
+            if (readback || (best_effort && !non_standard)) throw std::runtime_error("scripted " + call + " failure");
+        };
+        auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+        driver->set_connected(true);
+        connecting = false;
+        REQUIRE(driver->get_connected());
+        CHECK(driver->get_num_x() == 16);
+        CHECK(driver->get_num_y() == 8);
+        CHECK(driver->get_start_x() == 0);
+        CHECK(driver->get_start_y() == 0);
+        CHECK(driver->get_bin_x() == 1);
+        driver->set_connected(false);
+        CHECK(sdk.open_count() == sdk.close_count());
+    }
+}
+
+TEST_CASE("Player One Camera Driver - connect refuses an ROI larger than the sensor and closes the camera",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_returned_size(32, 8);  // twice the 16 px sensor width
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message == "Player One SDK returned invalid sensor or ROI geometry");
+    CHECK_FALSE(driver->get_connected());
+    CHECK(sdk.open_count() == 1);
+    CHECK(sdk.close_count() == 1);
+}
+
+// A close that throws while a failed connect unwinds is logged; the caller still gets the connect's own error.
+TEST_CASE("Player One Camera Driver - a close that throws after a failed connect keeps the connect error",
+          "[playerone][camera][unit]") {
+    for (const bool non_standard : {false, true}) {
+        CAPTURE(non_standard);
+        FakePlayerOneSDK sdk;
+        sdk.set_init_failure(true);
+        sdk.before_call = [non_standard](const std::string& call) {
+            if (call != "close_camera") return;
+            if (non_standard) throw 42;
+            throw std::runtime_error("scripted close failure");
+        };
+        auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(message.find("POAInitCamera failed") == 0);
+        CHECK_FALSE(driver->get_connected());
+    }
+}
+
+TEST_CASE("Player One Camera Driver - connect refuses a camera index past the attached cameras",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 1, sdk);
+    require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(sdk.open_count() == 0);
+}
+
+// A camera that lists no pixel format is driven in RAW16, the format the camera answers.
+TEST_CASE("Player One Camera Driver - a camera with no listed format connects in RAW16", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_supported_formats({});
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->start_exposure(0.001, true);
+    CHECK(exposure_outcome(*driver).empty());
+    CHECK(driver->get_image_array().width == 16);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Player One Camera Driver - a failed enumeration at construction leaves the default name",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    std::atomic<int> enumerations{0};
+    sdk.before_call = [&](const std::string& call) {
+        if (call == "enumerate_cameras" && enumerations.fetch_add(1) == 0) {
+            throw std::runtime_error("scripted enumerate failure");
+        }
+    };
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    CHECK(driver->get_name() == "Player One Camera");
+    driver->set_connected(true);
+    CHECK(driver->get_name() == "Player One " + sdk.camera_name());
+    driver->set_connected(false);
+}
+
+// BayerOffsetX/Y follow the SDK pattern, and SensorType is RGGB for a color pattern. A color camera that reports no
+// pattern reads offsets 0, 0 and Monochrome; a mono camera has no Bayer offsets.
+TEST_CASE("Player One Camera Driver - Bayer offsets and SensorType follow the SDK pattern",
+          "[playerone][camera][unit]") {
+    struct Expected {
+        PlayerOneBayerPattern pattern;
+        int x;
+        int y;
+        alpacacore::SensorType type;
+    };
+    constexpr auto kRggb = alpacacore::SensorType::RGGB;
+    for (const auto& expected :
+         {Expected{PlayerOneBayerPattern::RG, 0, 0, kRggb}, Expected{PlayerOneBayerPattern::BG, 1, 1, kRggb},
+          Expected{PlayerOneBayerPattern::GR, 1, 0, kRggb}, Expected{PlayerOneBayerPattern::GB, 0, 1, kRggb},
+          Expected{PlayerOneBayerPattern::None, 0, 0, alpacacore::SensorType::Monochrome}}) {
+        CAPTURE(static_cast<int>(expected.pattern));
+        FakePlayerOneSDK sdk;
+        sdk.set_color(true, expected.pattern);
+        auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+        driver->set_connected(true);
+        CHECK(driver->get_bayer_offset_x() == expected.x);
+        CHECK(driver->get_bayer_offset_y() == expected.y);
+        CHECK(driver->get_sensor_type() == expected.type);
+        driver->set_connected(false);
+    }
+
+    FakePlayerOneSDK mono;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, mono);
+    driver->set_connected(true);
+    require_alpaca_error([&] { (void)driver->get_bayer_offset_x(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)driver->get_bayer_offset_y(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    CHECK(driver->get_sensor_type() == alpacacore::SensorType::Monochrome);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Player One Camera Driver - the sensor getters answer from the connected camera",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    CHECK(driver->get_max_adu() == 65535);  // 16-bit
+    CHECK(driver->get_camera_x_size() == 16);
+    CHECK(driver->get_camera_y_size() == 8);
+    CHECK(driver->get_pixel_size_x() == Catch::Approx(2.9));
+    CHECK(driver->get_pixel_size_y() == Catch::Approx(2.9));
+    CHECK(driver->get_exposure_resolution() == Catch::Approx(0.000001));
+    CHECK(driver->get_image_array_variant() == "Int32");
+    driver->set_connected(false);
+    CHECK(driver->get_max_adu() == 0);
+    CHECK(driver->get_camera_y_size() == 0);
+    CHECK(driver->get_pixel_size_x() == 0.0);
+}
+
+TEST_CASE("Player One Camera Driver - the SDK version is the library's, none when it reports none",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    CHECK(driver->get_device_sdk_version() == std::optional<std::string>("fake-playerone-sdk"));
+    sdk.set_sdk_version("");
+    CHECK_FALSE(driver->get_device_sdk_version().has_value());
+}
+
+// Connected, the members Player One cameras do not have still refuse (the disconnected codes are the sweep's).
+TEST_CASE("Player One Camera Driver - members the camera lacks refuse while connected", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    require_alpaca_error([&] { (void)driver->get_fast_readout(); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { driver->set_fast_readout(true); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { (void)driver->get_gains(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)driver->get_offsets(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)driver->get_heat_sink_temperature(); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { (void)driver->get_sub_exposure_duration(); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { driver->set_sub_exposure_duration(1.0); }, alpacacore::AlpacaError::NotImplemented);
+    driver->set_connected(false);
+}
+
+// A Gain write reaches the camera inside [GainMin, GainMax]; outside it is InvalidValue, and a read-only gain refuses.
+TEST_CASE("Player One Camera Driver - Gain writes check the range and writability", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    CHECK(driver->get_gain_min() == 0);
+    CHECK(driver->get_gain_max() == 100);
+    driver->set_gain(55);
+    CHECK(driver->get_gain() == 55);
+    require_alpaca_error([&] { driver->set_gain(101); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->set_gain(-1); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(driver->get_gain() == 55);
+    driver->set_connected(false);
+
+    sdk.update_caps([](FakePlayerOneSDK::ConfigCaps& caps) { caps.gain_writable = false; });
+    driver->set_connected(true);
+    CHECK(message_of([&] { driver->set_gain(10); }) == "Gain is read-only");
+    driver->set_connected(false);
+}
+
+TEST_CASE("Player One Camera Driver - Offset writes check the range and writability", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    CHECK(driver->get_offset() == 0);
+    CHECK(driver->get_offset_min() == 0);
+    CHECK(driver->get_offset_max() == 255);
+    CHECK_NOTHROW(driver->set_offset(255));
+    require_alpaca_error([&] { driver->set_offset(256); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->set_offset(-1); }, alpacacore::AlpacaError::InvalidValue);
+    driver->set_connected(false);
+
+    sdk.update_caps([](FakePlayerOneSDK::ConfigCaps& caps) { caps.offset_writable = false; });
+    driver->set_connected(true);
+    CHECK(message_of([&] { driver->set_offset(10); }) == "Offset is read-only");
+    driver->set_connected(false);
+}
+
+// The heater and fan actions take a whitespace-padded integer percent and reach the camera.
+TEST_CASE("Player One Camera Driver - heater and fan actions write and read the camera", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    CHECK(driver->action("GetHeaterPower", "") == "0");
+    CHECK(driver->action("SetHeaterPower", " 40\t") == "");
+    CHECK(driver->action("GetHeaterPower", "") == "40");
+    CHECK(driver->action("setfanpower", "70") == "");
+    CHECK(driver->action("GetFanPower", "") == "70");
+    driver->set_connected(false);
+}
+
+// A missing control is NotImplemented, a read-only one InvalidOperation, a malformed parameter or a percent outside
+// the control's range InvalidValue; none reaches the camera.
+TEST_CASE("Player One Camera Driver - heater and fan actions refuse bad parameters and missing controls",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    CHECK(message_of([&] { driver->action("SetHeaterPower", " "); }) ==
+          "SetHeaterPower requires an integer percent parameter");
+    CHECK(message_of([&] { driver->action("SetFanPower", "4x"); }) ==
+          "SetFanPower parameter must be an integer percent: '4x'");
+    CHECK(message_of([&] { driver->action("SetHeaterPower", "101"); }) == "Heater power out of range [0, 100]");
+    CHECK(message_of([&] { driver->action("SetFanPower", "-1"); }) == "Fan power out of range [0, 100]");
+    CHECK(driver->action("GetHeaterPower", "") == "0");
+    CHECK(driver->action("GetFanPower", "") == "0");
+    driver->set_connected(false);
+
+    sdk.update_caps([](FakePlayerOneSDK::ConfigCaps& caps) {
+        caps.heater_power_writable = false;
+        caps.fan_power_writable = false;
+    });
+    driver->set_connected(true);
+    require_alpaca_error([&] { driver->action("SetHeaterPower", "10"); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->action("SetFanPower", "10"); }, alpacacore::AlpacaError::InvalidOperation);
+    driver->set_connected(false);
+
+    sdk.set_thermal_controls(false, false);
+    driver->set_connected(true);
+    CHECK(message_of([&] { driver->action("GetHeaterPower", ""); }) == "Dew heater not supported by this camera");
+    CHECK(message_of([&] { driver->action("GetFanPower", ""); }) == "Radiator fan not supported by this camera");
+    driver->set_connected(false);
+}
+
+// Issue #1998's restore: a setpoint outside the reconnected camera's range is not written, and an SDK write that
+// fails is logged; either way the connect goes on.
+TEST_CASE("Player One Camera Driver - a reconnect skips a setpoint out of range and survives failed restores",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_temperature_control_available(true);
+    std::atomic<bool> fail_restore{false};
+    sdk.before_call = [&](const std::string& call) {
+        if (fail_restore.load() && (call == "set_target_temp_c" || call == "set_cooler_on")) {
+            throw std::runtime_error("scripted restore failure");
+        }
+    };
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_set_ccd_temperature(-30.0);
+    driver->set_cooler_on(true);
+    driver->set_connected(false);
+
+    sdk.update_caps([](FakePlayerOneSDK::ConfigCaps& caps) { caps.target_temp_min = -20; });
+    const int target_writes = sdk.target_writes();
+    driver->set_connected(true);
+    CHECK(sdk.target_writes() == target_writes);
+    CHECK(driver->get_set_ccd_temperature() == 0.0);  // POAInitCamera's default, not -30
+    CHECK(driver->get_cooler_on());
+    driver->set_connected(false);
+
+    sdk.update_caps([](FakePlayerOneSDK::ConfigCaps& caps) { caps.target_temp_min = -50; });
+    fail_restore = true;
+    driver->set_connected(true);
+    fail_restore = false;
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_set_ccd_temperature() == 0.0);
+    CHECK_FALSE(driver->get_cooler_on());
+    driver->set_connected(false);
+}
+
+TEST_CASE("Player One Camera Driver - PulseGuide refuses a camera without ST4, a bad direction or duration",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    CHECK(message_of([&] { driver->pulse_guide(0, 100); }) == "Pulse guide not supported");
+    driver->set_connected(false);
+
+    sdk.set_has_st4_port(true);
+    driver->set_connected(true);
+    require_alpaca_error([&] { driver->pulse_guide(4, 100); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->pulse_guide(-1, 100); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->pulse_guide(0, 0); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK_FALSE(sdk.last_pulse_direction().has_value());
+    driver->set_connected(false);
+}
+
+// Each ASCOM direction drives its own ST4 line, and a PulseGuide while one runs is refused.
+TEST_CASE("Player One Camera Driver - PulseGuide drives each direction and refuses a second pulse",
+          "[playerone][camera][unit][taskclock]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_has_st4_port(true);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    const PlayerOneGuideDirection expected[] = {PlayerOneGuideDirection::North, PlayerOneGuideDirection::South,
+                                                PlayerOneGuideDirection::East, PlayerOneGuideDirection::West};
+    for (int direction = 0; direction < 4; ++direction) {
+        CAPTURE(direction);
+        driver->pulse_guide(direction, 100);
+        CHECK(sdk.last_pulse_direction() == expected[direction]);
+        CHECK(driver->get_is_pulse_guiding());
+        require_alpaca_error([&] { driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::InvalidOperation);
+        REQUIRE(clock.wait_for_wait_count(static_cast<std::uint64_t>(direction) + 1, 5s));
+        clock.advance(100ms);
+        REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }));
+    }
+    CHECK(sdk.pulse_off_count() == 4);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Player One Camera Driver - PulseGuide needs a camera id", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_has_st4_port(true);
+    sdk.set_camera_id(-1);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(message_of([&] { driver->pulse_guide(0, 100); }) == "Camera ID not available");
+    CHECK_FALSE(sdk.last_pulse_direction().has_value());
+    driver->set_connected(false);
+}
+
+// A pulse-off that throws a non-standard exception is kept like a std one: IsPulseGuiding raises it, and a
+// Disconnect that cannot stop the pulse either leaves the camera connected.
+TEST_CASE("Player One Camera Driver - a non-standard pulse-off failure is kept and refuses the disconnect",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_has_st4_port(true);
+    std::atomic<bool> fail_off{true};
+    sdk.before_call = [&](const std::string& call) {
+        if (call == "pulse_guide_off" && fail_off.load()) throw 42;
+    };
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->pulse_guide(0, 1);
+    REQUIRE(wait_until([&] {
+        return alpacacore::test::error_code_of([&] { (void)driver->get_is_pulse_guiding(); }) ==
+               alpacacore::AlpacaError::DriverException;
+    }));
+    CHECK(message_of([&] { (void)driver->get_is_pulse_guiding(); }) == "Player One pulse guide could not be stopped");
+
+    require_alpaca_error([&] { driver->set_connected(false); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    fail_off = false;
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(sdk.open_count() == sdk.close_count());
+}
+
+// A pulse timer that cannot start turns the guide output off again and reports the start failure; when that off
+// fails too (std or not), the failure is kept and the camera stays connected until a Disconnect stops the output.
+TEST_CASE("Player One Camera Driver - a pulse timer that cannot start turns the output off or keeps the failure",
+          "[playerone][camera][unit]") {
+    for (const int off : {0, 1, 2}) {  // the off works, throws a std::exception, throws a non-standard exception
+        CAPTURE(off);
+        FakePlayerOneSDK sdk;
+        sdk.set_has_st4_port(true);
+        std::atomic<bool> fail_off{off != 0};
+        sdk.before_call = [&, off](const std::string& call) {
+            if (call != "pulse_guide_off" || !fail_off.load()) return;
+            if (off == 2) throw 42;
+            throw std::runtime_error("scripted pulse-off failure");
+        };
+        auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+        driver->set_connected(true);
+        alpacacore::vendor::playerone::set_pulse_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+
+        const std::string message = message_of([&] { driver->pulse_guide(1, 100); });
+        if (off == 0) {
+            CHECK(message.find("Could not start Player One pulse timer") == 0);
+            CHECK_FALSE(driver->get_is_pulse_guiding());
+            CHECK(sdk.pulse_off_count() == 1);
+        } else {
+            CHECK(message.find("guide output could not be stopped") != std::string::npos);
+            require_alpaca_error([&] { (void)driver->get_is_pulse_guiding(); },
+                                 alpacacore::AlpacaError::DriverException);
+            require_alpaca_error([&] { driver->set_connected(false); }, alpacacore::AlpacaError::DriverException);
+            CHECK(driver->get_connected());
+            fail_off = false;
+        }
+        driver->set_connected(false);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(sdk.open_count() == sdk.close_count());
+    }
+}
+
+TEST_CASE("Player One Camera Driver - AbortExposure during the download is InvalidOperation",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_hold_image_data(true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->start_exposure(0.001, true);
+    REQUIRE(wait_until([&] { return sdk.image_data_started(); }));
+    CHECK(message_of([&] { driver->abort_exposure(); }) ==
+          "AbortExposure is not possible while the image is being downloaded");
+    CHECK(sdk.stop_count() == 0);
+    sdk.set_hold_image_data(false);
+    CHECK(exposure_outcome(*driver).empty());
+    driver->set_connected(false);
+}
+
+// After a bin change the body stops the camera and writes the format again; a stop or a format write that fails is
+// logged and the exposure goes on when the camera reads back the format.
+TEST_CASE("Player One Camera Driver - a failed pre-exposure stop or format write still exposes",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_frame_data(std::vector<std::uint8_t>(8 * 4 * 2, 0));
+    std::atomic<bool> fail_setup{false};
+    sdk.before_call = [&](const std::string& call) {
+        if (fail_setup.load() && (call == "stop_exposure" || call == "set_image_format")) {
+            throw std::runtime_error("scripted " + call + " failure");
+        }
+    };
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_bin_x(2);
+    fail_setup = true;
+    driver->start_exposure(0.001, true);
+    const std::string outcome = exposure_outcome(*driver);
+    fail_setup = false;
+    CHECK(outcome.empty());
+    CHECK(driver->get_image_array().width == 8);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Player One Camera Driver - a format the camera does not apply after a bin change fails the exposure",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_bin_x(2);
+    sdk.set_returned_format(PlayerOneImageFormat::Raw8);
+    driver->start_exposure(0.001, true);
+    CHECK(exposure_outcome(*driver) ==
+          "Camera returned invalid image data: camera did not apply the requested pixel format");
+    CHECK(sdk.exposure_start_count() == 0);
+    driver->set_connected(false);
+}
+
+// The ROI readbacks after an ROI change are best effort: a failure (std or not) keeps the requested ROI.
+TEST_CASE("Player One Camera Driver - failed ROI readbacks keep the requested ROI", "[playerone][camera][unit]") {
+    for (const bool non_standard : {false, true}) {
+        CAPTURE(non_standard);
+        FakePlayerOneSDK sdk;
+        sdk.set_frame_data(std::vector<std::uint8_t>(8 * 4 * 2, 0));
+        std::atomic<bool> fail_size{false};
+        std::atomic<bool> fail_start{false};
+        sdk.before_call = [&, non_standard](const std::string& call) {
+            std::atomic<bool>* armed = call == "get_image_size"        ? &fail_size
+                                       : call == "get_image_start_pos" ? &fail_start
+                                                                       : nullptr;
+            if (armed == nullptr || !armed->exchange(false)) return;
+            if (non_standard) throw 42;
+            throw std::runtime_error("scripted " + call + " failure");
+        };
+        auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+        driver->set_connected(true);
+        driver->set_num_x(8);
+        driver->set_num_y(4);
+        driver->set_start_x(4);
+        fail_size = true;
+        fail_start = true;
+        driver->start_exposure(0.001, true);
+        CHECK(exposure_outcome(*driver).empty());
+        CHECK_FALSE(fail_size.load());
+        CHECK_FALSE(fail_start.load());
+        CHECK(driver->get_start_x() == 4);
+        CHECK(driver->get_image_array().width == 8);
+        driver->set_connected(false);
+    }
+}
+
+TEST_CASE("Player One Camera Driver - an ROI start the camera moved off the sensor fails the exposure",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_num_x(8);
+    driver->set_start_x(4);
+    sdk.set_returned_start(12, 0);  // 12 + 8 is past the 16 px sensor
+    driver->start_exposure(0.001, true);
+    CHECK(exposure_outcome(*driver) ==
+          "Camera returned invalid image data: camera applied an ROI start outside the binned sensor bounds");
+    CHECK(sdk.exposure_start_count() == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Player One Camera Driver - a non-standard SDK exception fails the exposure", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    std::atomic<bool> fail_size{false};
+    sdk.before_call = [&](const std::string& call) {
+        if (call == "get_image_size" && fail_size.exchange(false)) throw 42;
+    };
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    fail_size = true;
+    driver->start_exposure(0.001, true);
+    CHECK(exposure_outcome(*driver) == "Player One exposure failed with a non-standard SDK error");
+    CHECK(sdk.stop_count() == 1);  // the body stopped the SDK exposure it started
+    driver->start_exposure(0.001, true);
+    CHECK(exposure_outcome(*driver).empty());
+    driver->set_connected(false);
+}
+
+// A body that fails with the SDK exposure still running tries to stop it; when that stop throws (here a non-standard
+// exception) the exposure stays marked running, and the next StartExposure retries the stop first and refuses while
+// it fails.
+TEST_CASE("Player One Camera Driver - StartExposure retries the stop a failed exposure left running",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    std::atomic<bool> fail_stop{true};
+    sdk.before_call = [&](const std::string& call) {
+        if (call == "stop_exposure" && fail_stop.load()) throw 42;
+    };
+    sdk.set_readiness_error(true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->start_exposure(0.001, true);
+    CHECK(exposure_outcome(*driver).find("Player One readiness check failed") == 0);
+
+    CHECK(message_of([&] { driver->start_exposure(0.001, true); }) == "Player One could not stop the camera exposure");
+    CHECK(sdk.exposure_start_count() == 1);
+    fail_stop = false;
+    sdk.set_readiness_error(false);
+    driver->start_exposure(0.001, true);
+    CHECK(exposure_outcome(*driver).empty());
+    CHECK(sdk.exposure_start_count() == 2);
+    driver->set_connected(false);
+}
+
+// A destructor whose disconnect fails (the SDK stop keeps failing) forces the camera closed; a close that throws
+// there, std or not, is logged and the destruction ends.
+TEST_CASE("Player One Camera Driver - destruction survives a forced close that throws",
+          "[playerone][camera][unit][taskclock]") {
+    for (const bool non_standard : {false, true}) {
+        CAPTURE(non_standard);
+        FakePlayerOneSDK sdk;
+        sdk.set_image_ready(false);
+        sdk.set_stop_failure(true);
+        std::atomic<int> closes{0};
+        sdk.before_call = [&, non_standard](const std::string& call) {
+            if (call != "close_camera") return;
+            ++closes;
+            if (non_standard) throw 42;
+            throw std::runtime_error("scripted close failure");
+        };
+        alpacacore::test::FakeTaskClock clock;
+        auto driver = make_clocked_driver(sdk, clock);
+        driver->start_exposure(1.0, true);
+        REQUIRE(clock.wait_for_wait_count(1, 5s));  // the readiness poll
+        REQUIRE_NOTHROW(driver.reset());
+        CHECK(closes.load() == 1);
+        CHECK(sdk.close_count() == 0);  // the close threw before the fake counted it
+    }
 }
