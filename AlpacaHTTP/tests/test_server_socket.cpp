@@ -64,12 +64,21 @@ constexpr std::uint64_t kMaxRequestsPerConnection = 1000;
 // message instead of a test binary that never exits and just times out the
 // CI job. Construct at the top of a scope that must complete within budget;
 // destructor disarms it.
+//
+// It is a hang detector, not a timing check: the cases' own EXPECTs measure
+// the bounds they pin. So every budget is stretched by kSlowRunnerFactor. On
+// a loaded ASan + UBSan runner this program ran over 40 times slower than on
+// an idle host: a one-worker send-limit case that takes 0.34 s idle took 15.6 s
+// there, and the next one tripped its 20 s watchdog (#2854). The stretched
+// budgets stay under the 900 s per-test ctest timeout.
+constexpr int kSlowRunnerFactor = 6;
+
 class Watchdog {
 public:
     explicit Watchdog(std::chrono::milliseconds budget, std::string label)
         : label_(std::move(label)), thread_([this, budget] {
               std::unique_lock<std::mutex> lock(mutex_);
-              if (!cv_.wait_for(lock, budget, [this] { return disarmed_; })) {
+              if (!cv_.wait_for(lock, budget * kSlowRunnerFactor, [this] { return disarmed_; })) {
                   std::fprintf(stderr, "WATCHDOG TIMEOUT: %s did not complete within budget\n", label_.c_str());
                   std::abort();
               }

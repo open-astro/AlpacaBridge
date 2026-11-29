@@ -114,8 +114,9 @@ vendor-agnostic; do them in the driver from the start.
   `partial` row in the decision 0016 Adoption table; the `AsyncOperation`
   slot mutex, the `StateSnapshot` mutex, the `util::PolledState` mutexes (a driver
   that composes `PolledState` for its poll-fed frame), the `util::CaptureSession` mutex (a
-  camera that composes the session; it never nests with the slot mutex) and the
-  `util::LinkLostStamp` mutex are leaves that nest under `mutex_` (decisions 0006, 0009, 0010,
+  camera that composes the session; it never nests with the slot mutex), the
+  `util::LinkLostStamp` mutex and the telescope's `util::MoveAxisLeaseBook` mutex (a MoveAxis cap's
+  `note_axis_stopped()`, #2856) are leaves that nest under `mutex_` (decisions 0006, 0009, 0010,
   0016, 0020). A leaf takes no other lock and runs
   no I/O or joins; a vendor-local leaf is named in its vendor file. Never acquire in
   reverse, and convert a whole driver class in one PR so the old and new order never mix

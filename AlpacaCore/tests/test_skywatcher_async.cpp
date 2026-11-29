@@ -6816,6 +6816,34 @@ TEST_CASE("SkyWatcher async - a MoveAxis with no new call is stopped after 60 s"
     driver->set_connected(false);
 }
 
+// #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
+// silence interval.
+TEST_CASE("SkyWatcher async - a MoveAxis cap stop ends that MoveAxis in the lease book",
+          "[skywatcher][async][moveaxis][goto-safety][move-axis-lease]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    auto& book = driver->move_axis_leases();
+    driver->move_axis(1, 1.0);
+    book.note_move_axis("client-1", 1, 1.0, std::chrono::steady_clock::now(), book.generation());
+    REQUIRE(mount.axis_running(2));
+    for (int i = 0; i < 59; ++i) {
+        REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));
+        clock.advance(std::chrono::seconds(1));
+        REQUIRE(clock.wait_for_woken_settled(kRendezvous));
+    }
+    CHECK(book.move_axis_running());
+    for (int i = 0; i < 24; ++i) {
+        REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
+        clock.advance(std::chrono::milliseconds(250));
+        REQUIRE(clock.wait_for_woken_settled(kRendezvous));
+    }
+    REQUIRE_THROWS_AS(driver->get_slewing(), alpacacore::AlpacaException);  // the cap's verified stop was kept
+    CHECK_FALSE(book.move_axis_running());
+    driver->set_connected(false);
+}
+
 // open-astro#2407: SiteLongitude sets the sidereal time a goto aims by and the limit guard measures by, so it is
 // refused while a driver motion runs and accepted again once it ends. UTCDate is not (decision 0001 rule 2).
 TEST_CASE("SkyWatcher async - SiteLongitude is refused while a MoveAxis runs",
@@ -6889,6 +6917,59 @@ TEST_CASE("SkyWatcher async - AbortSlew that three stops do not stop raises thro
         },
         std::chrono::milliseconds(4000)));
     CHECK(mount.stop_count(2) - stops_before == 3);
+    driver->set_connected(false);
+}
+
+// The rig board's ramps (FakeMountProfile::rig_mc347, measured 2026-11-29): every goto accelerates and brakes at
+// 47,100 counts/s^2 and ":f" reads running ~75 ms past the last count, so a slew lands only after its braking ramp.
+TEST_CASE("SkyWatcher - a slew on the rig board's ramps lands on target and Slewing holds until it does",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::rig_mc347(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+
+    const double lst = driver->get_sidereal_time();
+    driver->slew_to_coordinates_async(std::fmod(lst - 2.0 + 24.0, 24.0), 40.0);
+    CHECK(driver->get_slewing());
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::seconds(120)));
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(std::abs(driver->get_declination() - 40.0) < 0.05);
+    driver->set_connected(false);
+}
+
+// Issue #2872. Rig, 2026-11-29 (this board, MC 3.47, through AlpacaBridge 6.0.0-beta.6): AbortSlew 4.2 degrees into a
+// 10 degree Dec slew returned in 6 ms with Slewing false, Dec moved on another 2.18 degrees over 728 ms, and the next
+// Slewing read raised "AbortSlew: the mount still reports motion after 3 stops". ":L" brakes like ":K" on this board
+// (FakeMountProfile::rig_mc347), so Slewing must read true until the braking axes are at rest, and a stop that is
+// braking is not a failed stop.
+TEST_CASE("SkyWatcher - AbortSlew on a braking board reads Slewing until the axes stop and raises no stop error",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::rig_mc347(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+
+    const double lst = driver->get_sidereal_time();
+    driver->slew_to_coordinates_async(std::fmod(lst - 4.0 + 24.0, 24.0), 10.0);
+    REQUIRE(run_clock_until(
+        clock, [&] { return std::abs(mount.axis_degrees(1)) > 2.0 || std::abs(mount.axis_degrees(2)) > 2.0; },
+        std::chrono::seconds(30)));
+    driver->abort_slew();
+    const double ra_at_abort = mount.axis_degrees(1);
+    const double dec_at_abort = mount.axis_degrees(2);
+    clock.advance(std::chrono::milliseconds(300));
+    REQUIRE((std::abs(mount.axis_degrees(1) - ra_at_abort) > 0.01 ||
+             std::abs(mount.axis_degrees(2) - dec_at_abort) > 0.01));  // the board is still braking
+    CHECK(driver->get_slewing());
+    REQUIRE(run_clock_until(
+        clock, [&] { return !mount.axis_running(2) && !driver->get_slewing(); }, std::chrono::seconds(10)));
+    clock.advance(std::chrono::seconds(4));  // past the stop check's whole budget
+    bool slewing = true;
+    CHECK_NOTHROW(slewing = driver->get_slewing());
+    CHECK_FALSE(slewing);
     driver->set_connected(false);
 }
 

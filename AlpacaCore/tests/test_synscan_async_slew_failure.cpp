@@ -2525,6 +2525,21 @@ TEST_CASE("SynScan MoveAxis - a MoveAxis not renewed for 60 s is stopped and Sle
     CHECK(read_slewing(*rig.driver) == SlewingRead::False);
 }
 
+// #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
+// silence interval.
+TEST_CASE("SynScan MoveAxis - a 60 s bound stop ends that MoveAxis in the lease book",
+          "[synscan][telescope][goto-safety][move-axis-lease]") {
+    MoveAxisBoundRig rig;
+    auto& book = rig.driver->move_axis_leases();
+    rig.start_move(1);
+    book.note_move_axis("client-1", 1, 1.0, std::chrono::steady_clock::now(), book.generation());
+    rig.advance(std::chrono::seconds(59));
+    CHECK(book.move_axis_running());
+    rig.advance(std::chrono::seconds(2));
+    REQUIRE(read_slewing(*rig.driver) == SlewingRead::Threw);  // the cap's verified stop was kept
+    CHECK_FALSE(book.move_axis_running());
+}
+
 // #2412: a rate command that threw may still have reached the handset, which then moves the axis. The driver cannot
 // know, so it fails closed on a link that stays up. Over TCP the write that fails on a socket the peer closed is a
 // lost link at once (decision 0009 rule 2a, #2718), so the premise of a bound watching the axis over a live link
@@ -2967,6 +2982,10 @@ TEST_CASE("SynScan V3 - a 16-bit GOTO that comes to rest far from its target fai
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    // The slew body parked beside the status poll, so its first 'L' read ran before any step, inside the GOTO's 1.5 s.
+    // advance_until() steps once any waiter (the poll) is parked, so on a loaded runner virtual time could pass the
+    // 1.5 s before the body's first read, and the body then saw a GOTO that never started (#2852).
+    REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
     REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
 
     std::string message;

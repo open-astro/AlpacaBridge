@@ -2948,6 +2948,7 @@ private:
             ALPACA_LOG_WARN("SynScan", last_slew_error_);
             return;
         }
+        move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         manual_axis_slewing_[axis] = false;
         if (restore.mode > 0) {
             if (restore.restored) {

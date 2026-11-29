@@ -2487,6 +2487,8 @@ private:
         // nothing left to stop.
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
+        move_axis_leases().note_axis_stopped(0);  // #2856: the book's MoveAxis ends with the driver's jogs
+        move_axis_leases().note_axis_stopped(1);
         move_axis_cap_[1 - axis].cancel();
         motion_error_ = expired;
         ALPACA_LOG_INFO("Bisque", motion_error_);

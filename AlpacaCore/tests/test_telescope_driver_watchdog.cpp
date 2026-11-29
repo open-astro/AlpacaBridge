@@ -492,3 +492,27 @@ TEST_CASE("TelescopeDriver watchdog - a MoveAxis noted late after an AbortSlew g
     CHECK(driver.stop_motion_if_client_silent(t0 + alpacacore::util::kMoveAxisSilenceStopInterval, kConfigured));
     CHECK(driver.aborts.load() == 1);
 }
+
+// open-astro#2856: the watchdog's own stop ends the MoveAxis it stopped, so a later slew that no telescope route
+// started (a driver Action, a relink) gets the configured interval, not the MoveAxis one.
+TEST_CASE(
+    "TelescopeDriver watchdog - its own MoveAxis stop leaves a later slew no route started the configured interval",
+    "[telescope][motion-watchdog][move-axis-lease][unit]") {
+    using std::chrono::seconds;
+    constexpr auto kConfigured = std::chrono::milliseconds(seconds(30));
+    WatchdogUnitStubDriver driver;
+    auto& book = driver.move_axis_leases();
+    driver.slewing.store(true);
+    const auto t0 = std::chrono::steady_clock::now();
+    driver.note_client_activity(t0);
+    book.note_move_axis("client-1", 0, 1.0, t0, book.generation());
+    REQUIRE(driver.stop_motion_if_client_silent(t0 + alpacacore::util::kMoveAxisSilenceStopInterval, kConfigured));
+    CHECK_FALSE(book.move_axis_running());
+
+    driver.slewing.store(true);  // a slew no route noted
+    const auto t1 = t0 + seconds(100);
+    driver.note_client_activity(t1);
+    CHECK_FALSE(driver.stop_motion_if_client_silent(t1 + seconds(29), kConfigured));
+    CHECK(driver.aborts.load() == 1);
+    CHECK(driver.stop_motion_if_client_silent(t1 + seconds(30), kConfigured));
+}

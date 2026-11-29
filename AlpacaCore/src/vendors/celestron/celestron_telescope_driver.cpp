@@ -1813,6 +1813,7 @@ public:
             ALPACA_LOG_WARN("Celestron", last_slew_error_);
             return;
         }
+        move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         manual_axis_slewing_[axis] = false;
         last_slew_error_ = expired;
