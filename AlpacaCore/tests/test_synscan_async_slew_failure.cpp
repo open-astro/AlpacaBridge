@@ -1953,6 +1953,10 @@ TEST_CASE("SynScan V3 - a 16-bit GOTO that comes to rest far from its target fai
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5000));
+    // The slew body parked beside the status poll, so its first 'L' read ran before any step, inside the GOTO's 1.5 s.
+    // advance_until() steps once any waiter (the poll) is parked, so on a loaded runner virtual time could pass the
+    // 1.5 s before the body's first read, and the body then saw a GOTO that never started (#2852).
+    REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
     REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
 
     std::string message;
