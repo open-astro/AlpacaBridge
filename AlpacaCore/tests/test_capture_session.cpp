@@ -580,6 +580,91 @@ TEST_CASE("CaptureSession - cancel returns while the body is still in the SDK an
     CHECK(h.session->camera_state() == CameraState::Idle);
 }
 
+// Falsified by: capture_session.h start() waiting the kStartTimeout constant instead of the bound the session was
+// built with (#2831).
+TEST_CASE("CaptureSession - a session built with its own start bound waits that long before refusing",
+          "[util][capture-session]") {
+    Harness h;
+    h.session = std::make_unique<CaptureSession>("Test camera", h.clock, kMargin, 5000ms);
+    auto p = std::make_shared<Probe>();
+    auto sdk = h.gate();
+    h.session->start(10.0, sdk_blocked_body(p, sdk));
+    REQUIRE(wait_until([&] { return p->entered.load(); }));
+    h.session->cancel();
+
+    auto next = std::make_shared<Probe>();
+    auto work = std::async(std::launch::async, [&] { h.session->start(1.0, instant_body(next, 3)); });
+    REQUIRE(h.clock.wait_for_waiters(1, kBound));
+    h.clock.advance(CaptureSession::kStartTimeout);
+    CHECK(work.wait_for(200ms) == std::future_status::timeout);  // the default bound has passed, its own has not
+    h.clock.advance(3000ms);
+    REQUIRE(work.wait_for(kBound) == std::future_status::ready);
+    CHECK(error_code_of([&] { work.get(); }) == AlpacaError::InvalidOperation);
+    CHECK_FALSE(next->entered);
+}
+
+// Falsified by: capture_session.h wait_until_idle() returning before a cancelled body returns, or not waking when it
+// does (#2831).
+TEST_CASE("CaptureSession - wait_until_idle waits for a cancelled body and returns true when it ends",
+          "[util][capture-session]") {
+    Harness h;
+    auto p = std::make_shared<Probe>();
+    auto sdk = h.gate();
+    h.session->start(10.0, sdk_blocked_body(p, sdk));
+    REQUIRE(wait_until([&] { return p->entered.load(); }));
+    h.session->cancel();
+
+    auto work = std::async(std::launch::async, [&] { return h.session->wait_until_idle(); });
+    REQUIRE(h.clock.wait_for_waiters(1, kBound));
+    CHECK(work.wait_for(200ms) == std::future_status::timeout);
+    sdk->open();
+    REQUIRE(work.wait_for(kBound) == std::future_status::ready);
+    CHECK(work.get());
+    CHECK_FALSE(h.session->busy());
+}
+
+// Falsified by: capture_session.h wait_until_idle() waiting past the session's start bound, or reporting idle while
+// the body is still in the SDK (#2831).
+TEST_CASE("CaptureSession - wait_until_idle gives up after the start bound", "[util][capture-session]") {
+    Harness h;
+    auto p = std::make_shared<Probe>();
+    auto sdk = h.gate();
+    h.session->start(10.0, sdk_blocked_body(p, sdk));
+    REQUIRE(wait_until([&] { return p->entered.load(); }));
+    h.session->cancel();
+
+    auto work = std::async(std::launch::async, [&] { return h.session->wait_until_idle(); });
+    REQUIRE(h.clock.wait_for_waiters(1, kBound));
+    h.clock.advance(CaptureSession::kStartTimeout);
+    REQUIRE(work.wait_for(kBound) == std::future_status::ready);
+    CHECK_FALSE(work.get());
+    CHECK(h.session->busy());
+}
+
+// Falsified by: capture_session.h wait_until_idle() waiting while an exposure runs (a geometry write must be refused
+// at once then), or not ending early on a close (#2831).
+TEST_CASE("CaptureSession - wait_until_idle returns at once while exposing and early on a disconnect",
+          "[util][capture-session]") {
+    Harness h;
+    auto p = std::make_shared<Probe>();
+    auto sdk = h.gate();
+    h.session->start(10.0, sdk_blocked_body(p, sdk));
+    REQUIRE(wait_until([&] { return p->entered.load(); }));
+    bool idle = true;
+    CHECK(h.returns_without_advance([&] { idle = h.session->wait_until_idle(); }));
+    CHECK_FALSE(idle);
+
+    h.session->cancel();
+    auto work = std::async(std::launch::async, [&] { return h.session->wait_until_idle(); });
+    REQUIRE(h.clock.wait_for_waiters(1, kBound));
+    auto closing = std::async(std::launch::async, [&] { h.session->disconnect_and_join(); });
+    REQUIRE(work.wait_for(kBound) == std::future_status::ready);  // the close wakes it, no clock advance
+    CHECK_FALSE(work.get());
+    sdk->open();
+    REQUIRE(closing.wait_for(kBound) == std::future_status::ready);
+    closing.get();
+}
+
 // Falsified by: capture_session.h cancel() leaving running_ at 0 for a body still in the SDK (start() runs a second
 // body beside it) (#2721).
 TEST_CASE("CaptureSession - start waits for a cancelled body and starts once it returns", "[util][capture-session]") {
