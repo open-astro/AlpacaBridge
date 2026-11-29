@@ -5038,3 +5038,34 @@ TEST_CASE("Celestron CGX USB Telescope Driver - the travel guard takes the state
     CHECK(polled_steps >= 60);  // stopped at the 60 s point, past the 90 deg a re-home may start from
     CHECK(mount.count_command(0x10, 0x0b) == 1);
 }
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("Celestron CGX USB motionsafety reports its v1 payload and sends nothing",
+          "[celestron][cgx][telescope][unit][goto-safety]") {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    auto config = test_info();
+    config.port_path = mount.slave_path();
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, config, clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = mount.requests().size();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"mechanical\","
+        "\"driver_limits\":false}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(mount.requests().size() == sent);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}

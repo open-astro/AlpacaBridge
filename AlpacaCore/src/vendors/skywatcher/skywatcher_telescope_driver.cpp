@@ -25,6 +25,7 @@
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
 #include <alpacacore/util/motion_policy.h>
+#include <alpacacore/util/motion_safety.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/state_snapshot.h>
@@ -829,7 +830,7 @@ public:
 
     std::vector<std::string> get_supported_actions() const override {
         if (!get_connected()) return {};  // listed while connected, like every telescope action
-        return {std::string(util::kFindHomeSensorSearchAction)};
+        return {std::string(util::kFindHomeSensorSearchAction), std::string(util::kMotionSafetyAction)};
     }
 
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
@@ -845,11 +846,20 @@ public:
             return util::format_findhome_sensor_search(
                 sensor_search, sensor_search ? util::kFindHomeIndexSearch : util::kFindHomeGotoStoredHome, "");
         }
+        if (util::is_motion_safety_action(action_name)) {
+            // #2819: SideOfPier comes from the Dec axis position the board reports. The board has no limits; the
+            // driver's own (#436, set at construction) count only when both the altitude and meridian limit are set.
+            if (!get_connected())
+                throw AlpacaException("Not connected to Sky-Watcher mount", AlpacaError::NotConnected);
+            const bool limits = motion_limits_.altitude_limit_enabled() && motion_limits_.meridian_limit_enabled();
+            return util::format_motion_safety(!allow_raw_motion_commands(), util::PierSideSource::Mechanical, limits);
+        }
         throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
     }
 
     bool can_action(std::string_view action_name) const override {
-        return get_connected() && util::is_findhome_sensor_search_action(action_name);
+        return get_connected() &&
+               (util::is_findhome_sensor_search_action(action_name) || util::is_motion_safety_action(action_name));
     }
 
     // #2818: each Command* member sends only an inquiry on the Sky-Watcher allow-list (util/raw_command_policy.h),

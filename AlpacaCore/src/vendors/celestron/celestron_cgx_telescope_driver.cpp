@@ -20,6 +20,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
+#include <alpacacore/util/motion_safety.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/poll_settle.h>
 #include <alpacacore/util/polled_state.h>
@@ -247,11 +248,12 @@ public:
 
     std::vector<std::string> get_supported_actions() const override {
         if (!get_connected()) return {};  // listed while connected, like every telescope action
-        return {std::string(util::kFindHomeSensorSearchAction)};
+        return {std::string(util::kFindHomeSensorSearchAction), std::string(util::kMotionSafetyAction)};
     }
     std::string action(std::string_view, std::string_view) override;
     bool can_action(std::string_view action_name) const override {
-        return get_connected() && util::is_findhome_sensor_search_action(action_name);
+        return get_connected() &&
+               (util::is_findhome_sensor_search_action(action_name) || util::is_motion_safety_action(action_name));
     }
     std::string command_blind(std::string_view, bool) override;
     bool command_bool(std::string_view, bool) override;
@@ -1341,6 +1343,12 @@ std::string CelestronCgxTelescopeDriver::action(std::string_view action_name, st
         // MC_LEVEL_START, which drives each axis to its switch: a real sensor search whenever connected.
         require_connected();
         return util::format_findhome_sensor_search(true, util::kFindHomeSwitchSearch, "");
+    }
+    if (util::is_motion_safety_action(action_name)) {
+        // #2819: every Command* is refused (no override exists), SideOfPier comes from the Dec encoder counts, and
+        // the CGX has no altitude or meridian limit, only the travel guard.
+        require_connected();
+        return util::format_motion_safety(true, util::PierSideSource::Mechanical, false);
     }
     throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
 }

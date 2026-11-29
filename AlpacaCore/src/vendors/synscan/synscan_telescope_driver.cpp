@@ -25,6 +25,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
+#include <alpacacore/util/motion_safety.h>
 #include <alpacacore/util/park_slew.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
@@ -501,7 +502,7 @@ public:
 
     std::vector<std::string> get_supported_actions() const override {
         if (!get_connected()) return {};  // listed while connected, like every telescope action
-        return {std::string(util::kFindHomeSensorSearchAction)};
+        return {std::string(util::kFindHomeSensorSearchAction), std::string(util::kMotionSafetyAction)};
     }
 
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
@@ -512,11 +513,18 @@ public:
             const bool sensor_search = false;
             return util::format_findhome_sensor_search(sensor_search, util::kFindHomeNotSupported, "");
         }
+        if (util::is_motion_safety_action(action_name)) {
+            // #2819: SideOfPier is the handset's pointing state, not encoders the driver reads, and the driver
+            // neither reads nor verifies the handset's limits.
+            if (!get_connected()) throw AlpacaException("Not connected to SynScan mount", AlpacaError::NotConnected);
+            return util::format_motion_safety(!allow_raw_motion_commands(), util::PierSideSource::HaModel, false);
+        }
         throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
     }
 
     bool can_action(std::string_view action_name) const override {
-        return get_connected() && util::is_findhome_sensor_search_action(action_name);
+        return get_connected() &&
+               (util::is_findhome_sensor_search_action(action_name) || util::is_motion_safety_action(action_name));
     }
 
     // The raw pass-through commands check the connection under mutex_ and send with it released (the wrapper

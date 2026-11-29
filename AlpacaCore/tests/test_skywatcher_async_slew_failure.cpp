@@ -1270,3 +1270,70 @@ TEST_CASE("SkyWatcher raw commands - with Allow raw motion commands on, a motion
     CHECK(mount.frames_seen('J') == 1);
     driver->set_connected(false);
 }
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("SkyWatcher motionsafety reports its v1 payload and sends nothing", "[skywatcher][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_waiters(1, kRendezvous));  // the poll is parked: only the case talks
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = mount.frames_seen();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"mechanical\","
+        "\"driver_limits\":false}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(mount.frames_seen() == sent);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("SkyWatcher motionsafety reports no raw motion filter while raw motion commands are allowed",
+          "[skywatcher][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_waiters(1, kRendezvous));  // the poll is parked: only the case talks
+    driver->set_allow_raw_motion_commands(true);
+    const auto sent = mount.frames_seen();
+    CHECK(driver->action("motionsafety", "") ==
+          "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":false,\"pier_side_source\":\"mechanical\","
+          "\"driver_limits\":false}");
+    CHECK(mount.frames_seen() == sent);
+    driver->set_connected(false);
+}
+
+// The board has no limits of its own; the driver's are the device settings' (#436), off by default. driver_limits is
+// true only when both the altitude and the meridian limit are set.
+TEST_CASE("SkyWatcher motionsafety claims driver limits only with both limits configured",
+          "[skywatcher][goto-safety]") {
+    const auto [altitude, meridian] = GENERATE(std::make_pair(false, false), std::make_pair(true, false),
+                                               std::make_pair(false, true), std::make_pair(true, true));
+    alpacacore::util::MotionLimits limits;
+    if (altitude) limits.min_altitude_deg = 15.0;
+    if (meridian) limits.meridian_limit_minutes = 10.0;
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, limits, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const std::string both = (altitude && meridian) ? "true" : "false";
+    CHECK(driver->action("motionsafety", "") ==
+          "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"mechanical\","
+          "\"driver_limits\":" +
+              both + "}");
+    driver->set_connected(false);
+}

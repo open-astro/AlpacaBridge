@@ -113,6 +113,9 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
 - Raw pass-through never carries motion, limit, site or time commands by default (#2818, below).
 - A client treats a raised `Slewing` as a failed move.
 
+A client reads which of these a driver keeps through the `motionsafety` action (below); the incident behind them is
+[failure record 0017](../../docs/failures/0017-ioptron-refused-goto-counterweight-up.md).
+
 **Raw Command\* pass-through (#2818).** `CommandBlind`, `CommandBool` and `CommandString` on a driver that forwards to its mount (iOptron, ZWO AM, OnStep, Sky-Watcher direct, Celestron NexStar, SynScan) pass only the reads on that protocol's list in `util/raw_command_policy.h`, whatever `raw` says. Anything else is refused with `InvalidOperation` and one INFO log line (a refusal is client-triggered, so never WARNING or above: [decision 0007](../../docs/decisions/0007-lan-surface-threat-model.md) rule 9): `"<Member> refused: '<cmd>' moves the mount or changes its limits, site or time; enable 'Allow raw motion commands' for this device in the web UI to send it"`. The check runs after the connection check (a disconnected driver still answers `NotConnected`) and before any I/O, and the driver sends the string the check returns: a read normalized to its whole frame, never the client's original. The lists match whole commands, never prefixes: a prefix such as `:G` would pass `":GLS#:MS2#"`, which the iOptron, ZWO and OnStep firmware split on `#` and run as two commands, and a Sky-Watcher board restarts its frame at a second `:`. Each entry cites its protocol document in the header.
 
 | Protocol | What passes |
@@ -359,6 +362,45 @@ false, and even when true trusts AtHome only after a FindHome it sent in this se
 | SynScan | false | `not_supported` | The handset has no home command (CanFindHome false). |
 
 Tests: the `[findhome-sensor]` cases, one per driver.
+
+### Telescope `motionsafety` action (every telescope driver)
+
+`Action("motionsafety")` returns the JSON string
+`{"version":1,"refusal_reaim":false,"raw_motion_filter":<bool>,"pier_side_source":"ha_model|mechanical","driver_limits":<bool>}`,
+exactly those keys in that order (#2819, the AB-12 shape both clients froze), so Ara and the guider can tell which
+motion guarantees the driver keeps. Both refuse automated polar alignment on an AlpacaBridge telescope (DriverInfo
+starts with `AlpacaCore `) that does not list it. The action reads only state the driver already holds, never the wire,
+and logs nothing ([decision 0016](../../docs/decisions/0016-getters-never-wait-on-device-io.md), [decision
+0007](../../docs/decisions/0007-lan-surface-threat-model.md)). It is listed in `SupportedActions` and `CanAction` is
+true only while connected, with the driver's `findhomeissensorsearch` connection test; `NotConnected` otherwise. The
+format lives in `util/motion_safety.h`. A new field bumps `version`.
+
+- `refusal_reaim`: false everywhere. A refused slew is reported, never re-sent at another target (iOptron since #2510,
+  see [the failure record](../../docs/failures/0017-ioptron-refused-goto-counterweight-up.md)). SynScan repeats a GoTo
+  once on the #1105 miss shape (the mount covered 3/4 or more of the way, `kRepeatMissFraction` and `kFarMissRepeatCapArcsec`
+  in `synscan_telescope_driver.cpp`, #2763); a refusal, with no travel, is never repeated, but a handset limit stop in the last quarter of a
+  long slew that lands within 600″ Dec and 1° RA of the target still gets the one repeat, and the handset's real limit
+  behaviour has not been captured.
+- `raw_motion_filter`: `!allow_raw_motion_commands()` on the six drivers with the `allowRawMotionCommands` override
+  (above); always true on Bisque and Celestron CGX, which refuse every `Command*`.
+- `pier_side_source`: `mechanical` only where the driver derives SideOfPier from the axis positions it reads itself;
+  `ha_model` otherwise, including a pier side the mount firmware or TheSkyX reports, since `ha_model` never overclaims.
+- `driver_limits`: true only when an altitude and a meridian limit hold on every slew and the driver can rely on them.
+
+| Driver | `raw_motion_filter` | `pier_side_source` | `driver_limits` | Why |
+| --- | --- | --- | --- | --- |
+| iOptron | override | `ha_model` | true | HA model with a site (the `:GEP#` digit is not read yet); the firmware's altitude limit holds on GoTo and tracking. |
+| ZWO AM | override | `ha_model` | true | HA model with a site; the firmware's horizon and height limits. |
+| OnStep | override | `ha_model` | true | OnStepX GEM reports its own `:GU#` side letter, else the HA model; the firmware's horizon and meridian limits. |
+| Sky-Watcher direct | override | `mechanical` | true only with both #436 limits set | SideOfPier from the Dec axis position the board reports (`k` is +1 on a board with no measured Dec sense). The board has no limits; the driver's are off by default, and one alone is false. |
+| Celestron NexStar | override | `ha_model` | false | The hand controller's `p` pointing state; its limits are neither read nor verified, and the forced flip bypasses them (#2767). |
+| Celestron CGX (USB and Wi-Fi) | true | `mechanical` | false | SideOfPier from the Dec encoder counts; no altitude or meridian limit, only the travel guard. |
+| SynScan | override | `ha_model` | false | The handset's pointing state; its limits are neither read nor verified. |
+| Bisque / TheSkyX | true | `ha_model` | false | TheSkyX's `DoCommand(11)`; TheSkyX's slew limits are not read. |
+
+The remotealpaca proxied telescope does not list it: its pier side and limits are the upstream server's, so the clients
+refuse automated polar alignment through it (fail closed). Tests: the `motionsafety` `[goto-safety]` cases, one or more
+per driver, and the remotealpaca not-listed case.
 
 ### Telescope `moveaxislease` action (every telescope driver)
 
