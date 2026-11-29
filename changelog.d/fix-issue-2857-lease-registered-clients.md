@@ -1,0 +1,2 @@
+### Changed
+- **Telescopes: only a connected client can set a MoveAxis lease** (AlpacaHTTP, issue #2857): `Action("moveaxislease", "<seconds>")` with a positive value now needs `Connected=true` (or `Connect`) from the same address and ClientID first; from any other client it is InvalidOperation and sets nothing. One LAN host sending the action with new ClientIDs could fill the 256-lease book and lock real clients out until the last client disconnected. Reading and clearing (`0`) work as before. Covered by `test_routing.cpp`.

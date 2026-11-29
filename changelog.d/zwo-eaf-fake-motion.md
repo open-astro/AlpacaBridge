@@ -1,0 +1,2 @@
+### Added (tests)
+- **ZWO EAF fake travels like the rig's EAFN** (ZWO, issue #2863 follow-up): with `motion_clock` set, `FakeZWOEAFSDK` moves at the 500 steps/s measured on an EAFN (firmware 3.8.2, SDK 1.8.1), reports moving until it arrives, refuses a move during a move with `EAF_ERROR_MOVING`, coasts 13 steps for 160 ms after a stop and stops a target below 0 at 0. The fake ConformU focuser row turns it on, so ConformU's Move waits on IsMoving as it does on the unit; a fake case and a driver case in `test_zwo_focuser.cpp`. Test-only, no production change.

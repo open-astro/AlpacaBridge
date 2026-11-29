@@ -1873,8 +1873,11 @@ int main() {
         EXPECT(code_of(form("", 1)) == 0x407);
         EXPECT(listed() == 0);
         // Connected: listed once; the caller reads 0, sets 1..30 (form, JSON string, JSON number), reads its
-        // own lease back however it asks, and another ClientID reads its own (none).
-        scope->set_connected(true);
+        // own lease back however it asks, and another ClientID reads its own (none). Only a client that sent
+        // Connected=true sets one (#2857).
+        EXPECT(nlohmann::json::parse(
+                   route_request(router, "PUT", base + "/connected", "Connected=true&ClientID=1", "192.0.2.10").body())
+                   .value("ErrorNumber", -1) == 0);
         EXPECT(listed() == 1);
         EXPECT(value_of(form("", 1)) == "0");
         EXPECT(value_of(form("5", 1)) == "5");
@@ -1932,6 +1935,37 @@ int main() {
         registry.unregister_device(alpacacore::DeviceType::Telescope, 9773);
     }
     {
+        // case: moveaxislease sets a lease only for a client that sent Connected=true (#2857)
+        // One LAN host cycling ClientIDs could fill the 256-lease book; a set from a key the Connected registry
+        // does not hold is now refused, while reading and clearing stay open.
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9768);
+        EXPECT(registry.register_device(scope));
+        const std::string base = "/api/v1/telescope/9768";
+        const auto put = [&](const std::string& method, const std::string& body) {
+            return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.16").body());
+        };
+        const auto lease = [&](const std::string& parameters, int client) {
+            return put("/action",
+                       "Action=moveaxislease&Parameters=" + parameters + "&ClientID=" + std::to_string(client));
+        };
+        EXPECT(put("/connected", "Connected=true&ClientID=1").value("ErrorNumber", -1) == 0);
+        EXPECT(put("/connect", "ClientID=3").value("ErrorNumber", -1) == 0);
+        // Client 2 never connected: its set is InvalidOperation and leaves nothing; its read and clear work.
+        EXPECT(lease("5", 2).value("ErrorNumber", -1) == 0x40B);
+        EXPECT(lease("", 2).value("Value", "") == "0");
+        EXPECT(lease("0", 2).value("ErrorNumber", -1) == 0);
+        // Registered clients (Connected=true, and a Platform 7 Connect) set theirs.
+        EXPECT(lease("5", 1).value("Value", "") == "5");
+        EXPECT(lease("6", 3).value("Value", "") == "6");
+        // A client that left is unregistered again; client 3 keeps the telescope connected.
+        EXPECT(put("/connected", "Connected=false&ClientID=1").value("ErrorNumber", -1) == 0);
+        EXPECT(scope->get_connected());
+        EXPECT(lease("5", 1).value("ErrorNumber", -1) == 0x40B);
+        EXPECT(lease("", 1).value("Value", "") == "0");
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9768);
+    }
+    {
         // case: an unrenewed MoveAxis lease stops its axis once, even with the silence watchdog off (#2771)
         // Another client's polling and requests never renew it; only the leasing client's own MoveAxis would.
         auto& registry = alpacacore::management::DeviceRegistry::instance();
@@ -1945,6 +1979,7 @@ int main() {
             return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.12").body())
                 .value("ErrorNumber", -1);
         };
+        EXPECT(put("/connected", "Connected=true&ClientID=1") == 0);  // a lease needs Connected=true (#2857)
         EXPECT(put("/action", "Action=moveaxislease&Parameters=3&ClientID=1") == 0);
         EXPECT(put("/moveaxis", "Axis=1&Rate=2.0&ClientID=1") == 0);
         const auto t0 = std::chrono::steady_clock::now();
@@ -1982,6 +2017,7 @@ int main() {
             return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.13").body())
                 .value("ErrorNumber", -1);
         };
+        EXPECT(put("/connected", "Connected=true&ClientID=1") == 0);  // a lease needs Connected=true (#2857)
         EXPECT(put("/action", "Action=moveaxislease&Parameters=2&ClientID=1") == 0);
         // The synchronous slews need CanSlew; the stub's Slewing reads false at once, so their wait ends at once.
         scope->can_slew_flags = true;

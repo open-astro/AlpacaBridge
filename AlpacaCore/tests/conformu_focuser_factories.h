@@ -73,7 +73,10 @@ namespace alpacacore::test::conformu {
 
 #ifdef FAKE_CONFORMU_ZWO
 inline FakeZWOEAFSDK& zwo_eaf() {
+    // A move travels at the rig EAFN's measured rate on real time (fake_zwo_eaf_sdk.h), so ConformU's Move waits on
+    // IsMoving as it does on the unit: its 1000-step move takes 2 s.
     static FakeZWOEAFSDK sdk;
+    [[maybe_unused]] static const bool timed = (sdk.motion_clock = &util::default_task_clock(), true);
     return sdk;
 }
 inline std::unique_ptr<FocuserDriver> make_zwo_focuser(int device_number) {
