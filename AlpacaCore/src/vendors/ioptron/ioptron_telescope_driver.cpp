@@ -28,6 +28,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
+#include <alpacacore/util/motion_safety.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/raw_command_policy.h>
@@ -809,9 +810,10 @@ public:
 
     std::vector<std::string> get_supported_actions() const override {
         // connected_ and the wrapper's loss latch are atomic: no mutex_, so a command_* exchange holding it cannot
-        // stall this getter. Both actions are listed while connected.
+        // stall this getter. Every action is listed while connected.
         if (!connected_.load() || link_lost()) return {};
-        return {std::string(kGpsStatusAction), std::string(util::kFindHomeSensorSearchAction)};
+        return {std::string(kGpsStatusAction), std::string(util::kFindHomeSensorSearchAction),
+                std::string(util::kMotionSafetyAction)};
     }
 
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
@@ -829,6 +831,14 @@ public:
                 sensor_search, sensor_search ? util::kFindHomeZeroSensorSearch : util::kFindHomeGotoStoredHome,
                 mount_info_.model_code);
         }
+        if (util::is_motion_safety_action(action_name)) {
+            // #2819: SideOfPier is the hour-angle model with a site (the :GEP# digit is not read); the altitude
+            // limit is the firmware's. No :MS2# re-aim since #2510.
+            if (!connected_.load() || link_lost()) {
+                throw AlpacaException("Not connected to mount", AlpacaError::NotConnected);
+            }
+            return util::format_motion_safety(!allow_raw_motion_commands(), util::PierSideSource::HaModel, true);
+        }
         if (!util::is_gps_status_action(action_name)) {
             throw AlpacaException("Action not supported: " + std::string(action_name),
                                   AlpacaError::ActionNotImplemented);
@@ -844,7 +854,9 @@ public:
     }
 
     bool can_action(std::string_view action_name) const override {
-        if (util::is_findhome_sensor_search_action(action_name)) return connected_.load() && !link_lost();
+        if (util::is_findhome_sensor_search_action(action_name) || util::is_motion_safety_action(action_name)) {
+            return connected_.load() && !link_lost();
+        }
         return connected_.load() && !link_lost() && util::is_gps_status_action(action_name);
     }
 

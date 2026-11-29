@@ -3033,7 +3033,8 @@ TEST_CASE("Celestron snapshot - gps_status reports the GPS module's link and rea
     auto driver = snapshot_driver(server, clock);
     REQUIRE(driver->get_connected());
 
-    CHECK(driver->get_supported_actions() == std::vector<std::string>{"gps_status", "findhomeissensorsearch"});
+    CHECK(driver->get_supported_actions() ==
+          std::vector<std::string>{"gps_status", "findhomeissensorsearch", "motionsafety"});
     CHECK(driver->can_action("gps_status"));
     CHECK(driver->can_action("GPS_Status"));  // action names are case-insensitive
     CHECK(driver->action("GPS_STATUS", "") == driver->action("gps_status", ""));
@@ -3098,7 +3099,7 @@ TEST_CASE("Celestron snapshot - gps_status is not listed on a mount without a GP
     auto driver = snapshot_driver(server, clock);
     REQUIRE(driver->get_connected());
 
-    CHECK(driver->get_supported_actions() == std::vector<std::string>{"findhomeissensorsearch"});
+    CHECK(driver->get_supported_actions() == std::vector<std::string>{"findhomeissensorsearch", "motionsafety"});
     CHECK_FALSE(driver->can_action("gps_status"));
     require_alpaca_error([&] { (void)driver->action("gps_status", ""); },
                          alpacacore::AlpacaError::ActionNotImplemented);

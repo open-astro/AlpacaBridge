@@ -27,6 +27,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
+#include <alpacacore/util/motion_safety.h>
 #include <alpacacore/util/park_slew.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
@@ -403,10 +404,11 @@ public:
 
     std::vector<std::string> get_supported_actions() const override {
         std::lock_guard<std::mutex> lock(mutex_);
-        // Both actions are listed while connected; gps_status only with the GPS module found.
+        // Every action is listed while connected; gps_status only with the GPS module found.
         if (!connected_ || link_lost()) return {};
-        if (!has_gps_) return {std::string(util::kFindHomeSensorSearchAction)};
-        return {std::string(kGpsStatusAction), std::string(util::kFindHomeSensorSearchAction)};
+        if (!has_gps_) return {std::string(util::kFindHomeSensorSearchAction), std::string(util::kMotionSafetyAction)};
+        return {std::string(kGpsStatusAction), std::string(util::kFindHomeSensorSearchAction),
+                std::string(util::kMotionSafetyAction)};
     }
 
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
@@ -425,6 +427,14 @@ public:
             return util::format_findhome_sensor_search(
                 sensor_search, sensor_search ? util::kFindHomeSwitchSearch : util::kFindHomeNoSensor,
                 mount_model_name_);
+        }
+        if (util::is_motion_safety_action(action_name)) {
+            // #2819: SideOfPier is the hand controller's `p` pointing state, not encoders the driver reads, and the
+            // driver neither reads nor verifies the hand controller's limits (the forced flip bypasses them, #2767).
+            if (!get_connected()) {
+                throw AlpacaException("Not connected to Celestron mount", AlpacaError::NotConnected);
+            }
+            return util::format_motion_safety(!allow_raw_motion_commands(), util::PierSideSource::HaModel, false);
         }
         if (!util::is_gps_status_action(action_name)) {
             throw AlpacaException("Action not supported: " + std::string(action_name),
@@ -445,7 +455,9 @@ public:
     }
 
     bool can_action(std::string_view action_name) const override {
-        if (util::is_findhome_sensor_search_action(action_name)) return get_connected();
+        if (util::is_findhome_sensor_search_action(action_name) || util::is_motion_safety_action(action_name)) {
+            return get_connected();
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         return connected_ && !link_lost() && has_gps_ && util::is_gps_status_action(action_name);
     }

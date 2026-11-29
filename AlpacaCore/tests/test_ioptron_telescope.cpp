@@ -4141,7 +4141,8 @@ TEST_CASE("iOptron Telescope Driver - gps_status reports the GPS fix from :GLS#"
 
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    CHECK(driver->get_supported_actions() == std::vector<std::string>{"gps_status", "findhomeissensorsearch"});
+    CHECK(driver->get_supported_actions() ==
+          std::vector<std::string>{"gps_status", "findhomeissensorsearch", "motionsafety"});
     CHECK(driver->can_action("gps_status"));
     CHECK(driver->can_action("GPS_Status"));  // action names are case-insensitive
     CHECK(driver->action("GPS_STATUS", "") == driver->action("gps_status", ""));
@@ -4212,7 +4213,8 @@ TEST_CASE("iOptron Telescope Driver - SupportedActions and CanAction do not wait
     REQUIRE(mount.wait_until_holding(std::chrono::seconds(5)));
 
     const auto start = std::chrono::steady_clock::now();
-    CHECK(driver->get_supported_actions() == std::vector<std::string>{"gps_status", "findhomeissensorsearch"});
+    CHECK(driver->get_supported_actions() ==
+          std::vector<std::string>{"gps_status", "findhomeissensorsearch", "motionsafety"});
     CHECK(driver->can_action("gps_status"));
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(250));
 
