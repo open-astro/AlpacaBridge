@@ -17,14 +17,20 @@
 // endpoint is reused on the next connect. Cases live in
 // deferred_connect_cases.h; this file supplies the fake and the seam.
 
+#include <alpacacore/util/auto_detect.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/vendor/qhy/qhy_focuser_driver.h>
+#include <alpacacore/vendor/qhy/qhy_qfocuser_protocol_wrapper.h>
 
+#include <filesystem>
 #include <memory>
 #include <string>
 
 #include "catch2_compat.h"
 #include "deferred_connect_cases.h"
+#include "driver_rig.h"
 #include "fake_qhy_qfocuser.h"
+#include "fake_usb_serial_tree.h"
 
 namespace {
 
@@ -45,6 +51,16 @@ Info spawn(std::unique_ptr<Fake>& fake) {
     fake = std::move(next);
     return endpoint(fake->slave_path());
 }
+
+// The Q-Focuser's by-id name and sysfs strings (GigaDevice GD32 CDC-ACM, USB 28e9:018a).
+constexpr const char* kGd32ById = "usb-GigaDevice_GD32-CDC_ACM_3C8A12B3-if00";
+
+std::string add_qfocuser_port(alpacacore::test::FakeUsbSerialTree& tree, const std::string& node, const Fake& focuser,
+                              const std::string& by_id = "") {
+    return tree.add_linked_port(node, focuser.slave_path(), "28e9", "GigaDevice", "GD32 USB CDC ACM", by_id);
+}
+
+std::string canonical(const std::string& path) { return std::filesystem::canonical(path).string(); }
 
 alpacacore::test::DeferredFactory<Info> make_driver() {
     return [](alpacacore::util::ConnectionResolver<Info> resolver) -> std::unique_ptr<alpacacore::AlpacaDriver> {
@@ -77,4 +93,99 @@ TEST_CASE("QHY Q-Focuser auto-detect - the production factory constructs with no
         REQUIRE(driver != nullptr);
         CHECK_FALSE(driver->get_connected());
     }
+}
+
+TEST_CASE("QHY Q-Focuser auto-detect scan - probes GD32 ports by by-id name and by raw node, in scan order",
+          "[qhy][focuser][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    Fake by_id_focuser;
+    Fake raw_focuser;
+    Fake other;                                                    // another vendor's ACM device: never opened
+    add_qfocuser_port(tree, "ttyACM3", by_id_focuser, kGd32ById);  // also a raw node: probed once
+    add_qfocuser_port(tree, "ttyACM1", raw_focuser);               // no by-id name (a colliding second unit)
+    tree.add_linked_port("ttyACM0", other.slave_path(), "2341", "Arduino", "Mega 2560",
+                         "usb-Arduino_Mega_2560_7563-if00");
+    std::filesystem::create_symlink(tree.dev() / "ttyACM9", tree.by_id() / "usb-GigaDevice_GD32-CDC_ACM_gone-if00");
+
+    const auto ports = alpacacore::vendor::qhy::enumerate_qfocuser_ports(tree.roots());
+
+    REQUIRE(ports.size() == 2);
+    CHECK(ports[0].port_path == canonical(by_id_focuser.slave_path()));
+    CHECK(ports[0].device_id == kGd32ById);
+    CHECK(ports[0].info.firmware == 20231207);
+    CHECK(ports[0].info.board_version == 208);
+    CHECK(ports[1].port_path == canonical(raw_focuser.slave_path()));
+    CHECK(ports[1].device_id.empty());
+    CHECK(by_id_focuser.connects() == 1);
+    CHECK(other.commands().empty());
+}
+
+TEST_CASE(
+    "QHY Q-Focuser auto-detect scan - lists a port a connected Q-Focuser holds unprobed, skips one another "
+    "device holds",
+    "[qhy][focuser][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    Fake connected_focuser;
+    Fake other_device;
+    alpacacore::vendor::qhy::QFocuserProtocolWrapper connected;
+    (void)connected.connect(endpoint(connected_focuser.slave_path()));
+    std::string error;
+    auto other = alpacacore::util::SerialLink::open(
+        other_device.slave_path(), alpacacore::util::SerialClaimKind::Link, "Other mount",
+        [](struct termios& tty) { alpacacore::util::make_raw_8n1(tty, B9600); }, &error);
+    REQUIRE(other);
+    add_qfocuser_port(tree, "ttyACM0", connected_focuser);
+    add_qfocuser_port(tree, "ttyACM1", other_device);
+
+    const auto ports = alpacacore::vendor::qhy::enumerate_qfocuser_ports(tree.roots());
+
+    REQUIRE(ports.size() == 1);  // the held sibling keeps its index; the other device's port is not listed
+    CHECK(ports[0].port_path == canonical(connected_focuser.slave_path()));
+    CHECK(ports[0].info.firmware == 0);  // listed with no I/O
+    CHECK(connected_focuser.connects() == 1);
+    CHECK(other_device.commands().empty());
+}
+
+TEST_CASE("QHY Q-Focuser auto-detect - an empty scan refuses with the auto-detect message", "[qhy][focuser][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    std::string message;
+    CHECK(alpacacore::test::error_code_of(
+              [&]() { (void)alpacacore::vendor::qhy::resolve_qhy_focuser_by_index(0, tree.roots()); }, &message) ==
+          alpacacore::AlpacaError::NotConnected);
+    CHECK(message == alpacacore::util::serial_auto_detect_failed_message("QHY Q-Focuser"));
+}
+
+TEST_CASE("QHY Q-Focuser auto-detect - an index past the focusers found is InvalidValue", "[qhy][focuser][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    Fake focuser;
+    add_qfocuser_port(tree, "ttyACM0", focuser);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of(
+              [&]() { (void)alpacacore::vendor::qhy::resolve_qhy_focuser_by_index(-1, tree.roots()); }, &message) ==
+          alpacacore::AlpacaError::InvalidValue);
+    CHECK(message == "Focuser index -1 out of range (detected 1)");
+}
+
+TEST_CASE("QHY Q-Focuser auto-detect - the by-index factory connects the focuser at its index",
+          "[qhy][focuser][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    Fake first;
+    Fake second;
+    second.set_position(4321);
+    add_qfocuser_port(tree, "ttyACM0", first);
+    add_qfocuser_port(tree, "ttyACM1", second);
+    auto driver = alpacacore::vendor::qhy::create_qhy_focuser_by_index(0, 1, {}, tree.roots());
+
+    driver->set_connected(true);
+
+    CHECK(driver->get_connected());
+    CHECK(driver->get_position() == 4321);
+    CHECK(second.connects() == 2);  // its probe, then the connect
+    CHECK(first.connects() == 1);   // its probe only
+    driver->set_connected(false);
+}
+
+TEST_CASE("QHY Q-Focuser auto-detect - the deferred factory refuses an empty resolver", "[qhy][focuser][unit]") {
+    alpacacore::test::require_alpaca_error([] { (void)alpacacore::vendor::qhy::create_qhy_focuser_deferred(0, {}); },
+                                           alpacacore::AlpacaError::InvalidValue);
 }

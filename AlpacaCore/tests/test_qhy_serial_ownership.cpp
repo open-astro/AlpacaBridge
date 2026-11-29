@@ -35,6 +35,7 @@
 #include <thread>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "fake_qhy_cfw3.h"
 #include "fake_qhy_qfocuser.h"
 
@@ -217,4 +218,25 @@ TEST_CASE("QHY Q-Focuser catalog - the configured maxStep reaches the connected 
     focuser.move(30001);
     CHECK(fake.count("\"cmd_id\":6,\"tar\":30000}") == 1);
     driver->set_connected(false);
+}
+
+TEST_CASE("QHY filter wheel catalog - a saved wheel config with another refusal is not built", "[qhy][catalog]") {
+    // Only a CFW3 serial entry with no port is built anyway (#508 item 1); every other refusal throws its text, so no
+    // driver is built that would auto-probe instead.
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_builtin_schemas(catalog);
+    alpacacore::catalog::register_builtin_factories(catalog);
+    const alpacacore::catalog::DeviceKey key{"qhy", alpacacore::DeviceType::FilterWheel};
+
+    alpacacore::catalog::DeviceConfig cfw3;
+    cfw3.set("wheelType", std::string{"cfw3-usb"});
+    cfw3.set("connectionType", std::string{"bluetooth"});
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)catalog.create(key, cfw3, 0); }, &message) ==
+          alpacacore::AlpacaError::InvalidValue);
+    CHECK(message == "QHY CFW3 connectionType must be \"auto\" or \"serial\"");
+
+    alpacacore::catalog::DeviceConfig no_port = cfw3;
+    no_port.set("connectionType", std::string{"serial"});
+    CHECK(catalog.create(key, no_port, 0) != nullptr);  // built; its connect refuses
 }

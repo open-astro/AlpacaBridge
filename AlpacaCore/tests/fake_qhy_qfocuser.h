@@ -29,11 +29,13 @@
 // test can watch IsMoving flip without real time passing.
 
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -133,6 +135,15 @@ public:
     void set_garbage(bool on) { garbage_.store(on); }
     int kicks() const { return kicks_.load(); }
 
+    /// True once the fake has read and acted on every byte the driver wrote: nothing unread on the master and no
+    /// batch still being handled. A command's reply goes out from inside its batch, before the newline kick that
+    /// follows it is counted, so kicks() and count() are complete only once this holds.
+    bool quiescent() const {
+        int unread = 0;
+        if (ioctl(pty_.master_fd(), FIONREAD, &unread) != 0) return false;
+        return unread == 0 && !handling_.load();
+    }
+
     /// Stay silent: every command is recorded and none is answered, the shape
     /// of a hung MCU behind a healthy port. The link stays alive, so the driver
     /// sees timeouts, never a vanished node. Each unanswered exchange costs the
@@ -145,6 +156,13 @@ public:
     /// shape of a connect whose first state frame is lost.
     void set_state_muted(bool on) { state_muted_.store(on); }
 
+    /// Answer every command with id @p cmd_id with @p text from now on, in place of the firmware's reply: a reply
+    /// missing a field, or several objects in one write. An empty @p text leaves that command unanswered.
+    void set_reply(int cmd_id, const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        replies_[cmd_id] = text;
+    }
+
 private:
     void run() {
         std::string pending;
@@ -154,8 +172,14 @@ private:
             pfd.fd = pty_.master_fd();
             pfd.events = POLLIN;
             if (poll(&pfd, 1, 20) <= 0) continue;
+            // Raised before the read so quiescent() never sees the bytes neither unread nor in hand; lowered once
+            // the whole batch is handled.
+            handling_.store(true);
             const ssize_t n = read(pty_.master_fd(), buf, sizeof(buf));
-            if (n <= 0) continue;
+            if (n <= 0) {
+                handling_.store(false);
+                continue;
+            }
             for (ssize_t i = 0; i < n; ++i) {
                 if (pending.empty() && buf[i] != '{') {
                     if (buf[i] == '\n') {
@@ -181,6 +205,7 @@ private:
                     pending.clear();
                 }
             }
+            handling_.store(false);
         }
     }
 
@@ -252,6 +277,11 @@ private:
             default:
                 return;  // unknown command: the firmware stays silent
         }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (const auto it = replies_.find(id); it != replies_.end()) reply = it->second;
+        }
+        if (reply.empty()) return;  // set_reply(id, ""): silent
         if (garbage_.load()) {
             pty_write_bounded(pty_.master_fd(), std::string(300, '{'), stop_);
             return;
@@ -279,6 +309,7 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<std::string> commands_;
+    std::map<int, std::string> replies_;  // set_reply(), guarded by mutex_
 
     std::atomic<int> position_{1000};
     std::atomic<int> target_{1000};
@@ -298,6 +329,7 @@ private:
     std::atomic<bool> muted_{false};
     std::atomic<bool> state_muted_{false};
     std::atomic<int> kicks_{0};
+    std::atomic<bool> handling_{false};
 };
 
 }  // namespace alpacacore::test
