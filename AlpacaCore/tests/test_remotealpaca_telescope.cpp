@@ -34,8 +34,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <variant>
@@ -295,6 +297,156 @@ TEST_CASE("Remote Alpaca Telescope Driver - a UTCDate write reads back advanced 
     remote::set_poll_paused_for_testing(t, true);
     rig.poll(std::chrono::seconds(2));
     CHECK(t.get_utc_date() == written + std::chrono::seconds(2));
+    remote::set_poll_paused_for_testing(t, false);
+}
+
+// #2923: a mount that moves at the rate offsets it took. The scripted RightAscension and Declination follow the fake
+// task clock: they are set before each upstream call is answered, from the position at `since` plus the rates times
+// the task-clock seconds since then. Declared before the Rig, so it outlives the hook the Rig's script holds.
+namespace {
+struct OffsetMount {
+    std::mutex mutex;
+    alpacacore::util::TaskClock::clock::time_point since{};
+    double ra_hours = 6.0;  // the script's defaults
+    double dec_degrees = 30.0;
+    double ra_hours_per_second = 0.0;
+    double dec_degrees_per_second = 0.0;
+
+    void install(Rig& rig) {
+        since = rig.clock.now();
+        rig.upstream.set_call_hook([this, &rig] {
+            std::lock_guard<std::mutex> lock(mutex);
+            const double s = std::chrono::duration<double>(rig.clock.now() - since).count();
+            char text[64];
+            std::snprintf(text, sizeof text, "%.12f", ra_hours + ra_hours_per_second * s);
+            rig.upstream.set("rightascension", text);
+            std::snprintf(text, sizeof text, "%.12f", dec_degrees + dec_degrees_per_second * s);
+            rig.upstream.set("declination", text);
+        });
+    }
+
+    // From now on the mount moves at these rates, from where the old ones took it.
+    void change(Rig& rig, double ra_per_second, double dec_per_second) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto now = rig.clock.now();
+        const double s = std::chrono::duration<double>(now - since).count();
+        ra_hours += ra_hours_per_second * s;
+        dec_degrees += dec_degrees_per_second * s;
+        since = now;
+        ra_hours_per_second = ra_per_second;
+        dec_degrees_per_second = dec_per_second;
+    }
+};
+}  // namespace
+
+// #2923: ConformU's extended rate-offset test writes DeclinationRate or RightAscensionRate, reads the position, waits
+// 10 s and reads it again, and needs the rate within 5 %. The frame is up to a poll period old, and the read just after
+// the write shows the position at the write (the mount did not yet run the offset), so a position served from the
+// frame as read comes out short by the frame's age at the second read. Served from the rate-offset model, both reads
+// are the position at the time of the read, at any phase of the poll.
+TEST_CASE("Remote Alpaca Telescope rate offsets - RightAscension and Declination move at the rate written",
+          "[remotealpaca][telescope][unit]") {
+    constexpr double kDecRate = 36.0;  // DeclinationRate: arcseconds per SI second
+    constexpr double kRaRate = 0.6;    // RightAscensionRate: seconds of RA per sidereal second
+    constexpr double kSiSecondsPerSiderealSecond = 0.9972695663;
+    for (const int phase_ms : {250, 1000, 1750}) {
+        CAPTURE(phase_ms);
+        OffsetMount mount;
+        Rig rig(std::chrono::seconds(2));
+        mount.install(rig);
+        rig.connect();
+        auto& t = *rig.driver;
+        const std::chrono::milliseconds phase{phase_ms};
+        rig.clock.advance(phase);  // the write lands this long after the frame was measured
+        // ConformU's 10 s: the polls land on their due times, so the frame is `phase` old at the second read too.
+        const auto ten_seconds = [&] {
+            rig.poll(std::chrono::seconds(2) - phase);
+            for (int i = 0; i < 4; ++i) rig.poll(std::chrono::seconds(2));
+            rig.clock.advance(phase);
+        };
+
+        mount.change(rig, 0.0, kDecRate / 3600.0);
+        t.set_declination_rate(kDecRate);
+        const double dec_start = t.get_declination();
+        ten_seconds();
+        const double dec_rate = (t.get_declination() - dec_start) * 3600.0 / 10.0;
+        CAPTURE(dec_rate);
+        CHECK(std::abs(dec_rate - kDecRate) <= 0.01 * kDecRate);
+        mount.change(rig, 0.0, 0.0);
+        t.set_declination_rate(0.0);
+
+        mount.change(rig, kRaRate / 3600.0 / kSiSecondsPerSiderealSecond, 0.0);
+        t.set_right_ascension_rate(kRaRate);
+        const double ra_start = t.get_right_ascension();
+        ten_seconds();
+        const double ra_rate = (t.get_right_ascension() - ra_start) * 3600.0 / (10.0 / kSiSecondsPerSiderealSecond);
+        CAPTURE(ra_rate);
+        CHECK(std::abs(ra_rate - kRaRate) <= 0.01 * kRaRate);
+        mount.change(rig, 0.0, 0.0);
+        t.set_right_ascension_rate(0.0);
+    }
+}
+
+// #2923: the model runs only while the frame says the mount tracks at the sidereal rate on its own, and the frame is
+// fresh. In every other state Declination is the frame as read: 1 s after a poll it still reads what the poll
+// measured, where the model would have moved it on by the offset (36 arcsec, 0.01 degree).
+TEST_CASE("Remote Alpaca Telescope rate offsets - the frame is served as read where the model does not run",
+          "[remotealpaca][telescope][unit]") {
+    OffsetMount mount;
+    Rig rig(std::chrono::seconds(2));
+    mount.install(rig);
+    rig.connect();
+    auto& t = *rig.driver;
+    mount.change(rig, 0.0, 36.0 / 3600.0);
+    t.set_declination_rate(36.0);
+    rig.poll(std::chrono::seconds(2));
+    double moved = 0.01;  // the control: the model runs
+    SECTION("the model runs") {}
+    SECTION("Slewing") {
+        rig.upstream.set("slewing", "true");
+        moved = 0.0;
+    }
+    SECTION("IsPulseGuiding") {
+        rig.upstream.set("ispulseguiding", "true");
+        moved = 0.0;
+    }
+    SECTION("AtPark") {
+        rig.upstream.set("atpark", "true");
+        moved = 0.0;
+    }
+    SECTION("Tracking false") {
+        rig.upstream.set("tracking", "false");
+        moved = 0.0;
+    }
+    SECTION("a TrackingRate that is not sidereal") {
+        t.set_tracking_rate(1);
+        moved = 0.0;
+    }
+    CAPTURE(moved);
+    rig.poll(std::chrono::seconds(2));  // a frame measured in that state
+    const double measured = t.get_declination();
+    rig.clock.advance(std::chrono::seconds(1));
+    CHECK(std::abs(t.get_declination() - measured - moved) < 1e-9);
+}
+
+// #2923, decision 0010 rule 6: past max_age (two poll periods) the frame is stale and served as it is, never a position
+// extrapolated from a link that stopped answering.
+TEST_CASE("Remote Alpaca Telescope rate offsets - a stale frame is served as it is",
+          "[remotealpaca][telescope][unit]") {
+    OffsetMount mount;
+    Rig rig(std::chrono::seconds(2));
+    mount.install(rig);
+    rig.connect();
+    auto& t = *rig.driver;
+    mount.change(rig, 0.0, 36.0 / 3600.0);
+    t.set_declination_rate(36.0);
+    rig.poll(std::chrono::seconds(2));
+    const double measured = t.get_declination();
+    remote::set_poll_paused_for_testing(t, true);
+    rig.clock.advance(std::chrono::seconds(3));
+    CHECK(std::abs(t.get_declination() - measured - 0.03) < 1e-9);  // fresh: the model, 3 s on
+    rig.clock.advance(std::chrono::seconds(2));                     // 5 s old: stale
+    CHECK(t.get_declination() == measured);
     remote::set_poll_paused_for_testing(t, false);
 }
 
