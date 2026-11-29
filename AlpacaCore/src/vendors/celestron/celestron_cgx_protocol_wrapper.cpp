@@ -293,17 +293,17 @@ void CelestronCgxProtocol::connect_tcp(const std::string& host, int port, std::c
     if (!lookup.error.empty()) {
         throw_link_error(true, "cannot connect to " + endpoint + ": " + lookup.error);
     }
-    // shortcut: the first address only (the claim is keyed on one), upgrade if an adapter name resolves to several.
-    const util::TcpAddress& address = lookup.addresses.front();
-    // The claim key is the address as looked up, so two spellings of one IPv6 address are one endpoint.
-    std::array<char, INET6_ADDRSTRLEN> text{};
-    const auto& storage = address.storage;
-    ::inet_ntop(storage.ss_family,
-                storage.ss_family == AF_INET
-                    ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in*>(&storage)->sin_addr)
-                    : static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(&storage)->sin6_addr),
-                text.data(), text.size());
-    const std::string key = std::string(text.data()) + ":" + std::to_string(port);
+    // The claim key is an address as looked up, so two spellings of one IPv6 address are one endpoint.
+    const auto key_of = [port](const util::TcpAddress& address) {
+        std::array<char, INET6_ADDRSTRLEN> text{};
+        const auto& storage = address.storage;
+        ::inet_ntop(storage.ss_family,
+                    storage.ss_family == AF_INET
+                        ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in*>(&storage)->sin_addr)
+                        : static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(&storage)->sin6_addr),
+                    text.data(), text.size());
+        return std::string(text.data()) + ":" + std::to_string(port);
+    };
 
     std::lock_guard<std::mutex> lock(mutex_);
     link_lost_.store(false);
@@ -314,25 +314,36 @@ void CelestronCgxProtocol::connect_tcp(const std::string& host, int port, std::c
     }
     disconnect_locked();
     link_.clear_loss();
-    {
-        auto& registry = tcp_endpoints();
-        std::lock_guard<std::mutex> claim(registry.mutex);
-        const auto [holder, claimed] = registry.holders.emplace(key, owner_);
-        if (!claimed) {
-            throw AlpacaException("Celestron CGX TCP: " + endpoint + " is in use by " + holder->second,
-                                  AlpacaError::InvalidOperation);
+    // Each address in turn, as util::connect_tcp() does (a name such as localhost can resolve to ::1 before 127.0.0.1);
+    // each is claimed before its connect and released when that connect fails. Bounded: this runs under the I/O lock,
+    // and a blocking connect to a host that is gone would hold it for the kernel's ~127 s.
+    std::string failure;
+    for (const auto& address : lookup.addresses) {
+        const std::string key = key_of(address);
+        {
+            auto& registry = tcp_endpoints();
+            std::lock_guard<std::mutex> claim(registry.mutex);
+            const auto [holder, claimed] = registry.holders.emplace(key, owner_);
+            if (!claimed) {
+                throw AlpacaException("Celestron CGX TCP: " + endpoint + " is in use by " + holder->second,
+                                      AlpacaError::InvalidOperation);
+            }
         }
-    }
-    tcp_endpoint_ = key;
-    tcp_.store(true);
-    try {
-        // Bounded: this runs under the I/O lock, and a blocking connect to a host that is gone would hold it for the
-        // kernel's ~127 s.
+        tcp_endpoint_ = key;
+        tcp_.store(true);
         const util::TcpConnectResult connected = util::connect_tcp_address(address, deadline, cancel);
-        if (connected.fd < 0) {
-            throw_link_error(true, "cannot connect to " + endpoint + ": " + connected.error);
+        if (connected.fd >= 0) {
+            serial_fd_ = connected.fd;
+            break;
         }
-        serial_fd_ = connected.fd;
+        failure = connected.error;
+        disconnect_locked();  // releases this address's claim
+        if (std::chrono::steady_clock::now() >= deadline.at || (cancel != nullptr && cancel->load())) break;
+    }
+    if (serial_fd_ < 0) {
+        throw_link_error(true, "cannot connect to " + endpoint + ": " + failure);
+    }
+    try {
         // Every read and write below waits with poll(), on a non-blocking socket as before.
         if (!util::set_nonblocking(serial_fd_)) {
             throw_link_error(true, "cannot make the socket non-blocking: " + util::errno_string(errno));

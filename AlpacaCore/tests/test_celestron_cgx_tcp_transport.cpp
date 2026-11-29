@@ -103,6 +103,33 @@ TEST_CASE("Celestron CGX AUX TCP - refuses an empty host or a bad port and repor
     CHECK_FALSE(protocol.is_connected());
 }
 
+// Falsified by: celestron_cgx_protocol_wrapper.cpp connect_tcp() parsing only a literal address instead of
+// util::lookup_tcp_host() (a host name is refused), or connecting to the first looked-up address only (localhost can
+// resolve to ::1 first, where the IPv4 adapter is not listening)
+TEST_CASE("Celestron CGX AUX TCP - connects to an adapter by host name and says why a name is not found",
+          "[celestron][cgx][protocol][tcp][issue2712]") {
+    FakeCelestronAuxTcpAdapter adapter;
+    adapter.set_position(kRa, 0x0a0b0c);
+    CelestronCgxProtocol protocol;
+    protocol.connect_tcp("localhost", adapter.port());
+    REQUIRE(protocol.is_connected());
+    CHECK(protocol.get_axis_position(CgxAxis::RightAscension) == 0x0a0b0c);
+    protocol.disconnect();
+
+    CelestronCgxProtocol unknown;
+    std::string message;
+    try {
+        unknown.connect_tcp("no-such-host.invalid", 2000);
+    } catch (const alpacacore::AlpacaException& e) {
+        message = e.what();
+        CHECK(e.error_code() == alpacacore::AlpacaError::DriverException);
+    }
+    INFO("message: " << message);
+    // "host not found (...)", or "host name lookup did not finish within 3000 ms" on a runner whose DNS is slow.
+    CHECK(message.find("cannot connect to the adapter at no-such-host.invalid port 2000: host") != std::string::npos);
+    CHECK_FALSE(unknown.is_connected());
+}
+
 TEST_CASE("Celestron CGX AUX TCP - ignores echoes, traffic for others and collision debris",
           "[celestron][cgx][protocol][tcp]") {
     FakeCelestronAuxTcpAdapter adapter;
