@@ -154,54 +154,52 @@ ASI_CONTROL_TYPE to_asi_control_type(ZWOControlType type) {
 
 std::string error_code_to_string(ASI_ERROR_CODE code) {
     switch (code) {
-    case ASI_SUCCESS:
-        return "ASI_SUCCESS";
-    case ASI_ERROR_INVALID_INDEX:
-        return "ASI_ERROR_INVALID_INDEX";
-    case ASI_ERROR_INVALID_ID:
-        return "ASI_ERROR_INVALID_ID";
-    case ASI_ERROR_INVALID_CONTROL_TYPE:
-        return "ASI_ERROR_INVALID_CONTROL_TYPE";
-    case ASI_ERROR_CAMERA_CLOSED:
-        return "ASI_ERROR_CAMERA_CLOSED";
-    case ASI_ERROR_CAMERA_REMOVED:
-        return "ASI_ERROR_CAMERA_REMOVED";
-    case ASI_ERROR_INVALID_PATH:
-        return "ASI_ERROR_INVALID_PATH";
-    case ASI_ERROR_INVALID_FILEFORMAT:
-        return "ASI_ERROR_INVALID_FILEFORMAT";
-    case ASI_ERROR_INVALID_SIZE:
-        return "ASI_ERROR_INVALID_SIZE";
-    case ASI_ERROR_INVALID_IMGTYPE:
-        return "ASI_ERROR_INVALID_IMGTYPE";
-    case ASI_ERROR_OUTOF_BOUNDARY:
-        return "ASI_ERROR_OUTOF_BOUNDARY";
-    case ASI_ERROR_TIMEOUT:
-        return "ASI_ERROR_TIMEOUT";
-    case ASI_ERROR_INVALID_SEQUENCE:
-        return "ASI_ERROR_INVALID_SEQUENCE";
-    case ASI_ERROR_BUFFER_TOO_SMALL:
-        return "ASI_ERROR_BUFFER_TOO_SMALL";
-    case ASI_ERROR_VIDEO_MODE_ACTIVE:
-        return "ASI_ERROR_VIDEO_MODE_ACTIVE";
-    case ASI_ERROR_EXPOSURE_IN_PROGRESS:
-        return "ASI_ERROR_EXPOSURE_IN_PROGRESS";
-    case ASI_ERROR_GENERAL_ERROR:
-        return "ASI_ERROR_GENERAL_ERROR";
-    case ASI_ERROR_INVALID_MODE:
-        return "ASI_ERROR_INVALID_MODE";
-    case ASI_ERROR_GPS_NOT_SUPPORTED:
-        return "ASI_ERROR_GPS_NOT_SUPPORTED";
-    case ASI_ERROR_GPS_VER_ERR:
-        return "ASI_ERROR_GPS_VER_ERR";
-    case ASI_ERROR_GPS_FPGA_ERR:
-        return "ASI_ERROR_GPS_FPGA_ERR";
-    case ASI_ERROR_GPS_PARAM_OUT_OF_RANGE:
-        return "ASI_ERROR_GPS_PARAM_OUT_OF_RANGE";
-    case ASI_ERROR_GPS_DATA_INVALID:
-        return "ASI_ERROR_GPS_DATA_INVALID";
-    default:
-        return "ASI_ERROR_UNKNOWN";
+        case ASI_ERROR_INVALID_INDEX:
+            return "ASI_ERROR_INVALID_INDEX";
+        case ASI_ERROR_INVALID_ID:
+            return "ASI_ERROR_INVALID_ID";
+        case ASI_ERROR_INVALID_CONTROL_TYPE:
+            return "ASI_ERROR_INVALID_CONTROL_TYPE";
+        case ASI_ERROR_CAMERA_CLOSED:
+            return "ASI_ERROR_CAMERA_CLOSED";
+        case ASI_ERROR_CAMERA_REMOVED:
+            return "ASI_ERROR_CAMERA_REMOVED";
+        case ASI_ERROR_INVALID_PATH:
+            return "ASI_ERROR_INVALID_PATH";
+        case ASI_ERROR_INVALID_FILEFORMAT:
+            return "ASI_ERROR_INVALID_FILEFORMAT";
+        case ASI_ERROR_INVALID_SIZE:
+            return "ASI_ERROR_INVALID_SIZE";
+        case ASI_ERROR_INVALID_IMGTYPE:
+            return "ASI_ERROR_INVALID_IMGTYPE";
+        case ASI_ERROR_OUTOF_BOUNDARY:
+            return "ASI_ERROR_OUTOF_BOUNDARY";
+        case ASI_ERROR_TIMEOUT:
+            return "ASI_ERROR_TIMEOUT";
+        case ASI_ERROR_INVALID_SEQUENCE:
+            return "ASI_ERROR_INVALID_SEQUENCE";
+        case ASI_ERROR_BUFFER_TOO_SMALL:
+            return "ASI_ERROR_BUFFER_TOO_SMALL";
+        case ASI_ERROR_VIDEO_MODE_ACTIVE:
+            return "ASI_ERROR_VIDEO_MODE_ACTIVE";
+        case ASI_ERROR_EXPOSURE_IN_PROGRESS:
+            return "ASI_ERROR_EXPOSURE_IN_PROGRESS";
+        case ASI_ERROR_GENERAL_ERROR:
+            return "ASI_ERROR_GENERAL_ERROR";
+        case ASI_ERROR_INVALID_MODE:
+            return "ASI_ERROR_INVALID_MODE";
+        case ASI_ERROR_GPS_NOT_SUPPORTED:
+            return "ASI_ERROR_GPS_NOT_SUPPORTED";
+        case ASI_ERROR_GPS_VER_ERR:
+            return "ASI_ERROR_GPS_VER_ERR";
+        case ASI_ERROR_GPS_FPGA_ERR:
+            return "ASI_ERROR_GPS_FPGA_ERR";
+        case ASI_ERROR_GPS_PARAM_OUT_OF_RANGE:
+            return "ASI_ERROR_GPS_PARAM_OUT_OF_RANGE";
+        case ASI_ERROR_GPS_DATA_INVALID:
+            return "ASI_ERROR_GPS_DATA_INVALID";
+        default:
+            return "ASI_ERROR_UNKNOWN";
     }
 }
 
@@ -287,8 +285,19 @@ void open_and_init(int camera_id) {
     }
 }
 
-ZWOCameraInfo convert_camera_info(const ASI_CAMERA_INFO& info) {
-    ZWOCameraInfo out;
+// One enumeration slot for read_zwo_camera_slots(): false, with the SDK error name, when the slot cannot be read.
+bool read_camera_slot(int slot, ASI_CAMERA_INFO& info, std::string& error) {
+    const ASI_ERROR_CODE code = ASIGetCameraProperty(&info, slot);
+    if (code != ASI_SUCCESS) {
+        error = error_code_to_string(code);
+        return false;
+    }
+    return true;
+}
+
+// `out` is a by-value parameter, not a local: gcov charges a returned local's exception cleanup to the closing
+// brace, a line no case can reach (#2878, as #2894).
+ZWOCameraInfo convert_camera_info(const ASI_CAMERA_INFO& info, ZWOCameraInfo out = {}) {
     out.camera_id = info.CameraID;
     out.name = util::sdk_text(info.Name);
     out.max_width = static_cast<int>(info.MaxWidth);
@@ -356,17 +365,7 @@ std::vector<ZWOCameraInfo> ZWOSDKWrapper::enumerate_cameras(std::vector<ZwoUnrea
     if (count <= 0) {
         return result;
     }
-    const auto slots = read_zwo_camera_slots<ASI_CAMERA_INFO>(
-        count,
-        [](int slot, ASI_CAMERA_INFO& info, std::string& error) {
-            const ASI_ERROR_CODE code = ASIGetCameraProperty(&info, slot);
-            if (code != ASI_SUCCESS) {
-                error = error_code_to_string(code);
-                return false;
-            }
-            return true;
-        },
-        unreadable);
+    const auto slots = read_zwo_camera_slots<ASI_CAMERA_INFO>(count, read_camera_slot, unreadable);
     result.reserve(slots.size());
     for (const auto& slot : slots) {
         result.push_back(convert_camera_info(slot.info));

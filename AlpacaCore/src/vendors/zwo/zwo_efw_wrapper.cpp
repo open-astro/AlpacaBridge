@@ -25,30 +25,28 @@ namespace {
 
 std::string error_code_to_string(EFW_ERROR_CODE code) {
     switch (code) {
-    case EFW_SUCCESS:
-        return "EFW_SUCCESS";
-    case EFW_ERROR_INVALID_INDEX:
-        return "EFW_ERROR_INVALID_INDEX";
-    case EFW_ERROR_INVALID_ID:
-        return "EFW_ERROR_INVALID_ID";
-    case EFW_ERROR_INVALID_VALUE:
-        return "EFW_ERROR_INVALID_VALUE";
-    case EFW_ERROR_REMOVED:
-        return "EFW_ERROR_REMOVED";
-    case EFW_ERROR_MOVING:
-        return "EFW_ERROR_MOVING";
-    case EFW_ERROR_ERROR_STATE:
-        return "EFW_ERROR_ERROR_STATE";
-    case EFW_ERROR_GENERAL_ERROR:
-        return "EFW_ERROR_GENERAL_ERROR";
-    case EFW_ERROR_NOT_SUPPORTED:
-        return "EFW_ERROR_NOT_SUPPORTED";
-    case EFW_ERROR_INVALID_LENGTH:
-        return "EFW_ERROR_INVALID_LENGTH";
-    case EFW_ERROR_CLOSED:
-        return "EFW_ERROR_CLOSED";
-    default:
-        return "EFW_ERROR_UNKNOWN";
+        case EFW_ERROR_INVALID_INDEX:
+            return "EFW_ERROR_INVALID_INDEX";
+        case EFW_ERROR_INVALID_ID:
+            return "EFW_ERROR_INVALID_ID";
+        case EFW_ERROR_INVALID_VALUE:
+            return "EFW_ERROR_INVALID_VALUE";
+        case EFW_ERROR_REMOVED:
+            return "EFW_ERROR_REMOVED";
+        case EFW_ERROR_MOVING:
+            return "EFW_ERROR_MOVING";
+        case EFW_ERROR_ERROR_STATE:
+            return "EFW_ERROR_ERROR_STATE";
+        case EFW_ERROR_GENERAL_ERROR:
+            return "EFW_ERROR_GENERAL_ERROR";
+        case EFW_ERROR_NOT_SUPPORTED:
+            return "EFW_ERROR_NOT_SUPPORTED";
+        case EFW_ERROR_INVALID_LENGTH:
+            return "EFW_ERROR_INVALID_LENGTH";
+        case EFW_ERROR_CLOSED:
+            return "EFW_ERROR_CLOSED";
+        default:
+            return "EFW_ERROR_UNKNOWN";
     }
 }
 
@@ -92,8 +90,9 @@ std::string read_serial_number(int wheel_id) {
     return oss.str();
 }
 
-ZWOEFWInfo convert_wheel_info(const EFW_INFO& info) {
-    ZWOEFWInfo out;
+// `out` is a by-value parameter, not a local: gcov charges a returned local's exception cleanup to the closing
+// brace, a line no case can reach (#2878, as #2894).
+ZWOEFWInfo convert_wheel_info(const EFW_INFO& info, ZWOEFWInfo out = {}) {
     out.wheel_id = info.ID;
     out.name = util::sdk_text(info.Name);
     out.slot_count = info.slotNum;
