@@ -180,6 +180,81 @@ void guide_pulse_moves_axis() {
     CHECK(count_gap(rig.label(kDec), start) == Approx(0.5 * 2.0 * kCountsPerSecond).margin(3.0));
 }
 
+template <typename Fake>
+void home_start_reaches_home_pose() {
+    Rig<Fake> rig;
+    rig.label_home();
+    // At home already: the start still reads searching once, as a real search does from its start (#2640).
+    (void)rig.ask(kRa, 0x0b);
+    CHECK(rig.ask(kRa, 0x12) == std::vector<std::uint8_t>{0x00});
+    CHECK(rig.ask(kRa, 0x12) == std::vector<std::uint8_t>{0xff});
+
+    const double ra = std::fmod(rig.lst_hours() + 22.0, 24.0);
+    const auto target = cel::cgx_sky_position_to_encoders(ra, -30.0, rig.lst_hours(), cel::CgxHemisphere::South,
+                                                          cel::CgxPointingSide::Normal);
+    (void)rig.ask(kRa, 0x02, Rig<Fake>::u24(target.first));
+    (void)rig.ask(kDec, 0x02, Rig<Fake>::u24(target.second));
+    rig.advance(seconds(30));
+    REQUIRE(rig.slew_done(kDec));
+
+    (void)rig.ask(kRa, 0x0b);
+    (void)rig.ask(kDec, 0x0b);
+    CHECK(rig.ask(kRa, 0x12) == std::vector<std::uint8_t>{0x00});
+    CHECK(rig.ask(kDec, 0x12) == std::vector<std::uint8_t>{0x00});
+    rig.advance(seconds(5));  // 60 degrees back at 4 deg/s: 15 s
+    CHECK(rig.ask(kDec, 0x12) == std::vector<std::uint8_t>{0x00});
+    rig.advance(seconds(15));
+    CHECK(rig.ask(kRa, 0x12) == std::vector<std::uint8_t>{0xff});
+    CHECK(rig.ask(kDec, 0x12) == std::vector<std::uint8_t>{0xff});
+    CHECK(std::abs(count_gap(rig.label(kRa), cel::kCgxRaHomeEncoder)) <= 2);
+    CHECK(std::abs(count_gap(rig.label(kDec), cel::kCgxDecHomeEncoder)) <= 2);
+}
+
+template <typename Fake>
+void fixed_rate_move_runs_axis() {
+    Rig<Fake> rig;
+    rig.label_home();
+    const double ra = std::fmod(rig.lst_hours() + 22.0, 24.0);
+    const auto target = cel::cgx_sky_position_to_encoders(ra, -30.0, rig.lst_hours(), cel::CgxHemisphere::South,
+                                                          cel::CgxPointingSide::Normal);
+    (void)rig.ask(kRa, 0x02, Rig<Fake>::u24(target.first));
+    (void)rig.ask(kDec, 0x02, Rig<Fake>::u24(target.second));
+    rig.advance(seconds(30));
+    REQUIRE(rig.slew_done(kDec));
+
+    // Rate 3 is 8x sidereal (the hand control's rates): 0x24 raises the count, 0x25 lowers it, rate 0 stops it.
+    const std::uint32_t start = rig.label(kDec);
+    (void)rig.ask(kDec, 0x24, {3});
+    rig.advance(seconds(10));
+    CHECK(count_gap(rig.label(kDec), start) == Approx(8.0 * 10.0 * kCountsPerSecond).margin(3.0));
+    (void)rig.ask(kDec, 0x24, {0});
+    const std::uint32_t stopped = rig.label(kDec);
+    rig.advance(seconds(10));
+    CHECK(std::abs(count_gap(rig.label(kDec), stopped)) <= 2);
+    (void)rig.ask(kDec, 0x25, {3});
+    rig.advance(seconds(10));
+    (void)rig.ask(kDec, 0x25, {0});
+    CHECK(std::abs(count_gap(rig.label(kDec), start)) <= 3);  // back where it started
+
+    const std::uint32_t ra_start = rig.label(kRa);
+    (void)rig.ask(kRa, 0x24, {2});  // 2x sidereal on RA
+    rig.advance(seconds(10));
+    (void)rig.ask(kRa, 0x24, {0});
+    CHECK(count_gap(rig.label(kRa), ra_start) == Approx(2.0 * 10.0 * kCountsPerSecond).margin(3.0));
+
+    // A rate-0 stop in the middle of a GOTO stops the slew short of its target.
+    (void)rig.ask(kRa, 0x02, Rig<Fake>::u24(cel::kCgxRaHomeEncoder));
+    (void)rig.ask(kDec, 0x02, Rig<Fake>::u24(cel::kCgxDecHomeEncoder));
+    rig.advance(seconds(5));
+    REQUIRE_FALSE(rig.slew_done(kDec));
+    (void)rig.ask(kDec, 0x24, {0});
+    CHECK(rig.slew_done(kDec));
+    const std::uint32_t short_of = rig.label(kDec);
+    CHECK(std::abs(count_gap(short_of, cel::kCgxDecHomeEncoder)) > 100000);
+    rig.advance(seconds(30));
+    CHECK(std::abs(count_gap(rig.label(kDec), short_of)) <= 2);
+}
+
 }  // namespace
 
 using alpacacore::test::FakeCelestronAuxTcpAdapter;
@@ -223,4 +298,24 @@ TEST_CASE("FakeCelestronAuxTcpAdapter ConformU mode: tracking turns the RA axis 
 TEST_CASE("FakeCelestronAuxTcpAdapter ConformU mode: a guide pulse moves its axis for its duration",
           "[celestron][cgx][fake][mount-model][unit]") {
     guide_pulse_moves_axis<FakeCelestronAuxTcpAdapter>();
+}
+
+TEST_CASE("FakeCelestronCgxMount ConformU mode: a home start reads searching, then done at the home pose",
+          "[celestron][cgx][fake][mount-model][unit]") {
+    home_start_reaches_home_pose<FakeCelestronCgxMount>();
+}
+
+TEST_CASE("FakeCelestronCgxMount ConformU mode: a fixed-rate move runs its axis, rate 0 stops it or a GOTO",
+          "[celestron][cgx][fake][mount-model][unit]") {
+    fixed_rate_move_runs_axis<FakeCelestronCgxMount>();
+}
+
+TEST_CASE("FakeCelestronAuxTcpAdapter ConformU mode: a home start reads searching, then done at the home pose",
+          "[celestron][cgx][fake][mount-model][unit]") {
+    home_start_reaches_home_pose<FakeCelestronAuxTcpAdapter>();
+}
+
+TEST_CASE("FakeCelestronAuxTcpAdapter ConformU mode: a fixed-rate move runs its axis, rate 0 stops it or a GOTO",
+          "[celestron][cgx][fake][mount-model][unit]") {
+    fixed_rate_move_runs_axis<FakeCelestronAuxTcpAdapter>();
 }
