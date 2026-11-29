@@ -1566,6 +1566,7 @@ TEST_CASE("Celestron PolledState - a sync and a slew end read back the written s
         if (!named->exchange(true)) body_thread->set_value(std::this_thread::get_id());
     });
     // The shifted position is where the GOTO comes to rest, so the landing gate (#2409) sees it arrive.
+    rig.fake().st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
     driver.slew_to_coordinates_async(1.8438, 46.4077);
     CHECK(driver.get_slewing());
     const auto bound = std::chrono::seconds(5);
@@ -1828,6 +1829,7 @@ struct SlowMountDriver {
         driver = snapshot_driver(server, clock);
         REQUIRE(driver->get_connected());
         cel::set_status_poll_paused_for_testing(*driver, true);
+        st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
     }
     ~SlowMountDriver() { driver->set_connected(false); }
 };
@@ -1976,6 +1978,7 @@ TEST_CASE("Celestron FindHome - the failure stops are skipped when a new goto to
     REQUIRE(st->m_count.load() == 0);
 
     int m_after_goto = -1;
+    st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
     cel::set_failure_stop_hook_for_testing(*driver, [&] {
         driver->slew_to_coordinates_async(1.5, 20.0);
         m_after_goto = st->m_count.load();
@@ -2275,6 +2278,7 @@ TEST_CASE("Celestron Slewing read - a read that lands after AbortSlew is not app
         }
     });
     std::atomic<bool> done{false};
+    st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
     std::thread slewer([&] {
         try {
             driver->slew_to_coordinates(1.5, 20.0);
@@ -2779,6 +2783,7 @@ TEST_CASE("Celestron Link - a cable pulled mid-slew loses the link and the slew 
     rig.connect();
     const auto idle = rig.clock.waiter_count();  // the paused poll body
     rig.mount->unplug_on(after_goto());
+    rig.st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
     driver.slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(rig.clock.wait_for_waiters(idle + 1, std::chrono::seconds(5)));  // the GOTO is out, the body waits
     rig.advance(std::chrono::milliseconds(250));  // its first completion read meets the pulled cable
@@ -3243,12 +3248,12 @@ TEST_CASE("FakeCelestronHandset ConformU mode: a variable-rate and a fixed-rate 
 
 // ConformU "Parked:Tracking = true didn't raise an error when Parked as required" (fake ConformU run of #2692, the
 // NexStar row): the driver over the ConformU-mode handset, the way fake_conformu_server builds it, with the task clock
-// and the model's clock stepped by the case (decision 0005 rule 2). Red on purpose: set_tracking() in
-// celestron_telescope_driver.cpp checks no park state, and that file is held by another change, so this case is
-// [!shouldfail] until the driver fix lands (Catch2 then reports the case as passing unexpectedly; delete the tag with
-// the fix).
-TEST_CASE("Celestron Telescope Driver - enabling Tracking while parked is refused with InvalidOperation",
-          "[celestron][telescope][fake][mount-model][unit][!shouldfail]") {
+// and the model's clock stepped by the case (decision 0005 rule 2). It was [!shouldfail] until #2692 added the
+// parked check to set_tracking().
+// ITelescopeV4 (ConformU Parked:Tracking = true): Tracking = true while AtPark is InvalidWhileParked, as Bisque refuses
+// it (#2807); Tracking = false stays allowed (#2692).
+TEST_CASE("Celestron Telescope Driver - enabling Tracking while parked is refused with InvalidWhileParked",
+          "[celestron][telescope][fake][mount-model][unit]") {
     ModelledNexStar rig;
     alpacacore::test::FakeMountServer server(rig.handset.responder());
     REQUIRE(server.ok());
@@ -3268,7 +3273,76 @@ TEST_CASE("Celestron Telescope Driver - enabling Tracking while parked is refuse
         REQUIRE(rig.task_clock.wait_for_woken_settled(std::chrono::seconds(5)));
     }
     REQUIRE(driver->get_at_park());
-    require_alpaca_error([&] { driver->set_tracking(true); }, alpacacore::AlpacaError::InvalidOperation);
+    const int t_writes = rig.handset.t_count.load();
+    require_alpaca_error([&] { driver->set_tracking(true); }, alpacacore::AlpacaError::InvalidWhileParked);
+    CHECK(rig.handset.t_count.load() == t_writes);  // refused before the T write
+    driver->set_tracking(false);
+    CHECK_FALSE(driver->get_tracking());
+}
+
+// Decision 0022 rule 3: landing detection polls the device and never reads a hold window. The blocking
+// SlewToCoordinates waited out the 8 s Slewing hold before it asked the hand controller, so a short GOTO landed at
+// once and the RA motor stood still (CGX-L fw 7.18 stops it after a GOTO until the T write) for the rest of the hold:
+// on the fake ConformU row the mount drifted about 110" east of every short slew's target (#2692).
+TEST_CASE("Celestron Telescope Driver - a short blocking slew lands and restores tracking before the 8 s hold ends",
+          "[celestron][telescope][fake][mount-model][unit]") {
+    ModelledNexStar rig;
+    // The driver reads the sidereal time from the host clock, and the forced flip it refuses (#2767) follows from that
+    // hour angle and the pier side the model reports from its own. The model's clock starts at the host's so the two
+    // agree; on the rig's fixed 2026-01-01 clock the case wanted the flip for part of every day.
+    *rig.now = std::chrono::system_clock::now();
+    alpacacore::test::FakeMountServer server(rig.handset.responder());
+    REQUIRE(server.ok());
+    alpacacore::vendor::celestron::ConnectionInfo conn;
+    conn.type = alpacacore::vendor::celestron::ConnectionType::Network;
+    conn.host = "127.0.0.1";
+    conn.tcp_port = server.port();
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope_with_site(
+        0, conn, -33.856784, 151.215297, 42.0, /*sync_time_on_connect=*/true,
+        alpacacore::vendor::celestron::CelestronAlignmentSetting::Auto, rig.task_clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    if (driver->get_at_park()) driver->unpark();
+    driver->set_tracking(true);
+    // Runs a blocking slew on its own thread and steps the model and task clocks 250 ms at a time, each step only
+    // while that thread waits on the task clock, until it returns; gives the modelled time it took.
+    const auto timed_slew = [&](double ra, double dec) {
+        std::atomic<bool> finished{false};
+        std::exception_ptr error;
+        std::thread slew([&] {
+            try {
+                driver->slew_to_coordinates(ra, dec);
+            } catch (...) {
+                error = std::current_exception();
+            }
+            finished.store(true);
+        });
+        auto elapsed = std::chrono::milliseconds(0);
+        while (!finished.load() && elapsed < std::chrono::seconds(120)) {
+            if (!rig.task_clock.wait_for_waiter_thread(slew.get_id(), std::chrono::seconds(5))) {
+                break;  // returned meanwhile, or stuck off the task clock (checked below)
+            }
+            *rig.now += std::chrono::milliseconds(250);
+            rig.task_clock.advance(std::chrono::milliseconds(250));
+            elapsed += std::chrono::milliseconds(250);
+            REQUIRE(rig.task_clock.wait_for_woken_settled(std::chrono::seconds(5)));
+        }
+        const bool returned = finished.load();
+        if (!returned) {
+            (void)rig.task_clock.drain_until([&] { return finished.load(); }, std::chrono::seconds(1),
+                                             std::chrono::seconds(30));
+        }
+        slew.join();
+        REQUIRE(returned);
+        if (error) std::rethrow_exception(error);
+        return elapsed;
+    };
+    const double lst = rig.handset.motion()->lst_hours();
+    const double ra = std::fmod(lst + 23.0, 24.0);  // an hour west of the meridian
+    (void)timed_slew(ra, -30.0);                    // a long slew off the pole first
+
+    const auto short_slew = timed_slew(std::fmod(ra + 23.9, 24.0), -31.0);  // 1.5 degrees: under half a second
+    CHECK(short_slew < std::chrono::seconds(4));
+    CHECK(rig.handset.motion()->tracking());  // the T write after the landing came
 }
 
 // #2858: a read sent through CommandBlind or CommandBool is answered on its own exchange, so a reply that comes after

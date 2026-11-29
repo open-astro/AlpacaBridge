@@ -163,6 +163,24 @@ TEST_CASE("FakeMountMotionModel: park reports parked on arrival and home reports
     CHECK_FALSE(rig.model.at_home());
 }
 
+TEST_CASE("FakeMountMotionModel: a GOTO to axes lands on that hour angle after the travel time",
+          "[fake][mount-model][unit]") {
+    Rig rig;
+    rig.model.set_position(std::fmod(rig.model.lst_hours() + 22.0, 24.0), -90.0);  // already at hour angle 2 h
+    rig.model.goto_axes({2.0, -30.0});  // 60 degrees of Dec at 6 deg/s: about 10 s
+    CHECK(rig.model.slewing());
+    rig.advance(seconds(5));
+    CHECK(rig.model.slewing());
+
+    rig.advance(seconds(6));
+    CHECK_FALSE(rig.model.slewing());
+    CHECK(rig.model.dec_degrees() == Approx(-30.0).epsilon(0).margin(1e-9));
+    // On the hour angle (tracking off holds it), not on the RA it pointed at when the GOTO started, which is about
+    // 10 s of sidereal time away by the arrival.
+    CHECK_FALSE(rig.model.tracking());
+    CHECK(rig.model.hour_angle_hours() == Approx(2.0).epsilon(0).margin(1.0 / 3600.0));
+}
+
 TEST_CASE("FakeMountMotionModel: the side of pier follows the hour angle", "[fake][mount-model][unit]") {
     Rig rig;
     const double lst = rig.model.lst_hours();

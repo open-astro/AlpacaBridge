@@ -420,6 +420,7 @@ TEST_CASE("iOptron Telescope Driver - client site writes after the clock sync's 
     alpacacore::test::HostClockTrustGuard trusted(true);  // the connect writes the mount clock (#2419)
     alpacacore::test::FakeIoptronMount mount("0036", 0.0);
     REQUIRE(mount.ok());
+    mount.set_system_status(7);  // at Home: the client's write flips the hemisphere, refused otherwise (#2765)
     alpacacore::test::FakeTaskClock clock;
     auto driver = ioptron::create_ioptron_telescope_with_site(0, endpoint(mount.port()), -33.856784, 151.215297, 10.0,
                                                               true, clock);
