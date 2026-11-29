@@ -738,6 +738,54 @@ TEST_CASE("ZWO fake SDK - a camera that keeps delivering early frames fails the 
     CHECK(rig.sdk.call_count("start_exposure") == 4);
 }
 
+// Issue #2912 (ASI120MM Mini, SDK 1.41, Pi 5): once a long exposure is stopped, a long start that only rewrote the
+// format at its own slow clock (#2850) hands back a frame begun before it, ready ~390 ms early, start after start,
+// so the exposure after an AbortExposure failed every time with "began before the exposure started after SDK
+// retries" (5 s aborted at 1 s, and 4 s aborted at 0.3 s, 10 of 10 on the rig). Every long trigger now writes the format at the fast clock first, which
+// the rig answered with a fresh frame; the last write before the trigger still runs at the exposure's own clock.
+TEST_CASE("ZWO fake SDK - a long exposure after a stopped long exposure delivers a fresh frame",
+          "[zwo][camera][unit][capture-session][stale-frame]") {
+    TimedExposureRig rig;
+    rig.sdk.stale_after_long_stop = true;
+    std::mutex hook_mutex;
+    std::vector<long> register_at_format;  // since the last trigger
+    std::vector<std::vector<long>> formats_before_trigger;
+    rig.sdk.before_call = [&](const std::string& name) {
+        if (name != "set_roi_format" && name != "start_exposure") return;
+        long value = -1;
+        bool is_auto = false;
+        rig.sdk.raw_get_control_value(rig.sdk.camera.camera_id, FakeZWOSDK::ControlType::Exposure, value, is_auto);
+        std::lock_guard lock(hook_mutex);
+        if (name == "set_roi_format") {
+            register_at_format.push_back(value);
+        } else {
+            formats_before_trigger.push_back(std::exchange(register_at_format, {}));
+        }
+    };
+    constexpr double duration = 5.0;
+    rig.camera->start_exposure(duration, true);
+    REQUIRE(rig.sdk.wait_for_call_count("start_exposure", 1, std::chrono::seconds(2)));
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(2)));
+    rig.clock.advance(std::chrono::seconds(1));
+    rig.camera->abort_exposure();
+    REQUIRE(rig.sdk.wait_for_call_count("stop_exposure", 1, std::chrono::seconds(2)));  // the body's stop
+    const int starts_before = rig.sdk.call_count("start_exposure");
+    const auto start = rig.clock.now();
+    rig.camera->start_exposure(duration, true);
+
+    const auto ready_at = step_until_image_ready(rig);
+    REQUIRE(ready_at.has_value());
+    CHECK(*ready_at - start >= std::chrono::milliseconds(static_cast<long>(duration * 1000)));
+    CHECK(rig.sdk.call_count("get_data_after_exposure") == 1);
+    std::lock_guard lock(hook_mutex);
+    REQUIRE(static_cast<int>(formats_before_trigger.size()) > starts_before);
+    for (const auto& writes : formats_before_trigger) {
+        REQUIRE(writes.size() >= 2);
+        CHECK(writes.front() <= 100'000);  // the fast-clock write
+        CHECK(writes.back() == static_cast<long>(duration * 1'000'000));  // #2850: the snap's own clock last
+    }
+}
+
 // Issue #2414 with #2187: a retake is a retry, so it starts only when it can end within 10 s of the exposure's own
 // end. A frame ready 15 s into a 20 s exposure is refused, and its retake would end at ~35 s, past 20 + 10 s: the
 // failure is kept at once, and the stale frame is neither retaken nor read.

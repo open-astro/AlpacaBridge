@@ -108,7 +108,14 @@ public:
     // stale-frame failure, such a start makes the next status read throw a message naming the misuse. A scripted
     // status (script_exposure_status) is served as scripted.
     const util::TaskClock* exposure_clock{nullptr};
+    // Issue #2912 (needs exposure_clock): the ASI120MM Mini on SDK 1.41 (Pi 5 probe, 2026-11-30). Once a long
+    // exposure (register over 100 ms) is stopped, every long start hands back a frame begun before it, ready
+    // kStaleAfterStopEarly before the exposure's end (rig: 4603-4611 ms into a 5 s exposure), until a format write
+    // runs with the register at 100 ms or under. The rig's other early times (about 40 ms early) are not modelled.
+    bool stale_after_long_stop{false};
+    static constexpr std::chrono::milliseconds kStaleAfterStopEarly{390};
     // The driver's early-frame tolerance (ZWOCameraDriver::early_frame_tolerance()): 20 ms plus 0.1 % of the exposure.
+    static constexpr long kSlowClockAboveUs{100'000};  // SDK 1.41: a longer register runs the slowest clock
     static constexpr long kEarlyFrameToleranceUs{20'000};
     static constexpr long kEarlyFrameToleranceDivisor{1000};
     static constexpr std::chrono::milliseconds kUsb2FailWindow{500};
@@ -378,6 +385,7 @@ public:
         std::lock_guard lock(mutex_);
         require_open_locked(camera_id);
         roi_ = {width, height, bin, type};
+        if (exposure_register_locked() <= kSlowClockAboveUs) long_stopped_ = false;
         // ASISetROIFormat centres the ROI on the sensor; the caller sets the start position again after it.
         start_pos_ = {(camera.max_width / bin - width) / 2, (camera.max_height / bin - height) / 2};
     }
@@ -410,6 +418,8 @@ public:
             if (!ready_after_script_.empty()) {
                 ready_after = ready_after_script_.front();
                 ready_after_script_.pop_front();
+            } else if (stale_after_long_stop && long_stopped_ && exposure_register_locked() > kSlowClockAboveUs) {
+                ready_after -= kStaleAfterStopEarly;
             }
             status_ = ExposureStatus::Working;
             ready_at_ = exposure_clock->now() + ready_after;
@@ -441,6 +451,9 @@ public:
         {
             std::lock_guard lock(mutex_);
             require_open_locked(camera_id);
+            if (status_ == ExposureStatus::Working && exposure_register_locked() > kSlowClockAboveUs) {
+                long_stopped_ = true;
+            }
             status_ = ExposureStatus::Idle;
             ready_at_.reset();
         }
@@ -688,6 +701,12 @@ private:
     std::deque<std::chrono::nanoseconds> ready_after_script_;
     // When the exposure an auto-completing start began on exposure_clock turns Success.
     std::optional<util::TaskClock::clock::time_point> ready_at_;
+    bool long_stopped_{false};  // #2912: a long exposure was stopped and no fast-clock format write followed
+
+    long exposure_register_locked() const {
+        const auto it = controls_.find(ControlType::Exposure);
+        return it == controls_.end() ? 0 : it->second;
+    }
     std::string exposure_status_error_;
     std::vector<util::TaskClock::clock::time_point> start_times_;
     std::optional<util::TaskClock::clock::time_point> last_download_time_;
