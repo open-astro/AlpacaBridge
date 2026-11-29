@@ -162,15 +162,9 @@ bool parse_pro_status(const std::string& resp, FlatPanelMotorizedStatus& out) {
 }  // namespace
 
 std::string_view expected_flatpanel_handshake_reply(FlatPanelModel model) {
-    switch (model) {
-        case FlatPanelModel::Lite:
-            return "*HGeminiFlatPanelLite#";
-        case FlatPanelModel::Rev2:
-            return "*HGeminiFlatPanel#";
-        case FlatPanelModel::Pro:
-            return "*HGeminiFlatPanelPro#";
-    }
-    return "*H";
+    if (model == FlatPanelModel::Lite) return "*HGeminiFlatPanelLite#";
+    if (model == FlatPanelModel::Rev2) return "*HGeminiFlatPanel#";
+    return "*HGeminiFlatPanelPro#";
 }
 
 bool is_flatpanel_handshake_reply(const std::string& reply) {
@@ -247,8 +241,8 @@ namespace {
 // (CH340/CH341/1a86/USB_Serial/Espressif) via the shared sysfs
 // vendor-descriptor helper. Returns false -- never probe -- if the
 // descriptor can't be read.
-bool raw_port_looks_like_flatpanel_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_flatpanel_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, gemini_flatpanel_usb_tokens());
 }
@@ -278,6 +272,7 @@ bool probe_gemini_flatpanel_port(const std::string& port_path) {
 
 std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports() {
     if (const auto& enumerate = scan_hooks().enumerate) return enumerate();
+    const util::SerialScanRoots& roots = scan_hooks().roots;
     std::vector<GeminiFlatPanelPortInfo> results;
 
     // Resolved (canonical) paths already probed, so the raw-node pass below
@@ -293,7 +288,7 @@ std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports() {
     };
     std::vector<Candidate> candidates;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -344,9 +339,9 @@ std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports() {
     // device on the box, including unrelated hardware sharing the
     // ttyUSB/ttyACM namespace (a mount controller especially, since this
     // runs on every reconnect, not just once).
-    for (const char* prefix : {"/dev/ttyUSB", "/dev/ttyACM"}) {
+    for (const char* prefix : {"ttyUSB", "ttyACM"}) {
         for (int i = 0; i < 10; ++i) {
-            std::string port = prefix + std::to_string(i);
+            std::string port = (roots.dev / (prefix + std::to_string(i))).string();
             if (!alpacacore::util::path_exists(port)) continue;
 
             // Hot-pluggable node: it can vanish between the exists() check
@@ -359,7 +354,7 @@ std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports() {
             std::string resolved = std::filesystem::canonical(port, canon_ec).string();
             if (canon_ec) continue;
             if (probed.count(resolved) != 0) continue;
-            if (!raw_port_looks_like_flatpanel_candidate(resolved)) continue;
+            if (!raw_port_looks_like_flatpanel_candidate(resolved, roots.tty_class)) continue;
             probed.insert(resolved);
             candidates.push_back({port, ""});
         }
@@ -719,8 +714,8 @@ private:
             case util::ReadOutcome::Overflow:
                 throw AlpacaException("Response too long", AlpacaError::DriverException);
             case util::ReadOutcome::LinkDead:
-                if (link_.lost()) fail_link_locked();
-                throw AlpacaException("Read failed: " + util::errno_string(r.err), AlpacaError::DriverException);
+                // LinkDead comes only with a loss errno, which read_until(SerialLink&) latches in lost().
+                fail_link_locked();
             default:
                 // A non-zero err is a read error, not a silent panel: it stays a failure.
                 if (r.err != 0) {

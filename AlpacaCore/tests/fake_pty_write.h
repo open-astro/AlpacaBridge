@@ -52,6 +52,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stdlib.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -267,6 +268,18 @@ inline bool make_fd_unusable(int fd) {
     if (path_only < 0) return false;
     const bool ok = ::dup2(path_only, fd) == fd;
     ::close(path_only);
+    return ok;
+}
+
+/// Put an eventfd (non-blocking) in @p fd's place: a failure that is not a lost link (issue #2882). A write of any
+/// length but 8 bytes fails with EINVAL, as does a read once an 8-byte write has set the counter; an eventfd is no
+/// tty, so a tcflush() on it fails with ENOTTY and nothing else. TIOCEXCL is released first, as there.
+inline bool replace_fd_with_eventfd(int fd) {
+    (void)::ioctl(fd, TIOCNXCL);
+    const int event = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (event < 0) return false;
+    const bool ok = ::dup2(event, fd) == fd;
+    ::close(event);
     return ok;
 }
 

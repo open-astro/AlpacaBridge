@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <array>
@@ -148,10 +149,12 @@ bool probe_gemini_pdh_port(const std::string& port_path);
 
 /// Test seam for the driver's port search: @p on_probe sees every
 /// probe_gemini_pdh_port() call; @p enumerate, when set, replaces
-/// enumerate_gemini_pdh_ports(). Empty members restore the real behaviour.
+/// enumerate_gemini_pdh_ports(). @p roots is where the real scan looks.
+/// Default members restore the real behaviour.
 struct GeminiPdhScanHooks {
     std::function<void(const std::string&)> on_probe;
     std::function<std::vector<GeminiPdhPortInfo>()> enumerate;
+    util::SerialScanRoots roots;
 };
 void set_gemini_pdh_scan_hooks_for_testing(GeminiPdhScanHooks hooks);
 

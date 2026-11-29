@@ -28,6 +28,7 @@
 #include "driver_rig.h"
 #include "fake_gemini_flatpanel.h"
 #include "fake_gemini_flatpanel_rev2.h"
+#include "fake_task_clock.h"
 
 namespace {
 
@@ -283,4 +284,17 @@ TEST_CASE("Gemini Flat Panel v2 Driver - FakeGeminiFlatPanelRev2 answers as the 
     REQUIRE(driver->get_connected());
     CHECK(driver->get_calibrator_state() == alpacacore::CalibratorState::Ready);
     CHECK(driver->get_brightness() == 100);
+}
+
+TEST_CASE("Gemini Flat Panel v2 Driver - the clock factory connects a Rev2 panel on its clock",
+          "[gemini][flatpanel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;  // before the driver, which waits on it
+    alpacacore::test::FakeGeminiFlatPanelRev2 panel;
+    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel_v2(0, panel.slave_path(), 9600, clock);
+    CHECK(driver->get_name() == "Gemini Astro Automatic FlatPanel v2");
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_device_firmware() == std::optional<std::string>("408"));
+    CHECK(driver->get_cover_state() == alpacacore::CoverState::Closed);  // parsed as the Rev2 layout
+    driver->set_connected(false);
 }

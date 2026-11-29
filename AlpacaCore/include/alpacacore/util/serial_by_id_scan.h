@@ -56,6 +56,15 @@ inline bool path_exists(const std::filesystem::path& path) {
     return std::filesystem::exists(path, ec) && !ec;
 }
 
+/// Where an enumerate_*_ports() scan looks: the by-id directory, the directory of the raw ttyUSBn /
+/// ttyACMn nodes and the sysfs tty class directory read_raw_tty_usb_descriptor() walks. Production
+/// keeps the defaults; a test points all three at a temp tree (the shape of catalog::AttachedDeviceRoots).
+struct SerialScanRoots {
+    std::filesystem::path by_id = "/dev/serial/by-id";
+    std::filesystem::path dev = "/dev";
+    std::filesystem::path tty_class = "/sys/class/tty";
+};
+
 /// One symlink found directly inside a /dev/serial/by-id-style directory.
 struct SerialByIdEntry {
     std::string name;            ///< Symlink filename, e.g. "usb-1a86_USB_Serial-if00-port0".

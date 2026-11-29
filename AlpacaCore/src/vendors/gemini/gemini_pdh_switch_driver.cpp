@@ -65,11 +65,10 @@ enum PdhSwitchId : std::uint8_t {
 };
 
 // Wire channel (>O<n>#/>C<n>#) for the switchable outputs: USB A-F = 6..11,
-// DC1 = 1 (never sent: read-only), DC2-DC5 = 2..5.
+// DC1 = 1 (never sent: read-only), DC2-DC5 = 2..5. dispatch_write() calls it for USB A-F and DC2-DC5 only.
 int output_channel(int id) {
     if (id >= kUsbA && id <= kUsbF) return 6 + (id - kUsbA);
-    if (id >= kDc1AlwaysOn && id <= kDc5) return 1 + (id - kDc1AlwaysOn);
-    return -1;
+    return 1 + (id - kDc1AlwaysOn);
 }
 
 struct PdhSwitchInfo {
@@ -545,10 +544,8 @@ private:
                 return s.lens_temp;
             case kAht20Attached:
                 return s.aht20_attached ? 1.0 : 0.0;
-            case kDs18b20Attached:
+            default:  // kDs18b20Attached, the last id: validate_switch_id gates ids
                 return s.ds18b20_attached ? 1.0 : 0.0;
-            default:
-                return 0.0;  // unreachable -- validate_switch_id gates ids
         }
     }
 
@@ -606,8 +603,8 @@ private:
                 }
                 break;
             }
-            case kDew6Mode:
-            case kDew7Mode: {
+            default: {
+                // kDew6Mode, kDew7Mode: the only other writable ids (set_switch_value_locked refuses read-only ones).
                 const int channel = (id == kDew6Mode) ? kPdhDewChannelFirst : kPdhDewChannelLast;
                 const PdhDewMode mode = mode_from_value(value);
                 if (mode == PdhDewMode::Auto) {
@@ -625,9 +622,6 @@ private:
                 protocol_.set_dew_mode(channel, mode);
                 break;
             }
-            default:
-                // Read-only ids are rejected in set_switch_value before here.
-                throw AlpacaException("Switch is read-only", AlpacaError::NotImplemented);
         }
         // Pull a fresh frame right after the write so the next status read
         // reflects the new state sooner than the periodic poll would.
