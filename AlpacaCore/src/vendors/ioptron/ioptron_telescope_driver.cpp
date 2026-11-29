@@ -1524,6 +1524,8 @@ public:
             }
             restore_tracking_when_axes_idle_locked();
         } else {
+            // #2770: a new jog starts the floor afresh; a renewal keeps its baseline.
+            if (!axis_move_active_locked(axis)) jog_floor_[axis] = JogFloor{clock_.now(), std::nullopt};
             if (axis == 0) {
                 axis_move_active_primary_ = true;
             } else {
@@ -2324,6 +2326,7 @@ public:
             StateLock lock(lock_gate_);
             util::check_alt_az_slew_state(
                 kCommandLimits, GateChecks{*this, "SlewToAltAzAsync", /*fast_parked=*/false, /*refresh_site=*/false});
+            refuse_goto_on_altitude_limit_locked("SlewToAltAzAsync");  // the same :MS1# as an equatorial GOTO
             previous_slew_error = last_slew_error_;
             claim_slew_locked();
             claim = slew_claim_;
@@ -2360,6 +2363,7 @@ public:
         {
             StateLock lock(lock_gate_);
             util::check_alt_az_slew_state(kCommandLimits, GateChecks{*this, "SlewToAltAz"});
+            refuse_goto_on_altitude_limit_locked("SlewToAltAz");
             auto converted = alt_az_to_ra_dec(
                 altitude, azimuth, site_latitude_cached_, site_longitude_cached_, current_utc_time_locked());
             ra_hours = converted.first;
@@ -3785,13 +3789,11 @@ private:
         std::string stopped = move_axis_cap_prefix() + "; the mount was stopped";
         std::string failure_prefix = move_axis_cap_prefix();
         try {
-            const auto started = clock_.now();
-            std::optional<double> last_altitude;
-            for (auto now = started; window.active(now); now = clock_.now()) {
+            for (auto now = clock_.now(); window.active(now); now = clock_.now()) {
                 if (!ctx.wait_for(std::min<std::chrono::nanoseconds>(window.until() - now, kJogFloorCheckInterval))) {
                     return;
                 }
-                const std::optional<std::string> floor = jog_floor_crossed(last_altitude, started);
+                const std::optional<std::string> floor = jog_floor_crossed(axis);
                 if (!floor) continue;
                 stopped = *floor;
                 failure_prefix = *floor;
@@ -3805,16 +3807,20 @@ private:
         }
     }
 
-    // The stop text when the jog must stop: its altitude fell below the :GAL# limit since the last check, or it can no
-    // longer be checked (fail closed). Empty while the jog may run on. `last` is the body's previous altitude; only a
-    // frame the poll sampled after the body `started` counts, so motion from before the jog (a GOTO's landing the poll
-    // has not read yet) is not taken for the jog's.
-    std::optional<std::string> jog_floor_crossed(std::optional<double>& last,
-                                                 std::chrono::steady_clock::time_point started) const {
+    // The stop text when the jog of `axis` must stop: its altitude fell below the :GAL# limit since the last counted
+    // check, or it can no longer be checked (fail closed). Empty while the jog may run on. The baseline is the axis's
+    // (jog_floor_), kept across renewals, so a client that renews faster than two polls cannot hide a fall. Only a
+    // frame the poll sampled after the jog began counts, so motion from before the jog (a GOTO's landing the poll has
+    // not read yet) is not taken for the jog's. A frame's altitude is taken at its own sample time, so a frame read
+    // twice gives the same altitude and the sky turning meanwhile does not read as the jog falling.
+    std::optional<std::string> jog_floor_crossed(int axis) const {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (!connected_ || link_lost()) return std::nullopt;  // a disconnect or the relink stop owns the axis
-        if (held_frame_locked().status_sampled_at <= started) return std::nullopt;
-        const std::optional<double> altitude = jog_altitude_locked();
+        JogFloor& floor = jog_floor_[axis];
+        const PolledFrame frame = held_frame_locked();
+        if (frame.status_sampled_at <= floor.started) return std::nullopt;
+        const std::optional<double> altitude = jog_altitude_locked(frame);
+        std::optional<double>& last = floor.altitude;
         if (!altitude_limit_deg_ || !altitude) {
             return std::string(
                 "MoveAxis stopped: the altitude of the move can no longer be checked against the mount's altitude "
@@ -4053,7 +4059,7 @@ private:
             altitude_limit_deg_.reset();
             altitude_limit_warning_ = kLimitNotRead;
             ALPACA_LOG_WARN("iOptron", std::string("Altitude limit (:GAL#) unavailable on connect; GOTOs and MoveAxis "
-                                                   "are refused until it reads: ") +
+                                                   "are refused until a connect reads it: ") +
                                            e.what());
         }
         if (altitude_limit_deg_ && *altitude_limit_deg_ <= kLowAltitudeLimitDeg) {
@@ -4113,13 +4119,17 @@ private:
         throw AlpacaException(message, AlpacaError::InvalidOperation);
     }
 
-    // Issue #2770: the altitude of the polled position at the cached site, or empty when either is unknown. The frame
-    // holds the mount's own position (no Sync offset), the one the firmware's limit applies to.
-    std::optional<double> jog_altitude_locked() const {
-        const PolledFrame frame = held_frame_locked();
+    // Issue #2770: the altitude of a polled position at the cached site, at the frame's own sample time, or empty when
+    // either is unknown. The frame holds the mount's own position (no Sync offset), the one the firmware's limit
+    // applies to.
+    std::optional<double> jog_altitude_locked(const PolledFrame& frame) const {
         if (!frame.position_known || !site_info_valid_) return std::nullopt;
         constexpr double kDegToRad = std::numbers::pi / 180.0;
-        const double lst = util::local_sidereal_hours(current_utc_time_locked(), site_longitude_cached_);
+        const auto sampled_utc = utc_offset_.current(frame.status_sampled_at)
+                                     .value_or(std::chrono::system_clock::now() -
+                                               std::chrono::duration_cast<std::chrono::system_clock::duration>(
+                                                   clock_.now() - frame.status_sampled_at));
+        const double lst = util::local_sidereal_hours(sampled_utc, site_longitude_cached_);
         const double hour_angle = util::shortest_ra_delta_hours(lst, frame.ra_hours) * 15.0 * kDegToRad;
         const double lat = site_latitude_cached_ * kDegToRad;
         const double dec = frame.dec_degrees * kDegToRad;
@@ -4861,6 +4871,13 @@ private:
     // Issue #2766: the device's "Accept a low altitude limit" setting (config acceptLowAltitudeLimit), set once by the
     // catalog factory.
     std::atomic<bool> accept_low_altitude_limit_{false};
+    // Issue #2770, under mutex_: one per axis, reset when a jog of that axis starts (not on a renewal). `started` is
+    // the task time the jog began, `altitude` the last counted altitude.
+    struct JogFloor {
+        std::chrono::steady_clock::time_point started{};
+        std::optional<double> altitude;
+    };
+    mutable std::array<JogFloor, 2> jog_floor_{};
 
     mutable bool dec_guide_calibration_attempted_ = false;
     mutable bool dec_guide_calibrated_ = false;

@@ -5856,6 +5856,13 @@ void poll_until_sent(FakeTaskClock& clock, FakeIoptronMount& mount, const std::s
     for (int i = 0; i < 40 && mount.count(command) == 0; ++i) poll_ticks(clock, 1);
 }
 
+// Starts (or renews) a jog and waits until its cap body, which runs the altitude floor, waits on the task clock: a
+// body that starts late would miss the ticks the case steps next and take a later frame as the jog's first.
+void jog(alpacacore::TelescopeDriver& driver, FakeTaskClock& clock, MotionBoundThread& cap, int axis, double rate) {
+    driver.move_axis(axis, rate);
+    REQUIRE(clock.wait_for_waiter_thread(cap.current(), std::chrono::seconds(5)));
+}
+
 }  // namespace
 
 TEST_CASE("iOptron altitude limit - a -89 degree :GAL# limit warns and refuses an equatorial GOTO",
@@ -5956,8 +5963,10 @@ TEST_CASE("iOptron MoveAxis - a jog that falls below the :GAL# altitude limit is
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
 
-    driver->move_axis(1, -driver->get_axis_rate_range(1).second);  // Dec falls: the altitude falls
+    jog(*driver, clock, cap, 1, -driver->get_axis_rate_range(1).second);  // Dec falls: the altitude falls
     poll_ticks(clock, 2);
     REQUIRE(mount.count(":qD#") == 0);
     mount.set_position(6.0, 9.0);  // the jog carried the tube below the 10 degree limit
@@ -5985,8 +5994,10 @@ TEST_CASE("iOptron MoveAxis - a floor stop the mount ignores is sent 3 times and
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
 
-    driver->move_axis(1, -driver->get_axis_rate_range(1).second);
+    jog(*driver, clock, cap, 1, -driver->get_axis_rate_range(1).second);
     poll_ticks(clock, 2);
     mount.set_position(6.0, 9.0);
     mount.set_system_status(2);  // the mount keeps reporting motion whatever it is sent
@@ -6016,8 +6027,10 @@ TEST_CASE("iOptron MoveAxis - a jog that raises the altitude from below the :GAL
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
 
-    driver->move_axis(1, driver->get_axis_rate_range(1).second);  // Dec rises: the altitude rises
+    jog(*driver, clock, cap, 1, driver->get_axis_rate_range(1).second);  // Dec rises: the altitude rises
     poll_ticks(clock, 4);
     mount.set_position(6.0, 6.0);
     poll_ticks(clock, 4);
@@ -6062,5 +6075,143 @@ TEST_CASE("iOptron MoveAxis - with no site known a jog is refused and nothing is
     CHECK(mount.count(":SR") == 0);
     CHECK_FALSE(driver->get_slewing());
     CHECK(mount.ra_hours() == Catch::Approx(2.0).margin(1e-6));
+    driver->set_connected(false);
+}
+
+// ── Review round 2 (#2766, #2770) ────────────────────────────────────────────────────────────────────────────────
+
+namespace {
+
+// Runs a synchronous slew on another thread and steps the task clock until it returns (a slew that runs waits on it).
+// Returns the Alpaca code it threw, 0 when it returned.
+int sync_slew_code(FakeTaskClock& clock, const std::function<void()>& slew) {
+    auto call = std::async(std::launch::async, [&] { return alpacacore::test::worker_code_of(slew); });
+    const auto real_bound = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (call.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready &&
+           std::chrono::steady_clock::now() < real_bound) {
+        advance_polling(clock, std::chrono::milliseconds(100));
+    }
+    REQUIRE(call.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+    return call.get();
+}
+
+}  // namespace
+
+TEST_CASE("iOptron altitude limit - SlewToAltAz is refused for a -89 degree or an unread :GAL# limit",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    for (const std::string reply : {"-89#", "0#"}) {
+        CAPTURE(reply);
+        FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+        REQUIRE(mount.ok());
+        mount.set_altitude_limit_reply(reply);
+        mount.set_position(2.0, 10.0);
+        FakeTaskClock clock;
+        auto driver = hold_driver(mount, clock);
+        driver->set_tracking(false);  // an Alt/Az slew needs Tracking off
+
+        CHECK(alpacacore::test::error_code_of([&] { driver->slew_to_alt_az_async(-60.0, 180.0); }) ==
+              static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
+        CHECK(sync_slew_code(clock, [&] { driver->slew_to_alt_az(-60.0, 180.0); }) ==
+              static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
+        poll_ticks(clock, 2);
+        CHECK(mount.count(":MS1#") == 0);
+        CHECK(mount.ra_hours() == Catch::Approx(2.0).margin(1e-6));
+        CHECK(mount.dec_degrees() == Catch::Approx(10.0).margin(1e-6));
+
+        io::set_accept_low_altitude_limit(*driver, true);  // the override lifts it, as for the equatorial GOTOs
+        CHECK(alpacacore::test::error_code_of([&] { driver->slew_to_alt_az_async(45.0, 180.0); }) == 0);
+        REQUIRE(wait_for_goto_dispatch(mount));
+        driver->abort_slew();
+        driver->set_connected(false);
+    }
+}
+
+TEST_CASE("iOptron altitude limit - a -30 degree :GAL# limit refuses a GOTO and -29 lets it run",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    for (const auto& [reply, refused] : {std::pair<std::string, bool>{"-30#", true}, {"-29#", false}}) {
+        CAPTURE(reply);
+        FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+        REQUIRE(mount.ok());
+        mount.set_altitude_limit_reply(reply);
+        FakeTaskClock clock;
+        auto driver = hold_driver(mount, clock);
+        const int code = alpacacore::test::error_code_of([&] { driver->slew_to_coordinates_async(5.5, 20.0); });
+        if (refused) {
+            CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
+            poll_ticks(clock, 2);
+            CHECK(mount.count(":MS1#") == 0);
+            CHECK(contains(driver->get_description(), "the mount's altitude limit is -30"));
+        } else {
+            CHECK(code == 0);
+            REQUIRE(wait_for_goto_dispatch(mount));
+            CHECK_FALSE(contains(driver->get_description(), "warning"));
+            driver->abort_slew();
+        }
+        driver->set_connected(false);
+    }
+}
+
+// A frame the poll has not replaced is not a new reading: while the poll is held, the sky turning under a tracking
+// mount must not read as the rising jog falling. At latitude 0 the target sits 85 degrees west of the meridian at
+// altitude 5, so the sidereal time alone lowers its altitude by about 15 arcsec a second.
+TEST_CASE("iOptron MoveAxis - a jog floor check counts each polled frame once",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_altitude_limit_reply("+10#");
+    mount.set_gps(0, 0.0, 0.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
+    const double hour_angle = 85.0 / 15.0;
+    mount.set_position(std::fmod(driver->get_sidereal_time() - hour_angle + 24.0, 24.0), 0.0);
+    poll_ticks(clock, 2);
+
+    double ra = mount.ra_hours();
+    jog(*driver, clock, cap, 0, driver->get_axis_rate_range(0).second);  // RA rises: the hour angle falls, the altitude rises
+    for (int i = 0; i < 3; ++i) {
+        ra += 0.01;  // the jog outruns the sky (the scripted fake moves one step per arrow command)
+        mount.set_position(ra, 0.0);
+        poll_ticks(clock, 1);
+    }
+    REQUIRE(mount.count(":qR#") == 0);
+    io::set_state_poll_paused_for_testing(*driver, true);  // the frame stays as it was
+    poll_ticks(clock, 8);                                   // 2 s: the sky alone moves 30 arcsec
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    CHECK(mount.count(":qR#") == 0);
+    CHECK(slewing_failure(*driver).empty());
+    io::set_state_poll_paused_for_testing(*driver, false);
+    driver->move_axis(0, 0.0);
+    driver->set_connected(false);
+}
+
+// A client that renews its MoveAxis faster than two poll periods supersedes the cap body each time; the floor keeps
+// the jog's altitude across renewals of the same axis, so the renewals cannot hide the fall.
+TEST_CASE("iOptron MoveAxis - renewing a jog every 300 ms does not hide a fall below the :GAL# limit",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_altitude_limit_reply("+10#");
+    at_north_pole(mount, 15.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
+    const double rate = -driver->get_axis_rate_range(1).second;  // Dec falls: the altitude falls
+
+    jog(*driver, clock, cap, 1, rate);
+    for (int i = 0; i < 20 && mount.count(":qD#") == 0; ++i) {
+        advance_polling(clock, std::chrono::milliseconds(300));
+        if (i == 2) mount.set_position(6.0, 9.0);  // below the 10 degree limit
+        if (mount.count(":qD#") == 0) jog(*driver, clock, cap, 1, rate);
+    }
+    CHECK(mount.count(":qD#") == 1);
+    poll_ticks(clock, 4);
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    CHECK(contains(slewing_failure(*driver), "MoveAxis stopped at the mount's altitude limit 10"));
+    driver->abort_slew();
     driver->set_connected(false);
 }
