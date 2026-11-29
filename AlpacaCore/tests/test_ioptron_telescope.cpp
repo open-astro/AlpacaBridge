@@ -6170,7 +6170,8 @@ TEST_CASE("iOptron MoveAxis - a jog floor check counts each polled frame once",
     poll_ticks(clock, 2);
 
     double ra = mount.ra_hours();
-    jog(*driver, clock, cap, 0, driver->get_axis_rate_range(0).second);  // RA rises: the hour angle falls, the altitude rises
+    // RA rises: the hour angle falls, the altitude rises.
+    jog(*driver, clock, cap, 0, driver->get_axis_rate_range(0).second);
     for (int i = 0; i < 3; ++i) {
         ra += 0.01;  // the jog outruns the sky (the scripted fake moves one step per arrow command)
         mount.set_position(ra, 0.0);
@@ -6178,7 +6179,7 @@ TEST_CASE("iOptron MoveAxis - a jog floor check counts each polled frame once",
     }
     REQUIRE(mount.count(":qR#") == 0);
     io::set_state_poll_paused_for_testing(*driver, true);  // the frame stays as it was
-    poll_ticks(clock, 8);                                   // 2 s: the sky alone moves 30 arcsec
+    poll_ticks(clock, 8);                                  // 2 s: the sky alone moves 30 arcsec
     REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
     CHECK(mount.count(":qR#") == 0);
     CHECK(slewing_failure(*driver).empty());
