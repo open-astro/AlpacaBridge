@@ -4871,3 +4871,37 @@ TEST_CASE("QHY Camera Driver - a reconnect to fewer readout modes while ReadoutM
     alpacacore::vendor::qhy::set_readout_mode_io_wait_hook_for_testing(*driver, nullptr);
     driver->set_connected(false);
 }
+
+TEST_CASE("QHY Camera Driver - a telemetry start queued behind a stale one gives up when its connection is gone",
+          "[qhy][camera][unit]") {
+    // Connection 1's telemetry start is held inside its start (slot_start_mutex_ held). A disconnect, then
+    // connection 2, whose start queues behind it; a second disconnect ends connection 2 before the held start is
+    // released. Connection 2's start then finds no connection and starts nothing: only one start reaches the hook.
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    LockedQHYSDK sdk(fake);
+    WorkerStartGate gate(QHYWorker::Telemetry);
+    std::atomic<int> telemetry_starts{0};
+    auto gate_hook = gate.hook();
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(
+        0, "fake-qhy-0", sdk,
+        [&](QHYWorker worker) {
+            if (worker == QHYWorker::Telemetry) ++telemetry_starts;
+            gate_hook(worker);
+        },
+        seconds(60), alpacacore::util::default_task_clock());
+
+    std::thread connector([&]() { driver->set_connected(true); });
+    JoinOnExit join_connector{gate, connector};
+    REQUIRE(gate.wait_until_held());
+    driver->set_connected(false);
+    std::thread reconnector([&]() { driver->set_connected(true); });
+    JoinOnExit join_reconnector{gate, reconnector};
+    REQUIRE(wait_until([&] { return driver->get_connected(); }));  // connection 2 published; its start waits
+    driver->set_connected(false);
+    gate.release();
+    connector.join();
+    reconnector.join();
+
+    CHECK_FALSE(driver->get_connected());
+    CHECK(telemetry_starts.load() == 1);
+}
