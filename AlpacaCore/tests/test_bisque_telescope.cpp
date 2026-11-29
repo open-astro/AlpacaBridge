@@ -97,7 +97,7 @@ bool poll_now(alpacacore::TelescopeDriver& driver) {
 // `min_waiters` is the number of waits parked that are not the code under test's: a jog's cap body parked on the same
 // clock would otherwise let the helper move virtual time on while the code under test is still in real I/O.
 bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& done, int max_steps = 400,
-                   std::size_t min_waiters = 1) {
+                   std::size_t min_waiters = 1, std::chrono::milliseconds step = std::chrono::seconds(1)) {
     for (int i = 0; i < max_steps; ++i) {
         bool waiting = false;
         for (int tries = 0; tries < 50 && !waiting; ++tries) {
@@ -105,7 +105,7 @@ bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<b
             waiting = clock.wait_for_waiters(min_waiters, std::chrono::milliseconds(100));
         }
         if (!waiting) return done();
-        clock.advance(std::chrono::seconds(1));
+        clock.advance(step);
         clock.wait_for_woken_settled(std::chrono::seconds(2));
     }
     return done();
@@ -1159,7 +1159,7 @@ TEST_CASE("Bisque FindHome - the timeout names the last IsSlewComplete error", "
     CHECK_FALSE(rig.driver->get_at_home());
 }
 
-// Falsified by: bisque_telescope_driver.cpp, park: drop last_error from the 120 s timeout message.
+// Falsified by: bisque_telescope_driver.cpp, park: drop last_error from the 300 s timeout message.
 TEST_CASE("Bisque Park - the timeout names the last IsParked error", "[bisque][telescope][park]") {
     ClockedBisque rig;
     rig.mount.fail_park_polls = 100000;  // every IsParked while the park runs answers a TheSkyX error
@@ -1170,7 +1170,7 @@ TEST_CASE("Bisque Park - the timeout names the last IsParked error", "[bisque][t
         FAIL("Expected the Park deadline");
     } catch (const alpacacore::AlpacaException& ex) {
         const std::string text = ex.what();
-        CHECK(text.find("Park timed out after 120 seconds") != std::string::npos);
+        CHECK(text.find("Park timed out after 300 seconds") != std::string::npos);
         CHECK(text.find("IsParked unavailable") != std::string::npos);
     }
     rig.mount.fail_park_polls = 0;
@@ -1575,7 +1575,7 @@ TEST_CASE("Bisque park - the poll sleeps on the task clock and completes without
     CHECK(rig.virtual_elapsed() == std::chrono::seconds(2));
 }
 
-TEST_CASE("Bisque park - a park that never completes times out after 120 virtual seconds",
+TEST_CASE("Bisque park - a park that never completes times out after 300 virtual seconds",
           "[bisque][telescope][taskclock]") {
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;
@@ -1584,8 +1584,8 @@ TEST_CASE("Bisque park - a park that never completes times out after 120 virtual
     REQUIRE_NOTHROW(parked.get());
     // #2809: AtPark raises the kept timeout instead of reading false.
     require_alpaca_error([&] { (void)rig.driver->get_at_park(); }, alpacacore::AlpacaError::DriverException);
-    // Polls at t=0..120 s inclusive; the 121st second trips the deadline.
-    CHECK(rig.mount.park_polls.load() == 121);
+    // Polls at t=0..299 s inclusive; the 300th second trips util::park_time_budget() (#2824).
+    CHECK(rig.mount.park_polls.load() == 300);
 }
 
 namespace {
@@ -3060,19 +3060,41 @@ TEST_CASE("Bisque motion safety - a slew bound stop or an AbortSlew whose sessio
 
 // ── #2410 still-open items. Fake-only: no TheSkyX here. ─────────────────────────────────────────────────────────
 
-TEST_CASE("Bisque park - a park that times out at 120 s gets a verified Abort(), and Slewing raises it",
+TEST_CASE("Bisque park - a park that times out at 300 s gets a verified Abort(), and Slewing raises it",
           "[bisque][telescope][goto-safety][taskclock]") {
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;
     rig.mount.abort_ends_park = true;
     auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
-    CHECK(advance_until(rig.clock, [&] { return ready(parked) && motion_failed(*rig.driver); }));
+    CHECK(advance_until(rig.clock, [&] { return ready(parked) && rig.mount.abort_commands.load() > 0; }));
+    // The verified stop polls every 250 ms: steps that size let it see two still reads within its first round.
+    CHECK(advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, 1, std::chrono::milliseconds(250)));
     REQUIRE_NOTHROW(parked.get());
     CHECK(rig.mount.abort_commands.load() == 1);
     const auto ledger = rig.mount.ledger();
     REQUIRE_FALSE(ledger.empty());
     CHECK(ledger.back() == "Abort");
-    CHECK(contains(slewing_failure(*rig.driver), "Park timed out after 120 seconds; the driver stopped the mount"));
+    CHECK(contains(slewing_failure(*rig.driver), "Park timed out after 300 seconds; the driver stopped the mount"));
+}
+
+TEST_CASE("Bisque park - a park still running at 299 s is left alone, and the 300 s slew budget stops it verified",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.park_polls_needed = 100000;
+    rig.mount.abort_ends_park = true;
+    REQUIRE_NOTHROW(rig.driver->park());
+    REQUIRE(advance_until(rig.clock, [&] { return rig.virtual_elapsed() >= std::chrono::seconds(299); }));
+    CHECK(rig.mount.abort_commands.load() == 0);
+    CHECK_FALSE(motion_failed(*rig.driver));
+    const auto reads_before = rig.mount.position_reads.load();
+    REQUIRE(advance_until(rig.clock, [&] { return rig.mount.abort_commands.load() > 0; }));
+    // The verified stop polls every 250 ms: steps that size let it see two still reads within its first round.
+    REQUIRE(
+        advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, 1, std::chrono::milliseconds(250)));
+    CHECK(rig.virtual_elapsed() >= std::chrono::seconds(300));
+    CHECK(rig.mount.abort_commands.load() == 1);
+    CHECK(rig.mount.position_reads.load() >= reads_before + 2);  // the stop is verified by two still position reads
+    CHECK(contains(slewing_failure(*rig.driver), "Park timed out after 300 seconds; the driver stopped the mount"));
 }
 
 TEST_CASE("Bisque park - a timed-out park whose stop failed is stopped again 10 s later by the poll",

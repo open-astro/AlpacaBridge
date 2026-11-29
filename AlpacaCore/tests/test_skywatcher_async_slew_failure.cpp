@@ -254,6 +254,33 @@ TEST_CASE("SkyWatcher async - AbortSlew's own cancellation is not reported as a 
     driver->set_connected(false);
 }
 
+// #2824: the park deadline is the shared slew budget (util::park_time_budget(), 300 s), and its stop is verified.
+TEST_CASE("SkyWatcher async - a park still running at the 300 s slew budget gets a verified stop",
+          "[skywatcher][async][parkfailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.jump_axis_degrees(1, 20.0);
+    mount.jump_axis_degrees(2, 20.0);
+    const auto parked_at = clock.now();
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(10000)));
+    // Dec stalls, running in goto mode without moving until a stop clears it.
+    mount.set_axis_running(2, true, /*speed_mode=*/false);
+    std::string message;
+    REQUIRE(run_clock_until(
+        clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; },
+        std::chrono::milliseconds(320000)));
+    CHECK(clock.now() - parked_at >= std::chrono::seconds(300));
+    CHECK(message.find("the park did not end within 300 s; the driver stopped the mount") != std::string::npos);
+    CHECK_FALSE(driver->get_at_park());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
+    REQUIRE_NOTHROW(driver->abort_slew());
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - Park dispatch failure surfaces through Slewing and leaves AtPark false",
           "[skywatcher][async][parkfailure]") {
     alpacacore::test::FakeTaskClock clock;

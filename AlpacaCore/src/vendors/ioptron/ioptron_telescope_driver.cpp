@@ -1871,12 +1871,19 @@ public:
     }
 
     void park() override {
+        if (send_park()) {
+            start_motion_bound_watchdog();  // #2824: the park's deadline, started with no driver lock held
+        }
+    }
+
+    // Park's exchange under the driver locks. False when the mount was already parked (nothing sent).
+    bool send_park() {
         StateLock lock(lock_gate_);
         check_connected();
 
         // A direct read: the already-parked check must not take a frame the last poll sampled before the mount parked.
         if (read_status_direct_locked().is_parked) {
-            return;
+            return false;
         }
 
         const Wire protocol = wire();
@@ -1893,6 +1900,10 @@ public:
         }
         claim_slew_locked();
         driver_motion_ = DriverMotion::Park;
+        // #2824: a park still moving at util::park_time_budget() is stopped by the motion bound watchdog, and the stop
+        // is verified (run_stop_verify()).
+        slew_bound_deadline_ = clock_.now() + util::park_time_budget();
+        slew_bound_claim_ = slew_claim_;
         park_override_until_ = std::chrono::steady_clock::time_point{};
         write_motion_started_locked();
         // HAE29C firmware quirk (hardware-verified 2026-07-14): :MP1# park
@@ -1912,6 +1923,7 @@ public:
                 throw_if_link_lost();  // :MP1# went out, but a pulled cable is reported in this call
             }
         }
+        return true;
     }
 
     void abort_slew() override {
@@ -3451,22 +3463,27 @@ private:
                 // A lost link is the relink stop's (relink_stop_pending_, taken from the motion flags by the next
                 // Connect or Disconnect): send nothing and leave the flags for it.
                 if (!connected_ || link_lost() || ctx.stop_reason() != util::StopReason::None) return;
+                // #2824: a Park the driver started is bounded the same way, by util::park_time_budget().
+                const bool park = driver_motion_ == DriverMotion::Park;
                 const bool slew_bounded =
-                    slew_in_progress_ && slew_bound_claim_.has_value() && owns_locked(*slew_bound_claim_);
+                    (slew_in_progress_ || park) && slew_bound_claim_.has_value() && owns_locked(*slew_bound_claim_);
                 if (!slew_bounded) return;
                 const auto now = clock_.now();
                 if (now >= slew_bound_deadline_) {
+                    const std::string what = park ? "park" : "slew";
+                    const auto seconds =
+                        park ? std::chrono::duration_cast<std::chrono::seconds>(util::park_time_budget()).count()
+                             : kSlewTimeout.count();
                     try {
                         if (read_status_direct_locked().is_slewing) {
-                            stop_bounded_motion_locked("The slew did not end within " +
-                                                       std::to_string(kSlewTimeout.count()) + " s");
+                            stop_bounded_motion_locked("The " + what + " did not end within " +
+                                                       std::to_string(seconds) + " s");
                             return;
                         }
                     } catch (const std::exception& e) {
                         if (link_lost()) return;
-                        stop_bounded_motion_locked("The slew status could not be read at its " +
-                                                   std::to_string(kSlewTimeout.count()) + " s bound (" + e.what() +
-                                                   ")");
+                        stop_bounded_motion_locked("The " + what + " status could not be read at its " +
+                                                   std::to_string(seconds) + " s bound (" + e.what() + ")");
                         return;
                     }
                     slew_bound_claim_.reset();  // checked once: the Slewing read lands it

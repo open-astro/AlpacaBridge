@@ -2237,6 +2237,7 @@ TEST_CASE("SynScan PulseGuide - a refused slew start after superseding an RA pul
 // reconnect; a stop that fails says the mount may still be moving.
 namespace {
 constexpr auto kSlewDeadline = std::chrono::seconds(120);  // the driver's kSlewTimeout
+constexpr auto kParkDeadline = std::chrono::seconds(300);  // util::park_time_budget() (#2824)
 
 // Steps virtual time in 1 s steps until `pred` holds, for at most `budget` of virtual time.
 bool advance_virtual_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred,
@@ -3075,8 +3076,9 @@ namespace {
 // Steps virtual time in 1 s steps up to just short of the slew deadline, then in 50 ms steps until `pred` holds, so
 // the verified stop's reads land inside its rounds.
 bool advance_past_deadline(alpacacore::test::FakeTaskClock& clock, alpacacore::util::TaskClock::clock::time_point since,
-                           const std::function<bool()>& pred) {
-    if (!advance_virtual_until(clock, [&] { return clock.now() - since >= kSlewDeadline - std::chrono::seconds(2); })) {
+                           const std::function<bool()>& pred, std::chrono::seconds deadline = kSlewDeadline) {
+    if (!advance_virtual_until(
+            clock, [&] { return clock.now() - since >= deadline - std::chrono::seconds(2); }, deadline)) {
         return false;
     }
     return advance_until(clock, pred, std::chrono::milliseconds(50), 400);
@@ -3140,10 +3142,13 @@ TEST_CASE("SynScan Park - a Park that fails while the mount ignores the stop fai
     const auto started = clock.now();
 
     std::string message;
-    REQUIRE(advance_past_deadline(clock, started, [&] {
-        message.clear();
-        return read_slewing(*driver, &message) != SlewingRead::True;
-    }));
+    REQUIRE(advance_past_deadline(
+        clock, started,
+        [&] {
+            message.clear();
+            return read_slewing(*driver, &message) != SlewingRead::True;
+        },
+        kParkDeadline));
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
     CHECK(message.find(kStopNotVerified) != std::string::npos);
     CHECK(st->command_count('M') == 3);

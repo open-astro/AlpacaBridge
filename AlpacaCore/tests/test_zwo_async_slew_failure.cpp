@@ -1841,6 +1841,27 @@ TEST_CASE("ZWO goto-safety - an async GOTO still running at the slew bound is st
     CHECK(message.find("did not end within 15 min") != std::string::npos);
 }
 
+// #2824: a Park gets the shared slew budget (util::park_time_budget(), 300 s) on the poll's motion bound, and the
+// stop is verified (util::StopVerifier).
+TEST_CASE("ZWO goto-safety - a Park still running at the 300 s slew budget is stopped and AtPark raises",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.hold_running(true);  // the park never settles
+    REQUIRE_NOTHROW(rig.driver->park());
+    REQUIRE(rig.mount.count(":hP") == 1);
+    run_polls(rig, std::chrono::seconds(296));
+    CHECK(count_exact(rig.mount, ":Q") == 0);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    run_polls(rig, std::chrono::seconds(8), std::chrono::milliseconds(250));
+    REQUIRE(wait_until([&] { return count_exact(rig.mount, ":Q") == 1; }, 5s));
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("Park did not end within 300 s; the driver stopped it") != std::string::npos);
+    CHECK_THROWS_AS(rig.driver->get_at_park(), alpacacore::AlpacaException);
+    CHECK(count_exact(rig.mount, ":Q") == 1);  // verified: no resend
+}
+
 TEST_CASE("ZWO goto-safety - a GOTO that comes to rest far from its target fails",
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
