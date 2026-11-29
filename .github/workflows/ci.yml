@@ -17,7 +17,8 @@
 #                  in the merge queue
 #   build-vendors  pass only when all three shards passed; merge their coverage
 #                  into per-component + combined line coverage in the job
-#                  summary, HTML/JSON artifact (no threshold); in the merge
+#                  summary, HTML/JSON artifact (no threshold), and on a PR
+#                  the coverage ratchet's report against main; in the merge
 #                  queue it only checks the shards
 #   sanitizers     build+test under AddressSanitizer + UndefinedBehaviorSanitizer
 #   sanitizers-tsan  build all-vendors under ThreadSanitizer + run the [stress]
@@ -474,6 +475,9 @@ jobs:
     if: ${{ !cancelled() && needs.build-reach.outputs.build != 'false' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read  # the coverage ratchet reads main's coverage artifact
     steps:
       - name: Require every shard to pass
         env:
@@ -487,11 +491,13 @@ jobs:
       # The rest builds the coverage report, which the merge queue skips (see
       # "Collect this shard's coverage data"); there the job only checks the shards.
       - name: Checkout
-        # gcovr reads the sources for the HTML report.
+        # gcovr reads the sources for the HTML report; the coverage ratchet walks
+        # up to 20 first parents back from the base for a main run's artifact.
         if: github.event_name != 'merge_group'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 22
 
       - name: Install gcovr
         if: github.event_name != 'merge_group'
@@ -569,6 +575,17 @@ jobs:
           name: coverage
           path: coverage/
           if-no-files-found: error
+
+      - name: Coverage ratchet
+        # scripts/coverage_ratchet.py (#2906): each file whose missed lines grew
+        # against the nearest main push run with a coverage artifact goes to the
+        # job summary and an annotation. Line coverage is not deterministic yet,
+        # so `report` never fails the job; `fail` makes a drop fail it.
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COVERAGE_RATCHET_MODE: report
+        run: python3 -I scripts/coverage_ratchet.py --mode "${COVERAGE_RATCHET_MODE}" --pr coverage/combined-raw.json --find-base HEAD^1
 
   sanitizers:
     name: Sanitizers (ASan + UBSan, arm64)
@@ -1242,6 +1259,12 @@ jobs:
           python3 scripts/dependency_snapshot.py --self-test
           python3 scripts/dependency_snapshot.py --check
           python3 scripts/dependency_updates.py --self-test
+
+      - name: Docs drift - Self-test the coverage ratchet
+        if: ${{ !cancelled() }}
+        # build-vendors runs it only on a pull request, after the shards; here
+        # a broken comparison fails at once, in the merge queue too.
+        run: python3 -I scripts/coverage_ratchet.py --self-test
 
       - name: Docs drift - Self-test the release-notes extractor
         if: ${{ !cancelled() }}
