@@ -504,3 +504,24 @@ endif()
 # Include Catch2's test discovery module
 include(${Catch2_DIR}/Catch.cmake)
 catch_discover_tests(alpacacore_tests)
+
+# A vendor's SDK wrappers over a fake of its C library (testing instructions, #2878): the wrapper sources and SDK
+# headers the vendor target publishes (ALPACACORE_SDK_WRAPPER_SOURCES, ALPACACORE_SDK_INCLUDE_DIRS), compiled again
+# with the fake and its cases into <vendor target>_c_api_tests. No vendor library is linked, so the fake's C symbols
+# never meet the real ones, and ctest runs the cases with the rest.
+function(alpacacore_add_fake_c_api_tests vendor_target)
+    get_target_property(wrappers ${vendor_target} ALPACACORE_SDK_WRAPPER_SOURCES)
+    get_target_property(sdk_includes ${vendor_target} ALPACACORE_SDK_INCLUDE_DIRS)
+    if(NOT wrappers OR NOT sdk_includes)
+        message(FATAL_ERROR "${vendor_target} publishes no ALPACACORE_SDK_WRAPPER_SOURCES / ALPACACORE_SDK_INCLUDE_DIRS")
+    endif()
+    set(exe ${vendor_target}_c_api_tests)
+    add_executable(${exe} ${ARGN} ${wrappers})
+    target_include_directories(${exe} PRIVATE ${sdk_includes} ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(${exe} PRIVATE alpacacore ${CATCH2_MAIN_TARGET})
+    catch_discover_tests(${exe})
+endfunction()
+
+if(TARGET alpacacore_zwo)
+    alpacacore_add_fake_c_api_tests(alpacacore_zwo fake_zwo_c_api.cpp test_zwo_c_api_wrappers.cpp)
+endif()
