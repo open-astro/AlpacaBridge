@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <variant>
@@ -490,4 +491,79 @@ TEST_CASE("ToupTek AAF Focuser Driver - A dead link refuses reads instead of ser
     fake.throw_from.clear();
     CHECK(driver->get_position() == 0);
     CHECK(driver->get_link_fault().empty());
+}
+
+// --- Line coverage (#2892): each case reaches its lines through FakeToupTekSDK ---
+
+namespace {
+
+alpacacore::test::FakeToupTekSDK::ToupFocuserInfo fake_focuser() {
+    alpacacore::test::FakeToupTekSDK::ToupFocuserInfo focuser;
+    focuser.id = "fake-aaf-0";
+    focuser.name = "FakeAAF";
+    focuser.model_name = "AAF";
+    return focuser;
+}
+
+}  // namespace
+
+TEST_CASE("ToupTek AAF Focuser Driver - the destructor of a connected focuser whose close throws does not throw",
+          "[touptek][focuser][unit][coverage]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = make_connected(fake);
+    REQUIRE(driver->get_connected());
+    fake.fail_from("close_focuser");
+    driver.reset();  // a throw out of the destructor would terminate the run
+    CHECK(fake.call_count("close_focuser") == 1);
+}
+
+TEST_CASE("ToupTek AAF Focuser Driver - a temperature read that throws fails only Temperature, with its code",
+          "[touptek][focuser][unit][coverage]") {
+    namespace ToupAAF = alpacacore::vendor::touptek::ToupAAF;
+    {
+        // An SDK error keeps its mapped code.
+        alpacacore::test::FakeToupTekSDK fake;
+        fake.aaf_get_fault[ToupAAF::GetTemp] = [] {
+            throw alpacacore::AlpacaException("Toupcam_AAF(GETTEMP): E_NOTIMPL",
+                                              alpacacore::AlpacaError::NotImplemented);
+        };
+        auto driver = make_connected(fake);
+        std::string message;
+        CHECK(error_code_of([&] { (void)driver->get_temperature(); }, &message) ==
+              alpacacore::AlpacaError::NotImplemented);
+        CHECK(message == "Focuser temperature is not available: Toupcam_AAF(GETTEMP): E_NOTIMPL");
+        CHECK(driver->get_position() == 0);  // the same frame still answers
+        driver->set_connected(false);
+    }
+    {
+        // Any other failure is a DriverException.
+        alpacacore::test::FakeToupTekSDK fake;
+        fake.aaf_get_fault[ToupAAF::GetTemp] = [] { throw std::runtime_error("sensor unplugged"); };
+        auto driver = make_connected(fake);
+        std::string message;
+        CHECK(error_code_of([&] { (void)driver->get_temperature(); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(message == "Focuser temperature is not available: sensor unplugged");
+        CHECK_FALSE(driver->get_is_moving());
+        driver->set_connected(false);
+    }
+}
+
+TEST_CASE("ToupTek AAF Focuser Driver - the connect refuses a missing, unknown or unnamed focuser",
+          "[touptek][focuser][unit][coverage]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    {
+        auto none = alpacacore::vendor::touptek::create_touptek_focuser_by_index(0, 0, fake);
+        require_alpaca_error([&] { none->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    }
+    fake.focusers.push_back(fake_focuser());
+    auto unknown = alpacacore::vendor::touptek::create_touptek_focuser_by_id(0, "no-such-aaf", fake);
+    require_alpaca_error([&] { unknown->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    auto past_end = alpacacore::vendor::touptek::create_touptek_focuser_by_index(0, 1, fake);
+    require_alpaca_error([&] { past_end->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+    auto negative = alpacacore::vendor::touptek::create_touptek_focuser_by_index(0, -1, fake);
+    require_alpaca_error([&] { negative->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+    auto unnamed = alpacacore::vendor::touptek::create_touptek_focuser_by_id(0, "", fake);
+    require_alpaca_error([&] { unnamed->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(fake.call_count("open_focuser_by_id") == 0);
 }

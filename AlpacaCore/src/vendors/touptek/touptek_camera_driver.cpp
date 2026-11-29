@@ -526,12 +526,12 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return bin_;
     }
-    void set_bin_x(int bin_x) override { set_bin_locked(bin_x, bin_x); }
+    void set_bin_x(int bin_x) override { set_bin_locked(bin_x); }
     int get_bin_y() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         return bin_;
     }
-    void set_bin_y(int bin_y) override { set_bin_locked(bin_y, bin_y); }
+    void set_bin_y(int bin_y) override { set_bin_locked(bin_y); }
 
     CameraState get_camera_state() const override {
         ensure_connected();
@@ -785,7 +785,6 @@ public:
         });
     }
     void set_offset(int offset) override {
-        ensure_connected();
         auto& sdk = sdk_;
         // Compute the max bound (which scales with the live bit depth), range-check,
         // and write the register under mutex_ + readout_mutex_ held together. The
@@ -895,38 +894,30 @@ public:
         return 0;
     }
     void set_readout_mode(int mode) override {
-        // Range check first so an out-of-range index is InvalidValue even while
-        // disconnected (same precedence as the switch driver's validate_switch_id).
-        // While disconnected the list is the one read at start-up or the last connect
-        // ("Normal" with no identity); the re-check against the live model is under the lock below.
-        if (mode < 0 || mode >= static_cast<int>(readout_mode_specs().size())) {
-            throw AlpacaException("Readout mode index out of range", AlpacaError::InvalidValue);
-        }
-        // Then require a connection, so a Normal-only camera still throws
-        // NotConnected here rather than silently succeeding on the early-return.
-        ensure_connected();
-
         auto& sdk = sdk_;
         // Derive the spec, validate the handle, and apply the CG/HFW writes with
         // mutex_ + readout_mutex_ held together, reading handle_ AND the mode list
         // from ONE connection snapshot (both off camera_info_/handle_ under mutex_).
         // This matches get_readout_mode, which likewise re-derives capabilities
-        // under both locks: a disconnect+reconnect to a different model between the
-        // pre-lock range check and here cannot pair an old model's CG/HFW spec with
-        // the new handle. readout_mutex_ keeps the two-axis apply atomic w.r.t.
-        // get_readout_mode's paired reads, and the exposure check under it closes the
-        // TOCTOU where an exposure could begin between the check and the writes.
-        // Lock order mutex_ -> readout_mutex_.
+        // under both locks, so a disconnect+reconnect to a different model cannot
+        // pair an old model's CG/HFW spec with the new handle. readout_mutex_ keeps
+        // the two-axis apply atomic w.r.t. get_readout_mode's paired reads, and the
+        // exposure check under it closes the TOCTOU where an exposure could begin
+        // between the check and the writes. Lock order mutex_ -> readout_mutex_.
         std::lock_guard<std::mutex> lock(mutex_);
         std::lock_guard<std::mutex> rlock(readout_mutex_);
-        if (!handle_) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
-        }
+        // Range check first so an out-of-range index is InvalidValue even while
+        // disconnected (same precedence as the switch driver's validate_switch_id).
+        // While disconnected the list is the one read at start-up or the last connect
+        // ("Normal" with no identity).
         const auto specs = readout_mode_specs_locked();
-        // Re-validate against the live model: a reconnect could have swapped to a
-        // camera with fewer modes since the pre-lock range check above.
         if (mode < 0 || mode >= static_cast<int>(specs.size())) {
             throw AlpacaException("Readout mode index out of range", AlpacaError::InvalidValue);
+        }
+        // Then the connection (handle_ and connected_ change together under mutex_),
+        // so a Normal-only camera still throws NotConnected rather than succeeding.
+        if (!handle_) {
+            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
         }
         const auto& s = specs[static_cast<std::size_t>(mode)];
         ensure_not_exposing();
@@ -1183,9 +1174,6 @@ public:
         std::uint64_t generation = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!camera_info_valid_) {
-                throw AlpacaException("Camera info not valid", AlpacaError::DriverException);
-            }
             if (closing_) {
                 throw AlpacaException("Not connected", AlpacaError::NotConnected);
             }
@@ -1324,11 +1312,11 @@ public:
             {
                 // Read here, not in start_exposure: a disconnect stops this body and
                 // joins it before Toupcam_Close, so the handle stays open throughout.
+                // Never null: the connect publishes handle_ before session_.open(), and
+                // a disconnect joins this body (session_.disconnect_and_join()) before
+                // it clears handle_.
                 std::lock_guard<std::mutex> lock(mutex_);
                 handle = handle_;
-            }
-            if (!handle) {
-                throw AlpacaException("Camera handle is null", AlpacaError::NotConnected);
             }
             // Track which reconfigure stages actually completed, so the catch
             // re-marks ONLY the stage that failed — re-marking an
@@ -1541,6 +1529,10 @@ public:
     void set_disconnect_gap_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(mutex_);
         disconnect_gap_hook_ = std::move(hook);
+    }
+
+    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        pulse_slot_.set_spawn_for_testing(std::move(spawn));
     }
 
 private:
@@ -1828,12 +1820,9 @@ private:
 
     // #2259 canonical order for the geometry setters: the static value check, the connection, the camera's
     // supported values, then the exposing check.
-    void set_bin_locked(int bin_x, int bin_y) {
-        util::check_bin(bin_x, kRequestTexts);
-        util::check_bin(bin_y, kRequestTexts);
-        if (bin_x != bin_y) {
-            throw AlpacaException("Asymmetric binning not supported", AlpacaError::InvalidValue);
-        }
+    // BinX and BinY are one value here (square binning): each setter sets both.
+    void set_bin_locked(int bin) {
+        util::check_bin(bin, kRequestTexts);
         ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
         // Check the exposure state under mutex_ (with readout_mutex_, lock order
@@ -1841,13 +1830,10 @@ private:
         // and with start_exposure reserving its start (rule 9) — a bare pre-lock check
         // is a TOCTOU (matches set_gain / set_readout_mode).
         std::lock_guard<std::mutex> rlock(readout_mutex_);
-        if (!camera_info_valid_) {
-            throw AlpacaException("Camera info not valid", AlpacaError::DriverException);
-        }
-        util::check_bin_supported(bin_x, camera_info_.supported_bins, kRequestTexts);
+        util::check_bin_supported(bin, camera_info_.supported_bins, kRequestTexts);
         ensure_not_exposing();
-        if (bin_ == bin_x) return;
-        bin_ = bin_x;
+        if (bin_ == bin) return;
+        bin_ = bin;
         // Bound by the EVEN sensor size, matching start_exposure's max_w/max_h
         // (Toupcam_put_Roi needs an even sensor span). Using the raw size here
         // would let num_x_ exceed what start_exposure allows on an odd-width
@@ -1961,6 +1947,12 @@ std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, in
 void set_disconnect_gap_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
     if (auto* camera = dynamic_cast<ToupTekCameraDriver*>(&driver)) {
         camera->set_disconnect_gap_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* camera = dynamic_cast<ToupTekCameraDriver*>(&driver)) {
+        camera->set_pulse_spawn_for_testing(std::move(spawn));
     }
 }
 

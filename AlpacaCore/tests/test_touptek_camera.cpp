@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/touptek/touptek_camera_driver.h>
 #include <alpacacore/version.h>
 
@@ -22,7 +23,10 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -1393,5 +1397,317 @@ TEST_CASE("ToupTek Camera Driver - a version the camera does not report is left 
     fake.hw_version = "";
     driver->set_connected(true);
     CHECK(driver->get_device_firmware() == std::nullopt);
+    driver->set_connected(false);
+}
+
+// --- Line coverage (#2892): each case reaches its lines through FakeToupTekSDK ---
+
+namespace {
+
+namespace AlpacaError = alpacacore::AlpacaError;
+
+// Every message the block logs at `level` from `component`; restores the sink and the level after.
+struct LogCapture {
+    std::vector<std::string> messages;
+    alpacacore::logging::LogSink previous_sink = alpacacore::logging::get_log_sink();
+    alpacacore::logging::LogLevel previous_level = alpacacore::logging::get_log_level();
+    std::mutex mutex;
+    LogCapture(alpacacore::logging::LogLevel level, std::string component) {
+        alpacacore::logging::set_log_level(level);
+        alpacacore::logging::set_log_sink(
+            [this, level, component = std::move(component)](alpacacore::logging::LogLevel at, std::string_view from,
+                                                            std::string_view message) {
+                if (at != level || from != component) return;
+                std::lock_guard<std::mutex> lock(mutex);
+                messages.emplace_back(message);
+            });
+    }
+    ~LogCapture() {
+        alpacacore::logging::set_log_sink(previous_sink);
+        alpacacore::logging::set_log_level(previous_level);
+    }
+    LogCapture(const LogCapture&) = delete;
+    LogCapture& operator=(const LogCapture&) = delete;
+    bool has(const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& m : messages) {
+            if (m.find(text) != std::string::npos) return true;
+        }
+        return false;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("ToupTek Camera Driver - an unknown colour FourCC has no Bayer pattern and offsets 0, 0",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();
+    fake.cameras[0].is_color = true;
+    fake.raw_format = {0x11111111, 16};  // not one of the four Bayer FourCCs, not 'YYYY'
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    CHECK(driver->get_sensor_type() == alpacacore::SensorType::RGGB);
+    CHECK(driver->get_bayer_offset_x() == 0);
+    CHECK(driver->get_bayer_offset_y() == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - a production date that is not YYYYMMDD is shown as the SDK wrote it",
+          "[touptek][camera][unit][firmware][coverage]") {
+    auto fake = make_fake_camera();
+    fake.firmware_version = "4.1.2";
+    fake.production_date = "2026-3";
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    CHECK(driver->get_device_firmware() == std::optional<std::string>("4.1.2 (production date 2026-3)"));
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - an SDK version read that throws leaves the version unknown",
+          "[touptek][camera][unit][firmware][coverage]") {
+    auto fake = make_fake_camera();
+    fake.throw_from.insert("get_sdk_version");
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    CHECK(driver->get_device_sdk_version() == std::nullopt);
+}
+
+TEST_CASE("ToupTek Camera Driver - best-effort setup calls that throw keep the enumerated values and connect",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();
+    fake.cameras[0].max_width = 1280;
+    fake.cameras[0].max_height = 960;
+    fake.pixel_size_um = {5.0F, 5.0F};   // what get_pixel_size would answer
+    fake.raw_format = {0x42474752, 12};  // what get_raw_format would answer (RGGB, 12 bits)
+    for (const char* fn :
+         {"put_auto_exposure", "put_raw", "put_bitdepth", "get_size", "get_raw_format", "get_pixel_size"}) {
+        fake.throw_from.insert(fn);
+    }
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_camera_x_size() == 1280);
+    CHECK(driver->get_camera_y_size() == 960);
+    CHECK(near(driver->get_pixel_size_x(), 3.76));
+    CHECK(driver->get_sensor_type() == alpacacore::SensorType::Monochrome);
+    CHECK(driver->get_max_adu() == 65535);
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - a non-Alpaca setup failure closes the camera and fails as DriverException",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();
+    fake.before_call = [](const std::string& fn) {
+        if (fn == "put_trigger_mode") throw std::runtime_error("trigger refused");
+    };
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    std::string message;
+    CHECK(error_code_of([&] { driver->set_connected(true); }, &message) == AlpacaError::DriverException);
+    CHECK(message == "Failed to configure ToupTek camera: trigger refused");
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.ref_count("fake-cam-0") == 0);
+    CHECK(fake.physical_opens == fake.physical_closes);
+}
+
+TEST_CASE("ToupTek Camera Driver - a disconnect whose stream stop throws still closes the camera",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    fake.fail_from("stop");
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("stop") == 1);
+    CHECK(fake.ref_count("fake-cam-0") == 0);
+}
+
+TEST_CASE("ToupTek Camera Driver - an AbortExposure whose stream stop throws still leaves the camera idle",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();
+    fake.hold_wait_image(true);
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->start_exposure(1.0, true);
+    REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Exposing);
+    fake.fail_from("stop");
+    driver->abort_exposure();
+    CHECK(wait_until([&] { return driver->get_camera_state() == alpacacore::CameraState::Idle; }));
+    CHECK_FALSE(frame_ready(*driver));
+    fake.clear_fail("stop");
+    fake.release_wait_image();
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - a stream stop that throws before a binning change does not fail the exposure",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();
+    fake.deliver_frame = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->set_bin_x(2);
+    fake.fail_from("stop");
+    driver->start_exposure(0.01, true);
+    CHECK(wait_until([&] { return frame_ready(*driver); }));
+    CHECK(fake.call_count("stop") >= 1);
+    CHECK(fake.call_count("put_binning") == 1);
+    fake.clear_fail("stop");
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - the destructor of a connected camera whose close throws does not throw",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    fake.fail_from("close_camera");
+    driver.reset();  // a throw out of the destructor would terminate the run
+    CHECK(fake.call_count("close_camera") == 1);
+}
+
+TEST_CASE("ToupTek Camera Driver - CoolerPower is 0 when the TEC voltage read throws",
+          "[touptek][camera][unit][taskclock][coverage]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.throw_from.insert("get_tec_voltage_deciV");
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    // The poller's first tick reads the temperature, then fails the voltage read and keeps going.
+    REQUIRE(wait_until([&] { return fake.call_count("get_tec_voltage_deciV") >= 1; }));
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    REQUIRE(driver->get_can_get_cooler_power());
+    CHECK(driver->get_cooler_power() == 0.0);
+    CHECK(fake.call_count("get_tec_voltage_deciV") == 2);  // the getter's own live read failed too
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - IsPulseGuiding is false when the SDK guide state read throws",
+          "[touptek][camera][unit][taskclock][coverage]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera(true);
+    fake.guiding = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    driver->pulse_guide(0, 500);
+    REQUIRE(driver->get_is_pulse_guiding());
+    fake.fail_from("is_guiding");
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+    fake.clear_fail("is_guiding");
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - PulseGuide refusals and the East and West directions",
+          "[touptek][camera][unit][taskclock][coverage]") {
+    using alpacacore::vendor::touptek::ToupGuideDirection;
+    alpacacore::test::FakeTaskClock clock;
+    {
+        auto fake = make_fake_camera(false);  // no ST4 port
+        auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+        driver->set_connected(true);
+        require_alpaca_error([&] { driver->pulse_guide(0, 100); }, AlpacaError::NotImplemented);
+        driver->set_connected(false);
+    }
+    auto fake = make_fake_camera(true);
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    require_alpaca_error([&] { driver->pulse_guide(-1, 100); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->pulse_guide(4, 100); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->pulse_guide(0, 0); }, AlpacaError::InvalidValue);
+    CHECK(fake.call_count("pulse_guide") == 0);
+    driver->pulse_guide(2, 100);
+    CHECK(fake.last_guide_direction == ToupGuideDirection::East);
+    driver->pulse_guide(3, 100);
+    CHECK(fake.last_guide_direction == ToupGuideDirection::West);
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - a refused pulse timer thread fails PulseGuide and leaves no pulse running",
+          "[touptek][camera][unit][taskclock][coverage]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera(true);
+    fake.guiding = true;  // the SDK would report the pulse as running
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    alpacacore::vendor::touptek::set_pulse_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    driver->set_connected(true);
+    require_alpaca_error([&] { driver->pulse_guide(0, 100); }, AlpacaError::DriverException);
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - a CG register no listed mode matches reads as mode 0",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();
+    fake.cameras[0].supports_cg = true;
+    fake.cameras[0].supports_cghdr = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_readout_modes() == std::vector<std::string>{"HCG", "LCG", "HDR"});
+    driver->set_readout_mode(2);  // HDR: the CG register reads 2
+    CHECK(driver->get_readout_mode() == 2);
+    driver->set_connected(false);
+
+    // The same camera enumerated without HDR: the register still reads 2, which no mode lists.
+    fake.cameras[0].supports_cghdr = false;
+    driver->set_connected(true);
+    REQUIRE(driver->get_readout_modes() == std::vector<std::string>{"HCG", "LCG"});
+    CHECK(driver->get_readout_mode() == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - a High Full Well only camera lists Normal and High Full Well",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();
+    fake.cameras[0].supports_high_fullwell = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    CHECK(driver->get_readout_modes() == std::vector<std::string>{"Normal", "High Full Well"});
+    driver->set_readout_mode(1);
+    CHECK(fake.call_count("put_high_fullwell") == 1);
+    CHECK(driver->get_readout_mode() == 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - a disconnected in-range ReadoutMode or Offset write is NotConnected",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    REQUIRE(driver->get_readout_modes() == std::vector<std::string>{"Normal"});
+    require_alpaca_error([&] { driver->set_readout_mode(1); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->set_readout_mode(0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_offset(0); }, AlpacaError::NotConnected);
+}
+
+TEST_CASE("ToupTek Camera Driver - Offset is not implemented on a camera without a black level",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();  // supports_blacklevel is false
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    require_alpaca_error([&] { (void)driver->get_offset(); }, AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { driver->set_offset(0); }, AlpacaError::PropertyNotImplemented);
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - a start-up enumeration that throws leaves the identity to the connect",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();
+    fake.throw_from.insert("enumerate_cameras");
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    CHECK(driver->get_name() == "ToupTek Camera");
+    fake.throw_from.clear();
+    driver->set_connected(true);
+    CHECK(driver->get_name() != "ToupTek Camera");
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - at Debug level the exposure logs the frame size it got",
+          "[touptek][camera][unit][coverage]") {
+    auto fake = make_fake_camera();
+    fake.deliver_frame = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    LogCapture capture(alpacacore::logging::LogLevel::Debug, "ToupTek");
+    driver->start_exposure(0.01, true);
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+    CHECK(capture.has("Frame 1920x1080 for ROI 1920x1080 at bin 1"));
     driver->set_connected(false);
 }
