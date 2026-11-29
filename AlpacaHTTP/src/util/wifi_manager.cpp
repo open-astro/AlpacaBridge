@@ -804,25 +804,38 @@ std::vector<char> genl_build(std::uint16_t nl_type, std::uint8_t genl_cmd, std::
     return buf;
 }
 
+// Every request carries NLM_F_ACK, so the kernel answers with its reply
+// datagram(s) and then a separate ACK (an NLMSG_ERROR, error 0 on success),
+// or with the error alone. Read through that NLMSG_ERROR: reading one datagram
+// left the ACK queued, and the next request on the socket read it as its own
+// answer (issue #2898). `reply` holds every datagram read, in order.
 void genl_send_recv(int fd, std::vector<char>& msg, std::vector<char>& reply) {
     if (send(fd, msg.data(), msg.size(), 0) < 0) {
         throw WifiError(std::string("netlink send: ") + alpacacore::util::errno_string(errno));
     }
+    reply.clear();
     // The GETFAMILY descriptor can be large on some drivers. MSG_TRUNC
     // makes recv() return the real datagram length even when it exceeds
     // the buffer, so truncation is detected instead of parsing a partial
     // message (PR #198 review).
-    reply.resize(32768);
-    // Blocking recv under a WifiManager mutex is intentional: netlink
-    // round-trips are local and fast, and the mutexes exist to serialize
-    // whole operations, not to bound their latency.
-    // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): local netlink, serialized on purpose
-    ssize_t n = recv(fd, reply.data(), reply.size(), MSG_TRUNC);
-    if (n < 0) throw WifiError(std::string("netlink recv: ") + alpacacore::util::errno_string(errno));
-    if (static_cast<size_t>(n) > reply.size()) {
-        throw WifiError("netlink reply truncated (" + std::to_string(n) + " bytes)");
+    std::vector<char> datagram(32768);
+    for (bool acked = false; !acked;) {
+        // Blocking recv under a WifiManager mutex is intentional: netlink
+        // round-trips are local and fast, and the mutexes exist to serialize
+        // whole operations, not to bound their latency.
+        // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): local netlink, serialized on purpose
+        ssize_t n = recv(fd, datagram.data(), datagram.size(), MSG_TRUNC);
+        if (n < 0) throw WifiError(std::string("netlink recv: ") + alpacacore::util::errno_string(errno));
+        if (static_cast<size_t>(n) > datagram.size()) {
+            throw WifiError("netlink reply truncated (" + std::to_string(n) + " bytes)");
+        }
+        size_t remaining = static_cast<size_t>(n);
+        for (auto* nlh = reinterpret_cast<nlmsghdr*>(datagram.data()); NLMSG_OK(nlh, remaining);
+             nlh = NLMSG_NEXT(nlh, remaining)) {
+            acked = acked || nlh->nlmsg_type == NLMSG_ERROR;
+        }
+        reply.insert(reply.end(), datagram.begin(), datagram.begin() + NLMSG_ALIGN(n));
     }
-    reply.resize(static_cast<size_t>(n));
 }
 
 std::uint16_t nl80211_family_id(int fd) {
