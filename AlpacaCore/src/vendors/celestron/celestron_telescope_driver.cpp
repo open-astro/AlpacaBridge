@@ -4689,7 +4689,8 @@ private:
                           "forced meridian flip: curr=%c dest=%d ha=%.2fh "
                           "ra_raw=0x%06X dec_raw=0x%06X",
                           hw_side, dest, ha, ra_raw_out, dec_raw_out);
-            ALPACA_LOG_WARN("Celestron", std::string(buf));
+            // INFO: a GoTo that needs the flip is a client-triggered refusal (#2767, decision 0007 rule 9).
+            ALPACA_LOG_INFO("Celestron", std::string(buf));
         }
         return true;
     }

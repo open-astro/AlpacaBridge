@@ -3008,6 +3008,19 @@ int mc_goto_fast_count(FakeCelestronHandset& st) {
 
 TEST_CASE("Celestron NexStar - a GoTo that needs the forced meridian flip is refused and sends no motor GOTO",
           "[celestron][telescope][async][goto-safety]") {
+    // A refusal a client can trigger is not logged at WARNING or above (decision 0007 rule 9).
+    std::atomic<int> flip_warnings{0};
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
+    } sink_guard;
+    alpacacore::logging::set_log_sink(
+        [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
+            if (level >= alpacacore::logging::LogLevel::Warn && component == "Celestron" &&
+                message.find("meridian flip") != std::string_view::npos) {
+                ++flip_warnings;
+            }
+        });
     auto st = make_handset();
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
@@ -3039,6 +3052,7 @@ TEST_CASE("Celestron NexStar - a GoTo that needs the forced meridian flip is ref
     CHECK(st->goto_requests.load() == 0);
     CHECK(driver->get_right_ascension() == ra_before);
     CHECK(driver->get_declination() == dec_before);
+    CHECK(flip_warnings.load() == 0);
 
     // A target that needs no flip slews as before: one HC GOTO, still no motor GOTO.
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
