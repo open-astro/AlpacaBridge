@@ -200,6 +200,34 @@ TEST_CASE("ZWO frame format is written in the clock regime of the exposure it se
             CHECK(at_trigger > kSlowClockAboveUs);
         }
     }
+    SECTION("bin 1: the rewrite keeps an offset sub-frame's geometry") {
+        camera->set_num_x(8);
+        camera->set_num_y(4);
+        camera->set_start_x(8);  // the SDK would centre this sub-frame at (4, 2)
+        camera->set_start_y(4);
+        const auto set_format = sdk.raw_get_roi_format(sdk.camera.camera_id);
+        std::optional<FakeZWOSDK::ROIDescription> format_at_trigger;
+        std::optional<alpacacore::vendor::zwo::ZWOStartPos> start_at_trigger;
+        sdk.before_call = [&, previous = sdk.before_call](const std::string& name) {
+            previous(name);
+            if (name != "start_exposure") return;
+            std::lock_guard lock(hook_mutex);
+            format_at_trigger = sdk.raw_get_roi_format(sdk.camera.camera_id);
+            start_at_trigger = sdk.raw_get_start_pos(sdk.camera.camera_id);
+        };
+        expose(2.0);
+        std::lock_guard lock(hook_mutex);
+        REQUIRE(format_and_trigger.size() == 1);
+        CHECK(format_and_trigger[0].first > kSlowClockAboveUs);  // the body rewrote the format
+        REQUIRE(format_at_trigger.has_value());
+        REQUIRE(start_at_trigger.has_value());
+        CHECK(format_at_trigger->width == 8);
+        CHECK(format_at_trigger->height == 4);
+        CHECK(format_at_trigger->bin == 1);
+        CHECK(format_at_trigger->image_type == set_format.image_type);
+        CHECK(start_at_trigger->start_x == 8);
+        CHECK(start_at_trigger->start_y == 4);
+    }
     SECTION("bin 1: a frame, a size change, then long and short exposures") {
         expose(2.0);
         camera->set_num_x(8);  // the setter writes the format at the fast clock again

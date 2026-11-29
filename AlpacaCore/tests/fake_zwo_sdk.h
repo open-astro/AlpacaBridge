@@ -378,6 +378,8 @@ public:
         std::lock_guard lock(mutex_);
         require_open_locked(camera_id);
         roi_ = {width, height, bin, type};
+        // ASISetROIFormat centres the ROI on the sensor; the caller sets the start position again after it.
+        start_pos_ = {(camera.max_width / bin - width) / 2, (camera.max_height / bin - height) / 2};
     }
 
     StartPosition raw_get_start_pos(int camera_id) {
