@@ -3747,6 +3747,10 @@ TEST_CASE("OnStep limit stop - a flip a limit stops part-way fails even when the
         show(rig, "NpET187#");  // the position is unchanged
         CHECK_NOTHROW(rig.driver->get_slewing());
     }
+    SECTION("stopped where it started: still west, at the position (#2885)") {
+        show(rig, "nNpEW187#");  // the side the flip left is the side it ended on
+        CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::DriverException);
+    }
 }
 
 // The kept stop is raised until the next motion command or a reconnect clears it (the shared rule "A failed async
