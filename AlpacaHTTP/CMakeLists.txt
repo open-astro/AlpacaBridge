@@ -647,8 +647,15 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_link_libraries(test_yaml_comment alpacahttp)
     add_test(NAME test_yaml_comment COMMAND test_yaml_comment)
 
-    add_executable(test_wifi_manager tests/test_wifi_manager.cpp)
+    # Issue #2898: the manager over a fake NetworkManager bus and a fake nl80211.
+    # fake_nm_bus.cpp defines every sd-bus and netlink call wifi_manager.cpp makes,
+    # so this binary never reaches the host's system bus or the kernel's nl80211;
+    # with --as-needed libsystemd is then not loaded at all, which a case checks.
+    # fake_task_clock.h (the scan's settle wait) lives under AlpacaCore/tests.
+    add_executable(test_wifi_manager tests/test_wifi_manager.cpp tests/fake_nm_bus.cpp)
     target_link_libraries(test_wifi_manager alpacahttp)
+    target_link_options(test_wifi_manager PRIVATE "LINKER:--as-needed")
+    target_include_directories(test_wifi_manager PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/tests)
     add_test(NAME test_wifi_manager COMMAND test_wifi_manager)
 
     add_executable(test_wifi_ssid tests/test_wifi_ssid.cpp)

@@ -12,11 +12,21 @@
 
 #include <alpacacore/util/logging.h>
 #include <alpacahttp/wifi_manager.h>
+#include <dlfcn.h>
+#include <linux/genetlink.h>
+#include <linux/netlink.h>
+#include <linux/nl80211.h>
+#include <net/if.h>
+#include <sys/socket.h>
+#include <systemd/sd-bus.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -24,9 +34,12 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
+#include "fake_nm_bus.h"
+#include "fake_task_clock.h"
 #include "test_assert.h"
 namespace alpacahttp::util {
 struct WifiManagerTestAccess {
@@ -183,6 +196,154 @@ bool has_section(const WifiSettings& settings, const std::string& section) {
 }
 
 std::string connection_id(const WifiSettings& settings) { return setting(settings, "connection", "id").string_value; }
+
+// ---- the fake NetworkManager bus (issue #2898) ----------------------------------
+
+using alpacahttp::test::DBusValue;
+using alpacahttp::test::fake_nm_bus;
+using alpacahttp::test::FakeNmBus;
+using alpacahttp::test::find_setting;
+using alpacahttp::test::from_value;
+using alpacahttp::test::NmSection;
+using alpacahttp::test::NmSettings;
+
+constexpr const char* kNm = "org.freedesktop.NetworkManager";
+constexpr const char* kNmRoot = "/org/freedesktop/NetworkManager";
+constexpr const char* kDeviceIface = "org.freedesktop.NetworkManager.Device";
+constexpr const char* kWirelessIface = "org.freedesktop.NetworkManager.Device.Wireless";
+constexpr const char* kApIface = "org.freedesktop.NetworkManager.AccessPoint";
+constexpr const char* kSettingsRoot = "/org/freedesktop/NetworkManager/Settings";
+constexpr const char* kSettingsIface = "org.freedesktop.NetworkManager.Settings";
+constexpr const char* kConnIface = "org.freedesktop.NetworkManager.Settings.Connection";
+constexpr const char* kActiveIface = "org.freedesktop.NetworkManager.Connection.Active";
+constexpr std::uint32_t kCaps2And5AndAp = 0x200 | 0x400 | 0x40;
+
+// A clean model for one case; throws when the previous case leaked a bus, message, error or socket.
+FakeNmBus& fresh_nm() {
+    auto& nm = fake_nm_bus();
+    nm.reset();
+    return nm;
+}
+
+// Nothing the manager took from the bus or the kernel is still held.
+bool quiet(const FakeNmBus& nm) {
+    return nm.live_buses() == 0 && nm.live_messages() == 0 && nm.live_errors() == 0 && nm.nl.open_sockets() == 0;
+}
+
+NmSettings nm_profile(const std::string& id, const std::string& uuid, const std::string& ssid,
+                      const std::string& mode = "infrastructure", const std::string& interface_name = "") {
+    NmSection connection{
+        {"id", DBusValue::s(id)}, {"uuid", DBusValue::s(uuid)}, {"type", DBusValue::s("802-11-wireless")}};
+    if (!interface_name.empty()) connection.emplace_back("interface-name", DBusValue::s(interface_name));
+    return {{"connection", std::move(connection)},
+            {"802-11-wireless", {{"ssid", DBusValue::bytes(ssid)}, {"mode", DBusValue::s(mode)}}}};
+}
+
+void add_setting(NmSettings& settings, const std::string& section, const std::string& key, DBusValue value) {
+    for (auto& [name, entries] : settings) {
+        if (name == section) {
+            entries.emplace_back(key, std::move(value));
+            return;
+        }
+    }
+    settings.push_back({section, {{key, std::move(value)}}});
+}
+
+// The settings the manager sent in the last call of `member` (AddConnection or Update).
+NmSettings sent_settings(const FakeNmBus& nm, std::string_view member) {
+    const auto* call = nm.last(member);
+    EXPECT(call != nullptr && call->args.size() == 1);
+    return from_value(call->args[0]);
+}
+
+std::string text_of(const NmSettings& settings, std::string_view section, std::string_view key) {
+    const DBusValue* v = find_setting(settings, section, key);
+    return v ? v->text : std::string("<absent>");
+}
+
+template <class F>
+std::string wifi_error(F&& f) {
+    try {
+        f();
+    } catch (const WifiError& e) {
+        return e.what();
+    }
+    return {};
+}
+
+void write_text(const std::string& path, const std::string& text) { std::ofstream(path) << text; }
+
+// Appends a value tree to a message through the sd-bus calls a caller would make.
+void append_tree(sd_bus_message* m, const DBusValue& v) {
+    switch (v.sig[0]) {
+        case 's':
+        case 'o':
+            EXPECT(sd_bus_message_append(m, v.sig.c_str(), v.text.c_str()) > 0);
+            break;
+        case 'b':
+        case 'i':
+            EXPECT(sd_bus_message_append(m, v.sig.c_str(), static_cast<int>(v.number)) > 0);
+            break;
+        case 'u':
+            EXPECT(sd_bus_message_append(m, "u", static_cast<std::uint32_t>(v.number)) > 0);
+            break;
+        case 'a':
+            if (v.sig == "ay") {
+                EXPECT(sd_bus_message_append_array(m, 'y', v.text.data(), v.text.size()) >= 0);
+                break;
+            }
+            EXPECT(sd_bus_message_open_container(m, 'a', v.contents.c_str()) >= 0);
+            for (const auto& item : v.items) append_tree(m, item);
+            EXPECT(sd_bus_message_close_container(m) >= 0);
+            break;
+        default:  // v or {}
+            EXPECT(sd_bus_message_open_container(m, v.sig[0] == 'v' ? 'v' : 'e', v.contents.c_str()) >= 0);
+            for (const auto& item : v.items) append_tree(m, item);
+            EXPECT(sd_bus_message_close_container(m) >= 0);
+            break;
+    }
+}
+
+// One nl80211 interface known to if_nametoindex and to the kernel's GET_INTERFACE.
+void add_nl_interface(FakeNmBus& nm, const std::string& name, unsigned index, std::uint32_t iftype,
+                      bool wireless = true) {
+    nm.nl.interfaces.push_back({name, index, iftype, wireless});
+}
+
+// A raw generic-netlink request, built here so the fake's own cases do not use the manager's builder.
+std::vector<char> genl_request(std::uint16_t type, std::uint16_t flags, std::uint8_t cmd, std::uint16_t attr_type,
+                               const void* data, std::uint16_t size) {
+    std::vector<char> out(NLMSG_SPACE(GENL_HDRLEN) + NLA_HDRLEN + NLA_ALIGN(size), 0);
+    auto* header = reinterpret_cast<nlmsghdr*>(out.data());
+    header->nlmsg_len = static_cast<std::uint32_t>(out.size());
+    header->nlmsg_type = type;
+    header->nlmsg_flags = flags;
+    header->nlmsg_seq = 7;
+    auto* genl = reinterpret_cast<genlmsghdr*>(NLMSG_DATA(header));
+    genl->cmd = cmd;
+    genl->version = 1;
+    auto* attr = reinterpret_cast<nlattr*>(reinterpret_cast<char*>(genl) + GENL_HDRLEN);
+    attr->nla_type = attr_type;
+    attr->nla_len = static_cast<std::uint16_t>(NLA_HDRLEN + size);
+    std::memcpy(reinterpret_cast<char*>(attr) + NLA_HDRLEN, data, size);
+    return out;
+}
+
+// The message type of each datagram waiting on fd (-1 for an error number, then the error).
+std::vector<int> drain_types(int fd, std::vector<int>* errors = nullptr) {
+    std::vector<int> types;
+    char buffer[65536];
+    for (;;) {
+        const ssize_t n = recv(fd, buffer, sizeof buffer, 0);
+        if (n < 0) break;
+        const auto* header = reinterpret_cast<const nlmsghdr*>(buffer);
+        types.push_back(header->nlmsg_type);
+        if (header->nlmsg_type == NLMSG_ERROR && errors) {
+            errors->push_back(static_cast<const nlmsgerr*>(NLMSG_DATA(header))->error);
+        }
+    }
+    return types;
+}
 
 }  // namespace
 
@@ -759,6 +920,418 @@ int main() {
         } catch (const WifiError&) {
         }
         EXPECT(single.patch_calls == 0);
+    }
+
+    {
+        // case: FakeNmBus keeps libsystemd out of the process and counts the bus it hands out
+        // Safety (issue #2898): every sd-bus symbol this binary uses is the fake's, so the real library is
+        // not loaded and nothing here can reach the host's system bus.
+        EXPECT(dlsym(RTLD_DEFAULT, "sd_bus_open_system") == nullptr);
+        auto& nm = fresh_nm();
+        sd_bus* bus = nullptr;
+        EXPECT(sd_bus_default_system(&bus) >= 0 && bus != nullptr);
+        EXPECT(nm.live_buses() == 1);
+        sd_bus_unref(bus);
+        EXPECT(nm.live_buses() == 0);
+        nm.script("sd_bus_default_system", {-ECONNREFUSED});
+        bus = nullptr;
+        EXPECT(sd_bus_default_system(&bus) == -ECONNREFUSED && bus == nullptr);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: FakeNmBus reads and builds messages by libsystemd's rules
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0");
+        nm.add_device("wlan1");
+        NmSettings profile = nm_profile("Home", "uuid-home", "Home");
+        add_setting(profile, "ipv4", "dns", DBusValue::array("u", {DBusValue::u(0x08080808)}));
+        const std::string conn = nm.add_connection(profile);
+        sd_bus* bus = nullptr;
+        sd_bus_default_system(&bus);
+        sd_bus_error err = SD_BUS_ERROR_NULL;
+        sd_bus_message* m = nullptr;
+        EXPECT(sd_bus_call_method(bus, kNm, kNmRoot, kNm, "GetDevices", &err, &m, "") >= 0);
+        const char* path = nullptr;
+        EXPECT(sd_bus_message_read(m, "s", &path) == -ENXIO);  // a type mismatch
+        EXPECT(sd_bus_message_enter_container(m, 'a', "s") == -ENXIO);
+        EXPECT(sd_bus_message_enter_container(m, 'a', "o") > 0);
+        EXPECT(sd_bus_message_read(m, "o", &path) > 0);
+        EXPECT(sd_bus_message_exit_container(m) == -EBUSY);  // an unread element: stays inside
+        EXPECT(sd_bus_message_read(m, "o", &path) > 0 && std::string(path) == nm.devices[1].path);
+        char type = 'x';
+        const char* contents = "x";
+        EXPECT(sd_bus_message_peek_type(m, &type, &contents) == 0 && type == 0 && contents == nullptr);
+        EXPECT(sd_bus_message_read(m, "o", &path) == 0);  // the end of an array reads 0
+        EXPECT(sd_bus_message_exit_container(m) > 0);
+        EXPECT(sd_bus_message_read(m, "o", &path) == -ENXIO);  // the end of the message does not
+        EXPECT(sd_bus_message_exit_container(m) == -ENXIO);
+        sd_bus_message_unref(m);
+
+        m = nullptr;
+        EXPECT(sd_bus_call_method(bus, kNm, conn.c_str(), kConnIface, "GetSettings", &err, &m, "") >= 0);
+        EXPECT(sd_bus_message_enter_container(m, 'a', "{sa{sv}}") > 0);
+        EXPECT(sd_bus_message_enter_container(m, 'e', "sa{sv}") > 0);
+        const char* name = nullptr;
+        EXPECT(sd_bus_message_read(m, "s", &name) > 0 && std::string(name) == "connection");
+        EXPECT(sd_bus_message_exit_container(m) == -EBUSY);  // the entry's value is unread
+        EXPECT(sd_bus_message_skip(m, "a{sv}") > 0);
+        EXPECT(sd_bus_message_exit_container(m) > 0);
+        EXPECT(sd_bus_message_skip(m, "{sa{sv}}") > 0);  // 802-11-wireless
+        EXPECT(sd_bus_message_enter_container(m, 'e', nullptr) > 0);
+        EXPECT(sd_bus_message_read(m, "s", &name) > 0 && std::string(name) == "ipv4");
+        EXPECT(sd_bus_message_enter_container(m, 'a', "{sv}") > 0);
+        EXPECT(sd_bus_message_enter_container(m, 'e', "sv") > 0);
+        EXPECT(sd_bus_message_read(m, "s", &name) > 0 && std::string(name) == "dns");
+        EXPECT(sd_bus_message_peek_type(m, &type, &contents) > 0 && type == 'v' && std::string(contents) == "au");
+        EXPECT(sd_bus_message_enter_container(m, 'v', "u") == -ENXIO);
+        sd_bus_message* copy = nullptr;
+        EXPECT(sd_bus_message_new_method_call(bus, &copy, kNm, conn.c_str(), kConnIface, "Update") >= 0);
+        EXPECT(sd_bus_message_copy(copy, m, 0) > 0);  // one complete type, and the source moves past it
+        EXPECT(sd_bus_message_peek_type(m, &type, &contents) == 0);
+        EXPECT(sd_bus_call(bus, copy, 0, &err, nullptr) == -EINVAL);  // an Update of one variant: refused, but seen
+        sd_bus_error_free(&err);
+        EXPECT(nm.last("Update")->args.size() == 1 && nm.last("Update")->args[0].sig == "v" &&
+               nm.last("Update")->args[0].contents == "au");
+        sd_bus_message_unref(copy);
+        sd_bus_message_unref(m);
+
+        // An empty ay leaves the data pointer as it was, as sd-bus does.
+        nm.add_access_point(nm.devices[0].path, "", 2412, 10);
+        m = nullptr;
+        EXPECT(sd_bus_get_property(bus, kNm, nm.access_points[0].path.c_str(), kApIface, "Ssid", &err, &m, "ay") >= 0);
+        const void* data = &nm;
+        std::size_t size = 99;
+        EXPECT(sd_bus_message_read_array(m, 'y', &data, &size) > 0 && size == 0 && data == &nm);
+        sd_bus_message_unref(m);
+
+        // Building: an empty variant cannot close, a variant holds one value, a dict entry needs an array.
+        sd_bus_message* call = nullptr;
+        EXPECT(sd_bus_message_new_method_call(bus, &call, kNm, conn.c_str(), kConnIface, "Update") >= 0);
+        EXPECT(sd_bus_message_open_container(call, 'e', "sv") == -ENXIO);
+        EXPECT(sd_bus_message_open_container(call, 'v', "s") >= 0);
+        EXPECT(sd_bus_message_close_container(call) == -EINVAL);
+        EXPECT(sd_bus_message_append(call, "u", 1u) == -ENXIO);
+        EXPECT(sd_bus_message_append(call, "s", "one") > 0);
+        EXPECT(sd_bus_message_append(call, "s", "two") == -ENXIO);
+        EXPECT(sd_bus_message_close_container(call) >= 0);
+        EXPECT(sd_bus_message_close_container(call) == -EINVAL);
+        EXPECT(sd_bus_message_open_container(call, 'a', "s") >= 0);
+        EXPECT(sd_bus_call(bus, call, 0, &err, nullptr) == -EBADMSG);  // an open container cannot be sent
+        sd_bus_message_unref(call);
+        sd_bus_unref(bus);
+        EXPECT(err.name == nullptr);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: FakeNmBus checks property types and interfaces as sd-bus and NetworkManager do
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0", "AA:AA:AA:AA:AA:01");
+        nm.add_device("eth0", "", 0, 1);
+        nm.add_access_point(nm.devices[0].path, "Home", 5180, 70);
+        sd_bus* bus = nullptr;
+        sd_bus_default_system(&bus);
+        const std::string wlan0 = nm.devices[0].path;
+        sd_bus_error err = SD_BUS_ERROR_NULL;
+        char* text = nullptr;
+        // ActiveConnection is an object path: reading it as a string fails sd-bus's type check.
+        EXPECT(sd_bus_get_property_string(bus, kNm, wlan0.c_str(), kDeviceIface, "ActiveConnection", &err, &text) ==
+               -ENXIO);
+        EXPECT(text == nullptr && err.name != nullptr && nm.live_errors() == 1);
+        sd_bus_error_free(&err);
+        EXPECT(err.name == nullptr && nm.live_errors() == 0);
+        sd_bus_message* m = nullptr;
+        EXPECT(sd_bus_get_property(bus, kNm, wlan0.c_str(), kDeviceIface, "ActiveConnection", &err, &m, "o") >= 0);
+        const char* path = nullptr;
+        EXPECT(sd_bus_message_read(m, "o", &path) > 0 && std::string(path) == "/");
+        sd_bus_message_unref(m);
+        EXPECT(sd_bus_get_property_string(bus, kNm, wlan0.c_str(), kWirelessIface, "PermHwAddress", &err, &text) >= 0);
+        EXPECT(std::string(text) == "AA:AA:AA:AA:AA:01");
+        free(text);
+        // The wrong interface, an ethernet device's Wireless interface, an unknown object.
+        EXPECT(sd_bus_get_property_string(bus, kNm, wlan0.c_str(), kDeviceIface, "PermHwAddress", &err, &text) ==
+               -EINVAL);
+        sd_bus_error_free(&err);
+        std::uint64_t value = 0;
+        EXPECT(sd_bus_get_property_trivial(bus, kNm, nm.devices[1].path.c_str(), kWirelessIface, "WirelessCapabilities",
+                                           &err, 'u', &value) == -EINVAL);
+        sd_bus_error_free(&err);
+        EXPECT(sd_bus_get_property_trivial(bus, kNm, "/org/freedesktop/NetworkManager/Devices/99", kDeviceIface,
+                                           "State", &err, 'u', &value) == -EBADR);
+        EXPECT(std::string(err.name) == "org.freedesktop.DBus.Error.UnknownObject");
+        sd_bus_error_free(&err);
+        // A trivial read writes only the asked type's bytes, and only of the property's own type.
+        value = 0xffffffffffffff00ULL;
+        const char* ap = nm.access_points[0].path.c_str();
+        EXPECT(sd_bus_get_property_trivial(bus, kNm, ap, kApIface, "Strength", &err, 'y', &value) >= 0);
+        EXPECT(value == 0xffffffffffffff46ULL);
+        EXPECT(sd_bus_get_property_trivial(bus, kNm, ap, kApIface, "Strength", &err, 'u', &value) == -ENXIO);
+        sd_bus_error_free(&err);
+        // A different destination is not NetworkManager.
+        EXPECT(sd_bus_get_property_trivial(bus, "org.example.Other", ap, kApIface, "Strength", &err, 'y', &value) < 0);
+        sd_bus_error_free(&err);
+        // Only WirelessEnabled is writable, and only as a boolean.
+        EXPECT(sd_bus_set_property(bus, kNm, kNmRoot, kNm, "WirelessEnabled", &err, "b", 0) >= 0);
+        EXPECT(!nm.wireless_enabled);
+        EXPECT(sd_bus_set_property(bus, kNm, kNmRoot, kNm, "WirelessEnabled", &err, "u", 1u) == -EINVAL);
+        sd_bus_error_free(&err);
+        EXPECT(sd_bus_set_property(bus, kNm, wlan0.c_str(), kDeviceIface, "State", &err, "u", 100u) == -EPERM);
+        sd_bus_error_free(&err);
+        sd_bus_unref(bus);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: FakeNmBus stores settings as NetworkManager does, without secrets on the way out
+        auto& nm = fresh_nm();
+        sd_bus* bus = nullptr;
+        sd_bus_default_system(&bus);
+        sd_bus_error err = SD_BUS_ERROR_NULL;
+        const auto send_settings = [&](const char* path, const char* iface, const char* member,
+                                       const NmSettings& settings, sd_bus_message** reply) {
+            sd_bus_message* call = nullptr;
+            sd_bus_message_new_method_call(bus, &call, kNm, path, iface, member);
+            append_tree(call, alpacahttp::test::to_value(settings));
+            const int r = sd_bus_call(bus, call, 0, &err, reply);
+            sd_bus_message_unref(call);
+            return r;
+        };
+        NmSettings no_id = nm_profile("", "uuid-x", "Net");
+        EXPECT(send_settings(kSettingsRoot, kSettingsIface, "AddConnection", no_id, nullptr) < 0);
+        EXPECT(std::string(err.message) == "connection.id: property is missing");
+        sd_bus_error_free(&err);
+        NmSettings no_ssid = nm_profile("Net", "uuid-x", "");
+        EXPECT(send_settings(kSettingsRoot, kSettingsIface, "AddConnection", no_ssid, nullptr) < 0);
+        sd_bus_error_free(&err);
+        // A missing uuid is generated; a duplicate is refused.
+        NmSettings secured = nm_profile("Net", "", "Net");
+        secured[0].second.erase(secured[0].second.begin() + 1);
+        add_setting(secured, "802-11-wireless-security", "key-mgmt", DBusValue::s("wpa-psk"));
+        add_setting(secured, "802-11-wireless-security", "psk", DBusValue::s("secret-psk"));
+        sd_bus_message* reply = nullptr;
+        EXPECT(send_settings(kSettingsRoot, kSettingsIface, "AddConnection", secured, &reply) > 0);
+        const char* path = nullptr;
+        EXPECT(sd_bus_message_read(reply, "o", &path) > 0);
+        const std::string conn = path;
+        sd_bus_message_unref(reply);
+        const std::string uuid = text_of(nm.connection(conn)->settings, "connection", "uuid");
+        EXPECT(uuid.rfind("fake-uuid-", 0) == 0);
+        EXPECT(send_settings(kSettingsRoot, kSettingsIface, "AddConnection", nm.connection(conn)->settings, nullptr) <
+               0);
+        sd_bus_error_free(&err);
+        // GetSettings never returns the secret; an Update that leaves it out keeps it.
+        reply = nullptr;
+        EXPECT(sd_bus_call_method(bus, kNm, conn.c_str(), kConnIface, "GetSettings", &err, &reply, "") > 0);
+        EXPECT(text_of(from_value(nm.last("GetSettings")->reply.at(0)), "802-11-wireless-security", "psk") ==
+               "<absent>");
+        EXPECT(text_of(from_value(nm.last("GetSettings")->reply.at(0)), "802-11-wireless-security", "key-mgmt") ==
+               "wpa-psk");
+        sd_bus_message_unref(reply);
+        NmSettings renamed = from_value(alpacahttp::test::to_value(nm.connection(conn)->settings));
+        renamed[0].second[0].second = DBusValue::s("Renamed");
+        alpacahttp::test::NmSection& security = renamed[2].second;
+        security.erase(security.begin() + 1);  // psk out
+        EXPECT(send_settings(conn.c_str(), kConnIface, "Update", renamed, nullptr) > 0);
+        EXPECT(text_of(nm.connection(conn)->settings, "802-11-wireless-security", "psk") == "secret-psk");
+        EXPECT(text_of(nm.connection(conn)->settings, "connection", "id") == "Renamed");
+        // An Update that drops the security section drops the secret; one without a uuid keeps it; another uuid is
+        // refused.
+        NmSettings open = nm_profile("Renamed", "", "Net");
+        open[0].second.erase(open[0].second.begin() + 1);
+        EXPECT(send_settings(conn.c_str(), kConnIface, "Update", open, nullptr) > 0);
+        EXPECT(text_of(nm.connection(conn)->settings, "802-11-wireless-security", "psk") == "<absent>");
+        EXPECT(text_of(nm.connection(conn)->settings, "connection", "uuid") == uuid);
+        EXPECT(send_settings(conn.c_str(), kConnIface, "Update", nm_profile("Renamed", "other", "Net"), nullptr) < 0);
+        EXPECT(std::string(err.message) == "connection.uuid: the UUID cannot be changed");
+        sd_bus_error_free(&err);
+        // Delete removes the profile and its activation.
+        nm.add_device("wlan0");
+        nm.activate_on(conn, nm.devices[0].path);
+        EXPECT(sd_bus_call_method(bus, kNm, conn.c_str(), kConnIface, "Delete", &err, nullptr, "") > 0);
+        EXPECT(nm.connections.empty() && nm.active.empty() && nm.devices[0].active_connection == "/");
+        EXPECT(sd_bus_call_method(bus, kNm, conn.c_str(), kConnIface, "GetSettings", &err, nullptr, "") == -EBADR);
+        sd_bus_error_free(&err);
+        sd_bus_unref(bus);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: FakeNmBus refuses an activation NetworkManager refuses and never completes one by itself
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        const std::string ap0 = nm.add_device("ap0").path;
+        const std::string eth0 = nm.add_device("eth0", "", 0, 1).path;
+        const std::string pinned =
+            nm.add_connection(nm_profile("Home", "uuid-home", "Home", "infrastructure", "wlan0"));
+        const std::string hotspot = nm.add_connection(nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap"));
+        sd_bus* bus = nullptr;
+        sd_bus_default_system(&bus);
+        sd_bus_error err = SD_BUS_ERROR_NULL;
+        const auto activate = [&](const std::string& conn, const std::string& dev) {
+            sd_bus_message* reply = nullptr;
+            const int r = sd_bus_call_method(bus, kNm, kNmRoot, kNm, "ActivateConnection", &err, &reply, "ooo",
+                                             conn.c_str(), dev.c_str(), "/");
+            std::string active;
+            const char* p = nullptr;
+            if (r >= 0 && sd_bus_message_read(reply, "o", &p) > 0) active = p;
+            sd_bus_message_unref(reply);
+            if (r < 0) sd_bus_error_free(&err);
+            return active;
+        };
+        EXPECT(activate(pinned, ap0).empty());  // pinned to wlan0: not available on ap0
+        EXPECT(activate(pinned, eth0).empty());
+        EXPECT(activate(kSettingsRoot + std::string("/99"), wlan0).empty());
+        EXPECT(activate(pinned, kNmRoot + std::string("/Devices/99")).empty());
+        EXPECT(nm.active.empty());
+        const std::string first = activate(pinned, wlan0);
+        EXPECT(!first.empty() && nm.device(wlan0)->active_connection == first && nm.device(wlan0)->state == 40);
+        char* text = nullptr;
+        EXPECT(sd_bus_get_property_string(bus, kNm, first.c_str(), kActiveIface, "Uuid", &err, &text) >= 0);
+        EXPECT(std::string(text) == "uuid-home");
+        free(text);
+        // The hotspot replaces nothing on wlan0; on ap0 it refuses scans while it runs.
+        const std::string ap_active = activate(hotspot, ap0);
+        EXPECT(!ap_active.empty() && nm.active.size() == 2);
+        EXPECT(sd_bus_call_method(bus, kNm, ap0.c_str(), kWirelessIface, "RequestScan", &err, nullptr, "a{sv}", 0) < 0);
+        EXPECT(std::string(err.message) == "Scanning not allowed while in AP mode");
+        sd_bus_error_free(&err);
+        EXPECT(sd_bus_call_method(bus, kNm, wlan0.c_str(), kWirelessIface, "RequestScan", &err, nullptr, "a{sv}", 0) >
+               0);
+        EXPECT(nm.device(wlan0)->scan_requests == 1);
+        nm.wireless_enabled = false;
+        EXPECT(sd_bus_call_method(bus, kNm, wlan0.c_str(), kWirelessIface, "RequestScan", &err, nullptr, "a{sv}", 0) <
+               0);
+        sd_bus_error_free(&err);
+        // Activating the hotspot again moves it, Deactivate clears the device, an unknown active is refused.
+        EXPECT(!activate(hotspot, ap0).empty() && nm.active.size() == 2);
+        EXPECT(sd_bus_call_method(bus, kNm, kNmRoot, kNm, "DeactivateConnection", &err, nullptr, "o", first.c_str()) >
+               0);
+        EXPECT(nm.device(wlan0)->active_connection == "/" && nm.device(wlan0)->state == 30 && nm.active.size() == 1);
+        EXPECT(sd_bus_call_method(bus, kNm, kNmRoot, kNm, "DeactivateConnection", &err, nullptr, "o", first.c_str()) <
+               0);
+        sd_bus_error_free(&err);
+        // Arguments of the wrong D-Bus type are refused.
+        EXPECT(sd_bus_call_method(bus, kNm, kNmRoot, kNm, "DeactivateConnection", &err, nullptr, "s", first.c_str()) ==
+               -EINVAL);
+        sd_bus_error_free(&err);
+        sd_bus_unref(bus);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: FakeNl80211 answers a request with its reply and then a separate ACK, as the kernel does
+        auto& nm = fresh_nm();
+        add_nl_interface(nm, "ap0", 7, NL80211_IFTYPE_AP);
+        EXPECT(if_nametoindex("ap0") == 7 && if_nametoindex("wlan9") == 0);
+        const int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
+        EXPECT(fd >= 0 && nm.nl.open_sockets() == 1);
+        const char family[] = "nl80211";
+        auto request = genl_request(GENL_ID_CTRL, NLM_F_REQUEST | NLM_F_ACK, CTRL_CMD_GETFAMILY, CTRL_ATTR_FAMILY_NAME,
+                                    family, sizeof family);
+        EXPECT(send(fd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size()));
+        std::vector<int> errors;
+        EXPECT((drain_types(fd, &errors) == std::vector<int>{GENL_ID_CTRL, NLMSG_ERROR}));
+        EXPECT(errors == std::vector<int>{0});
+        // Without NLM_F_ACK only the reply comes back.
+        request =
+            genl_request(GENL_ID_CTRL, NLM_F_REQUEST, CTRL_CMD_GETFAMILY, CTRL_ATTR_FAMILY_NAME, family, sizeof family);
+        send(fd, request.data(), request.size(), 0);
+        EXPECT((drain_types(fd) == std::vector<int>{GENL_ID_CTRL}));
+        // GET_INTERFACE of a known and an unknown index; REQ_SET_REG without and with CAP_NET_ADMIN.
+        std::uint32_t index = 7;
+        request = genl_request(nm.nl.family_id, NLM_F_REQUEST | NLM_F_ACK, NL80211_CMD_GET_INTERFACE,
+                               NL80211_ATTR_IFINDEX, &index, sizeof index);
+        send(fd, request.data(), request.size(), 0);
+        EXPECT((drain_types(fd) == std::vector<int>{nm.nl.family_id, NLMSG_ERROR}));
+        index = 8;
+        request = genl_request(nm.nl.family_id, NLM_F_REQUEST | NLM_F_ACK, NL80211_CMD_GET_INTERFACE,
+                               NL80211_ATTR_IFINDEX, &index, sizeof index);
+        send(fd, request.data(), request.size(), 0);
+        errors.clear();
+        EXPECT((drain_types(fd, &errors) == std::vector<int>{NLMSG_ERROR}) && errors == std::vector<int>{-ENODEV});
+        const char alpha2[] = "DE";
+        request = genl_request(nm.nl.family_id, NLM_F_REQUEST | NLM_F_ACK, NL80211_CMD_REQ_SET_REG,
+                               NL80211_ATTR_REG_ALPHA2, alpha2, sizeof alpha2);
+        send(fd, request.data(), request.size(), 0);
+        errors.clear();
+        EXPECT(drain_types(fd, &errors).size() == 1 && errors == std::vector<int>{-EPERM} && nm.nl.regdom == "00");
+        nm.nl.cap_net_admin = true;
+        send(fd, request.data(), request.size(), 0);
+        errors.clear();
+        EXPECT(drain_types(fd, &errors).size() == 1 && errors == std::vector<int>{0} && nm.nl.regdom == "DE");
+        // A withheld answer: nothing arrives, and the socket does not block.
+        nm.nl.withhold_next = true;
+        send(fd, request.data(), request.size(), 0);
+        char buffer[64];
+        EXPECT(recv(fd, buffer, sizeof buffer, 0) < 0 && errno == EAGAIN);
+        EXPECT(nm.nl.requests.size() == 7 && nm.nl.requests[2].ifindex == 7 && nm.nl.requests[4].text == "DE");
+        close(fd);
+        EXPECT(nm.nl.open_sockets() == 0);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager finds the hotspot interface by its nl80211 type when no profile names it
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0", "aa:aa:aa:aa:aa:01");
+        nm.add_device("ap0", "aa:aa:aa:aa:aa:01");
+        add_nl_interface(nm, "wlan0", 3, NL80211_IFTYPE_STATION);
+        add_nl_interface(nm, "ap0", 4, NL80211_IFTYPE_AP);
+        nlohmann::json status;
+        {
+            WifiManager manager("unused");
+            status = manager.status();
+        }
+        EXPECT(status["Device"] == "wlan0" && status["ApDevice"] == "ap0" && status["Adapters"][1]["IsAp"] == true);
+        EXPECT(std::any_of(nm.nl.requests.begin(), nm.nl.requests.end(),
+                           [](const auto& r) { return r.cmd == NL80211_CMD_GET_INTERFACE && r.ifindex == 4; }));
+        // Every interface an AP type: the first hosts the hotspot, the next one is the client.
+        nm.nl.interfaces[0].iftype = NL80211_IFTYPE_AP;
+        {
+            WifiManager manager("unused");
+            status = manager.status();
+        }
+        EXPECT(status["Device"] == "ap0" && status["ApDevice"] == "wlan0");
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager treats an interface nl80211 cannot describe as not an AP interface
+        auto& nm = fresh_nm();
+        nm.add_device("ap0");
+        nm.add_device("wlan0");
+        add_nl_interface(nm, "ap0", 4, NL80211_IFTYPE_AP);
+        add_nl_interface(nm, "wlan0", 3, NL80211_IFTYPE_STATION);
+        const auto client = [&] {
+            WifiManager manager("unused");
+            return manager.status().value("Device", "");
+        };
+        EXPECT(client() == "wlan0");  // described: ap0 is the hotspot interface
+        nm.script("socket", {-EMFILE, -EMFILE, -EMFILE});
+        EXPECT(client() == "ap0");
+        nm.nl.family_present = false;
+        EXPECT(client() == "ap0");
+        nm.nl.family_present = true;
+        nm.nl.interfaces[0].wireless = false;  // a netdev nl80211 does not know: -ENODEV
+        EXPECT(client() == "ap0");
+        nm.nl.interfaces.clear();  // names if_nametoindex does not know
+        EXPECT(client() == "ap0");
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager reports a regulatory change the kernel refused and does not persist it
+        TemporaryDirectory dir;
+        auto& nm = fresh_nm();  // cap_net_admin false: the kernel answers EPERM
+        {
+            WifiManager manager(dir.path());
+            EXPECT(wifi_error([&] { manager.set_country("DE"); }) ==
+                   "REQ_SET_REG failed (needs CAP_NET_ADMIN): " + std::string(std::strerror(EPERM)));
+            EXPECT((manager.get_country() == nlohmann::json{{"Alpha2", ""}}));
+        }
+        EXPECT(nm.nl.regdom == "00" && !std::filesystem::exists(dir.path() + "/wifi_country"));
+        EXPECT(quiet(nm));
     }
 
     std::cout << "Wi-Fi profile backend tests passed\n";
