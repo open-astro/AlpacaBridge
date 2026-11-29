@@ -19,7 +19,7 @@ Since 6.0, a refused GoTo is an error that is never re-sent or re-aimed (#2510).
 Raw `Command*` calls cannot send motion, limit, site or time commands unless the
 device's `allowRawMotionCommands` setting is on (#2846). AbortSlew sends its
 stop even when the status read before it fails (#2510). A read-only
-`motionsafety` Action (PR #<this PR>, issue #2819) lets polar-alignment clients
+`motionsafety` Action (PR #2924, issue #2819) lets polar-alignment clients
 refuse an AlpacaBridge build without these fixes. Parent issue: #2395.
 
 ## Root Cause
