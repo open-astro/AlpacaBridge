@@ -1801,8 +1801,9 @@ private:
     // sensor at its slowest clock, and a frame-format or USB Limit write there paces RAW16 above the USB Limit
     // (23.95 MB/s at limit 40 instead of 17.20; frames lose bytes on a Pi 4 USB2 path). The SDK reloads the last
     // exposure from ASIconfig.xml at every open, so the register is set short before the connect's and the setters'
-    // writes. Each exposure writes its own value before it triggers and rewrites the format when its clock differs
-    // (#2850, trigger_exposure()), so the fast pacing holds for exposures up to 100 ms only.
+    // writes. Each exposure writes its own value before it triggers (trigger_exposure()): one over 100 ms writes the
+    // format at the short register and then at its own (#2850, #2912) every time, one up to 100 ms rewrites it only
+    // after a slow-clock write, so the fast pacing holds for exposures up to 100 ms only.
     void shorten_exposure_register(int camera_id,
                                    const std::unordered_map<ZWOControlType, ZWOControlCaps>& control_caps) {
         long exposure_us = kFormatWriteExposureUs;

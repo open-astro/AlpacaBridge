@@ -114,8 +114,8 @@ public:
     // runs with the register at 100 ms or under. The rig's other early times (about 40 ms early) are not modelled.
     bool stale_after_long_stop{false};
     static constexpr std::chrono::milliseconds kStaleAfterStopEarly{390};
-    // The driver's early-frame tolerance (ZWOCameraDriver::early_frame_tolerance()): 20 ms plus 0.1 % of the exposure.
     static constexpr long kSlowClockAboveUs{100'000};  // SDK 1.41: a longer register runs the slowest clock
+    // The driver's early-frame tolerance (ZWOCameraDriver::early_frame_tolerance()): 20 ms plus 0.1 % of the exposure.
     static constexpr long kEarlyFrameToleranceUs{20'000};
     static constexpr long kEarlyFrameToleranceDivisor{1000};
     static constexpr std::chrono::milliseconds kUsb2FailWindow{500};
