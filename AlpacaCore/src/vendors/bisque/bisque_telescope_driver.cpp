@@ -2243,7 +2243,8 @@ private:
         publish_measurement();
     }
 
-    // The FindHome body (#2809): sends FindHome, then polls IsSlewComplete once a second for up to 60 s. A refused
+    // The FindHome body (#2809): sends FindHome, then polls IsSlewComplete once a second up to
+    // util::kMaxHomeSearchDuration (#2823), whose expiry gets the verified stop (stop_at_deadline()). A refused
     // FindHome, a timeout or a lost link keeps its error in motion_error_, which AtHome, AtPark and Slewing raise until
     // the next motion command or a connect. A retired body (a newer motion, AbortSlew, Unpark or a disconnect) reports
     // nothing.
@@ -2271,15 +2272,18 @@ private:
                 }
                 protocol.find_home();
             }
-            const auto start = clock_.now();  // the 60 s bound runs from the send's reply
+            const auto start = clock_.now();  // the bound runs from the send's reply
             while (true) {
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (!owns()) return;
                 }
-                if (clock_.now() - start > std::chrono::seconds(60)) {
-                    fail("FindHome timed out after 60 seconds" +
-                         (last_error.empty() ? "" : "; last IsSlewComplete error: " + last_error));
+                if (clock_.now() - start >= util::kMaxHomeSearchDuration) {  // #2823: the shared home-search bound
+                    stop_at_deadline(ctx, owns,
+                                     "FindHome timed out after " +
+                                         std::to_string(util::kMaxHomeSearchDuration.count()) + " seconds" +
+                                         (last_error.empty() ? "" : "; last IsSlewComplete error: " + last_error),
+                                     [&] { homing_ = false; });
                     return;
                 }
                 try {
@@ -2310,31 +2314,39 @@ private:
         publish_measurement();
     }
 
-    // Park's deadline (#2410, #2824): util::park_time_budget(), then util::run_verified_stop() with Abort() (TheSkyX's
-    // Park docs monitor a park with IsSlewComplete). A stop that does not verify keeps Slewing true and is sent again
-    // kFailedStopRetry later by the poll. A newer Park, an AbortSlew, an Unpark or a disconnect (`claim` retired,
-    // parking_) owns the mount and is left alone. Call with no driver lock held.
+    // Park's deadline (#2410, #2824): util::park_time_budget(), then stop_at_deadline(). A newer Park, an AbortSlew,
+    // an Unpark or a disconnect (`claim` retired, parking_) owns the mount and is left alone. Call with no driver lock
+    // held.
     void stop_timed_out_park(util::OperationContext& ctx, const util::MotionClaim& claim,
                              const std::string& last_error) {
         const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(util::park_time_budget()).count();
-        const std::string timed_out = "Park timed out after " + std::to_string(seconds) + " seconds" +
-                                      (last_error.empty() ? "" : "; last IsParked error: " + last_error);
+        stop_at_deadline(
+            ctx, [&] { return parking_ && motion_owner_.stop_reason(claim) == util::StopReason::None; },
+            "Park timed out after " + std::to_string(seconds) + " seconds" +
+                (last_error.empty() ? "" : "; last IsParked error: " + last_error),
+            [] {});
+    }
+
+    // A Park or FindHome body past its deadline (#2824, #2823): util::run_verified_stop() with Abort() (TheSkyX's Park
+    // docs monitor a park with IsSlewComplete), then `timed_out` is kept for Slewing. A stop that does not verify keeps
+    // Slewing true and is sent again kFailedStopRetry later by the poll. `owns_locked` (under mutex_) says the body
+    // still owns the motion; `end_locked` clears its flag, under mutex_, once the outcome is kept. Call with no driver
+    // lock held.
+    void stop_at_deadline(util::OperationContext& ctx, const std::function<bool()>& owns_locked,
+                          const std::string& timed_out, const std::function<void()>& end_locked) {
         uint64_t session = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             session = session_;
         }
         // A disconnect and reconnect during the stop leave the state to the new session (decision 0016 rule 6).
-        const auto owns_locked = [&] {
-            return connected_ && session == session_ && parking_ &&
-                   motion_owner_.stop_reason(claim) == util::StopReason::None;
-        };
+        const auto owns = [&] { return connected_ && session == session_ && owns_locked(); };
         util::StopVerifyHooks hooks;
         hooks.send_stop = [&] {
             std::lock_guard<std::mutex> ilock(initiator_mutex_);  // order: initiator_mutex_, the wrapper, mutex_
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (!owns_locked()) return;
+                if (!owns()) return;
             }
             BisqueProtocolWrapper::instance().abort();
         };
@@ -2354,7 +2366,8 @@ private:
         }
         run_stop_sent_hook();  // test seam: a disconnect and reconnect land during the stop
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!owns_locked()) return;
+        if (!owns()) return;
+        end_locked();
         if (stop_failure.empty()) {
             motion_error_ = timed_out + "; the driver stopped the mount";
             ALPACA_LOG_WARN("Bisque", motion_error_);

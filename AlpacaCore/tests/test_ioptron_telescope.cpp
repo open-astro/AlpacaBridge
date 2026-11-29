@@ -5010,6 +5010,35 @@ TEST_CASE("iOptron motion bound - a Park still moving at the 300 s slew budget i
     driver->set_connected(false);
 }
 
+// #2823: a :MH# go-to-home gets the shared home-search bound (util::kMaxHomeSearchDuration, 300 s) on the motion
+// bound watchdog, and the watchdog's stop is verified.
+TEST_CASE("iOptron motion bound - a :MH# FindHome still moving at the 300 s home-search bound is stopped and verified",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+
+    mount.set_status_on_command(":Q#", 0);  // the stop ends the home motion
+    REQUIRE_NOTHROW(driver->find_home());
+    REQUIRE(mount.count(":MH#") == 1);
+    mount.set_system_status(2);  // the home never lands
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(299));
+    CHECK(mount.count(":Q#") == 0);
+
+    advance_polling(clock, std::chrono::seconds(2));
+    CHECK(wait_until([&] { return mount.count(":Q#") == 1; }));
+    CHECK(advance_verify_until(clock, [&] { return false; }, std::chrono::seconds(4)) == false);
+    CHECK(mount.count(":Q#") == 1);  // the stop verified: no resend
+    CHECK(contains(slewing_failure(*driver), "The FindHome did not end within 300 s"));
+    CHECK_FALSE(driver->get_at_home());
+    driver->set_connected(false);
+}
+
 // Review of #2523: the dead-man's :Q# over a link that drops on it. The motion flags stay set, so the reconnect records
 // the relink stop from them and sends :Q# first to the mount plugged back in.
 TEST_CASE("iOptron motion bound - a dead-man stop that the link loss refused is sent by the next Connect",

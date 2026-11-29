@@ -281,6 +281,35 @@ TEST_CASE("SkyWatcher async - a park still running at the 300 s slew budget gets
     driver->set_connected(false);
 }
 
+// #2823: an AutoHome phase past the shared home-search bound (util::kMaxHomeSearchDuration, 300 s) gets a verified
+// stop.
+TEST_CASE("SkyWatcher async - an AutoHome still running at the 300 s home-search bound gets a verified stop",
+          "[skywatcher][async][homefailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.set_home_index_degrees(1, 2.0);
+    mount.set_home_index_degrees(2, 2.0);
+    auto driver = connected_driver(mount, clock);
+    const auto homed_at = clock.now();
+    REQUIRE_NOTHROW(driver->find_home());
+    REQUIRE(run_clock_until(clock, [&] { return mount.start_count(1) >= 1; }, std::chrono::milliseconds(10000)));
+    // RA stalls, running in goto mode without moving until a stop clears it.
+    mount.set_axis_running(1, true, /*speed_mode=*/false);
+    std::string message;
+    REQUIRE(run_clock_until(
+        clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; },
+        std::chrono::milliseconds(320000)));
+    CHECK(clock.now() - homed_at >= std::chrono::seconds(300));
+    CHECK(message.find("FindHome failed: AutoHome: axes did not stop after 300 s; the driver stopped the mount") !=
+          std::string::npos);
+    CHECK_FALSE(driver->get_at_home());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
+    REQUIRE_NOTHROW(driver->abort_slew());
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - Park dispatch failure surfaces through Slewing and leaves AtPark false",
           "[skywatcher][async][parkfailure]") {
     alpacacore::test::FakeTaskClock clock;

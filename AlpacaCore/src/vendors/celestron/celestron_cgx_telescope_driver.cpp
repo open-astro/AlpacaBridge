@@ -2534,7 +2534,7 @@ void CelestronCgxTelescopeDriver::log_home_wait(std::chrono::steady_clock::time_
 
 void CelestronCgxTelescopeDriver::run_home_operation(util::OperationContext& context, const util::MotionClaim& claim,
                                                      bool park_after) {
-    const auto deadline = clock_.now() + std::chrono::seconds(180);
+    const auto deadline = clock_.now() + util::kMaxHomeSearchDuration;  // #2823: the shared home-search bound
     auto next_log = clock_.now() + std::chrono::seconds(10);
     HomeSearch search(clock_.now());
     try {
@@ -2706,7 +2706,7 @@ void CelestronCgxTelescopeDriver::supervise_home_search(util::OperationContext& 
                 require_cgx_ack(protocol_.exchange(request), "axis stop");
             }))
             return;
-        // For RA this still-wait delays the Dec check below; the 180 s home deadline bounds it.
+        // For RA this still-wait delays the Dec check below; the home deadline (kMaxHomeSearchDuration) bounds it.
         while (!protocol_.is_axis_slew_done(axis)) {
             // A cancel (AbortSlew, disconnect) or a supersede (a newer slew, Park or FindHome) ends the still-wait.
             if (motion_stop_reason(context, claim) != util::StopReason::None) return;
@@ -2905,7 +2905,8 @@ void CelestronCgxTelescopeDriver::run_flip_slew_operation(util::OperationContext
         calibrated_ = reference_established;
         if (!reference_established) sync_correction_active_ = false;
     };
-    const auto deadline = clock_.now() + std::chrono::seconds(180);
+    // #2823: the route's home search and its flip leg share the home-search bound.
+    const auto deadline = clock_.now() + util::kMaxHomeSearchDuration;
     auto next_log = clock_.now() + std::chrono::seconds(10);
     HomeSearch search(clock_.now());
     try {

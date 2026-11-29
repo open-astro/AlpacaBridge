@@ -1383,6 +1383,7 @@ public:
 
         homing_ = true;
         at_home_ = false;
+        home_started_at_ = clock_.now();  // #2823: the home-search bound runs from the command
         // The home took both axes from any jog (claim_slew_locked() cancelled the caps), so no jog is left to report:
         // as Park and the slews clear them once their command is out. Slewing would otherwise stay true after the
         // home lands (#2651).
@@ -3962,6 +3963,7 @@ private:
                 landed = take_measurement(home_plan);
             }
             std::string failure;
+            bool past_bound = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (session_gone_locked()) {
@@ -3969,6 +3971,12 @@ private:
                 }
                 if (homing_ && !lost_locked(home_claim)) {
                     failure = apply_home_probe_locked(home, landed);
+                    // #2823: a home still running at util::kMaxHomeSearchDuration fails, and its stop is verified.
+                    if (failure.empty() && homing_ && clock_.now() - home_started_at_ >= util::kMaxHomeSearchDuration) {
+                        failure = "FindHome did not end within " +
+                                  std::to_string(util::kMaxHomeSearchDuration.count()) + " s; the driver stopped it";
+                        past_bound = true;
+                    }
                     if (!failure.empty()) {
                         begin_home_failure_locked(failure);
                     }
@@ -3977,6 +3985,14 @@ private:
             if (!failure.empty()) {
                 // The three stop exchanges go out only while no newer initiator owns the mount.
                 send_failure_stop(home_claim, failure, true);
+            }
+            if (past_bound) {
+                // The stops were answered (the failure is kept as it was) and no newer command took the mount: the
+                // shared verified stop checks the mount is still, as AbortSlew's stop is checked (#2409).
+                std::unique_lock<std::mutex> lock(mutex_);
+                if (connected_ && !lost_locked(home_claim) && last_slew_error_ == failure) {
+                    start_stop_check(lock, "FindHome");
+                }
             }
             if (home.error) {
                 // A check that got no answer or a bad reply is a failed probe (decision 0010 rule 7: nullopt means
@@ -5002,6 +5018,7 @@ private:
     mutable bool parked_;
     mutable bool at_home_;
     mutable bool homing_ = false;
+    util::TaskClock::clock::time_point home_started_at_{};  // #2823: when MC_LEVEL_START went out; under mutex_
     mutable bool slewing_cached_ = false;
     // open-astro#575: an async slew that fails AFTER slew_to_coordinates_async()
     // returned used to be logged and forgotten, leaving Slewing read FALSE --

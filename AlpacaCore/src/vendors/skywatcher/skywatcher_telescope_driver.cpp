@@ -1713,6 +1713,10 @@ public:
                         // busy: rate offsets deferred, the limit guard exempt.
                         set_slewing_cached_false_locked();
                     }
+                } catch (const HomeSearchTimedOut& ex) {
+                    fail_phase_at_deadline_locked(lock, ctx, homing_,
+                                                  std::string("FindHome failed: ") + ex.what() + " after " +
+                                                      std::to_string(util::kMaxHomeSearchDuration.count()) + " s");
                 } catch (const std::exception& ex) {
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, homing_);
@@ -1815,7 +1819,11 @@ public:
                         at_home_ = target_ra_axis == 0.0 && target_dec_axis == 0.0;
                     }
                 } catch (const SlewTimedOut&) {
-                    fail_park_at_deadline_locked(lock, ctx);
+                    const auto seconds =
+                        std::chrono::duration_cast<std::chrono::seconds>(util::park_time_budget()).count();
+                    fail_phase_at_deadline_locked(
+                        lock, ctx, parking_,
+                        "Park failed: the park did not end within " + std::to_string(seconds) + " s");
                 } catch (const std::exception& ex) {
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, parking_);
@@ -6061,8 +6069,8 @@ private:
         const Wire proto = wire();
         const auto start = clock_.now();
         while (proto.inquire_status(kAxisRa).running || proto.inquire_status(kAxisDec).running) {
-            if (clock_.now() - start > std::chrono::seconds(300)) {
-                throw AlpacaException("AutoHome: axes did not stop");
+            if (clock_.now() - start > util::kMaxHomeSearchDuration) {
+                throw HomeSearchTimedOut("AutoHome: axes did not stop");
             }
             autohome_sleep(lock, std::chrono::milliseconds(250));
         }
@@ -6139,8 +6147,8 @@ private:
             bool edge[2] = {false, false};
             const auto start = clock_.now();
             while (hunting[0] || hunting[1]) {
-                if (clock_.now() - start > std::chrono::seconds(300)) {
-                    throw AlpacaException("AutoHome: coarse hunt timed out");
+                if (clock_.now() - start > util::kMaxHomeSearchDuration) {
+                    throw HomeSearchTimedOut("AutoHome: coarse hunt timed out");
                 }
                 for (int i = 0; i < 2; ++i) {
                     if (!hunting[i]) continue;
@@ -6173,10 +6181,8 @@ private:
         start_speed_motion_locked(lock, kAxisDec, kAutoHomeDetectRateDegPerSec);
         const auto detect_start = clock_.now();
         while (!latched[0] || !latched[1]) {
-            if (clock_.now() - detect_start > std::chrono::seconds(300)) {
-                proto.stop_motion(kAxisRa);
-                proto.stop_motion(kAxisDec);
-                throw AlpacaException("AutoHome: index detect timed out");
+            if (clock_.now() - detect_start > util::kMaxHomeSearchDuration) {
+                throw HomeSearchTimedOut("AutoHome: index detect timed out");
             }
             for (int i = 0; i < 2; ++i) {
                 if (latched[i]) continue;
@@ -6256,6 +6262,11 @@ private:
     // Thrown by wait_for_slew_complete() when the slew runs past its timeout.
     struct SlewTimedOut : AlpacaException {
         SlewTimedOut() : AlpacaException("Slew timed out") {}
+    };
+    // Thrown by an AutoHome phase past util::kMaxHomeSearchDuration (#2823): the FindHome body stops the axes with
+    // the verified stop (fail_phase_at_deadline_locked()).
+    struct HomeSearchTimedOut : AlpacaException {
+        explicit HomeSearchTimedOut(const std::string& what) : AlpacaException(what) {}
     };
 
     // `expected` (the synchronous slew's claim, which has no body) ends the wait once lost. `timeout` bounds each leg;
@@ -7111,18 +7122,20 @@ private:
         ALPACA_LOG_WARN("SkyWatcher", full_error);
     }
 
-    // #2824: a Park that ran past util::park_time_budget(). Both axes get the shared verified stop
-    // (util::run_verified_stop(), the locks released), then the park fails as fail_async_phase_locked() fails it. A
-    // stop that does not verify keeps its error for Slewing and owes the next connect a stop. A cancelled or
-    // superseded body leaves the axes to the newer owner.
-    void fail_park_at_deadline_locked(StateLock& lock, util::OperationContext& ctx) {
-        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(util::park_time_budget()).count();
-        const std::string timed_out = "Park failed: the park did not end within " + std::to_string(seconds) + " s";
+    // #2824, #2823: a Park past util::park_time_budget() or an AutoHome past util::kMaxHomeSearchDuration. Both axes
+    // get the shared verified stop (util::run_verified_stop(), the locks released), then the phase (`phase_flag`:
+    // parking_ or homing_) fails as fail_async_phase_locked() fails it, with `timed_out`. A stop that does not verify
+    // keeps its error for Slewing and owes the next connect a stop. A cancelled or superseded body leaves the axes to
+    // the newer owner.
+    void fail_phase_at_deadline_locked(StateLock& lock, util::OperationContext& ctx, bool& phase_flag,
+                                       const std::string& timed_out) {
         if (ctx.stop_reason() != util::StopReason::None) {
-            abandon_slew_body_locked(ctx, parking_);
+            abandon_slew_body_locked(ctx, phase_flag);
             return;
         }
-        const auto owns_locked = [&] { return connected_ && parking_ && ctx.stop_reason() == util::StopReason::None; };
+        const auto owns_locked = [&] {
+            return connected_ && phase_flag && ctx.stop_reason() == util::StopReason::None;
+        };
         util::StopVerifyHooks hooks;
         hooks.send_stop = [&] {
             StateLock stop_lock(lock_gate_);
@@ -7158,15 +7171,15 @@ private:
         }
         lock.lock();
         if (!owned || ctx.stop_reason() != util::StopReason::None) {
-            abandon_slew_body_locked(ctx, parking_);
+            abandon_slew_body_locked(ctx, phase_flag);
             return;
         }
         if (stop_failure.empty()) {
-            fail_async_phase_locked(ctx, parking_, timed_out + "; the driver stopped the mount");
+            fail_async_phase_locked(ctx, phase_flag, timed_out + "; the driver stopped the mount");
             return;
         }
         relink_stop_pending_ = true;  // unverified: the next connect still owes a stop
-        fail_async_phase_locked(ctx, parking_,
+        fail_async_phase_locked(ctx, phase_flag,
                                 timed_out + "; the stop failed (" + stop_failure + "), the mount may still be moving");
     }
 

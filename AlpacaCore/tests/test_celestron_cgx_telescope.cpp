@@ -3970,7 +3970,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a slew or FindHome that fails le
         if (leg == 0) driver->slew_to_coordinates_async(target_ra, 25.0);
         if (leg == 1) driver->find_home();
         REQUIRE(clock.wait_for_waiters(1, 2s));
-        clock.advance(180s);
+        clock.advance(leg == 1 ? 300s : 180s);  // the home-search bound (#2823), the GOTO's 180 s
         REQUIRE(clock.wait_for_woken_settled(2s));
         REQUIRE(wait_until([&] {
             return call_result([&] { static_cast<void>(driver->get_slewing()); }).code ==
