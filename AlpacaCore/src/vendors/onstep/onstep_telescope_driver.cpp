@@ -3419,10 +3419,9 @@ private:
             lock.lock();
             return woke && still_ours();
         };
+        // The caller found the request under the state lock it still holds, and every cancel, supersede and
+        // disconnect clears or replaces the request under that lock: the body starts as its owner.
         try {
-            if (!still_ours()) {
-                return;
-            }
             if (settle) {
                 const auto settle_deadline = clock_.now() + kStopSettleTimeout;
                 for (;;) {

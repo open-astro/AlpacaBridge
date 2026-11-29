@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <exception>
 #include <functional>
+#include <future>
 #include <limits>
 #include <map>
 #include <memory>
@@ -5745,7 +5746,8 @@ TEST_CASE("OnStep Telescope Driver - a Park whose body cannot start fails and gi
 }
 
 // An AbortSlew while the Park body waits (for the mount to be still, or before a retry) ends the body there: no
-// park goes out afterwards. And one that lands before the body runs ends it at its first check.
+// park goes out afterwards. The body's thread is taken from the spawn seam, so the AbortSlew lands once that thread
+// waits on the clock, never before the body runs.
 TEST_CASE("OnStep Telescope Driver - an AbortSlew during the Park body ends it without a park",
           "[onstep][telescope][unit]") {
     auto mount = std::make_shared<ParkHomeFake>();
@@ -5755,59 +5757,36 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew during the Park body ends it w
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     {
         std::lock_guard<std::mutex> lock(mount->mutex);
-        mount->brake_ms = 5000;  // brakes past the 6 s settle window's first polls
+        mount->brake_ms = 5000;  // still braking at the body's first polls
     }
+    auto body_thread = std::make_shared<std::promise<std::thread::id>>();
+    auto body_id = body_thread->get_future();
+    alpacacore::vendor::onstep::set_park_home_spawn_for_testing(*driver, [body_thread](std::function<void()> body) {
+        std::thread t(std::move(body));
+        body_thread->set_value(t.get_id());
+        return t;
+    });
     SECTION("during the wait for a still mount") {
         start_move(*driver, *mount, 0, 1.0);
-        const auto waits = mount->clock.wait_count();
         driver->park();  // stops the move; the body waits for the mount to be still
-        REQUIRE(mount->clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));
-        driver->abort_slew();
     }
     SECTION("before a retry") {
         {
             std::lock_guard<std::mutex> lock(mount->mutex);
             mount->refuse_in_motion = 1;  // the first :hP# is refused as in motion; the body retries in 200 ms
         }
-        const auto waits = mount->clock.wait_count();
-        driver->park();
-        REQUIRE(mount->clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));
-        driver->abort_slew();
-    }
-    SECTION("before the body runs") {
-        start_move(*driver, *mount, 0, 1.0);
-        alpacacore::vendor::onstep::set_park_home_before_start_for_testing(*driver, [&] { driver->abort_slew(); });
         driver->park();
     }
+    REQUIRE(body_id.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    REQUIRE(mount->clock.wait_for_waiter_thread(body_id.get(), std::chrono::seconds(5)));
     const auto parks = mount->count(":hP#");
+    driver->abort_slew();
     for (int i = 0; i < 80; ++i) {  // 8 s of fake time, past the settle and retry windows
         mount->clock.advance(std::chrono::milliseconds(100));
         REQUIRE(mount->clock.wait_for_woken_settled(std::chrono::seconds(5)));
     }
     CHECK(mount->count(":hP#") == parks);
     CHECK_FALSE(driver->get_at_park());
-    driver->set_connected(false);
-}
-
-// A Park the mount answers "already parked" (:GE# 09) is a no-op even when the status read after it fails.
-TEST_CASE("OnStep Telescope Driver - an already-parked answer stands when the status read after it fails",
-          "[onstep][telescope][unit]") {
-    auto mount = std::make_shared<ParkHomeFake>();
-    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
-    REQUIRE(server.ok());
-    auto driver = connect_park_home_fake(server, *mount);
-    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
-    {
-        std::lock_guard<std::mutex> lock(mount->mutex);
-        mount->refuse_code = 9;         // :hP# refused: already parked
-        mount->silent_after_ge = true;  // and the mount stops answering after its :GE#
-    }
-    REQUIRE_NOTHROW(driver->park());
-    CHECK(driver->get_at_park());
-    {
-        std::lock_guard<std::mutex> lock(mount->mutex);
-        mount->silent = false;
-    }
     driver->set_connected(false);
 }
 

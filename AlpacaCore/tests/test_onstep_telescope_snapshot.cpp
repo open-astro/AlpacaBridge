@@ -4498,6 +4498,16 @@ TEST_CASE("OnStep home watch - a tangent-arm read that fails leaves the home wat
     CHECK(rig.mount->count(":GXEG#") == 0);  // the read ended at :GXEF#
 }
 
+// A link lost on that read is the lost link it is: FindHome reports it and sends no :hC#.
+TEST_CASE("OnStep home watch - a tangent-arm read that loses the link fails FindHome",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    connect_paused(rig);
+    rig.server.hang_up_on(":GXEF#");
+    CHECK(error_code_of([&] { rig.driver->find_home(); }) == alpacacore::AlpacaError::NotConnected);
+    CHECK(rig.mount->count(":hC#") == 0);
+}
+
 // A connect whose status reads all failed leaves a frame with no status (#1895): a slew then reads :GU# itself, goes
 // out once that read answers, and reports a link lost on that read as NotConnected.
 TEST_CASE("OnStep Telescope Driver - a slew after a connect that read no status reads :GU# first",
@@ -4516,4 +4526,56 @@ TEST_CASE("OnStep Telescope Driver - a slew after a connect that read no status 
               alpacacore::AlpacaError::NotConnected);
         CHECK(rig.mount->count(":MS#") == 0);
     }
+}
+
+// A Park the mount answers "already parked" (:GE# 09) reads :GU# to show it; a link lost on that read is reported as
+// for any read, not taken for the no-op.
+TEST_CASE("OnStep Telescope Driver - an already-parked answer reports a link lost on the status read after it",
+          "[onstep][telescope][unit]") {
+    Rig rig;
+    connect_paused(rig);
+    rig.mount->refuse_park = true;  // :hP# answers 0
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->ge_code = "09#";  // already parked
+    }
+    auto& server = rig.server;
+    rig.mount->set_on_command([&server](const std::string& c) {
+        if (c == ":GE#") server.hang_up_on(":GU#");  // the read after the answer meets a hangup
+    });
+    CHECK(error_code_of([&] { rig.driver->park(); }) == alpacacore::AlpacaError::NotConnected);
+    rig.mount->set_on_command({});
+    CHECK_FALSE(rig.driver->get_connected());
+}
+
+// A link lost on a read that follows a write, or on the poll's own rate reads, is reported as the lost link it is,
+// never swallowed with the read failures that keep the last values.
+TEST_CASE("OnStepX rates - a link lost on a rate read is reported", "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig);
+    SECTION("the read-back after a rate-offset write") {
+        rig.server.hang_up_on(":GXTR#");
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.01); }) ==
+              alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("the offsets read after a TrackingRate write") {
+        rig.server.hang_up_on(":GXTR#");
+        CHECK(error_code_of([&] { rig.driver->set_tracking_rate(1); }) == alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("the pulse-guide rate, on a new pulse-guide digit") {
+        rig.server.hang_up_on(":GX90#");
+        rig.mount->set_status("NpEW280#");
+        CHECK_FALSE(rig.tick());
+    }
+    SECTION("the tracking rate, while compensation hides its letter") {
+        rig.server.hang_up_on(":GT#");
+        rig.mount->set_status(kCompensatedStatus);
+        CHECK_FALSE(rig.tick(/*full=*/true));
+    }
+    SECTION("the rate offsets, on a changed tracking flag") {
+        rig.server.hang_up_on(":GXTR#");
+        rig.mount->set_status(kNotTrackingStatus);
+        CHECK_FALSE(rig.tick());
+    }
+    CHECK_FALSE(rig.driver->get_connected());
 }
