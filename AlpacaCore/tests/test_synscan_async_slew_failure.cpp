@@ -2168,9 +2168,9 @@ TEST_CASE("SynScan PulseGuide - a slew or Park supersedes a running pulse withou
             }
             done.store(true);
         });
-        // Past the pulse: returned (asynchronous), or its stop is on the wire (synchronous).
+        // Past the pulse: returned (asynchronous), or both zero-rate commands of its stop are sent (synchronous).
         const bool past_pulse = op == Op::SlewToCoordinates
-                                    ? wait_until([&] { return zero_rate_commands(*st, 17) > stops; }, 2s)
+                                    ? wait_until([&] { return zero_rate_commands(*st, 17) >= stops + 2; }, 2s)
                                     : wait_until([&] { return done.load(); }, 2s);
         const bool body_still_held = pulse.ended.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready;
         const int stops_while_held = zero_rate_commands(*st, 17);
