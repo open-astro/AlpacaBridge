@@ -92,6 +92,13 @@ constexpr auto kMaxSlewDuration = std::chrono::seconds(300);
 constexpr double kSlewDeadlineFactor = 2.0;
 constexpr auto kSlewDeadlineMargin = std::chrono::seconds(10);
 
+// open-astro#2823: the home-search bound. A home search (FindHome, the Sky-Watcher AutoHome, the CGX home and its
+// meridian route, the iOptron :MH# go-to-home) has no target distance, so slew_time_budget() does not describe it.
+// 300 s is the longest per-phase bound a driver had before (the Sky-Watcher AutoHome), so no search that ended before
+// ends early now; a search still running then is stopped with the verified stop. OnStep keeps its own park/home bound
+// from the mount's base slew rate (#2296), and the iOptron zero sensor search its own 120 s bound (#2420, #2432).
+constexpr auto kMaxHomeSearchDuration = std::chrono::seconds(300);
+
 // open-astro#2405: the MoveAxis dead-man. A MoveAxis runs until the client stops it, so a client that crashed or
 // lost its link leaves the axis moving. 60 s is longer than any manual centring move and far shorter than the time
 // an axis needs to reach a hard stop; the operator may set 5 to 300 s per device. This cap does not replace the

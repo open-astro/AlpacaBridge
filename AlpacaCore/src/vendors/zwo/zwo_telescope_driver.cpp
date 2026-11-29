@@ -1987,6 +1987,7 @@ public:
         // goto failed while it's homing.
         clear_last_slew_error_locked();
         home_command_active_ = true;  // #2408: until the poll sees it end, for refuse_while_moving()
+        home_command_started_ = clock_.now();  // #2823: the home-search bound runs from here
     }
 
     void park() override {
@@ -3840,6 +3841,7 @@ private:
         None,
         GotoOverdue,
         ParkOverdue,
+        HomeOverdue,
         AbortResend,
         AbortFailed,
         BoundStopResend,
@@ -3855,6 +3857,10 @@ private:
         // #2824: a Park still running at util::park_time_budget() after ":hP" is stopped the same way.
         if (park_command_active_ && now - park_command_started_ >= util::park_time_budget()) {
             return BoundAction::ParkOverdue;
+        }
+        // #2823: a FindHome still running at util::kMaxHomeSearchDuration after ":hC" is stopped the same way.
+        if (home_command_active_ && now - home_command_started_ >= util::kMaxHomeSearchDuration) {
+            return BoundAction::HomeOverdue;
         }
         if (bound_stop_) {
             std::optional<util::MotionStatusReading> status;
@@ -3938,6 +3944,19 @@ private:
                         std::to_string(
                             std::chrono::duration_cast<std::chrono::seconds>(util::park_time_budget()).count()) +
                         " s; the driver stopped it";
+                    slew_hold_.clear();
+                    write_frame_locked();
+                    ALPACA_LOG_WARN("ZWO", last_slew_error_);
+                    return;
+                }
+                case BoundAction::HomeOverdue: {
+                    protocol_.abort_motion();
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    home_command_active_ = false;       // this FindHome's bound is spent
+                    bound_stop_.emplace(clock_.now());  // checked and sent again (util::StopVerifier)
+                    last_slew_error_ = "FindHome did not end within " +
+                                       std::to_string(util::kMaxHomeSearchDuration.count()) +
+                                       " s; the driver stopped it";
                     slew_hold_.clear();
                     write_frame_locked();
                     ALPACA_LOG_WARN("ZWO", last_slew_error_);
@@ -4299,6 +4318,7 @@ private:
     mutable bool relink_stop_pending_ = false;
     // A FindHome this driver started that the poll has not yet seen end (refuse_while_moving()).
     mutable bool home_command_active_ = false;
+    std::chrono::steady_clock::time_point home_command_started_{};  // #2823: when ":hC" went out; under mutex_
     // open-astro#575: an async slew that fails AFTER the initiator returned
     // (mount rejects the GOTO, logged and forgotten by the setup body) used
     // to leave Slewing read FALSE once slew_hold_ expired --

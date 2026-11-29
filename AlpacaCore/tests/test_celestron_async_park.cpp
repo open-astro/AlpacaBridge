@@ -216,6 +216,32 @@ TEST_CASE("Celestron async - a park deadline stop the mount ignores raises the n
     driver->set_connected(false);
 }
 
+// #2823: a FindHome gets the shared home-search bound (util::kMaxHomeSearchDuration, 300 s), and its stop is verified.
+TEST_CASE("Celestron FindHome - a home still running at the 300 s home-search bound gets a verified stop",
+          "[celestron][telescope][async][home][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->hold_home.store(true);  // the level never reports done
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const auto homed_at = clock.now();
+    REQUIRE_NOTHROW(driver->find_home());
+    REQUIRE(advance_until(clock, [&] { return clock.now() - homed_at >= 298s; }, 1, 2s));
+    CHECK(st->cancel_goto_count.load() == 0);
+    CHECK(driver->get_slewing());
+    REQUIRE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 0; }, 1, 250ms));
+    std::string message;
+    REQUIRE(read_slewing_error(*driver, &message));
+    CHECK(message.find("FindHome did not end within 300 s; the driver stopped it") != std::string::npos);
+    // The stop check runs on its own slot: let it read the mount still, with no stop sent again.
+    CHECK_FALSE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 1; }, 1, 100ms, 60));
+    CHECK_THROWS_AS(driver->get_at_home(), alpacacore::AlpacaException);  // AtHome raises the kept failure
+    st->hold_home.store(false);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron async - Unpark during a park cancels it", "[celestron][telescope][async]") {
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);

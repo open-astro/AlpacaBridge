@@ -1862,6 +1862,26 @@ TEST_CASE("ZWO goto-safety - a Park still running at the 300 s slew budget is st
     CHECK(count_exact(rig.mount, ":Q") == 1);  // verified: no resend
 }
 
+// #2823: a FindHome gets the shared home-search bound (util::kMaxHomeSearchDuration, 300 s) on the poll's motion
+// bound, and the stop is verified (util::StopVerifier).
+TEST_CASE("ZWO goto-safety - a FindHome still running at the 300 s home-search bound is stopped and Slewing raises",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.hold_running(true);  // the home never settles
+    REQUIRE_NOTHROW(rig.driver->find_home());
+    REQUIRE(rig.mount.count(":hC") == 1);
+    run_polls(rig, std::chrono::seconds(296));
+    CHECK(count_exact(rig.mount, ":Q") == 0);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    run_polls(rig, std::chrono::seconds(8), std::chrono::milliseconds(250));
+    REQUIRE(wait_until([&] { return count_exact(rig.mount, ":Q") == 1; }, 5s));
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("FindHome did not end within 300 s; the driver stopped it") != std::string::npos);
+    CHECK(count_exact(rig.mount, ":Q") == 1);  // verified: no resend
+}
+
 TEST_CASE("ZWO goto-safety - a GOTO that comes to rest far from its target fails",
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
