@@ -1804,3 +1804,28 @@ TEST_CASE("SynScan snapshot - set_connected(false) returns within 5 s while Abor
     REQUIRE(stopping);
     CHECK(elapsed < seconds(5));
 }
+
+// #2858: a read sent through CommandBlind or CommandBool is answered on its own exchange, so a reply that comes after
+// the 40 ms blind drain never answers the next command.
+TEST_CASE("SynScan raw commands - CommandBlind of a read waits for its reply (#2858)",
+          "[synscan][telescope][unit][fake][goto-safety]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    rig.fake().st->w_latency_ms = 400;
+    CHECK(driver.command_blind("w", true).empty());
+    CHECK(driver.command_string("V", true) == "042A00");
+}
+
+TEST_CASE("SynScan raw commands - CommandBool with raw=false returns the reply (#2858)",
+          "[synscan][telescope][unit][fake][goto-safety]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    const int l_before = rig.fake().st->l_count.load();
+    CHECK_FALSE(driver.command_bool("L", false));  // "0#": no GOTO
+    CHECK(rig.fake().st->l_count.load() == l_before + 1);
+    CHECK_FALSE(driver.command_bool("L", true));
+}

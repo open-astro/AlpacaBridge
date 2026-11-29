@@ -458,21 +458,23 @@ public:
         check_connected();
         const std::string wire = util::checked_raw_command(util::RawCommandProtocol::NexStar, util::kCommandBlindMember,
                                                            command, allow_raw_motion_commands());
-        CelestronProtocolWrapper::instance().send_command_blind(wire);
+        if (util::allowed_raw_read(util::RawCommandProtocol::NexStar, wire)) {
+            // A read has a reply. Sent blind, a reply later than the drain would answer the next exchange (#2858),
+            // so it goes out as an exchange and the reply is dropped.
+            (void)CelestronProtocolWrapper::instance().send_command(wire);
+        } else {
+            CelestronProtocolWrapper::instance().send_command_blind(wire);
+        }
         return "";
     }
 
+    // CommandBool reads its reply whatever `raw` says (#2858).
     bool command_bool(std::string_view command, bool raw) override {
+        (void)raw;
         check_connected();
         const std::string wire = util::checked_raw_command(util::RawCommandProtocol::NexStar, util::kCommandBoolMember,
                                                            command, allow_raw_motion_commands());
-        auto& protocol = CelestronProtocolWrapper::instance();
-        if (raw) {
-            std::string response = protocol.send_command(wire);
-            return response == "1";
-        }
-        protocol.send_command_blind(wire);
-        return true;
+        return CelestronProtocolWrapper::instance().send_command(wire) == "1";
     }
 
     std::string command_string(std::string_view command, bool raw) override {

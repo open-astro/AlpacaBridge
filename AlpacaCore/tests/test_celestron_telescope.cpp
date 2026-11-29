@@ -3270,3 +3270,26 @@ TEST_CASE("Celestron Telescope Driver - enabling Tracking while parked is refuse
     REQUIRE(driver->get_at_park());
     require_alpaca_error([&] { driver->set_tracking(true); }, alpacacore::AlpacaError::InvalidOperation);
 }
+
+// #2858: a read sent through CommandBlind or CommandBool is answered on its own exchange, so a reply that comes after
+// the 40 ms blind drain never answers the next command.
+TEST_CASE("Celestron raw commands - CommandBlind of a read waits for its reply (#2858)",
+          "[celestron][telescope][unit][fake][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    rig.st->w_delay_ms = 400;
+    const int w_before = rig.st->w_count.load();
+    CHECK(driver.command_blind("w", true).empty());
+    CHECK(rig.st->w_count.load() == w_before + 1);
+    CHECK(driver.command_string("e", true) == "12AB0500,20000500");
+}
+
+TEST_CASE("Celestron raw commands - CommandBool with raw=false returns the reply (#2858)",
+          "[celestron][telescope][unit][fake][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    CHECK_FALSE(driver.command_bool("L", false));  // "0#": no GOTO
+    CHECK_FALSE(driver.command_bool("L", true));
+}
