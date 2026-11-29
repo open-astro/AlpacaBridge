@@ -105,6 +105,7 @@ void register_celestron_factory(DeviceCatalog& catalog) {
             if (elevation) {
                 telescope->set_site_elevation(*elevation);
             }
+            telescope->set_allow_raw_motion_commands(config.get(kCelestronAllowRawMotionCommands));
         }
         return telescope;
     };

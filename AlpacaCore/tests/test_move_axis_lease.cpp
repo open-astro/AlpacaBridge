@@ -76,9 +76,10 @@ TEST_CASE("MoveAxisLeaseBook - a motion end drops every entry and a MoveAxis not
     book.note_move_axis("a", 0, 1.0, t0, book.generation());
     const auto before = book.generation();  // a MoveAxis is in the driver when an AbortSlew or a GoTo lands
     book.note_motion_ended();
-    book.note_move_axis("a", 1, 1.0, t0, before);
     CHECK_FALSE(book.move_axis_running());
-    CHECK(book.take_expired(t0 + seconds(10)).empty());
+    book.note_move_axis("a", 1, 1.0, t0, before);
+    CHECK(book.move_axis_running());  // #2855: the late MoveAxis still runs on the mount, so it counts as running
+    CHECK(book.take_expired(t0 + seconds(10)).empty());  // but it never gets a lease
     CHECK(book.lease_seconds("a") == 2);  // the lease is the client's, not the motion's
 }
 

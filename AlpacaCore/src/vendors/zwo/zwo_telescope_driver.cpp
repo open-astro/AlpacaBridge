@@ -25,6 +25,7 @@
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
 #include <alpacacore/util/pointing.h>
+#include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/state_snapshot.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/utc_offset.h>
@@ -879,15 +880,28 @@ public:
         return get_connected() && util::is_findhome_sensor_search_action(action_name);
     }
 
+    // #2818: each Command* member refuses a command off the AM read list (InvalidOperation) after the connection
+    // check and before any I/O, whatever `raw` says, unless the device's "Allow raw motion commands" setting is on;
+    // it sends the string the policy returns, never the client's original.
     std::string command_blind(std::string_view command, bool) override {
         check_connected();
-        protocol_.send_command_blind(std::string(command));
+        const std::string checked = util::checked_raw_command(
+            util::RawCommandProtocol::ZwoAm, util::kCommandBlindMember, command, allow_raw_motion_commands());
+        if (util::allowed_raw_read(util::RawCommandProtocol::ZwoAm, checked)) {
+            // A read has a reply. Sent blind, its 40 ms drain can miss it and leave it for the telemetry poll to
+            // read as its own (the owed-reply fence, #2103), so it goes out as an exchange and the reply is dropped.
+            (void)protocol_.send_command(checked, false);
+        } else {
+            protocol_.send_command_blind(checked);
+        }
         return "";
     }
 
     bool command_bool(std::string_view command, bool) override {
         check_connected();
-        const std::string response = protocol_.send_command(std::string(command), false);
+        const std::string checked = util::checked_raw_command(util::RawCommandProtocol::ZwoAm, util::kCommandBoolMember,
+                                                              command, allow_raw_motion_commands());
+        const std::string response = protocol_.send_command(checked, false);
         if (response.empty()) {
             return false;
         }
@@ -897,7 +911,9 @@ public:
 
     std::string command_string(std::string_view command, bool) override {
         check_connected();
-        return protocol_.send_command(std::string(command), false);
+        const std::string checked = util::checked_raw_command(
+            util::RawCommandProtocol::ZwoAm, util::kCommandStringMember, command, allow_raw_motion_commands());
+        return protocol_.send_command(checked, false);
     }
 
     AlignmentMode get_alignment_mode() const override {

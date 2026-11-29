@@ -1355,6 +1355,7 @@ TEST_CASE("SynScan Link - a write to a pulled mount loses the link at once and D
         require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
     }
     SECTION("a fire-and-forget command") {
+        driver.set_allow_raw_motion_commands(true);  // #2818: M is a motion command, refused without the override
         require_alpaca_error([&] { (void)driver.command_blind("M", true); }, err::NotConnected);
     }
     check_lost(driver);
@@ -1393,6 +1394,7 @@ TEST_CASE("SynScan Link - a hangup in a fire-and-forget command's reply drain fa
     auto& driver = rig.driver();
     connect_serial(rig);
     rig.fake().handset->unplug_on(on_command('M'));  // the drain after the write hangs up instead of going quiet
+    driver.set_allow_raw_motion_commands(true);      // #2818: M is a motion command, refused without the override
     require_alpaca_error([&] { (void)driver.command_blind("M", true); }, err::NotConnected);
     check_lost(driver);
     // The paused poll has not run since, so only the wrapper knows the link is lost: Connect still relinks.
@@ -1801,4 +1803,29 @@ TEST_CASE("SynScan snapshot - set_connected(false) returns within 5 s while Abor
     stepper.join();
     REQUIRE(stopping);
     CHECK(elapsed < seconds(5));
+}
+
+// #2858: a read sent through CommandBlind or CommandBool is answered on its own exchange, so a reply that comes after
+// the 40 ms blind drain never answers the next command.
+TEST_CASE("SynScan raw commands - CommandBlind of a read waits for its reply (#2858)",
+          "[synscan][telescope][unit][fake][goto-safety]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    rig.fake().st->w_latency_ms = 400;
+    CHECK(driver.command_blind("w", true).empty());
+    CHECK(driver.command_string("V", true) == "042A00");
+}
+
+TEST_CASE("SynScan raw commands - CommandBool with raw=false returns the reply (#2858)",
+          "[synscan][telescope][unit][fake][goto-safety]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    const int l_before = rig.fake().st->l_count.load();
+    CHECK_FALSE(driver.command_bool("L", false));  // "0#": no GOTO
+    CHECK(rig.fake().st->l_count.load() == l_before + 1);
+    CHECK_FALSE(driver.command_bool("L", true));
 }

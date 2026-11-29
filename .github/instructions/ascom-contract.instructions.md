@@ -102,6 +102,30 @@ The order lives in one module, `util/telescope_command_gate.h` (#2258): `check_p
 
 The motion guards that make telescope motion fail closed live in one module, `util/motion_guards.h` (#2405), and every threshold they use lives in `util/motion_policy.h`, next to `kRelinkMotionPreserveWindow`, `kClientSilenceStopInterval` and `kMoveAxisSilenceStopInterval` (the silence interval while a MoveAxis runs, see the `moveaxislease` section below); a driver that adopts a guard keeps no copy of its own. The guards are the verified stop (`run_verified_stop`: status "no motion" alone never verifies, two position reads `kStillSampleSpacing` apart must agree within `kStillToleranceArcsec`, at most `kStopResendRounds` stops in `kStopVerifyBudget`, else `Slewing` raises `kStopNotVerifiedText`), the slew deadline (`slew_time_budget`) and the MoveAxis cap (`validate_move_axis_time_limit`), both enforced by `enforce_motion_deadline`, which runs the verified stop; the landing gate (`LandingGate`: a still mount more than `kLandingFarMissArcsec` off its target is an error, a moving one never is), the sync bound (`check_sync_bound`, InvalidValue) and the relink stop (`RelinkMotionStop`). Each is a clock-free value or a free function over the driver's callbacks: it takes no driver lock and does no I/O of its own (decision 0016), waits only through the slot context on the task clock (decision 0005) and sends nothing once superseded (decision 0006 rule 6). The Celestron CGX uses the sync bound and the stillness check under its AbortSlew and Unpark stop (#2411; it keeps its own stop rounds, see the Celestron file); the NexStar, OnStep, Sky-Watcher, SynScan, Bisque and ZWO AM drivers adopt them (#2406-#2412); iOptron adopts them in #2396. The MoveAxis cap runs as a per-axis slot body, `util::run_motion_deadline()` (#2651), in the iOptron, SynScan, Sky-Watcher, OnStep, Bisque, NexStar and ZWO AM drivers. The remotealpaca proxied telescope (#2710) runs its own wait in the cap body, because at the deadline it first checks that this server still owns the axis (a stop or AbortSlew may have ended the move), and then calls `util::enforce_motion_deadline()`. `util::kMaxMoveAxisDuration` (60 s) is the one copy of the 60 s in those drivers, and a cap stop the mount ignores ends after the guard's three stops with the kept error, no endless retry.
 
+### Motion fails closed (all telescope drivers)
+
+Every telescope driver keeps these rules; the motion guards above (`util/motion_guards.h`) and the raw-command policy below are where most of them live.
+
+- A refusal is an error: a slew, MoveAxis or Park the mount refuses is reported to the client, never re-sent or re-aimed at another target (#2395, #2510).
+- The driver never writes the mount's limits (altitude, meridian, horizon).
+- A missing or unknown reply is not acceptance: a motion command the driver sends from its own members (a slew, MoveAxis, Park, FindHome, a stop) with no reply, or a reply the driver cannot parse, is a failure. On the raw `Command*` pass-through every read is answered on its own exchange, whatever `raw` says: `CommandBlind` sends an allowed read as an exchange and drops the reply, so a reply later than a blind drain cannot answer the next command (iOptron, ZWO AM, OnStep, NexStar and SynScan; Sky-Watcher direct always exchanges; #2103, #2858), and `CommandBool` reads its reply. iOptron, OnStep, NexStar and SynScan return true only for `1`; ZWO AM returns true for a reply that starts with `1`, `T`, `t`, `Y` or `y`. A read with no reply fails with the reply timeout.
+- AbortSlew sends its stop before any check that can fail.
+- Raw pass-through never carries motion, limit, site or time commands by default (#2818, below).
+- A client treats a raised `Slewing` as a failed move.
+
+**Raw Command\* pass-through (#2818).** `CommandBlind`, `CommandBool` and `CommandString` on a driver that forwards to its mount (iOptron, ZWO AM, OnStep, Sky-Watcher direct, Celestron NexStar, SynScan) pass only the reads on that protocol's list in `util/raw_command_policy.h`, whatever `raw` says. Anything else is refused with `InvalidOperation` and one INFO log line (a refusal is client-triggered, so never WARNING or above: [decision 0007](../../docs/decisions/0007-lan-surface-threat-model.md) rule 9): `"<Member> refused: '<cmd>' moves the mount or changes its limits, site or time; enable 'Allow raw motion commands' for this device in the web UI to send it"`. The check runs after the connection check (a disconnected driver still answers `NotConnected`) and before any I/O, and the driver sends the string the check returns: a read normalized to its whole frame, never the client's original. The lists match whole commands, never prefixes: a prefix such as `:G` would pass `":GLS#:MS2#"`, which the iOptron, ZWO and OnStep firmware split on `#` and run as two commands, and a Sky-Watcher board restarts its frame at a second `:`. Each entry cites its protocol document in the header.
+
+| Protocol | What passes |
+| --- | --- |
+| iOptron | 17 whole commands from the v3.10 command language (`:GLS#`, `:GEP#`, `:GAC#`, `:AG#`, `:QAP#`, `:FW1#`, `:FW2#`, `:MountInfo#`, ...); the leading `:` is required, a missing `#` is added |
+| ZWO AM | 40 whole bodies from protocol v2.1, its extension and the undocumented list, case-sensitive (`:Gh#` homed and `:GH#` DST differ); `:` and `#` are added. A late reply cannot reach the telemetry poll (#2103) |
+| OnStep | every `:G...#` get except `:GX09#` and `:GX0E#` (they move the alignment-upload star index), and 13 other whole reads (`:h?#`, `:%BD#`, `:VH#`, ...); focuser `:F*` and rotator `:r*` are refused through the telescope |
+| Sky-Watcher direct | `:` + one inquiry letter (`a b c d e f g h i j n s`) + channel `1` or `2`, no data, or `:q1`/`:q2` with `010000` or `000000` |
+| NexStar | one of `E e Z z t w h V m J L p` alone, `K` + one byte, or an 8-byte `P` pass-through read (no data, 1-4 reply bytes, the command byte on the list for its device) |
+| SynScan | the same single bytes and `K` echo, and of `P` only Get Device Version for the two motor boards |
+
+**Override:** the per-device setting `allowRawMotionCommands` (default false), declared in each vendor's catalog schema and set only from the device's web UI form ("Allow raw motion commands"), never through Alpaca; the catalog factory injects it with `TelescopeDriver::set_allow_raw_motion_commands()`. While it is on, that device sends every Command\* string unchanged, as before #2818, and nothing it sends goes through the driver's motion guards. Bisque and Celestron CGX already refuse every Command\* with `MethodNotImplemented` and are unchanged. Tests: the `[raw-command-policy]` cases in `test_raw_command_policy.cpp` and each vendor's `[goto-safety]` raw-command cases.
+
 ### ASCOM exception vocabulary (pick the right one — ConformU checks it)
 
 | Throw | When |
@@ -110,7 +134,7 @@ The motion guards that make telescope motion fail closed live in one module, `ut
 | `NotConnected` | Any operational property/method called while disconnected. One exception: a SafetyMonitor's `IsSafe` returns `false`, and does not throw, while its link is lost (Connected false after a link loss; never connected, connecting or disconnected by the client it still throws `NotConnected`), so a lost link never reads safe ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md) rule 3, #1753). |
 | `PropertyNotImplemented` | A property the hardware genuinely lacks (e.g. `Offsets` list, `SubExposureDuration`). |
 | `MethodNotImplemented` | A method the hardware lacks (e.g. `PulseGuide` when `CanPulseGuide` is false). |
-| `ActionNotImplemented` | `Action()` called with a name the driver does not list in `SupportedActions` (0x40C, ASCOM's `ActionNotImplementedException`). An unsupported `CommandBlind`/`CommandBool`/`CommandString` is `MethodNotImplemented`, not this. |
+| `ActionNotImplemented` | `Action()` called with a name the driver does not list in `SupportedActions` (0x40C, ASCOM's `ActionNotImplementedException`). An unsupported `CommandBlind`/`CommandBool`/`CommandString` is `MethodNotImplemented`, not this. A `Command*` string a driver refuses by policy (a motion, limit, site or time command, #2818) is `InvalidOperation`. |
 | `NotImplemented` | A generic unsupported action (e.g. `set_temp_comp(true)` with no temp-comp support) — never `DriverException` for "not supported". |
 | `InvalidOperation` | Valid call, wrong state (e.g. changing readout mode/geometry mid-exposure), including a value the client can set and has not yet (the site, [decision 0019](../../docs/decisions/0019-connect-without-site.md); `UTCDate`). |
 | `DriverException` | A genuine internal/driver failure, including a device that did not answer: a timeout, or a value only the device supplies (status, position, telemetry) that it has not answered since the connect (ASCOM: "Includes communication errors"; [decision 0010](../../docs/decisions/0010-snapshot-served-state.md) rule 8). Never `InvalidOperation` for a device that did not answer, and not a stand-in for any of the above. |
@@ -355,15 +379,16 @@ the driver's own `move_axis(axis, 0)`, one ERROR line naming the device, axis an
 - **The client.** The key is the Connected registry's address + ClientID (`extract_client_key`, `router_helpers.h`).
   Only a MoveAxis from that key renews a lease; another client's requests, its polling included, do not. A MoveAxis
   from a client with no lease takes the axis over and drops its entry. A client's `Connected=false` or Disconnect drops
-  its lease; the last client out drops them all. A client that sets a lease without ever sending `Connected=true` keeps
-  it until it clears it with `0` or the last client leaves; the 256-client cap bounds how many such leases there can be.
+  its lease; the last client out drops them all. Only a key the Connected registry holds (`Connected=true` or
+  `Connect` from that address and ClientID) sets a lease; a set from any other key is `InvalidOperation` and sets
+  nothing, so one host cycling ClientIDs cannot fill the book (#2857). Reading and clearing need no registration.
 - **What ends it.** `MoveAxis(axis, 0)` drops that axis's entry. AbortSlew, Park, FindHome, every slew route and a
   disconnected telescope drop every entry, so an expiry never stops a GoTo that followed a leased MoveAxis; a MoveAxis
-  still in the driver when one of those lands is not noted afterwards (the book's generation). The stops that no
-  route sends end it too (#2856): the silence watchdog's own stop and a Connect to a telescope that reads disconnected
-  (where a relink stop goes out) drop every entry, and a driver's MoveAxis cap, where it clears its own jog flag under
-  its state lock, drops that axis (`note_axis_stopped()`), so a later slew no route started gets the configured
-  silence interval.
+  still in the driver when one of those lands gets no lease afterwards (the book's generation), but still counts as
+  running for the MoveAxis silence interval (#2855). The stops that no route sends end it too (#2856): the silence
+  watchdog's own stop and a Connect to a telescope that reads disconnected (where a relink stop goes out) drop every
+  entry, and a driver's MoveAxis cap, where it clears its own jog flag under its state lock, drops that axis
+  (`note_axis_stopped()`), so a later slew no route started gets the configured silence interval.
 - **The timer.** The server's 1 s timer calls `TelescopeDriver::stop_expired_move_axis_leases()` for every telescope
   in `Router::run_motion_watchdogs()`, before and whatever the silence interval is: a lease runs with
   `motion_watchdog_seconds` 0. A stop that throws is logged; the 60 s MoveAxis cap and the silence watchdog stand behind it.

@@ -46,6 +46,7 @@
 #include "driver_rig.h"
 #include "fake_mount_server.h"
 #include "fake_task_clock.h"
+#include "onstep_controller.h"
 #include "sidereal_time_check.h"
 
 using alpacacore::DeviceType;
@@ -5239,4 +5240,128 @@ TEST_CASE("OnStep network - a refused connect fails at once, naming the host, th
     CHECK(message.find("refused") != std::string::npos);
     CHECK_FALSE(driver->get_connected());
     CHECK(loud.load() == 0);
+}
+
+// #2818: CommandBlind/CommandBool/CommandString send only a read on the OnStep allow-list unless the device's
+// "Allow raw motion commands" setting is on; a GOTO, a limit write or a focuser move is InvalidOperation with nothing
+// sent. The controller's poll sends its own reads, so the ledger is checked by the refused command's prefix.
+namespace {
+
+using alpacacore::test::onstep_controller::Controller;
+
+std::vector<std::function<void()>> onstep_raw_command_members(alpacacore::TelescopeDriver& driver,
+                                                              const std::string& command) {
+    return {[&driver, command] { (void)driver.command_blind(command, true); },
+            [&driver, command] { (void)driver.command_bool(command, true); },
+            [&driver, command] { (void)driver.command_string(command, true); }};
+}
+
+}  // namespace
+
+TEST_CASE("OnStep raw commands - a GOTO, a limit write and a focuser move are refused with nothing sent (#2818)",
+          "[onstep][telescope][goto-safety]") {
+    Controller ctl;
+    auto t = ctl.telescope();
+    t->set_connected(true);
+    REQUIRE(t->get_connected());
+    for (const std::string command : {":MS#", ":Sh-10#", ":F1s5000#"}) {
+        for (const auto& member : onstep_raw_command_members(*t, command)) {
+            CAPTURE(command);
+            CHECK(alpacacore::test::error_code_of(member) == alpacacore::AlpacaError::InvalidOperation);
+        }
+    }
+    CHECK(ctl.state->count(":MS") == 0);
+    CHECK(ctl.state->count(":Sh") == 0);
+    CHECK(ctl.state->count(":F1s") == 0);
+    t->set_connected(false);
+}
+
+TEST_CASE("OnStep raw commands - a read with a GOTO behind it never reaches the controller (#2818)",
+          "[onstep][telescope][goto-safety]") {
+    Controller ctl;
+    auto t = ctl.telescope();
+    t->set_connected(true);
+    REQUIRE(t->get_connected());
+    // The firmware splits on '#' and would run both.
+    for (const auto& member : onstep_raw_command_members(*t, ":GR#:MS#")) {
+        CHECK(alpacacore::test::error_code_of(member) == alpacacore::AlpacaError::InvalidOperation);
+    }
+    CHECK(ctl.state->count(":GR#") == 0);
+    CHECK(ctl.state->count(":MS") == 0);
+    t->set_connected(false);
+}
+
+TEST_CASE("OnStep raw commands - a read is still sent and answered (#2818)", "[onstep][telescope][goto-safety]") {
+    Controller ctl;
+    auto t = ctl.telescope();
+    t->set_connected(true);
+    REQUIRE(t->get_connected());
+    const int reads_before = ctl.state->count(":GVP#");
+    CHECK(t->command_string(":GVP#", false) == "On-Step");
+    CHECK(ctl.state->count(":GVP#") == reads_before + 1);
+    t->set_connected(false);
+}
+
+TEST_CASE("OnStep raw commands - with Allow raw motion commands on, a GOTO reaches the controller (#2818)",
+          "[onstep][telescope][goto-safety]") {
+    Controller ctl;
+    auto t = ctl.telescope();
+    t->set_connected(true);
+    REQUIRE(t->get_connected());
+    t->set_allow_raw_motion_commands(true);
+    REQUIRE_NOTHROW(t->command_blind(":MS#", true));
+    // Blind: the controller may log it after the drain returns.
+    CHECK(alpacacore::test::wait_until([&] { return ctl.state->count(":MS") == 1; }, std::chrono::seconds(2)));
+    t->set_connected(false);
+}
+
+// #2858: a read sent through CommandBlind or CommandBool is answered on its own exchange, so a reply that comes after
+// the blind drain (50 ms, at least one read slice) never answers the next command. The poll is parked on the task
+// clock, so only the case's own commands reach the controller.
+namespace {
+
+struct LateReadController {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    std::atomic<int> late_ms{0};            // the :GXA1# reply comes this late
+    alpacacore::test::FakeMountServer server{[this](const std::string& chunk) {
+        if (chunk == ":GXA1#") {
+            std::this_thread::sleep_for(std::chrono::milliseconds(late_ms.load()));
+            return std::string("late#");
+        }
+        if (chunk == ":GXA2#") return std::string("own#");
+        return std::string("0#");
+    }};
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+
+    LateReadController() {
+        REQUIRE(server.ok());
+        alpacacore::vendor::onstep::ConnectionInfo conn;
+        conn.type = alpacacore::vendor::onstep::ConnectionType::Network;
+        conn.host = "127.0.0.1";
+        conn.tcp_port = server.port();
+        conn.response_timeout_ms = 1000;
+        driver = alpacacore::vendor::onstep::create_onstep_telescope(0, conn, clock);
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+    }
+    ~LateReadController() {
+        if (driver) driver->set_connected(false);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("OnStep raw commands - CommandBlind of a read waits for its reply (#2858)",
+          "[onstep][telescope][unit][fake][goto-safety]") {
+    LateReadController ctl;
+    ctl.late_ms = 400;
+    CHECK(ctl.driver->command_blind(":GXA1#", true).empty());
+    CHECK(ctl.driver->command_string(":GXA2#", true) == "own");
+}
+
+TEST_CASE("OnStep raw commands - CommandBool with raw=false returns the reply (#2858)",
+          "[onstep][telescope][unit][fake][goto-safety]") {
+    LateReadController ctl;
+    CHECK_FALSE(ctl.driver->command_bool(":GXA3#", false));  // "0#"
+    CHECK_FALSE(ctl.driver->command_bool(":GXA3#", true));
 }

@@ -30,6 +30,7 @@
 #include <alpacacore/util/motion_owner.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
+#include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/units.h>
@@ -846,46 +847,49 @@ public:
         if (util::is_findhome_sensor_search_action(action_name)) return connected_.load() && !link_lost();
         return connected_.load() && !link_lost() && util::is_gps_status_action(action_name);
     }
-    
+
+    // #2818: each Command* member refuses a command off the iOptron read list (InvalidOperation) after the
+    // connection check and before any I/O, whatever `raw` says, unless the device's "Allow raw motion commands"
+    // setting is on; it sends the string the policy returns, never the client's original.
     std::string command_blind(std::string_view command, bool raw) override {
+        (void)raw;
         StateLock lock(lock_gate_);
         check_connected();
+        const std::string checked = util::checked_raw_command(
+            util::RawCommandProtocol::Ioptron, util::kCommandBlindMember, command, allow_raw_motion_commands());
 
         const Wire protocol = wire();
-        if (raw) {
-            protocol.send_command_blind(std::string(command));
+        if (util::allowed_raw_read(util::RawCommandProtocol::Ioptron, checked)) {
+            // A read has a reply. Sent blind, a reply later than the drain would answer the next exchange (#2858),
+            // so it goes out as an exchange and the reply is dropped.
+            (void)protocol.send_command(checked);
         } else {
-            // Parse and execute standard Alpaca commands
-            // For now, pass through to protocol wrapper
-            protocol.send_command_blind(std::string(command));
+            protocol.send_command_blind(checked);
         }
         return "";
     }
-    
+
+    // CommandBool reads its reply whatever `raw` says (#2858).
     bool command_bool(std::string_view command, bool raw) override {
+        (void)raw;
         StateLock lock(lock_gate_);
         check_connected();
-
-        const Wire protocol = wire();
-        if (raw) {
-            std::string response = protocol.send_command(std::string(command));
-            return (response == "1");
-        } else {
-            // Parse standard Alpaca commands
-            protocol.send_command_blind(std::string(command));
-            return true;
-        }
+        const std::string checked = util::checked_raw_command(
+            util::RawCommandProtocol::Ioptron, util::kCommandBoolMember, command, allow_raw_motion_commands());
+        return wire().send_command(checked) == "1";
     }
     
     std::string command_string(std::string_view command, bool raw) override {
         StateLock lock(lock_gate_);
         check_connected();
+        const std::string checked = util::checked_raw_command(
+            util::RawCommandProtocol::Ioptron, util::kCommandStringMember, command, allow_raw_motion_commands());
 
         const Wire protocol = wire();
         if (raw) {
-            return protocol.send_command(std::string(command));
+            return protocol.send_command(checked);
         } else {
-            return protocol.send_command(std::string(command));
+            return protocol.send_command(checked);
         }
     }
     

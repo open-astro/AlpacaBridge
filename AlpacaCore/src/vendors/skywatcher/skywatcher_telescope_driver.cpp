@@ -26,6 +26,7 @@
 #include <alpacacore/util/motion_owner.h>
 #include <alpacacore/util/motion_policy.h>
 #include <alpacacore/util/pointing.h>
+#include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/state_snapshot.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
@@ -851,11 +852,18 @@ public:
         return get_connected() && util::is_findhome_sensor_search_action(action_name);
     }
 
+    // #2818: each Command* member sends only an inquiry on the Sky-Watcher allow-list (util/raw_command_policy.h),
+    // whatever `raw` says, unless the device's "Allow raw motion commands" setting is on; anything else is
+    // InvalidOperation with nothing sent. That also closes the raw path past the #436 motion limits by default; with
+    // the setting on it stays raw (no limit check). The writability check stays first (NotConnected, a link fault).
     std::string command_blind(std::string_view command, bool raw) override {
         (void)raw;
         StateLock lock(lock_gate_);
         check_writable_locked();
-        wire().send_raw_command(std::string(command) + "\r");
+        const std::string checked =
+            util::checked_raw_command(util::RawCommandProtocol::SkyWatcherDirect, util::kCommandBlindMember, command,
+                                      allow_raw_motion_commands());
+        wire().send_raw_command(checked + "\r");
         return "";
     }
 
@@ -863,7 +871,9 @@ public:
         (void)raw;
         StateLock lock(lock_gate_);
         check_writable_locked();
-        std::string reply = wire().send_raw_command(std::string(command) + "\r");
+        const std::string checked = util::checked_raw_command(
+            util::RawCommandProtocol::SkyWatcherDirect, util::kCommandBoolMember, command, allow_raw_motion_commands());
+        std::string reply = wire().send_raw_command(checked + "\r");
         return !reply.empty() && reply[0] == '=';
     }
 
@@ -871,7 +881,10 @@ public:
         (void)raw;
         StateLock lock(lock_gate_);
         check_writable_locked();
-        return wire().send_raw_command(std::string(command) + "\r");
+        const std::string checked =
+            util::checked_raw_command(util::RawCommandProtocol::SkyWatcherDirect, util::kCommandStringMember, command,
+                                      allow_raw_motion_commands());
+        return wire().send_raw_command(checked + "\r");
     }
 
     AlignmentMode get_alignment_mode() const override {

@@ -908,7 +908,8 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SkyWatcher t
                                                       "backlashStepsRA",
                                                       "backlashEnabledRA",
                                                       "backlashStepsDec",
-                                                      "backlashEnabledDec"};
+                                                      "backlashEnabledDec",
+                                                      "allowRawMotionCommands"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -1328,6 +1329,13 @@ TEST_CASE("Builtin catalog - the SkyWatcher factory passes the values through an
         CHECK_FALSE(driver->get_connected());
         auto* telescope = dynamic_cast<TelescopeDriver*>(driver.get());
         REQUIRE(telescope != nullptr);
+        // #2818: the raw-motion override is off unless the config turns it on.
+        CHECK_FALSE(telescope->allow_raw_motion_commands());
+        config.set("allowRawMotionCommands", true);
+        std::unique_ptr<AlpacaDriver> allowed;
+        REQUIRE_NOTHROW(allowed = catalog.create(kSkyWatcherKey, config, 12));
+        REQUIRE(allowed != nullptr);
+        CHECK(dynamic_cast<TelescopeDriver&>(*allowed).allow_raw_motion_commands());
         // The site getters return the stored value under the mutex with no
         // connection check (the #398 test_routing case relies on the same).
         CHECK(telescope->get_site_latitude() == -33.87);
@@ -1544,10 +1552,20 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the OnStep teles
     CHECK(v->build_option == "ALPACACORE_ENABLE_ONSTEP");
     CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
 
-    const std::vector<std::string_view> expected_keys{
-        "connectionType",    "mountIndex",        "portPath",     "baudRate",      "host",
-        "tcpPort",           "responseTimeoutMs", "siteLatitude", "siteLongitude", "siteElevation",
-        "syncTimeOnConnect", "apertureDiameter",  "focalLength"};
+    const std::vector<std::string_view> expected_keys{"connectionType",
+                                                      "mountIndex",
+                                                      "portPath",
+                                                      "baudRate",
+                                                      "host",
+                                                      "tcpPort",
+                                                      "responseTimeoutMs",
+                                                      "siteLatitude",
+                                                      "siteLongitude",
+                                                      "siteElevation",
+                                                      "syncTimeOnConnect",
+                                                      "apertureDiameter",
+                                                      "focalLength",
+                                                      "allowRawMotionCommands"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -1608,6 +1626,17 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the OnStep telesco
     REQUIRE(network_driver != nullptr);
     CHECK(network_driver->get_device_number() == 6);
     CHECK_FALSE(network_driver->get_connected());
+    // #2818: the raw-motion override is off unless the config turns it on, on the auto and configured paths.
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*driver).allow_raw_motion_commands());
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*network_driver).allow_raw_motion_commands());
+    config.set("allowRawMotionCommands", true);
+    auto allowed_auto = catalog.create(kOnStepKey, config, 7);
+    REQUIRE(allowed_auto != nullptr);
+    CHECK(dynamic_cast<TelescopeDriver&>(*allowed_auto).allow_raw_motion_commands());
+    network.set("allowRawMotionCommands", true);
+    auto allowed_network = catalog.create(kOnStepKey, network, 8);
+    REQUIRE(allowed_network != nullptr);
+    CHECK(dynamic_cast<TelescopeDriver&>(*allowed_network).allow_raw_motion_commands());
 #else
     CHECK_FALSE(v->available);
     try {
@@ -1965,10 +1994,14 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the Celestron te
     CHECK(v->build_option == "ALPACACORE_ENABLE_CELESTRON");
     CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
 
-    const std::vector<std::string_view> expected_keys{
-        "protocol",      "connectionType", "mountIndex",        "portPath",         "baudRate",
-        "host",          "tcpPort",        "responseTimeoutMs", "alignmentMode",    "siteLatitude",
-        "siteLongitude", "siteElevation",  "syncTimeOnConnect", "apertureDiameter", "focalLength"};
+    const std::vector<std::string_view> expected_keys{"protocol",          "connectionType",
+                                                      "mountIndex",        "portPath",
+                                                      "baudRate",          "host",
+                                                      "tcpPort",           "responseTimeoutMs",
+                                                      "alignmentMode",     "siteLatitude",
+                                                      "siteLongitude",     "siteElevation",
+                                                      "syncTimeOnConnect", "apertureDiameter",
+                                                      "focalLength",       "allowRawMotionCommands"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -2000,20 +2033,26 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the Celestron tele
     CHECK(driver->get_device_type() == DeviceType::Telescope);
     CHECK(driver->get_device_number() == 4);
     CHECK_FALSE(driver->get_connected());
+    // #2818: the raw-motion override is off unless the config turns it on, on every NexStar path.
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*driver).allow_raw_motion_commands());
 
     DeviceConfig serial;
     serial.set("connectionType", std::string{"serial"});
     serial.set("portPath", std::string{"/dev/ttyUSB-no-such-celestron"});
+    serial.set("allowRawMotionCommands", true);
     auto serial_driver = catalog.create(kCelestronKey, serial, 5);
     REQUIRE(serial_driver != nullptr);
     CHECK(serial_driver->get_device_number() == 5);
+    CHECK(dynamic_cast<TelescopeDriver&>(*serial_driver).allow_raw_motion_commands());
 
     DeviceConfig network;
     network.set("connectionType", std::string{"network"});
     network.set("host", std::string{"192.0.2.1"});
+    network.set("allowRawMotionCommands", true);
     auto network_driver = catalog.create(kCelestronKey, network, 6);
     REQUIRE(network_driver != nullptr);
     CHECK(network_driver->get_device_number() == 6);
+    CHECK(dynamic_cast<TelescopeDriver&>(*network_driver).allow_raw_motion_commands());
 
     DeviceConfig direct_usb;
     direct_usb.set("protocol", std::string{"cgx-aux"});
@@ -2354,10 +2393,14 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SynScan tele
     CHECK(v->build_option == "ALPACACORE_ENABLE_SYNSCAN");
     CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
 
-    const std::vector<std::string_view> expected_keys{
-        "connectionType", "mountIndex",    "synscanVersion",    "portPath",         "baudRate",
-        "host",           "tcpPort",       "responseTimeoutMs", "alignmentMode",    "siteLatitude",
-        "siteLongitude",  "siteElevation", "syncTimeOnConnect", "apertureDiameter", "focalLength"};
+    const std::vector<std::string_view> expected_keys{"connectionType",    "mountIndex",
+                                                      "synscanVersion",    "portPath",
+                                                      "baudRate",          "host",
+                                                      "tcpPort",           "responseTimeoutMs",
+                                                      "alignmentMode",     "siteLatitude",
+                                                      "siteLongitude",     "siteElevation",
+                                                      "syncTimeOnConnect", "apertureDiameter",
+                                                      "focalLength",       "allowRawMotionCommands"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -2389,13 +2432,24 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the SynScan telesc
     CHECK(driver->get_device_type() == DeviceType::Telescope);
     CHECK(driver->get_device_number() == 4);
     CHECK_FALSE(driver->get_connected());
+    // #2818: the raw-motion override is off unless the config turns it on, on the auto and direct paths.
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*driver).allow_raw_motion_commands());
 
     DeviceConfig serial;
     serial.set("connectionType", std::string{"serial"});
     serial.set("portPath", std::string{"/dev/ttyUSB-no-such-synscan"});
+    serial.set("allowRawMotionCommands", true);
     auto serial_driver = catalog.create(kSynScanKey, serial, 5);
     REQUIRE(serial_driver != nullptr);
     CHECK(serial_driver->get_device_number() == 5);
+    CHECK(dynamic_cast<TelescopeDriver&>(*serial_driver).allow_raw_motion_commands());
+
+    DeviceConfig automatic;
+    automatic.set("connectionType", std::string{"auto"});
+    automatic.set("allowRawMotionCommands", true);
+    auto auto_driver = catalog.create(kSynScanKey, automatic, 7);
+    REQUIRE(auto_driver != nullptr);
+    CHECK(dynamic_cast<TelescopeDriver&>(*auto_driver).allow_raw_motion_commands());
 
     DeviceConfig network;
     network.set("connectionType", std::string{"network"});
@@ -3602,6 +3656,12 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ZWO devices av
     REQUIRE(telescope != nullptr);
     CHECK(telescope->get_device_type() == DeviceType::Telescope);
     CHECK_FALSE(telescope->get_connected());
+    // #2818: the raw-motion override is off unless the config turns it on.
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*telescope).allow_raw_motion_commands());
+    scope.set("allowRawMotionCommands", true);
+    auto allowed_telescope = catalog.create(kZwoTelescopeKey, scope, 12);
+    REQUIRE(allowed_telescope != nullptr);
+    CHECK(dynamic_cast<TelescopeDriver&>(*allowed_telescope).allow_raw_motion_commands());
     // Auto mode scans at connect, never at registration.
     REQUIRE(catalog.create(kZwoTelescopeKey, DeviceConfig{}, 5) != nullptr);
 
@@ -3982,7 +4042,7 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the iOptron devi
     CHECK(keys_of(find_view(views, kIoptronTelescopeKey)) ==
           std::vector<std::string>{"connectionType", "mountIndex", "portPath", "baudRate", "host", "tcpPort",
                                    "responseTimeoutMs", "siteLatitude", "siteLongitude", "siteElevation",
-                                   "syncTimeOnConnect", "apertureDiameter", "focalLength"});
+                                   "syncTimeOnConnect", "apertureDiameter", "focalLength", "allowRawMotionCommands"});
     CHECK(keys_of(find_view(views, kIoptronSwitchKey)) ==
           std::vector<std::string>{"gpioChip", "pwmFrequencyHz", "ports", "powerOnState"});
     CHECK(keys_of(find_view(views, kIoptronFocuserKey)) ==
@@ -4050,6 +4110,12 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
         CHECK(telescope->get_device_type() == DeviceType::Telescope);
         CHECK(telescope->get_device_number() == 3);
         CHECK_FALSE(telescope->get_connected());
+        // #2818: the raw-motion override is off unless the config turns it on, on every connection type.
+        CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*telescope).allow_raw_motion_commands());
+        config.set("allowRawMotionCommands", true);
+        auto allowed = catalog.create(kIoptronTelescopeKey, config, 3);
+        REQUIRE(allowed != nullptr);
+        CHECK(dynamic_cast<TelescopeDriver&>(*allowed).allow_raw_motion_commands());
     }
     DeviceConfig serial_focuser;
     serial_focuser.set("connectionType", std::string{"serial"});

@@ -195,6 +195,13 @@
                         <input type="number" id="focal-length" name="focalLength" data-config-key="focalLength" data-config-fill="manual" min="0" step="1" placeholder="800">
                         <small>Optional. Some clients may ignore this value.</small>
                     </div>
+                      <div class="form-group">
+                          <label for="ioptron-allow-raw-motion-commands">
+                              <input type="checkbox" id="ioptron-allow-raw-motion-commands" name="ioptronAllowRawMotionCommands" data-config-key="allowRawMotionCommands">
+                              Allow raw motion commands
+                          </label>
+                          <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
+                      </div>
                   </div>
 
                   <!-- iMate PowerBox (switch) configuration -->
@@ -440,6 +447,13 @@
                         <input type="number" id="synscan-focal-length" name="synscanFocalLength" data-config-key="focalLength" data-config-fill="manual" min="0" step="1" placeholder="800">
                         <small>Optional. Some clients may ignore this value.</small>
                     </div>
+                    <div class="form-group">
+                        <label for="synscan-allow-raw-motion-commands">
+                            <input type="checkbox" id="synscan-allow-raw-motion-commands" name="synscanAllowRawMotionCommands" data-config-key="allowRawMotionCommands">
+                            Allow raw motion commands
+                        </label>
+                        <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
+                    </div>
                 </div>
 
                 <!-- Sky-Watcher via EQMOD (direct motor controller) Configuration -->
@@ -564,6 +578,13 @@
                         <label for="skywatcher-backlash-steps-dec">Dec backlash (microsteps):</label>
                         <input type="number" id="skywatcher-backlash-steps-dec" name="skywatcherBacklashStepsDec" data-config-key="backlashStepsDec" min="0" max="100000" step="1" value="0">
                         <small>Off and 0 by default. When on, every goto finishes from the same side: RA in the tracking direction, Dec upward in counts. A goto that would arrive from the other side goes this many microsteps past the target, then comes back onto it at a slow speed derived from the mount. Only gotos are compensated: guide pulses, MoveAxis and the rate properties are not, because autoguiders measure and correct backlash themselves. A board that does not report its worm step count is left uncompensated.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="skywatcher-allow-raw-motion-commands">
+                            <input type="checkbox" id="skywatcher-allow-raw-motion-commands" name="skywatcherAllowRawMotionCommands" data-config-key="allowRawMotionCommands">
+                            Allow raw motion commands
+                        </label>
+                        <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
                     </div>
                 </div>
 
@@ -751,6 +772,13 @@
                         <input type="number" id="onstep-focal-length" name="onstepFocalLength" data-config-key="focalLength" data-config-fill="manual" min="0" step="1" placeholder="1000">
                         <small>Optional. Some clients may ignore this value.</small>
                     </div>
+                      <div class="form-group">
+                          <label for="onstep-allow-raw-motion-commands">
+                              <input type="checkbox" id="onstep-allow-raw-motion-commands" name="onstepAllowRawMotionCommands" data-config-key="allowRawMotionCommands">
+                              Allow raw motion commands
+                          </label>
+                          <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
+                      </div>
                   </div>
                 </div>
 
@@ -788,6 +816,13 @@
                         <small>For a fork mount on a wedge, pick Equatorial. German equatorial mounts ignore this.</small>
                     </div>
 
+                        <div class="form-group">
+                            <label for="celestron-allow-raw-motion-commands">
+                                <input type="checkbox" id="celestron-allow-raw-motion-commands" name="celestronAllowRawMotionCommands" data-config-key="allowRawMotionCommands">
+                                Allow raw motion commands
+                            </label>
+                            <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
+                        </div>
                     </div>
 
                     <div class="form-group">
@@ -979,6 +1014,13 @@
                             <small>Keep a site latitude, longitude or elevation written by a client as this device's saved site, so it survives a restart. Untick to protect a surveyed position.</small>
                         </div>
 
+                        <div class="form-group">
+                            <label for="zwo-mount-allow-raw-motion-commands">
+                                <input type="checkbox" id="zwo-mount-allow-raw-motion-commands" name="zwoMountAllowRawMotionCommands" data-config-key="allowRawMotionCommands">
+                                Allow raw motion commands
+                            </label>
+                            <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
+                        </div>
                     </div>
 
                     <div id="zwo-switch-type-group" class="form-group" style="display: none;">

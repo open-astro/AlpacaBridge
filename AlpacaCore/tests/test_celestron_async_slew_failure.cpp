@@ -2930,3 +2930,85 @@ TEST_CASE("Celestron Sync - after the unbounded first Sync of an unaligned mount
     CHECK(st->command_count('s') + st->command_count('S') == 1);
     driver->set_connected(false);
 }
+
+// #2818: CommandBlind, CommandBool and CommandString send only a read on the NexStar allow-list unless the device's
+// "Allow raw motion commands" setting is on, whatever `raw` says. A GOTO, a motor move, a site write and a time write
+// are refused with InvalidOperation before any byte goes out. The status poll sends its own reads, so the cases count
+// the commands themselves, not the fake's requests.
+namespace {
+const std::string kRawGoto = "r12AB0500,20000500";                      // precise RA/Dec GOTO
+const std::string kRawMove("P\x02\x10\x24\x09\x00\x00\x00", 8);         // RA motor, fixed-rate move at rate 9
+const std::string kRawSetSite("W\x28\x00\x00\x00\x4B\x00\x00\x01", 9);  // 40 N, 75 W
+const std::string kRawSetTime("H\x0C\x00\x00\x01\x01\x1A\x00\x00", 9);  // 12:00:00 1 Jan 2026 UTC
+
+int exact_command_count(FakeCelestronHandset& st, const std::string& command) {
+    std::lock_guard<std::mutex> lock(st.command_mutex);
+    return static_cast<int>(std::count(st.commands.begin(), st.commands.end(), command));
+}
+
+// Each Command* member, with raw true and false.
+std::vector<std::function<void(alpacacore::TelescopeDriver&, const std::string&)>> raw_command_members() {
+    return {[](alpacacore::TelescopeDriver& d, const std::string& c) { (void)d.command_blind(c, true); },
+            [](alpacacore::TelescopeDriver& d, const std::string& c) { (void)d.command_blind(c, false); },
+            [](alpacacore::TelescopeDriver& d, const std::string& c) { (void)d.command_bool(c, true); },
+            [](alpacacore::TelescopeDriver& d, const std::string& c) { (void)d.command_bool(c, false); },
+            [](alpacacore::TelescopeDriver& d, const std::string& c) { (void)d.command_string(c, true); },
+            [](alpacacore::TelescopeDriver& d, const std::string& c) { (void)d.command_string(c, false); }};
+}
+}  // namespace
+
+TEST_CASE("Celestron Command* - motion site and time commands and a concatenated read are refused unsent",
+          "[celestron][telescope][goto-safety]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const int gotos = st->goto_requests.load();
+    const int site_writes = st->command_count('W');
+    const int time_writes = st->command_count('H');
+
+    for (const auto& member : raw_command_members()) {
+        for (const std::string& command : {kRawGoto, kRawMove, kRawSetSite, kRawSetTime, std::string("VR1234,5678")}) {
+            require_alpaca_error([&] { member(*driver, command); }, alpacacore::AlpacaError::InvalidOperation);
+        }
+    }
+    CHECK(st->goto_requests.load() == gotos);
+    CHECK(exact_command_count(*st, kRawMove) == 0);
+    CHECK(st->command_count('W') == site_writes);
+    CHECK(st->command_count('H') == time_writes);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron Command* - a position read on the allow-list is still answered",
+          "[celestron][telescope][goto-safety]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    CHECK(driver->command_string("e", true) == "12AB0500,20000500");
+    CHECK(driver->command_string("e", false) == "12AB0500,20000500");
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron Command* - with Allow raw motion commands on a GOTO and a move reach the mount",
+          "[celestron][telescope][goto-safety]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const int gotos = st->goto_requests.load();
+    driver->set_allow_raw_motion_commands(true);
+    CHECK_NOTHROW(driver->command_blind(kRawGoto, true));
+    CHECK(st->goto_requests.load() == gotos + 1);
+    CHECK_NOTHROW(driver->command_bool(kRawMove, false));
+    CHECK(exact_command_count(*st, kRawMove) == 1);
+    CHECK_NOTHROW(driver->command_blind("M", false));  // cancel the fake's GOTO
+    driver->set_allow_raw_motion_commands(false);
+    require_alpaca_error([&] { (void)driver->command_blind(kRawGoto, true); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    CHECK(st->goto_requests.load() == gotos + 1);
+    driver->set_connected(false);
+}
