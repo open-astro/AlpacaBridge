@@ -14,13 +14,15 @@
 
 // Protocol-neutral equatorial mount motion model for the fake ConformU rows (#2078, #2614). It knows how a German
 // equatorial mount MOVES, not how any vendor talks: a protocol fake (FakeIoptronMount, FakeBisqueMount,
-// FakeSynScanHandset, FakeCelestronHandset, FakeZwoMount and FakeOnStepMount today; the CGX next) keeps one
+// FakeSynScanHandset, FakeCelestronHandset, FakeZwoMount and FakeOnStepMount; the two CGX fakes through
+// cgx_motion_bridge.h) keeps one
 // FakeMountMotionModel, forwards each wire command to a method below and answers each read from a getter. It stays out
 // of the wire format, so a second protocol adds no motion code.
 //
 // What it models, all in degrees (RA hours only at the edge, as the Alpaca units are):
 //   - GOTO: a straight run at slew_deg_per_s; slewing() is true until the travel time has passed, then the position
-//     is exactly the target. goto_radec() returns the travel time.
+//     is exactly the target. goto_radec() returns the travel time. goto_axes() aims at a mechanical position instead
+//     (hour angle, Dec), as park() and go_home() do: it lands on that hour angle, wherever the sky has turned.
 //   - Tracking: on, the sky position holds; off, it drifts east at the sidereal rate (the mount stands still while
 //     the sky turns). A tracking rate offset (set_rate_offset(), ASCOM RightAscensionRate and DeclinationRate) adds to
 //     the held position while tracking is on.
@@ -94,6 +96,15 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         advance_locked();
         return begin_slew_locked(Kind::Goto, util::wrap_degrees(ra_hours * 15.0), dec_degrees);
+    }
+
+    /// Starts a GOTO to a mechanical position, as an encoder-driven mount runs one (the CGX motors, #2692): the slew
+    /// ends with the axes at @p at, so the sky target is where they point at the arrival. Replaces what goto_radec()
+    /// replaces.
+    void goto_axes(AxisPosition at) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        advance_locked();
+        begin_slew_to_axes_locked(Kind::Goto, at);
     }
 
     void park() {
@@ -382,18 +393,22 @@ private:
         return travel;
     }
 
-    // Park and home name mechanical axes, so the sky target depends on when the slew ends: aim at the sidereal
-    // time of the arrival, found with one refinement of the travel time.
+    // Park, home and goto_axes() name mechanical axes, so the sky target depends on when the slew ends: aim at the
+    // sidereal time of the arrival, found by refining the travel time until it lands on the axes (a few counts of a
+    // 24-bit encoder after one refinement, under a thousandth of one after three).
     void begin_slew_to_axes_locked(Kind kind, const AxisPosition& at) {
         const auto sky_target = [&](TimePoint arrival) {
             return util::wrap_degrees(lst_degrees(arrival) - at.hour_angle_hours * 15.0);
         };
-        const double first = sky_target(stamp_);
-        const double d_ra = std::remainder(first - ra_deg_, 360.0);
-        const double d_dec = at.dec_degrees - dec_;
-        const auto travel = std::chrono::duration_cast<TimePoint::duration>(
-            std::chrono::duration<double>(std::max(std::fabs(d_ra), std::fabs(d_dec)) / config_.slew_deg_per_s));
-        begin_slew_locked(kind, sky_target(stamp_ + travel), at.dec_degrees);
+        double target = sky_target(stamp_);
+        for (int refinement = 0; refinement < 3; ++refinement) {
+            const double d_ra = std::remainder(target - ra_deg_, 360.0);
+            const double d_dec = at.dec_degrees - dec_;
+            const auto travel = std::chrono::duration_cast<TimePoint::duration>(
+                std::chrono::duration<double>(std::max(std::fabs(d_ra), std::fabs(d_dec)) / config_.slew_deg_per_s));
+            target = sky_target(stamp_ + travel);
+        }
+        begin_slew_locked(kind, target, at.dec_degrees);
     }
 
     void finish_slew_kind_locked(Kind kind) const {

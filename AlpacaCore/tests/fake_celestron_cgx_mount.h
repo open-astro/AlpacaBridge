@@ -26,6 +26,7 @@
 #include <deque>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -35,6 +36,7 @@
 #include <utility>
 #include <vector>
 
+#include "cgx_motion_bridge.h"
 #include "fake_pty_write.h"
 
 namespace alpacacore::test {
@@ -73,6 +75,10 @@ namespace alpacacore::test {
 // searching from its start for seconds); it is at the physical home from the start. set_auto_home_searching_reads()
 // widens that to more reads, for a case whose callers race one start (#2661): a superseded home body's supervision
 // read can come between a new start and that start's own check and take its one searching read.
+// ConformU mode (use_motion_model(), #2692): the motor commands go to a CgxMotionBridge on the shared
+// FakeMountMotionModel instead (cgx_motion_bridge.h: a GOTO takes its travel time, a set position re-labels, an RA rate
+// tracks the sky, a fixed-rate move or guide pulse moves its axis, a home start goes to the home pose); the scripted
+// knobs above that move or complete an axis do not apply, the transport and reply-fault knobs do.
 // Hardware qualification must replace assumptions before they become claims.
 
 /// Small stateful AUX endpoint for direct-USB protocol tests.
@@ -90,6 +96,16 @@ public:
     std::string slave_path() const { return pty_.slave_path(); }
     void corrupt_next_reply_checksum() { corrupt_next_checksum_.store(true); }
     void set_auto_complete_motions(bool enabled) { auto_complete_motions_.store(enabled); }
+    /// ConformU mode (#2692): from now on the motor commands move a CgxMotionBridge built from @p config.
+    void use_motion_model(FakeMountMotionModel::Config config) {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        motion_ = std::make_unique<CgxMotionBridge>(std::move(config));
+    }
+    /// The ConformU-mode model, null before use_motion_model().
+    FakeMountMotionModel* motion() {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        return motion_ ? &motion_->model() : nullptr;
+    }
     // An auto-completed home answers searching to this many MC_LEVEL_DONE reads (default 1), then done.
     void set_auto_home_searching_reads(int reads) { auto_home_searching_reads_.store(reads); }
     void set_hold_guide_until_completed(bool hold) { hold_guide_until_completed_.store(hold); }
@@ -610,6 +626,16 @@ private:
         }
         const bool drop_reply = faulted && !ack_payload;
         if (!apply_command) return std::nullopt;
+        if (motion_) {
+            if (auto modelled = motion_->execute(request.destination, request.command, request.payload);
+                modelled.handled) {
+                if (!modelled.reply || drop_reply) return std::nullopt;
+                return AuxFrame{.source = request.destination,
+                                .destination = request.source,
+                                .command = request.command,
+                                .payload = ack_payload ? std::move(*ack_payload) : std::move(modelled.payload)};
+            }
+        }
         std::vector<std::uint8_t> payload;
         switch (request.command) {
             case 0xfe:
@@ -795,6 +821,7 @@ private:
     bool release_reply_tail_ = false;
     std::optional<std::pair<std::uint8_t, std::uint8_t>> fragment_filter_;
     std::array<AxisState, 2> axes_{};
+    std::unique_ptr<CgxMotionBridge> motion_;  // ConformU mode; state_mutex_
     int ra_stop_drift_reads_ = 0;
     std::uint64_t goto_min_duration_ms_ = 0;
     std::mutex before_request_mutex_;  // not state_mutex_: the hook takes it (advance_motion)
