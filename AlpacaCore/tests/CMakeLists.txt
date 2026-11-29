@@ -205,6 +205,8 @@ if(TARGET alpacacore_ioptron)
         test_ioptron_ifr_concurrency_stress.cpp)
     # Async slew failure surfaces through Slewing (issue #575).
     list(APPEND TEST_SOURCES test_ioptron_async_slew_failure.cpp)
+    # Site writes are refused while the mount moves (issue #2765).
+    list(APPEND TEST_SOURCES test_ioptron_site_writes.cpp)
     # The fake mount's ConformU mode answers from the shared motion model (#2614).
     list(APPEND TEST_SOURCES test_ioptron_fake_motion_mode.cpp)
     # Clock-sync body runs on an operation slot (issue #1368).

@@ -1,0 +1,187 @@
+// AlpacaCore
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaCore.
+//
+// AlpacaCore is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+// Issue #2765, iOptron: a site latitude or longitude write changes the limit maths of a motion under way, so it is
+// refused while the mount moves. A hemisphere flip, or a latitude change over 1 degree, needs the mount parked or at
+// Home. An accepted write logs the old and the new value.
+
+#include <alpacacore/alpaca_errors.h>
+#include <alpacacore/telescope_driver.h>
+#include <alpacacore/util/logging.h>
+#include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+
+#include <algorithm>
+#include <chrono>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "catch2_compat.h"
+#include "concurrency_stress.h"  // settle_connected
+#include "driver_rig.h"
+#include "fake_ioptron_mount.h"
+#include "fake_task_clock.h"
+
+namespace {
+
+using namespace std::chrono_literals;
+namespace AlpacaError = alpacacore::AlpacaError;
+using alpacacore::test::advance_polling;
+using alpacacore::test::require_alpaca_error;
+using alpacacore::test::wait_until;
+
+// No configured site: the driver reads the site the fake stores (set_gps) and writes none at connect.
+std::unique_ptr<alpacacore::TelescopeDriver> site_driver(alpacacore::test::FakeIoptronMount& mount,
+                                                         alpacacore::test::FakeTaskClock& clock) {
+    alpacacore::vendor::ioptron::ConnectionInfo conn;
+    conn.type = alpacacore::vendor::ioptron::ConnectionType::Network;
+    conn.host = "127.0.0.1";
+    conn.tcp_port = mount.port();
+    conn.response_timeout_ms = 2000;  // see endpoint() in test_ioptron_async_slew_failure.cpp
+    return alpacacore::vendor::ioptron::create_ioptron_telescope_with_site(0, conn, std::nullopt, std::nullopt,
+                                                                           std::nullopt, false, clock);
+}
+
+int site_commands(const alpacacore::test::FakeIoptronMount& mount) {
+    return mount.count(":SLA") + mount.count(":SLO") + mount.count(":SHE");
+}
+
+class InfoLogCapture {
+public:
+    InfoLogCapture() {
+        alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Info);
+        alpacacore::logging::set_log_sink(
+            [this](alpacacore::logging::LogLevel, std::string_view component, std::string_view message) {
+                if (component != "iOptron") return;
+                std::lock_guard<std::mutex> lock(mutex_);
+                lines_.emplace_back(message);
+            });
+    }
+    ~InfoLogCapture() {
+        alpacacore::logging::set_log_sink(previous_sink_);
+        alpacacore::logging::set_log_level(previous_level_);
+    }
+    InfoLogCapture(const InfoLogCapture&) = delete;
+    InfoLogCapture& operator=(const InfoLogCapture&) = delete;
+    bool has(const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return std::any_of(lines_.begin(), lines_.end(),
+                           [&](const std::string& line) { return line.find(text) != std::string::npos; });
+    }
+
+private:
+    alpacacore::logging::LogSink previous_sink_ = alpacacore::logging::get_log_sink();
+    alpacacore::logging::LogLevel previous_level_ = alpacacore::logging::get_log_level();
+    std::mutex mutex_;
+    std::vector<std::string> lines_;
+};
+
+}  // namespace
+
+TEST_CASE("iOptron goto-safety - a site write while the mount moves is refused and sends nothing to the mount",
+          "[ioptron][telescope][goto-safety]") {
+    enum class Motion { Goto, HandsetSlew, MoveAxis, PulseGuide };
+    for (const Motion motion : {Motion::Goto, Motion::HandsetSlew, Motion::MoveAxis, Motion::PulseGuide}) {
+        CAPTURE(static_cast<int>(motion));
+        alpacacore::test::FakeIoptronMount mount("0036", 0.0);
+        REQUIRE(mount.ok());
+        mount.set_gps(0, 40.0, -75.0);
+        mount.set_position(1.0, 10.0);
+        mount.set_goto_tracks_off(true);  // an accepted GOTO reads status 2 until it is stopped
+        alpacacore::test::FakeTaskClock clock;
+        auto driver = site_driver(mount, clock);
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+        alpacacore::test::wait_for_ioptron_connect_parked(clock);
+        REQUIRE(driver->get_site_latitude() == Catch::Approx(40.0));
+
+        switch (motion) {
+            case Motion::Goto:
+                REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+                REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1; }, 10s));
+                break;
+            case Motion::HandsetSlew:
+                mount.set_system_status(2);  // a slew the driver did not start
+                advance_polling(clock, 1s);
+                break;
+            case Motion::MoveAxis:
+                REQUIRE_NOTHROW(driver->move_axis(0, 15.0 / 3600.0));
+                break;
+            case Motion::PulseGuide:
+                REQUIRE_NOTHROW(driver->pulse_guide(2, 500));
+                break;
+        }
+        const int sent = site_commands(mount);
+        const double ra = mount.ra_hours();
+        const double dec = mount.dec_degrees();
+
+        require_alpaca_error([&] { driver->set_site_latitude(40.5); }, AlpacaError::InvalidOperation);
+        require_alpaca_error([&] { driver->set_site_longitude(-75.5); }, AlpacaError::InvalidOperation);
+
+        CHECK(site_commands(mount) == sent);  // nothing went to the mount
+        CHECK(mount.ra_hours() == ra);
+        CHECK(mount.dec_degrees() == dec);
+        CHECK(driver->get_site_latitude() == Catch::Approx(40.0));
+        CHECK(driver->get_site_longitude() == Catch::Approx(-75.0));
+        mount.set_system_status(1);
+        driver->abort_slew();
+        driver->set_connected(false);
+    }
+}
+
+TEST_CASE("iOptron goto-safety - a hemisphere flip or a latitude change over 1 degree needs Park or Home",
+          "[ioptron][telescope][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, 40.0, -75.0);
+    mount.set_position(1.0, 10.0);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = site_driver(mount, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::test::wait_for_ioptron_connect_parked(clock);
+    REQUIRE(driver->get_site_latitude() == Catch::Approx(40.0));
+    const int sla = mount.count(":SLA");
+
+    // Tracking (status 1): a flip and a 1.5 degree change are refused, a 0.5 degree change is accepted and logged.
+    require_alpaca_error([&] { driver->set_site_latitude(-40.0); }, AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->set_site_latitude(41.5); }, AlpacaError::InvalidOperation);
+    CHECK(mount.count(":SLA") == sla);
+    CHECK(mount.count(":SHE") == 0);
+    CHECK(driver->get_site_latitude() == Catch::Approx(40.0));
+    {
+        InfoLogCapture logs;
+        REQUIRE_NOTHROW(driver->set_site_latitude(40.5));
+        CHECK(logs.has("SiteLatitude changed from 40.000000 to 40.500000"));
+        REQUIRE_NOTHROW(driver->set_site_longitude(-75.5));
+        CHECK(logs.has("SiteLongitude changed from -75.000000 to -75.500000"));
+    }
+    CHECK(mount.count(":SLA") == sla + 1);
+
+    // Parked (status 6): the same flip is accepted.
+    mount.set_system_status(6);
+    advance_polling(clock, 1s);
+    REQUIRE_NOTHROW(driver->set_site_latitude(-40.0));
+    CHECK(mount.count(":SLA") == sla + 2);
+    CHECK(mount.count(":SHE0#") == 1);
+
+    // At Home (status 7): a flip back is accepted.
+    mount.set_system_status(7);
+    advance_polling(clock, 1s);
+    REQUIRE_NOTHROW(driver->set_site_latitude(40.0));
+    CHECK(mount.count(":SLA") == sla + 3);
+
+    CHECK(mount.ra_hours() == Catch::Approx(1.0));
+    CHECK(mount.dec_degrees() == Catch::Approx(10.0));
+    driver->set_connected(false);
+}

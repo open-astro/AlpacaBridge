@@ -1348,9 +1348,26 @@ public:
         util::validate_latitude(latitude);
         StateLock lock(lock_gate_);
         check_connected();
+        const MountStatus status = refuse_site_write_while_moving_locked("SiteLatitude");
+        // Issue #2765: a hemisphere flip or a change over 1 degree moves the limits far, so only a parked or homed
+        // mount takes it. An unknown old latitude counts as such a change.
+        const bool known = site_info_valid_;
+        const double old_latitude = site_latitude_cached_;
+        if (!known || (old_latitude >= 0.0) != (latitude >= 0.0) || std::abs(latitude - old_latitude) > 1.0) {
+            const bool parked = status.is_parked && park_override_until_ <= clock_.now();
+            const bool home = status.is_at_home && !home_search_unconfirmed_;
+            if (!parked && !home) {
+                throw AlpacaException(
+                    "SiteLatitude: a hemisphere change or a change over 1 degree is allowed only "
+                    "while the mount is parked or at Home",
+                    AlpacaError::InvalidOperation);
+            }
+        }
         const Wire protocol = wire();
         protocol.set_latitude(latitude);
         protocol.set_hemisphere(latitude >= 0.0);
+        ALPACA_LOG_INFO("iOptron", "SiteLatitude changed from " + (known ? std::to_string(old_latitude) : "unknown") +
+                                       " to " + std::to_string(latitude));
         site_latitude_cached_ = latitude;
         hemisphere_north_ = (latitude >= 0.0);
         ++site_latitude_write_generation_;  // the background clock sync must not publish over this write
@@ -1370,8 +1387,12 @@ public:
         util::validate_longitude(longitude);
         StateLock lock(lock_gate_);
         check_connected();
+        refuse_site_write_while_moving_locked("SiteLongitude");
         const Wire protocol = wire();
         protocol.set_longitude(longitude);
+        ALPACA_LOG_INFO("iOptron", "SiteLongitude changed from " +
+                                       (site_info_valid_ ? std::to_string(site_longitude_cached_) : "unknown") +
+                                       " to " + std::to_string(longitude));
         site_longitude_cached_ = longitude;
         ++site_longitude_write_generation_;  // the background clock sync must not publish over this write
         site_info_valid_ = true;
@@ -4063,6 +4084,19 @@ private:
     bool driver_motion_active_locked() const {
         return driver_motion_ != DriverMotion::None || (slew_in_progress_ && !goto_seen_stopped_) ||
                axis_move_active_primary_ || axis_move_active_secondary_;
+    }
+
+    // Issue #2765: a site write changes the limit maths of a motion under way. Moving is the driver's own motion, a
+    // pulse, the post-dispatch Slewing hold, or a status of slewing (2) or meridian flip (4). A status that cannot be
+    // read throws, so an unknown status never counts as stopped. Returns the status it decided on.
+    MountStatus refuse_site_write_while_moving_locked(const char* who) const {
+        const MountStatus status = status_for_command_locked();
+        if (driver_motion_active_locked() || pulse_window_open() || slew_hold_.active(clock_.now()) ||
+            status.is_slewing || status.system_status == 4) {
+            throw AlpacaException(std::string(who) + " is not allowed while the mount is moving",
+                                  AlpacaError::InvalidOperation);
+        }
+        return status;
     }
 
     // Issue #2419: a re-sync never changes the mount clock under motion the driver started, since the firmware aims
