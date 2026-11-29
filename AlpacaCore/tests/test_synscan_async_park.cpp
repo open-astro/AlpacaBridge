@@ -386,6 +386,38 @@ TEST_CASE("SynScan async - Park returns immediately, AtPark flips when the slew 
     driver->set_connected(false);
 }
 
+// #2824: the park deadline is the shared slew budget (util::park_time_budget(), 300 s), and its stop is verified.
+TEST_CASE("SynScan async - a park still slewing at the 300 s slew budget is stopped, and the stop is verified",
+          "[synscan][telescope][async][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->goto_never_ends.store(true);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
+        std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const auto parked_at = clock.now();
+    driver->park();
+    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
+    REQUIRE(advance_until(clock, [&] { return st->command_count('M') > 0; }, 2s));
+    CHECK(clock.now() - parked_at >= 300s);
+    std::string message;
+    REQUIRE(advance_until(clock, [&] {
+        try {
+            (void)driver->get_slewing();
+            return false;
+        } catch (const alpacacore::AlpacaException& ex) {
+            message = ex.what();
+            return true;
+        }
+    }));
+    CHECK(message.find("Park slew timed out after 300s") != std::string::npos);
+    CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan async - Park survives dropped status replies below the threshold", "[synscan][telescope][async]") {
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);

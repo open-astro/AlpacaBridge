@@ -3839,6 +3839,7 @@ private:
     enum class BoundAction : std::uint8_t {
         None,
         GotoOverdue,
+        ParkOverdue,
         AbortResend,
         AbortFailed,
         BoundStopResend,
@@ -3850,6 +3851,10 @@ private:
         if (goto_active_ && !goto_setup_pending_ && goto_claim_ != 0 && goto_bound_claim_ == goto_claim_ &&
             goto_accepted_at_ && now - *goto_accepted_at_ >= kDefaultSlewTimeout) {
             return BoundAction::GotoOverdue;
+        }
+        // #2824: a Park still running at util::park_time_budget() after ":hP" is stopped the same way.
+        if (park_command_active_ && now - park_command_started_ >= util::park_time_budget()) {
+            return BoundAction::ParkOverdue;
         }
         if (bound_stop_) {
             std::optional<util::MotionStatusReading> status;
@@ -3916,6 +3921,23 @@ private:
                         "The slew did not end within " +
                         std::to_string(std::chrono::duration_cast<std::chrono::minutes>(kDefaultSlewTimeout).count()) +
                         " min; the driver stopped it";
+                    slew_hold_.clear();
+                    write_frame_locked();
+                    ALPACA_LOG_WARN("ZWO", last_slew_error_);
+                    return;
+                }
+                case BoundAction::ParkOverdue: {
+                    protocol_.abort_motion();
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    park_command_active_ = false;  // this Park's bound is spent
+                    park_motion_seen_ = false;
+                    park_failed_ = true;                // AtPark and Slewing raise it until the next command
+                    bound_stop_.emplace(clock_.now());  // checked and sent again (util::StopVerifier)
+                    last_slew_error_ =
+                        "Park did not end within " +
+                        std::to_string(
+                            std::chrono::duration_cast<std::chrono::seconds>(util::park_time_budget()).count()) +
+                        " s; the driver stopped it";
                     slew_hold_.clear();
                     write_frame_locked();
                     ALPACA_LOG_WARN("ZWO", last_slew_error_);

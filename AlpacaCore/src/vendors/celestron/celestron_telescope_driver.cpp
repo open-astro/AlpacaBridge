@@ -1521,6 +1521,9 @@ public:
                     }
                 };
                 hooks.fail = [&](const std::string& message) { fail_park(lock, message, ctx); };
+                hooks.fail_at_deadline = [&](const std::string& message) {
+                    fail_park(lock, message, ctx, /*verify_stop=*/true);
+                };
                 hooks.verify_at_target = [&]() -> std::string {
                     const auto [ra_hours, dec_degrees] = measure_equatorial(lock);
                     if (!still_mine(ctx)) {
@@ -1871,7 +1874,11 @@ public:
     // Park task failure path: stop the hardware, then drop the parking state so
     // the caller can retry. A successful stop publishes Slewing=false; a failed
     // stop leaves a persistent Slewing error because the mount may still move.
-    void fail_park(std::unique_lock<std::mutex>& lock, const std::string& message, util::OperationContext& ctx) {
+    // `verify_stop` (the park deadline, #2824): an answered stop is checked by the shared verified stop
+    // (start_stop_check()), so Slewing stays true until the mount is still, and raises kStopNotVerifiedText if it
+    // never is.
+    void fail_park(std::unique_lock<std::mutex>& lock, const std::string& message, util::OperationContext& ctx,
+                   bool verify_stop = false) {
         const auto owns = [this, &ctx] { return body_owns_locked(ctx); };
         if (!owns()) {
             ALPACA_LOG_WARN("Celestron", "Park failure dropped, the park was taken over: " + message);
@@ -1895,6 +1902,9 @@ public:
         position_override_until_ = util::TaskClock::clock::time_point::min();
         flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
+        if (verify_stop && stop_error.empty()) {
+            start_stop_check(lock, "Park");
+        }
     }
 
     void fail_slew(std::unique_lock<std::mutex>& lock, const std::string& message, util::OperationContext& ctx) {
