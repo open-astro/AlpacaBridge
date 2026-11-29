@@ -1464,6 +1464,27 @@ TEST_CASE("Celestron MoveAxis - a MoveAxis with no new MoveAxis for 60 s is stop
     driver->set_connected(false);
 }
 
+// #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
+// silence interval.
+TEST_CASE("Celestron MoveAxis - a cap stop ends that MoveAxis in the lease book",
+          "[celestron][telescope][async][goto-safety][move-axis-lease]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    auto& book = driver->move_axis_leases();
+    start_cap(clock, [&] { REQUIRE_NOTHROW(driver->move_axis(1, 1.0)); });
+    book.note_move_axis("client-1", 1, 1.0, Clock::now(), book.generation());  // as the moveaxis route notes it
+    step_virtual(clock, std::chrono::seconds(58));
+    CHECK(book.move_axis_running());
+    step_virtual_fine(clock, std::chrono::seconds(6));
+    REQUIRE(read_slewing(*driver) == SlewingRead::Threw);  // the cap's verified stop was kept
+    CHECK_FALSE(book.move_axis_running());
+    driver->set_connected(false);
+}
+
 // #2409 review, #2651: a cap stop the mount never answers is sent 3 times by the cap's verified stop and no more; the
 // failure it keeps is logged at WARN once per overdue MoveAxis.
 TEST_CASE("Celestron MoveAxis - a cap stop that keeps failing is sent 3 times and logged once",

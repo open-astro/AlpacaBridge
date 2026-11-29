@@ -2025,6 +2025,28 @@ int main() {
         scope->slewing_polls_left = 0;
         registry.unregister_device(alpacacore::DeviceType::Telescope, 9770);
     }
+    {
+        // case: a Connect ends the MoveAxis a lost link left in the lease book, with no timer tick between (#2856)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9856);
+        EXPECT(registry.register_device(scope));
+        const std::string base = "/api/v1/telescope/9856";
+        for (const std::string connect : {"/connect", "/connected"}) {
+            const auto put = [&](const std::string& method, const std::string& body) {
+                return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.15").body())
+                    .value("ErrorNumber", -1);
+            };
+            EXPECT(put("/connected", "Connected=true&ClientID=1") == 0);
+            EXPECT(put("/moveaxis", "Axis=0&Rate=1.0&ClientID=1") == 0);
+            EXPECT(scope->move_axis_leases().move_axis_running());
+            scope->set_connected(false);  // the link was lost: the relink stop goes out inside the next Connect
+            EXPECT(put(connect, "Connected=true&ClientID=1") == 0);
+            EXPECT(scope->get_connected());
+            EXPECT(!scope->move_axis_leases().move_axis_running());
+            EXPECT(put("/connected", "Connected=false&ClientID=1") == 0);
+        }
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9856);
+    }
 
     {
         // case: Server::stop() ends the waits of synchronous slews and connects (#1705)

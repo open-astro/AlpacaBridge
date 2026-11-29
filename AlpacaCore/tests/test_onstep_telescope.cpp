@@ -4711,6 +4711,33 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis past its cap is stopped and Slew
     driver->set_connected(false);
 }
 
+// #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
+// silence interval.
+TEST_CASE("OnStep Telescope Driver - a MoveAxis cap stop ends that MoveAxis in the lease book",
+          "[onstep][telescope][unit][goto-safety][move-axis-lease]") {
+    MoveAxisFake fake(true);
+    REQUIRE(fake.server.ok());
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    auto& book = driver->move_axis_leases();
+    fake.guide_active->store(true);
+    fake.start_move(*driver, 0, 1.0);
+    book.note_move_axis("client-1", 0, 1.0, std::chrono::steady_clock::now(), book.generation());
+    for (int i = 0; i < 8; ++i) {
+        fake.advance(std::chrono::seconds(7));
+    }
+    fake.advance(std::chrono::seconds(4));  // 60 s from the start
+    REQUIRE(fake.count(":Qe#") == 1);
+    CHECK(book.move_axis_running());
+    fake.guide_active->store(false);  // the mount obeys the stop; the cap verifies it
+    for (int i = 0; i < 6; ++i) {
+        fake.advance(std::chrono::milliseconds(500));
+    }
+    require_alpaca_error([&] { (void)driver->get_slewing(); }, alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(book.move_axis_running());
+    driver->set_connected(false);
+}
+
 // #2651 (decision 0006 rules 3 and 6): a MoveAxis renewal claims its axis before its rate command, so the cap of the
 // move it renews sends no stop while the renewal holds the wire, even when the first move's 60 s passes then.
 TEST_CASE("OnStep Telescope Driver - a renewal that lands as the cap fires is not stopped by the old cap",
