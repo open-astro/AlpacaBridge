@@ -1123,3 +1123,96 @@ TEST_CASE("ZWO EAF Focuser Driver - The registered driver supplies the listing's
     CHECK(listed->get_device_firmware() == std::optional<std::string>("3.1"));
     driver->set_connected(false);
 }
+
+// Rig, EAFN firmware 3.8.2, SDK 1.8.1, Raspberry Pi 5 (2026-11-29): the unit travels about 500 steps/s (28 steps per
+// 56 ms poll, for 100, 500 and 2000 step moves), EAFIsMoving is true until it arrives, a move to the current position
+// never reports moving, EAFMove during a move answers EAF_ERROR_MOVING and the first target wins, EAFStop coasts 13
+// steps and reports moving for 160 ms more, and a target below 0 stops at 0 with EAF_SUCCESS.
+TEST_CASE("FakeZWOEAFSDK - with a motion clock a move travels at the measured rate", "[zwo][focuser][unit][fake-sdk]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeEAFSDK sdk;
+    sdk.motion_clock = &clock;
+    sdk.position = 100;
+    const auto opened = sdk.open_focuser_link(sdk.id);
+    const auto on_link = [&](const std::function<void()>& fn) { sdk.with_link(sdk.id, opened.link, fn); };
+    bool moving = false;
+    int position = -1;
+    const auto read = [&] {
+        on_link([&] {
+            moving = sdk.is_moving(sdk.id);
+            position = sdk.get_position(sdk.id);
+        });
+    };
+
+    SECTION("500 steps take a second and report moving until the end") {
+        on_link([&] { sdk.move(sdk.id, 600); });
+        read();
+        CHECK(moving);
+        CHECK(position == 100);
+        clock.advance(std::chrono::milliseconds(500));
+        read();
+        CHECK(moving);
+        CHECK(position == 350);
+        clock.advance(std::chrono::milliseconds(500));
+        read();
+        CHECK_FALSE(moving);
+        CHECK(position == 600);
+    }
+    SECTION("a move to the current position never reports moving") {
+        on_link([&] { sdk.move(sdk.id, 100); });
+        read();
+        CHECK_FALSE(moving);
+    }
+    SECTION("a move during a move is refused and the first target wins") {
+        on_link([&] { sdk.move(sdk.id, 1100); });
+        clock.advance(std::chrono::milliseconds(200));
+        const auto code = error_code_of([&] { on_link([&] { sdk.move(sdk.id, 200); }); });
+        CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+        clock.advance(std::chrono::seconds(2));
+        read();
+        CHECK(position == 1100);
+    }
+    SECTION("a stop coasts 13 steps and reports moving for 160 ms") {
+        on_link([&] { sdk.move(sdk.id, 2100); });
+        clock.advance(std::chrono::milliseconds(400));
+        on_link([&] { sdk.stop(sdk.id); });
+        read();
+        CHECK(moving);
+        CHECK(position == 300);
+        clock.advance(std::chrono::milliseconds(160));
+        read();
+        CHECK_FALSE(moving);
+        CHECK(position == 313);
+    }
+    SECTION("a target below 0 stops at 0") {
+        on_link([&] { sdk.move(sdk.id, -50); });
+        clock.advance(std::chrono::seconds(1));
+        read();
+        CHECK_FALSE(moving);
+        CHECK(position == 0);
+    }
+    sdk.close_focuser_link(sdk.id, opened.link);
+}
+
+// Falsified by: zwo_focuser_driver.cpp read_status() not refilling `moving` from is_moving() (IsMoving stays false).
+TEST_CASE("ZWO EAF Focuser Driver - IsMoving holds until a timed move arrives", "[zwo][focuser][unit][fake-sdk]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeEAFSDK sdk;
+    sdk.motion_clock = &clock;
+    sdk.max_step = 23000;
+    sdk.position = 100;
+    auto driver = alpacacore::vendor::zwo::create_zwo_eaf_focuser(0, sdk.id, sdk, std::nullopt, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    driver->move(1100);
+    CHECK(driver->get_is_moving());
+    wait_past_status_ttl(clock);
+    clock.advance(std::chrono::milliseconds(850));  // 1 s into the 2 s move
+    CHECK(driver->get_is_moving());
+    CHECK(driver->get_position() == 600);
+    clock.advance(std::chrono::seconds(1));
+    CHECK_FALSE(driver->get_is_moving());
+    CHECK(driver->get_position() == 1100);
+    driver->set_connected(false);
+}
