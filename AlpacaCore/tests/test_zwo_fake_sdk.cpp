@@ -1937,6 +1937,17 @@ TEST_CASE("FakeZWOSDK - the camera models answer as the rig's ASI533MC Pro and A
         stop.get();
         CHECK(sdk.raw_get_exposure_status(id) == FakeZWOSDK::ExposureStatus::Success);
 
+        // A 500 ms exposure stopped 50 ms in: the rig answered in 200 ms with no frame (not Success); the fake
+        // answers Failed, the harsher of the possible non-Success values.
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, 500'000, false);
+        sdk.raw_start_exposure(id, false);
+        clock.advance(milliseconds(50));
+        auto early_stop = std::async(std::launch::async, [&] { sdk.raw_stop_exposure(id); });
+        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+        clock.advance(milliseconds(200));
+        early_stop.get();
+        CHECK(sdk.raw_get_exposure_status(id) == FakeZWOSDK::ExposureStatus::Failed);
+
         // Cooler, 26.0 C to a 21 C target: -3.0 C and 12 % after 60 s (rig: 23.0 C, 12 %), +0.8 C in 30 s off.
         const auto read = [&](FakeZWOSDK::ControlType type) {
             long value = 0;
@@ -1953,6 +1964,14 @@ TEST_CASE("FakeZWOSDK - the camera models answer as the rig's ASI533MC Pro and A
         clock.advance(std::chrono::seconds(30));
         CHECK(read(FakeZWOSDK::ControlType::Temperature) == 238);  // rig: 23.8 C
         CHECK(read(FakeZWOSDK::ControlType::CoolerPower) == 0);
+
+        // Polled once a second, as a driver waiting for its set point does, it still cools at 0.05 C/s.
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::CoolerOn, 1, false);
+        for (int s = 0; s < 20; ++s) {
+            clock.advance(std::chrono::seconds(1));
+            static_cast<void>(read(FakeZWOSDK::ControlType::Temperature));
+        }
+        CHECK(read(FakeZWOSDK::ControlType::Temperature) == Catch::Approx(228).margin(1));  // 23.81 - 1.0 C
         sdk.close_camera_link(id, opened.link);
     }
     SECTION("ASI120MM Mini") {

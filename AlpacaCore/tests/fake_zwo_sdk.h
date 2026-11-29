@@ -47,6 +47,10 @@ namespace alpacacore::test {
 // set_units() and replug(); every unit answers with the one `camera` state. KNOWN PARITY GAPS: a TargetTemperature
 // write outside the control's range is refused, where the SDK clamps it and returns success (ASICamera2.h:443).
 // get_camera_info_by_id() answers only an open camera, where ZWOSDKWrapper's works on a closed one (#738).
+// With a CameraModel: an ASI533 exposure under 1 s stopped in its first fifth answered on the rig in 200 ms with a
+// status other than Success, not recorded which; the model answers Failed, the harsher one (decision 0015 rule 4).
+// A model's blocking stop holds a Locked decorator's mutex for the whole block (decision 0015 decision 5), so keep
+// models out of [stress] cases.
 class FakeZWOSDK final : public vendor::zwo::ZWOSDK {
 public:
     using CameraInfo = vendor::zwo::ZWOCameraInfo;
@@ -157,6 +161,9 @@ public:
         bool stop_waits_exposure{false};
         std::chrono::milliseconds stop_extra{0};
         std::chrono::milliseconds stop_cap{0};
+        // A stop within this fraction of an exposure shorter than stop_long_from: blocks stop_early, then Failed.
+        double stop_early_fraction{0.0};
+        std::chrono::milliseconds stop_early{0};
         // Cooler, in degrees C per second and cooler power percent per degree below the ambient temperature (the
         // Temperature control's value when the model is applied).
         double cool_rate{0.0};
@@ -187,6 +194,8 @@ public:
         m.stop_long = std::chrono::milliseconds(395);
         m.stop_extra = std::chrono::milliseconds(380);
         m.stop_cap = std::chrono::milliseconds(700);
+        m.stop_early_fraction = 0.2;  // the rig's 10 % stop of a 500 ms exposure; 50 % gave Success
+        m.stop_early = std::chrono::milliseconds(200);
         m.cool_rate = 0.05;
         m.warm_rate = 0.027;
         m.power_per_degree = 4.0;
@@ -223,6 +232,7 @@ public:
         camera.has_cooler = std::any_of(model.caps.begin(), model.caps.end(),
                                         [](const ControlCaps& c) { return c.type == ControlType::CoolerOn; });
         ambient_c_ = static_cast<double>(controls_[ControlType::Temperature]) / 10.0;
+        cooler_temp_c_ = ambient_c_;
         model_ = std::move(model);
     }
 
@@ -572,17 +582,22 @@ public:
 
     void raw_stop_exposure(int camera_id) {
         std::chrono::nanoseconds block{0};
+        bool early = false;
         if (model_) {
             std::lock_guard lock(mutex_);
             require_open_locked(camera_id);
-            if (status_ == ExposureStatus::Working && ready_at_) block = stop_block_locked();
+            if (status_ == ExposureStatus::Working && ready_at_) block = stop_block_locked(early);
         }
         if (block.count() > 0) {
             model_clock_->sleep_for(block);  // outside mutex_: the SDK call blocks, the fake does not
-            std::lock_guard lock(mutex_);
-            require_open_locked(camera_id);
-            status_ = ExposureStatus::Success;  // the frame is there (rig, #2721 probe)
-            ready_at_.reset();
+            {
+                std::lock_guard lock(mutex_);
+                require_open_locked(camera_id);
+                // The frame is there (rig, #2721 probe), except after an early stop (see KNOWN PARITY GAPS).
+                status_ = early ? ExposureStatus::Failed : ExposureStatus::Success;
+                ready_at_.reset();
+            }
+            if (stop_releases_download) release_download();
             return;
         }
         {
@@ -824,7 +839,6 @@ private:
     std::condition_variable download_cv_;
     std::map<std::string, int> calls_;
     mutable std::condition_variable calls_cv_;
-    // Non-zero so a default connect+read takes the plain path; 0 is the #722 placeholder.
     std::chrono::nanoseconds overhead_locked(long exposure_us) const {
         std::chrono::milliseconds overhead{0};
         for (const auto& [from_us, ms] : model_->overhead) {
@@ -833,26 +847,35 @@ private:
         return overhead;
     }
 
-    std::chrono::nanoseconds stop_block_locked() const {
+    std::chrono::nanoseconds stop_block_locked(bool& early) const {
         const auto exposure = std::chrono::microseconds(
             controls_.count(ControlType::Exposure) != 0 ? controls_.at(ControlType::Exposure) : 0);
-        const auto left = std::max(std::chrono::nanoseconds(0), *started_at_ + exposure - exposure_clock->now());
+        const auto elapsed = model_clock_->now() - *started_at_;
+        const auto left = std::max(std::chrono::nanoseconds(0), exposure - elapsed);
         if (!model_->stop_waits_exposure && exposure >= model_->stop_long_from) return model_->stop_long;
+        if (model_->stop_early_fraction > 0.0 &&
+            std::chrono::duration<double>(elapsed) <
+                std::chrono::duration<double>(exposure) * model_->stop_early_fraction) {
+            early = true;
+            return model_->stop_early;
+        }
         return std::min<std::chrono::nanoseconds>(left + model_->stop_extra, model_->stop_cap);
     }
 
     // Moves the sensor temperature (tenths of a degree, as the SDK reports it) and the cooler power on the
     // exposure clock: toward the target at cool_rate while the cooler is on, back toward ambient at warm_rate off.
     void advance_cooler_locked() {
-        if (!model_ || model_->cool_rate <= 0.0 || exposure_clock == nullptr) return;
-        const auto now = exposure_clock->now();
+        if (!model_ || model_->cool_rate <= 0.0) return;
+        const auto now = model_clock_->now();
         const double dt = cooler_at_ ? std::chrono::duration<double>(now - *cooler_at_).count() : 0.0;
         cooler_at_ = now;
-        double temp = static_cast<double>(controls_[ControlType::Temperature]) / 10.0;
+        // Kept as a double: rounding the stored tenths on every read threw away each step under 0.05 C.
+        double temp = cooler_temp_c_;
         const bool on = controls_[ControlType::CoolerOn] != 0;
         const double goal = on ? static_cast<double>(controls_[ControlType::TargetTemperature]) : ambient_c_;
         const double step = (on ? model_->cool_rate : model_->warm_rate) * dt;
         temp = temp > goal ? std::max(goal, temp - step) : std::min(goal, temp + step);
+        cooler_temp_c_ = temp;
         controls_[ControlType::Temperature] = std::lround(temp * 10.0);
         controls_[ControlType::CoolerPower] =
             on ? std::lround(std::clamp((ambient_c_ - temp) * model_->power_per_degree, 0.0, 100.0)) : 0;
@@ -861,9 +884,11 @@ private:
     std::optional<CameraModel> model_;
     util::TaskClock* model_clock_{nullptr};
     double ambient_c_{15.0};
+    double cooler_temp_c_{15.0};  // the modelled sensor temperature, unrounded
     std::optional<util::TaskClock::clock::time_point> cooler_at_;
     std::optional<util::TaskClock::clock::time_point> started_at_;
     bool long_format_pending_{false};  // ASI120 model: the format was written at a long register
+    // Non-zero so a default connect+read takes the plain path; 0 is the #722 placeholder.
     std::map<ControlType, long> controls_{{ControlType::Temperature, 150}};
     bool bandwidth_auto_{false};
     std::vector<long> exposure_at_bandwidth_writes_;
