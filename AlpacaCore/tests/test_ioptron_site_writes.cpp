@@ -92,8 +92,9 @@ private:
 
 TEST_CASE("iOptron goto-safety - a site write while the mount moves is refused and sends nothing to the mount",
           "[ioptron][telescope][goto-safety]") {
-    enum class Motion { Goto, HandsetSlew, MoveAxis, PulseGuide };
-    for (const Motion motion : {Motion::Goto, Motion::HandsetSlew, Motion::MoveAxis, Motion::PulseGuide}) {
+    enum class Motion { Goto, HandsetSlew, MeridianFlip, MoveAxis, PulseGuide };
+    for (const Motion motion :
+         {Motion::Goto, Motion::HandsetSlew, Motion::MeridianFlip, Motion::MoveAxis, Motion::PulseGuide}) {
         CAPTURE(static_cast<int>(motion));
         alpacacore::test::FakeIoptronMount mount("0036", 0.0);
         REQUIRE(mount.ok());
@@ -113,6 +114,10 @@ TEST_CASE("iOptron goto-safety - a site write while the mount moves is refused a
                 break;
             case Motion::HandsetSlew:
                 mount.set_system_status(2);  // a slew the driver did not start
+                advance_polling(clock, 1s);
+                break;
+            case Motion::MeridianFlip:
+                mount.set_system_status(4);  // a meridian flip the firmware runs
                 advance_polling(clock, 1s);
                 break;
             case Motion::MoveAxis:
@@ -209,5 +214,63 @@ TEST_CASE("iOptron goto-safety - a 10 degree latitude change in one hemisphere i
     CHECK(mount.count(":SLA") == sla + 2);
     CHECK(driver->get_site_latitude() == Catch::Approx(latitude).margin(1e-4));
     CHECK(mount.motion()->tracking());
+    driver->set_connected(false);
+}
+
+// The Unpark read-back window (kUnparkGrace): the firmware may still read 6, but the mount is on its way out of Park,
+// so AtPark reads false and a hemisphere flip is refused.
+TEST_CASE("iOptron goto-safety - a hemisphere flip inside the Unpark window is refused",
+          "[ioptron][telescope][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, 40.0, -75.0);
+    mount.set_position(1.0, 10.0);
+    mount.set_system_status(6);  // parked; the scripted fake keeps reading 6 after :MP0#
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = site_driver(mount, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::test::wait_for_ioptron_connect_parked(clock);
+    REQUIRE(driver->get_at_park());
+    REQUIRE_NOTHROW(driver->unpark());
+    advance_polling(clock, 3s);  // past the Unpark's 2 s hold: the poll publishes the 6 the firmware still reads
+    REQUIRE_FALSE(driver->get_at_park());
+    const int sent = site_commands(mount);
+
+    require_alpaca_error([&] { driver->set_site_latitude(-40.0); }, AlpacaError::InvalidOperation);
+
+    CHECK(site_commands(mount) == sent);
+    CHECK(driver->get_site_latitude() == Catch::Approx(40.0));
+    CHECK(mount.ra_hours() == Catch::Approx(1.0));
+    CHECK(mount.dec_degrees() == Catch::Approx(10.0));
+    driver->set_connected(false);
+}
+
+// Issue #2420: a HAE29C zero search stopped before it moved leaves the false zero it started from, which still reads
+// 7. AtHome reads false there, and a hemisphere flip is refused.
+TEST_CASE("iOptron goto-safety - a hemisphere flip at the false zero of an unmoved zero search is refused",
+          "[ioptron][telescope][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, 40.0, -75.0);
+    mount.set_position(1.0, 10.0);
+    mount.set_system_status(7);  // a false zero, and the mount ignores :MSH#
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = site_driver(mount, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::test::wait_for_ioptron_connect_parked(clock);
+    alpacacore::test::age_past_connect_grace(clock);
+    driver->find_home();
+    driver->abort_slew();  // the client gives up before any status 2
+    advance_polling(clock, std::chrono::milliseconds(1100));
+    REQUIRE_FALSE(driver->get_slewing());
+    REQUIRE_FALSE(driver->get_at_home());
+    const int sent = site_commands(mount);
+
+    require_alpaca_error([&] { driver->set_site_latitude(-40.0); }, AlpacaError::InvalidOperation);
+
+    CHECK(site_commands(mount) == sent);
+    CHECK(driver->get_site_latitude() == Catch::Approx(40.0));
+    CHECK(mount.ra_hours() == Catch::Approx(1.0));
+    CHECK(mount.dec_degrees() == Catch::Approx(10.0));
     driver->set_connected(false);
 }
