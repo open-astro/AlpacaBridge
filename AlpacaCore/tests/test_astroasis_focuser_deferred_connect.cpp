@@ -17,6 +17,7 @@
 // scan's message is the connect error. The reuse and re-scan cases are
 // covered by test_connection_resolver.cpp on the shared helper.
 
+#include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/astroasis/astroasis_focuser_driver.h>
 
 #include <memory>
@@ -51,5 +52,17 @@ TEST_CASE("Astroasis focuser auto-detect - the production factory constructs wit
         REQUIRE_NOTHROW(driver = alpacacore::vendor::astroasis::create_astroasis_focuser_by_index(0, 0));
         REQUIRE(driver != nullptr);
         CHECK_FALSE(driver->get_connected());
+    }
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:384 delete the empty-resolver check in
+// create_astroasis_focuser_deferred().
+TEST_CASE("Astroasis focuser auto-detect - the deferred factory refuses an empty resolver",
+          "[astroasis][focuser][unit]") {
+    try {
+        (void)alpacacore::vendor::astroasis::create_astroasis_focuser_deferred(0, {});
+        FAIL("Expected AlpacaException");
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::InvalidValue);
     }
 }

@@ -305,6 +305,9 @@ if(TARGET alpacacore_astroasis)
     list(APPEND TEST_SOURCES test_astroasis_focuser.cpp test_astroasis_concurrency_stress.cpp)
     # Auto-detect resolves at connect time (issue #659).
     list(APPEND TEST_SOURCES test_astroasis_focuser_deferred_connect.cpp)
+    # The hidapi stubs (fake_astroasis_hid.h); they define C symbols, so one TU only (#2879). They replace
+    # hidapi for the whole alpacacore_tests binary: any other code in it that calls hid_* gets the stub's bus.
+    list(APPEND TEST_SOURCES astroasis_hidapi_stubs.cpp)
 endif()
 if(TARGET alpacacore_svbony)
     list(APPEND TEST_SOURCES test_svbony_camera.cpp test_svbony_fake_sdk.cpp)
