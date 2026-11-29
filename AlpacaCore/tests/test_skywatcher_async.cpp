@@ -6494,3 +6494,37 @@ TEST_CASE("SkyWatcher - a slew on the rig board's ramps lands on target and Slew
     CHECK(std::abs(driver->get_declination() - 40.0) < 0.05);
     driver->set_connected(false);
 }
+
+// Issue #2872. Rig, 2026-11-29 (this board, MC 3.47, through AlpacaBridge 6.0.0-beta.6): AbortSlew 4.2 degrees into a
+// 10 degree Dec slew returned in 6 ms with Slewing false, Dec moved on another 2.18 degrees over 728 ms, and the next
+// Slewing read raised "AbortSlew: the mount still reports motion after 3 stops". ":L" brakes like ":K" on this board
+// (FakeMountProfile::rig_mc347), so Slewing must read true until the braking axes are at rest, and a stop that is
+// braking is not a failed stop.
+TEST_CASE("SkyWatcher - AbortSlew on a braking board reads Slewing until the axes stop and raises no stop error",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::rig_mc347(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+
+    const double lst = driver->get_sidereal_time();
+    driver->slew_to_coordinates_async(std::fmod(lst - 4.0 + 24.0, 24.0), 10.0);
+    REQUIRE(run_clock_until(
+        clock, [&] { return std::abs(mount.axis_degrees(1)) > 2.0 || std::abs(mount.axis_degrees(2)) > 2.0; },
+        std::chrono::seconds(30)));
+    driver->abort_slew();
+    const double ra_at_abort = mount.axis_degrees(1);
+    const double dec_at_abort = mount.axis_degrees(2);
+    clock.advance(std::chrono::milliseconds(300));
+    REQUIRE((std::abs(mount.axis_degrees(1) - ra_at_abort) > 0.01 ||
+             std::abs(mount.axis_degrees(2) - dec_at_abort) > 0.01));  // the board is still braking
+    CHECK(driver->get_slewing());
+    REQUIRE(run_clock_until(
+        clock, [&] { return !mount.axis_running(2) && !driver->get_slewing(); }, std::chrono::seconds(10)));
+    clock.advance(std::chrono::seconds(4));  // past the stop check's whole budget
+    bool slewing = true;
+    CHECK_NOTHROW(slewing = driver->get_slewing());
+    CHECK_FALSE(slewing);
+    driver->set_connected(false);
+}

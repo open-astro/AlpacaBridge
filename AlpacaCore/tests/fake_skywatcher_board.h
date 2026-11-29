@@ -131,7 +131,6 @@ struct FakeMountProfile {
     // keeps kGotoDegPerSec as the cap.
     static FakeMountProfile rig_mc347() {
         FakeMountProfile p = eqm35_pro();
-        p.sidereal_period = 149590;
         p.version_reply = "032F32";
         p.features = 0x6000;
         p.accel_counts_per_s2 = 47100.0;
