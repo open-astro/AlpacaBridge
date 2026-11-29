@@ -437,7 +437,9 @@ public:
         std::string description = "iOptron CEM120,70,40,26, GEM, HEM, HAE, HAZ series and SkyHunter Mount Driver";
         // Issue #2766: the connect's limit warning, until the next connect or disconnect.
         if (const int warning = altitude_limit_warning_.load(); warning == kLimitNotRead) {
-            description += " (warning: the mount's altitude limit could not be read; GOTOs and MoveAxis are refused)";
+            description +=
+                std::string(" (warning: the mount's altitude limit could not be read; ") +
+                (accept_low_altitude_limit_.load() ? "MoveAxis is refused)" : "GOTOs and MoveAxis are refused)");
         } else if (warning != kNoLimitWarning) {
             description += " (warning: " + low_altitude_limit_text(warning) + ")";
         }
