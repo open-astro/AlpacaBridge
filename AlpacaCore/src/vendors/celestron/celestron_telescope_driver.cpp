@@ -670,6 +670,8 @@ public:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 check_connected();
+                // ITelescopeV4 (ConformU Parked:Tracking = true): refused while AtPark; false stays allowed (#2692).
+                check_not_fully_parked_locked("Tracking");
                 alignment = alignment_mode_locked();
                 read_site = alignment != AlignmentMode::AltAz && !site_info_valid_ && site_info_attempt_due_locked();
             }
@@ -4190,7 +4192,9 @@ private:
     }
 
     // What the control path alone decides about Slewing, or nothing when the mount's own flag decides.
-    std::optional<bool> slewing_from_control_path_locked() const {
+    // `hold_counts` false: the blocking slew's landing poll, which asks the mount through the 8 s hold (decision 0022
+    // rule 3, #2692).
+    std::optional<bool> slewing_from_control_path_locked(bool hold_counts = true) const {
         if (!last_slew_error_.empty()) {
             throw AlpacaException(last_slew_error_);
         }
@@ -4209,7 +4213,7 @@ private:
         if (slew_.running() || abort_verify_.running()) {  // abort_verify_: Slewing holds until the stop verifies
             return slewing_cached_;
         }
-        if (slew_hold_.active(clock_.now()) || homing_) {
+        if ((hold_counts && slew_hold_.active(clock_.now())) || homing_) {
             return true;  // homing: the status poll checks for completion
         }
         return std::nullopt;
@@ -4231,22 +4235,24 @@ private:
 
     // The control path (the slew-complete loops): asks the mount, with mutex_ free for the exchange.
     // `claim` is the slew's own motion claim (see poll_hardware_slewing()).
+    // Never reads the hold window: landing detection polls the mount (decision 0022 rule 3, #2692).
     bool get_slewing_fresh(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim) const {
-        if (const auto decided = slewing_from_control_path_locked()) {
+        if (const auto decided = slewing_from_control_path_locked(/*hold_counts=*/false)) {
             return *decided;
         }
-        return poll_hardware_slewing(lock, claim);
+        return poll_hardware_slewing(lock, claim, /*hold_counts=*/false);
     }
 
     // `claim` is the slew or Park this read serves: the blocking slew's wait passes its own, the Park hook its own, so
     // the read knows it owns the mount from what it was given, not from a comment. It is compared with the owner after
     // the read (lost_locked()), which stays lost for good after any later claim or cancel: never call this from the
     // status poll with a stale claim, or slewing_cached_ freezes.
-    bool poll_hardware_slewing(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim) const {
+    bool poll_hardware_slewing(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim,
+                               bool hold_counts = true) const {
         if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
             return true;
         }
-        if (slew_hold_.active(clock_.now())) {
+        if (hold_counts && slew_hold_.active(clock_.now())) {
             return true;
         }
         if (homing_) {
