@@ -44,19 +44,11 @@ namespace alpacacore::vendor::svbony {
 
 namespace {
 
+// RG is the origin; the others shift one or both axes by a pixel. Both callers refuse None first.
 std::pair<int, int> bayer_offsets(SVBBayerPattern pattern) {
-    switch (pattern) {
-    case SVBBayerPattern::RG:
-        return {0, 0};
-    case SVBBayerPattern::BG:
-        return {1, 1};
-    case SVBBayerPattern::GR:
-        return {1, 0};
-    case SVBBayerPattern::GB:
-        return {0, 1};
-    default:
-        return {0, 0};
-    }
+    const bool shift_x = pattern == SVBBayerPattern::BG || pattern == SVBBayerPattern::GR;
+    const bool shift_y = pattern == SVBBayerPattern::BG || pattern == SVBBayerPattern::GB;
+    return {shift_x ? 1 : 0, shift_y ? 1 : 0};
 }
 
 bool supports_format(const std::vector<SVBImageType>& formats, SVBImageType type) {
@@ -217,22 +209,9 @@ public:
         // transition. AsyncConnectable coordinates async requests, but it
         // cannot see a sync disconnect that arrives while this slow open runs.
         std::lock_guard<std::mutex> transition_lock(transition_mutex_);
-        // A disconnect that leaves the camera connected (a gate below) must not leave the session closed: a
-        // StartExposure would raise NotConnected on a connected camera (decision 0020 rule 8).
-        struct ReopenIfConnected {
-            SVBONYCameraDriver& driver;
-            bool closed = false;
-            ~ReopenIfConnected() {
-                if (closed && driver.link_.is_open()) {
-                    driver.open_pulses();
-                    try {
-                        driver.session_.open();
-                    } catch (const std::exception& e) {
-                        ALPACA_LOG_WARN("SVBONY", "Could not reopen the exposure session: " + std::string(e.what()));
-                    }
-                }
-            }
-        } reopen{*this};
+        // Decision 0020 rule 8: no disconnect below leaves the camera connected. The gates return only when nothing
+        // is held, and every other path closes the link (begin_transition()) before it can return or throw, so the
+        // session and the pulses closed here stay closed until the next Connect opens them.
         if (!connected) {
             // Decision 0020 rules 5, 6 and 8: stop the SDK capture, then join the exposure body, both BEFORE
             // mutex_ is taken and before the close, so the disconnect never tears down the SDK session under a
@@ -244,7 +223,6 @@ public:
             // #2735: the same for the pulse drain. A queued pulse sends nothing; the one inside SVBPulseGuide, which
             // has no cancel, is waited for (at most its own duration). A PulseGuide from here on raises NotConnected.
             close_pulses();
-            reopen.closed = true;
         }
         std::unique_lock<std::mutex> lock(mutex_);
         // A connect whose link was lost still holds driver state and possibly the dead handle until a Disconnect or
@@ -529,18 +507,14 @@ public:
         return bin_x_;
     }
 
-    void set_bin_x(int bin_x) override {
-        set_bin_locked(bin_x, bin_x);
-    }
+    void set_bin_x(int bin_x) override { set_bin_locked(bin_x); }
 
     int get_bin_y() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         return bin_y_;
     }
 
-    void set_bin_y(int bin_y) override {
-        set_bin_locked(bin_y, bin_y);
-    }
+    void set_bin_y(int bin_y) override { set_bin_locked(bin_y); }
 
     // Decision 0020 rule 3: a failed exposure (an unconfirmed capture stop included) reads Idle; ImageReady and
     // ImageArray raise its message.
@@ -900,29 +874,16 @@ public:
 
     SensorType get_sensor_type() const override {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!camera_info_valid_) {
+        // image_type_ is Raw8 (the constructor) or a select_default_image_type() pick: Raw16, Raw8, Rgb24, Y16, Y8.
+        if (!camera_info_valid_ || image_type_ == SVBImageType::Y8 || image_type_ == SVBImageType::Y16) {
             return SensorType::Monochrome;
         }
-        switch (image_type_) {
-            case SVBImageType::Rgb24:
-                return SensorType::Color;
-            case SVBImageType::Y8:
-            case SVBImageType::Y16:
-                return SensorType::Monochrome;
-            case SVBImageType::Raw8:
-            case SVBImageType::Raw16:
-                if (!camera_info_.is_color) return SensorType::Monochrome;
-                if (camera_info_.bayer_pattern == SVBBayerPattern::None) {
-                    throw AlpacaException("Bayer sensor pattern is unavailable", AlpacaError::PropertyNotImplemented);
-                }
-                return SensorType::RGGB;
-            case SVBImageType::Rgb32:
-            case SVBImageType::Unknown:
-                throw AlpacaException("Sensor type is unavailable for the selected image format",
-                                      AlpacaError::PropertyNotImplemented);
+        if (image_type_ == SVBImageType::Rgb24) return SensorType::Color;
+        if (!camera_info_.is_color) return SensorType::Monochrome;  // Raw8 or Raw16 from here
+        if (camera_info_.bayer_pattern == SVBBayerPattern::None) {
+            throw AlpacaException("Bayer sensor pattern is unavailable", AlpacaError::PropertyNotImplemented);
         }
-        throw AlpacaException("Sensor type is unavailable for the selected image format",
-                              AlpacaError::PropertyNotImplemented);
+        return SensorType::RGGB;
     }
 
     double get_set_ccd_temperature() const override {
@@ -1027,23 +988,10 @@ public:
                                   AlpacaError::InvalidValue);
         }
 
-        SVBGuideDirection guide_direction = SVBGuideDirection::North;
-        switch (direction) {
-        case 0:
-            guide_direction = SVBGuideDirection::North;
-            break;
-        case 1:
-            guide_direction = SVBGuideDirection::South;
-            break;
-        case 2:
-            guide_direction = SVBGuideDirection::East;
-            break;
-        case 3:
-            guide_direction = SVBGuideDirection::West;
-            break;
-        default:
-            break;
-        }
+        // ASCOM GuideDirections 0..3, checked above.
+        constexpr SVBGuideDirection kDirections[] = {SVBGuideDirection::North, SVBGuideDirection::South,
+                                                     SVBGuideDirection::East, SVBGuideDirection::West};
+        const SVBGuideDirection guide_direction = kDirections[direction];
 
         // #2735: SVBPulseGuide returns only after the pulse, so the pulses run in pulse_slot_ and PulseGuide returns at
         // once (ConformU's 1 s target), as on the QHY camera (#1736). The pulse goes on a driver-side queue, and one
@@ -1060,9 +1008,6 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
-            if (camera_id_ < 0) {
-                throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-            }
             if (pulse_queue_.size() >= kMaxQueuedPulses) {
                 throw AlpacaException("PulseGuide refused: " + std::to_string(kMaxQueuedPulses) +
                                           " pulses are already queued behind the pulse in progress",
@@ -1200,16 +1145,13 @@ public:
                     frame_roi.bin != frame_config.bin_x) {
                     util::throw_invalid_camera_image("SVBONY SDK ROI readback does not match the requested frame");
                 }
-                if (frame_type != frame_config.image_type || !is_supported_output_type(frame_type)) {
+                if (frame_type != frame_config.image_type) {
                     util::throw_invalid_camera_image("SVBONY SDK returned an unsupported image format");
                 }
                 const std::size_t buffer_size =
                     required_frame_storage(frame_config.roi_width, frame_config.roi_height, frame_config.image_type);
                 if (buffer_size > static_cast<std::size_t>(std::numeric_limits<long>::max())) {
                     util::throw_invalid_camera_image("SVBONY frame storage exceeds SDK buffer-size range");
-                }
-                if (buffer_size == 0) {
-                    util::throw_invalid_camera_image("SVBONY SDK frame has no storage");
                 }
                 {
                     // The final cancellation check and the capture start under mutex_, which AbortExposure holds
@@ -1335,6 +1277,10 @@ public:
         ensure_connected();
         throw AlpacaException("SVBONY SDK cannot stop an exposure while preserving its acquired image",
                               AlpacaError::MethodNotImplemented);
+    }
+
+    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        pulse_slot_.set_spawn_for_testing(std::move(spawn));
     }
 
 private:
@@ -1661,9 +1607,6 @@ private:
     }
 
     void validate_exposure_roi_locked() const {
-        if (camera_id_ < 0) {
-            throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-        }
         if (roi_width_effective_ <= 0 || roi_height_effective_ <= 0) {
             throw AlpacaException("ROI is not valid for exposure", AlpacaError::InvalidValue);
         }
@@ -1672,12 +1615,7 @@ private:
                                     camera_info_.max_width / bin_x_, camera_info_.max_height / bin_y_, kRequestTexts);
     }
 
-    int align_roi_dimension(int value, int multiple) const {
-        if (multiple <= 1) {
-            return value;
-        }
-        return value - (value % multiple);
-    }
+    static int align_roi_dimension(int value, int multiple) { return value - (value % multiple); }
 
     // Recompute the SDK-facing ROI from the client-requested geometry
     // (ascom-contract.instructions.md "Camera ROI alignment"): keep the requested
@@ -1741,11 +1679,8 @@ private:
     }
 
     void preload_camera_info_locked() {
+        // Constructor only: camera_info_ is still empty.
         std::lock_guard<std::mutex> lock(mutex_);
-        if (camera_info_valid_) {
-            return;
-        }
-
         try {
             auto cameras = sdk_.enumerate_cameras();
             if (camera_index_ >= 0 && camera_index_ < static_cast<int>(cameras.size())) {
@@ -1776,9 +1711,7 @@ private:
                 if (link_.is_open() || opened_.load() || transition_in_flight_.load()) {
                     return;
                 }
-                if (camera_id_ != info.camera_id) {
-                    serial_number_.clear();
-                }
+                // serial_number_ is empty here: only a Connect sets it, and its Disconnect clears it.
                 camera_info_ = info;
                 camera_info_valid_ = true;
                 camera_id_ = info.camera_id;
@@ -1803,21 +1736,6 @@ private:
             "SVBONY camera reports no supported image format; verify this camera is supported by the installed SVBONY "
             "SDK",
             AlpacaError::DriverException);
-    }
-
-    static bool is_supported_output_type(SVBImageType type) {
-        switch (type) {
-            case SVBImageType::Raw8:
-            case SVBImageType::Raw16:
-            case SVBImageType::Y8:
-            case SVBImageType::Y16:
-            case SVBImageType::Rgb24:
-                return true;
-            case SVBImageType::Rgb32:
-            case SVBImageType::Unknown:
-                return false;
-        }
-        return false;
     }
 
     bool can_get_control(SVBControlType type) const {
@@ -1904,12 +1822,11 @@ private:
     // returning with no frame ready.
     void ensure_not_exposing_locked() const { session_.ensure_settings_unlocked(); }
 
+    // An open link always has the camera_id_ its Connect opened: the Connect sets it before publish_open(), and a
+    // Disconnect or a refresh writes it only with the link closed.
     void ensure_connected_locked() const {
         if (!link_.is_open()) {
             throw_not_connected();
-        }
-        if (camera_id_ < 0) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
         }
     }
 
@@ -1947,10 +1864,7 @@ private:
     // Balance the SDK open when post-open configuration throws (H9). The
     // close itself must not mask the original error. Runs with mutex_ released.
     void close_after_failed_connect() {
-        const int id = open_id_.exchange(-1);
-        if (id < 0) {
-            return;
-        }
+        const int id = open_id_.exchange(-1);  // stored by the open this follows
         try {
             sdk_.close_camera(id);
         } catch (const std::exception& e) {
@@ -1974,25 +1888,22 @@ private:
 
     // #2259 canonical order for the geometry setters: the static value check, the connection, the camera's
     // supported values, then the exposing check. The supported list is the connected camera's (disconnect clears
-    // camera_info_valid_), so a disconnected write of a positive bin answers NotConnected.
-    void set_bin_locked(int bin_x, int bin_y) {
-        util::check_bin(bin_x);
-        util::check_bin(bin_y);
-        if (bin_x != bin_y) {
-            throw AlpacaException("Asymmetric binning not supported", AlpacaError::InvalidValue);
-        }
+    // camera_info_valid_), so a disconnected write of a positive bin answers NotConnected. BinX and BinY both set
+    // both axes: CanAsymmetricBin is false.
+    void set_bin_locked(int bin) {
+        util::check_bin(bin);
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected_locked();
         util::check_bin_supported(
-            bin_x, camera_info_valid_ ? std::span<const int>(camera_info_.supported_bins) : std::span<const int>());
+            bin, camera_info_valid_ ? std::span<const int>(camera_info_.supported_bins) : std::span<const int>());
         // Geometry write: rejected mid-exposure, checked under the same
         // mutex_ hold that start_exposure reserves its start under (M15; decision 0020 rule 9).
         ensure_settings_safe_locked();
-        if (bin_x_ == bin_x && bin_y_ == bin_y) {
+        if (bin_x_ == bin && bin_y_ == bin) {
             return;
         }
-        bin_x_ = bin_x;
-        bin_y_ = bin_y;
+        bin_x_ = bin;
+        bin_y_ = bin;
         // Defer SVBSetROIFormat to exposure start for fast response time.
         num_x_ = camera_info_.max_width / bin_x_;
         num_y_ = camera_info_.max_height / bin_y_;
@@ -2046,24 +1957,13 @@ private:
         roi_dirty_ = true;
     }
 
+    // `config` passed validate_exposure_roi_locked(): NumX, NumY and the effective ROI are positive, and the type is
+    // one select_default_image_type() picked.
     ImageArray frame_image(const std::vector<std::uint8_t>& buffer, const FrameConfig& config) const {
-        ImageArray image;
-        image.width = config.width;
-        image.height = config.height;
-        if (image.width <= 0 || image.height <= 0) {
-            util::throw_invalid_camera_image("SVBONY returned invalid output dimensions");
-        }
-
-        int out_width = image.width;
-        int out_height = image.height;
-        int eff_width = config.roi_width > 0 ? config.roi_width : out_width;
-        int eff_height = config.roi_height > 0 ? config.roi_height : out_height;
-        if (eff_width <= 0 || eff_height <= 0) {
-            util::throw_invalid_camera_image("SVBONY returned invalid SDK frame dimensions");
-        }
-        if (!is_supported_output_type(config.image_type)) {
-            util::throw_invalid_camera_image("SVBONY returned an unsupported image format");
-        }
+        const int out_width = config.width;
+        const int out_height = config.height;
+        const int eff_width = config.roi_width;
+        const int eff_height = config.roi_height;
         validate_frame_storage(buffer, eff_width, eff_height, config.image_type);
 
         // The SDK frame is eff_width x eff_height starting at the (possibly
@@ -2093,6 +1993,12 @@ std::unique_ptr<CameraDriver> create_svbony_camera(int device_number, int camera
 std::unique_ptr<CameraDriver> create_svbony_camera(int device_number, int camera_index, SVBSDK& sdk,
                                                    util::TaskClock& clock) {
     return std::make_unique<SVBONYCameraDriver>(device_number, camera_index, sdk, clock);
+}
+
+void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* svbony = dynamic_cast<SVBONYCameraDriver*>(&driver)) {
+        svbony->set_pulse_spawn_for_testing(std::move(spawn));
+    }
 }
 
 } // namespace alpacacore::vendor::svbony

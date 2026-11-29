@@ -16,7 +16,9 @@
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/svbony/svbony_sdk.h>
 
+#include <functional>
 #include <memory>
+#include <thread>
 
 namespace alpacacore::vendor::svbony {
 
@@ -39,5 +41,10 @@ std::unique_ptr<CameraDriver> create_svbony_camera(int device_number, int camera
  */
 std::unique_ptr<CameraDriver> create_svbony_camera(int device_number, int camera_index, SVBSDK& sdk,
                                                    util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam: replaces the thread factory of the driver's pulse-guide slot, so a case can make the drain's start
+/// fail. Call only while no PulseGuide is in flight. `driver` must come from the factories above; anything else is
+/// ignored.
+void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 
 } // namespace alpacacore::vendor::svbony
