@@ -46,7 +46,7 @@ const std::string kOverflowReply(40, 'x');
 // Points enumerate_gemini_ports() at a fake tree for the case, and back at the real paths after.
 struct FocuserScanRoots {
     explicit FocuserScanRoots(const alpacacore::test::FakeUsbSerialTree& tree) {
-        gemini::set_gemini_focuser_scan_hooks_for_testing({tree.scan_roots()});
+        gemini::set_gemini_focuser_scan_hooks_for_testing({tree.roots()});
     }
     ~FocuserScanRoots() { gemini::set_gemini_focuser_scan_hooks_for_testing({}); }
     FocuserScanRoots(const FocuserScanRoots&) = delete;

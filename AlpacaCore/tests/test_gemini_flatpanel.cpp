@@ -1142,7 +1142,7 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
     const std::string raw = tree.add_tty_link("ttyUSB1", found_raw.slave_path(), "1a86", "USB Serial");
     tree.add_tty_link("ttyUSB2", not_candidate.slave_path());
     gemini::GeminiFlatPanelScanHooks hooks;
-    hooks.roots = tree.scan_roots();
+    hooks.roots = tree.roots();
     gemini::set_gemini_flatpanel_scan_hooks_for_testing(std::move(hooks));
     PanelScanReset reset;
 

@@ -12,7 +12,7 @@
 
 #pragma once
 
-#include <alpacacore/util/serial_by_id_scan.h>
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <array>
@@ -154,7 +154,7 @@ bool probe_gemini_pdh_port(const std::string& port_path);
 struct GeminiPdhScanHooks {
     std::function<void(const std::string&)> on_probe;
     std::function<std::vector<GeminiPdhPortInfo>()> enumerate;
-    util::SerialScanRoots roots;
+    catalog::AttachedDeviceRoots roots;
 };
 void set_gemini_pdh_scan_hooks_for_testing(GeminiPdhScanHooks hooks);
 

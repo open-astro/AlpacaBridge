@@ -21,7 +21,6 @@
 // holds idVendor, manufacturer and product. No Catch2 here; the caller checks.
 
 #include <alpacacore/catalog/attached_devices.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -85,14 +84,6 @@ public:
     catalog::AttachedDeviceRoots roots() const {
         catalog::AttachedDeviceRoots roots;
         roots.serial_by_id = by_id();
-        roots.dev = dev();
-        roots.tty_class = root_ / "sys" / "class" / "tty";
-        return roots;
-    }
-
-    util::SerialScanRoots scan_roots() const {
-        util::SerialScanRoots roots;
-        roots.by_id = by_id();
         roots.dev = dev();
         roots.tty_class = root_ / "sys" / "class" / "tty";
         return roots;

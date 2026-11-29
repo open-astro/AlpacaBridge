@@ -12,7 +12,7 @@
 
 #pragma once
 
-#include <alpacacore/util/serial_by_id_scan.h>
+#include <alpacacore/catalog/attached_devices.h>
 
 #include <memory>
 #include <mutex>
@@ -61,7 +61,7 @@ std::vector<GeminiPortInfo> enumerate_gemini_ports();
 /// Test seam for enumerate_gemini_ports(): @p roots is where the scan looks. A default-constructed
 /// value restores the real paths.
 struct GeminiFocuserScanHooks {
-    util::SerialScanRoots roots;
+    catalog::AttachedDeviceRoots roots;
 };
 void set_gemini_focuser_scan_hooks_for_testing(GeminiFocuserScanHooks hooks);
 

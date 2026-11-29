@@ -364,7 +364,7 @@ bool probe_gemini_pdh_port(const std::string& port_path) {
 
 std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports() {
     if (const auto& enumerate = scan_hooks().enumerate) return enumerate();
-    const util::SerialScanRoots& roots = scan_hooks().roots;
+    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
     std::vector<GeminiPdhPortInfo> results;
 
     // Canonical paths already queued from by-id, so the raw-node pass never
@@ -377,7 +377,7 @@ std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports() {
     };
     std::vector<Candidate> candidates;
 
-    const std::filesystem::path& serial_by_id = roots.by_id;
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;

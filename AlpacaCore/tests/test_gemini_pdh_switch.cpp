@@ -1323,7 +1323,7 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     tree.add_tty_link("ttyUSB1", found_raw.slave_path(), "1a86", "USB Serial");
     tree.add_tty_link("ttyUSB2", not_candidate.slave_path());
     gemini::GeminiPdhScanHooks hooks;
-    hooks.roots = tree.scan_roots();
+    hooks.roots = tree.roots();
     gemini::set_gemini_pdh_scan_hooks_for_testing(std::move(hooks));
     PdhScanReset reset;
 

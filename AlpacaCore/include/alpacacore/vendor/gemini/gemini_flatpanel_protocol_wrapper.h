@@ -12,8 +12,8 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/error_handling.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 
 #include <chrono>
 #include <cstdint>
@@ -138,7 +138,7 @@ bool probe_gemini_flatpanel_port(const std::string& port_path);
 struct GeminiFlatPanelScanHooks {
     std::function<void(const std::string&)> on_probe;
     std::function<std::vector<GeminiFlatPanelPortInfo>()> enumerate;
-    util::SerialScanRoots roots;
+    catalog::AttachedDeviceRoots roots;
 };
 void set_gemini_flatpanel_scan_hooks_for_testing(GeminiFlatPanelScanHooks hooks);
 

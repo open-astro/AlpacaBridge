@@ -131,7 +131,7 @@ GeminiFocuserScanHooks& scan_hooks() {
 void set_gemini_focuser_scan_hooks_for_testing(GeminiFocuserScanHooks hooks) { scan_hooks() = std::move(hooks); }
 
 std::vector<GeminiPortInfo> enumerate_gemini_ports() {
-    const util::SerialScanRoots& roots = scan_hooks().roots;
+    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
     std::vector<GeminiPortInfo> results;
 
     // Resolved (canonical) paths already probed via by-id, so the raw-node
@@ -145,7 +145,7 @@ std::vector<GeminiPortInfo> enumerate_gemini_ports() {
     std::vector<Candidate> candidates;
 
     // Scan /dev/serial/by-id/ for USB-serial adapters
-    const std::filesystem::path& serial_by_id = roots.by_id;
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
