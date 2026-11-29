@@ -74,7 +74,8 @@ if [ -f "${cache}" ] && ! grep -q '^CMAKE_CXX_FLAGS:STRING=.*--coverage' "${cach
   exit 2
 fi
 
-# The wrappers live in the build tree, because CMake caches their path.
+# The wrappers live in the build tree and are never deleted, because CMake
+# caches their path: a rebuild (a mutation check) runs them again.
 wrap="${build}/coverage-cc"
 mkdir -p "${wrap}"
 # ccache (CCACHE_COMPILERCHECK=content) hashes the wrapper, so it names the

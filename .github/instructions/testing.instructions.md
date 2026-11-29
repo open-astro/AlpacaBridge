@@ -44,9 +44,10 @@ scripts/coverage.sh --filter 'AlpacaCore/src/vendors/astroasis/' \
 To see what CI's coverage ratchet will report, compare the JSON with a `main` push run's `coverage` artifact:
 `gh run download <run id> --repo open-astro/AlpacaBridge -n coverage -D /tmp/main-cov`, then
 `python3 scripts/coverage_ratchet.py --base /tmp/main-cov/combined-raw.json --pr <build-dir>/coverage.json --only '<the files the run is about>'`.
-A run of part of the suite reaches less shared code than CI's run of all of it, hence `--only`, and a gcc other than
-the runner's can count a line more or fewer in a file (the Astroasis focuser driver: 176 lines under Debian trixie's
-gcc 14, 175 in CI), so compare a local run with another local run (the base commit, then your branch) when exact counts matter. The PR's CI report
+The local run counts only the test command it is given, while CI merges the AlpacaCore and AlpacaHTTP suites of
+every vendor, so a run of part of the suite reaches less shared code (hence `--only`). The build hosts' gcc 14
+(Debian trixie) and CI's gcc 13 (Ubuntu 24.04) can count a line more or fewer in a file (the Astroasis focuser
+driver: 176 lines locally, 175 in CI), so compare a local run with another local run (the base commit, then your branch) when exact counts matter. The PR's CI report
 (all vendors, three shards merged) is the record; the [CI gates rules](ci-gates.instructions.md) say what the ratchet
 enforces.
 
