@@ -4929,7 +4929,8 @@ private:
     // done when the connection is gone or `stopped()` (a cancel, decision 0006 rule 6).
     template <typename Stopped>
     void poll_tick(const Stopped& stopped, int tick) {
-        const AbortVerifyStarter start_abort_verify_after{*this};  // a stop a GOTO bound sent is checked (#2698)
+        // A stop a GOTO bound or a far miss sent here is checked (#2698).
+        const AbortVerifyStarter start_abort_verify_after{*this};
         const bool full = tick % kSlowPollEvery == 0;
         util::PolledState<PolledFrame>::Token token{};
         PolledFrame frame;
@@ -5671,8 +5672,8 @@ private:
     // #2406: a sync went out since the connect, so the next one is bounded (sync_locked()). Under mutex_.
     bool synced_this_session_ = false;
     // #2406: a motion the driver had to stop itself (a GOTO past kGotoTimeout, a MoveAxis past its cap, a mount
-    // still moving after AbortSlew's last round). Slewing raises it as DriverException until the next motion
-    // command, AbortSlew or connect (an async failure keeps its error, ascom-contract). Under mutex_.
+    // still moving after its stop check, util::kStopNotVerifiedText). Slewing raises it as DriverException until the
+    // next motion command, AbortSlew or connect (an async failure keeps its error, ascom-contract). Under mutex_.
     mutable std::string bound_error_;
     // #2698: a stop asked for its check (request_abort_verify_locked()); read without a lock by
     // start_pending_abort_verify(), taken under mutex_.
