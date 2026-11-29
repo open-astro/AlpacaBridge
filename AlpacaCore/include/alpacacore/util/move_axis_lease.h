@@ -97,8 +97,9 @@ public:
      * @brief The generation to pass to note_move_axis() for a MoveAxis about to be sent.
      *
      * Read before the driver call: a note_motion_ended() that lands while the MoveAxis is in the driver (an
-     * AbortSlew or a GoTo from another client) moves the generation on, and the late note is then ignored, so a
-     * lease can never be granted to a MoveAxis that a later stop or GoTo already replaced.
+     * AbortSlew or a GoTo from another client) moves the generation on. The late note then gets no lease, so a lease
+     * can never be granted to a MoveAxis that a later stop or GoTo already replaced, but a non-zero rate still marks
+     * the axis running, so the MoveAxis silence interval applies to it (#2855).
      */
     std::uint64_t generation() const {
         const std::lock_guard<std::mutex> lock(mutex_);
