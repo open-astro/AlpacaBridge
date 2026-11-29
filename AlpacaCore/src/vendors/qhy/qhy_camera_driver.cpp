@@ -144,8 +144,8 @@ class QHYCameraDriver : public CameraDriver, protected alpacacore::AsyncConnecta
 
     // Built from its parts with no local: a returned local left a closing line that only its exception cleanup
     // ran (#2887).
-    static ControlCache make_control(CachedInt value, RangeCache range) {
-        return {std::move(value), std::move(range.min), std::move(range.max)};
+    static ControlCache make_control(const CachedInt& value, const RangeCache& range) {
+        return {value, range.min, range.max};
     }
 
     ControlCache read_control(const std::string& id, int control, const char* name) {
@@ -1886,7 +1886,7 @@ private:
     std::string camera_id_value() const {
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
-        return camera_id_.value();  // a connect sets it before Connected goes true
+        return camera_id_.value_or("");  // a connect sets it before Connected goes true
     }
 
     QHYCameraInfo resolve_camera() {

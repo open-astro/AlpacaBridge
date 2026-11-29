@@ -434,7 +434,7 @@ private:
         }
         // Published (at least 1: the connect refuses a lower count) before Connected goes true, and cleared by
         // teardown with it, both under mutex_.
-        const int slot_count = slots_.slot_count().value();
+        const int slot_count = slots_.slot_count().value_or(0);
         if (position >= slot_count) {
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
@@ -480,7 +480,7 @@ private:
             enumerated_model = info.model;
         } else {
             // The factories give an id or an index, and a by-index driver keeps the id it resolved until teardown.
-            id = known_id.value();
+            id = known_id.value_or("");
         }
 
         // Shared, reference-counted open — coexists with the paired camera

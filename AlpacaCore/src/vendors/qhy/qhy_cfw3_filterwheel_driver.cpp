@@ -199,7 +199,7 @@ public:
         if (move_failure_.has_value()) throw AlpacaException(*move_failure_, AlpacaError::DriverException);
         // Set while connected: connect fills the cache, an arrival refills it and a failure is kept above. Only a
         // cancelled move leaves it empty, and only teardown cancels, after Connected went false (checked above).
-        return position_cache_.value();
+        return position_cache_.value_or(-1);
     }
 
     void set_position(int position) override {
@@ -230,7 +230,7 @@ public:
             ensure_connected();
             // Published (at least 1: the handshake refuses a lower count) before Connected goes true, and cleared
             // only by teardown after it went false, so it is set here.
-            const int slot_count = slots_.slot_count().value();
+            const int slot_count = slots_.slot_count().value_or(0);
             if (position >= slot_count) {
                 throw AlpacaException(
                     "Filter position out of range (wheel has " + std::to_string(slot_count) + " slots)",
