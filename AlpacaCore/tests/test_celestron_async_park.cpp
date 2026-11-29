@@ -235,7 +235,9 @@ TEST_CASE("Celestron FindHome - a home still running at the 300 s home-search bo
     std::string message;
     REQUIRE(read_slewing_error(*driver, &message));
     CHECK(message.find("FindHome did not end within 300 s; the driver stopped it") != std::string::npos);
-    // The stop check runs on its own slot: let it read the mount still, with no stop sent again.
+    // The stop check runs on its own slot: let it read the mount still, with no stop sent again. Its round runs from
+    // the stop, so a step taken before it parks (on the status poll alone) ends the round early and resends the stop.
+    REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the status poll and the stop check
     CHECK_FALSE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 1; }, 1, 100ms, 60));
     CHECK_THROWS_AS(driver->get_at_home(), alpacacore::AlpacaException);  // AtHome raises the kept failure
     st->hold_home.store(false);
