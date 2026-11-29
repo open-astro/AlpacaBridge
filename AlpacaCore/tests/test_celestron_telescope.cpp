@@ -3243,10 +3243,8 @@ TEST_CASE("FakeCelestronHandset ConformU mode: a variable-rate and a fixed-rate 
 
 // ConformU "Parked:Tracking = true didn't raise an error when Parked as required" (fake ConformU run of #2692, the
 // NexStar row): the driver over the ConformU-mode handset, the way fake_conformu_server builds it, with the task clock
-// and the model's clock stepped by the case (decision 0005 rule 2). Red on purpose: set_tracking() in
-// celestron_telescope_driver.cpp checks no park state, and that file is held by another change, so this case is
-// [!shouldfail] until the driver fix lands (Catch2 then reports the case as passing unexpectedly; delete the tag with
-// the fix).
+// and the model's clock stepped by the case (decision 0005 rule 2). It was [!shouldfail] until #2692 added the
+// parked check to set_tracking().
 // ITelescopeV4 (ConformU Parked:Tracking = true): Tracking = true while AtPark is InvalidWhileParked, as Bisque refuses
 // it (#2807); Tracking = false stays allowed (#2692).
 TEST_CASE("Celestron Telescope Driver - enabling Tracking while parked is refused with InvalidWhileParked",

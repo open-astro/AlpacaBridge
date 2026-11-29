@@ -4192,8 +4192,8 @@ private:
     }
 
     // What the control path alone decides about Slewing, or nothing when the mount's own flag decides.
-    // `hold_counts` false: the blocking slew's landing poll, which asks the mount through the 8 s hold (decision 0022
-    // rule 3, #2692).
+    // `hold_counts` false: the blocking slew's landing poll, which asks the mount while the 8 s hold is still armed
+    // (decision 0022 rule 3, #2692).
     std::optional<bool> slewing_from_control_path_locked(bool hold_counts = true) const {
         if (!last_slew_error_.empty()) {
             throw AlpacaException(last_slew_error_);
