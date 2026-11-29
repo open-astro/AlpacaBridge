@@ -32,12 +32,13 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -151,6 +152,10 @@ std::optional<CachedSensorGeometry> load_cached_sensor_geometry(const std::strin
     return std::nullopt;
 }
 
+CachedSensorGeometry cached_geometry_of(const DecodedFrame& d) {
+    return {d.width, d.height, d.bayer_offset_x, d.bayer_offset_y, d.max_adu};
+}
+
 void store_cached_sensor_geometry(const std::string& model, const CachedSensorGeometry& g) {
     if (model.find('\t') != std::string::npos || model.find('\n') != std::string::npos) {
         return;  // Defensive: a model string can't corrupt the flat-file format.
@@ -200,8 +205,15 @@ void store_cached_sensor_geometry(const std::string& model, const CachedSensorGe
 // under different regional names, so they appear as separate entries here
 // with identical values -- libgphoto2 reports whichever name matches the
 // camera's actual USB product ID, which varies by region for some bodies.
-const std::unordered_map<std::string, double>& known_pixel_size_um_table() {
-    static const std::unordered_map<std::string, double> table = {
+// A constant array, not a map built at first use: nothing runs to construct it. Searched in order; each model
+// appears once.
+struct KnownPixelSize {
+    std::string_view model;
+    double um;
+};
+
+std::span<const KnownPixelSize> known_pixel_size_um_table() {
+    static constexpr KnownPixelSize table[] = {
         {"Canon Digital Rebel XT", 6.4},
         {"Canon EOS 1000D", 5.7},
         {"Canon EOS 100D", 4.3},
@@ -381,12 +393,16 @@ std::string strip_connection_mode_suffix(const std::string& model) {
     return model;
 }
 
+std::optional<double> find_known_pixel_size_um(std::string_view model) {
+    for (const auto& entry : known_pixel_size_um_table()) {
+        if (entry.model == model) return entry.um;
+    }
+    return std::nullopt;
+}
+
 double lookup_known_pixel_size_um(const std::string& model) {
-    const auto& table = known_pixel_size_um_table();
-    auto it = table.find(model);
-    if (it != table.end()) return it->second;
-    it = table.find(strip_connection_mode_suffix(model));
-    return it != table.end() ? it->second : 0.0;
+    if (const auto um = find_known_pixel_size_um(model)) return *um;
+    return find_known_pixel_size_um(strip_connection_mode_suffix(model)).value_or(0.0);
 }
 
 }  // namespace
@@ -597,12 +613,10 @@ public:
         // instead of hitting a just-closed camera (driver-lifecycle.instructions.md disconnect
         // rule). The exposure body is already joined and the session closed, so no exposure starts in the gap; the
         // close then runs with mutex_ released.
+        // connected_ was true, so handle_ is the open handle: the two change together under mutex_.
         const int close_handle = handle_;
         handle_ = -1;
         connected_.store(false);
-        if (close_handle < 0) {
-            return;
-        }
         lock.unlock();
         sdk.close_camera(close_handle);
     }
@@ -742,12 +756,11 @@ public:
     }
 
     void set_gain(int gain) override {
-        ensure_connected();
-        // The ISO write is an SDK call on the handle the exposure body uses, and libgphoto2 serves one caller per
-        // handle (review PR #485 round 3). The session's settings lock covers a start being reserved, Exposing, and
-        // a body that a stop or the watchdog ended but that is still inside the SDK (libgphoto2 has no capture
-        // cancel), so the write is refused, never queued behind the body. Checked under mutex_, the lock
-        // start_exposure reserves its start under (decision 0020 rule 9).
+        // The connection check is with_handle's, under mutex_. The ISO write is an SDK call on the handle the exposure
+        // body uses, and libgphoto2 serves one caller per handle (review PR #485 round 3). The session's settings lock
+        // covers a start being reserved, Exposing, and a body that a stop or the watchdog ended but that is still
+        // inside the SDK (libgphoto2 has no capture cancel), so the write is refused, never queued behind the body.
+        // Checked under mutex_, the lock start_exposure reserves its start under (decision 0020 rule 9).
         with_handle([&](int handle) {
             require_iso_supported_locked();
             if (gain < 0 || gain >= static_cast<int>(iso_choices_.size())) {
@@ -1142,7 +1155,9 @@ private:
     template <typename Fn>
     auto with_handle(Fn&& fn) const -> decltype(fn(0)) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (handle_ < 0) {
+        // Under mutex_, so a disconnect cannot land between the check and the call. connected_ (not just handle_)
+        // keeps the call off the handle while a connect is still priming it.
+        if (!connected_.load() || handle_ < 0) {
             throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
         }
         return fn(handle_);
@@ -1408,8 +1423,7 @@ private:
             set_geometry_locked(decoded.width, decoded.height, decoded.bayer_offset_x, decoded.bayer_offset_y,
                                 decoded.max_adu, decoded.sensor_type);
         }
-        store_cached_sensor_geometry(model, CachedSensorGeometry{decoded.width, decoded.height, decoded.bayer_offset_x,
-                                                                 decoded.bayer_offset_y, decoded.max_adu});
+        store_cached_sensor_geometry(model, cached_geometry_of(decoded));
     }
 
     // Requires mutex_ held. The camera behind `handle` left the USB bus: forget the handle, report
@@ -1715,27 +1729,31 @@ private:
         int origin_x = std::clamp(start_x_, 0, frame.width - 1);
         int origin_y = std::clamp(start_y_, 0, frame.height - 1);
 
-        ImageArray image;
+        return ImageArray{crop_pixels(frame, origin_x, origin_y, crop_w, crop_h), crop_w, crop_h, 2};
+    }
+
+    // The frame's pixels inside the crop rectangle, row by row.
+    static std::vector<std::int32_t> crop_pixels(const DecodedFrame& frame, int origin_x, int origin_y, int crop_w,
+                                                 int crop_h) {
         if (crop_w == frame.width && crop_h == frame.height && origin_x == 0 && origin_y == 0) {
-            image.data = frame.pixels;
-        } else {
-            image.data.resize(static_cast<std::size_t>(crop_w) * crop_h);
-            for (int row = 0; row < crop_h; ++row) {
-                const std::int32_t* src_row =
-                    frame.pixels.data() + static_cast<std::size_t>(row + origin_y) * frame.width + origin_x;
-                std::int32_t* dst_row = image.data.data() + static_cast<std::size_t>(row) * crop_w;
-                std::copy(src_row, src_row + crop_w, dst_row);
-            }
+            return frame.pixels;
         }
-        image.width = crop_w;
-        image.height = crop_h;
-        image.rank = 2;
-        return image;
+        std::vector<std::int32_t> out(static_cast<std::size_t>(crop_w) * crop_h);
+        for (int row = 0; row < crop_h; ++row) {
+            const std::int32_t* src_row =
+                frame.pixels.data() + static_cast<std::size_t>(row + origin_y) * frame.width + origin_x;
+            std::copy(src_row, src_row + crop_w, out.data() + static_cast<std::size_t>(row) * crop_w);
+        }
+        return out;
     }
 };
 
 DecodedFrame LibRawDecoder::decode(const std::vector<std::uint8_t>& raw_bytes) {
-    LibRaw processor;
+    // On the heap: a LibRaw is about 750 KB. Built with Ubuntu 24.04's gcc 13 (stack-clash protection and the stack
+    // protector on by default), a throw out of a function holding one on the stack is not unwound and ends the
+    // process in std::terminate, so a frame libraw refuses (a camera left on JPEG) killed the server (#2883).
+    const auto owner = std::make_unique<LibRaw>();
+    LibRaw& processor = *owner;
     int rc = processor.open_buffer(raw_bytes.data(), raw_bytes.size());
     if (rc != LIBRAW_SUCCESS) {
         throw AlpacaException(std::string("libraw failed to open captured frame: ") + libraw_strerror(rc),

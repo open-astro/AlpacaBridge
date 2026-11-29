@@ -12,6 +12,7 @@
 
 #include <ASICamera2.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/zwo/zwo_sdk_wrapper.h>
 
 #include <iomanip>
@@ -52,7 +53,8 @@ ASI_IMG_TYPE to_asi_image_type(ZWOImageType type) {
     throw AlpacaException("Unsupported ZWO image format", AlpacaError::DriverException);
 }
 
-ZWOBayerPattern from_asi_bayer_pattern(ASI_BAYER_PATTERN pattern) {
+// The raw int the SDK wrote (util::sdk_raw): ASI_BAYER_PATTERN names only 0..3, so a newer value is not one to load.
+ZWOBayerPattern from_asi_bayer_pattern(int pattern) {
     switch (pattern) {
     case ASI_BAYER_RG:
         return ZWOBayerPattern::RG;
@@ -67,7 +69,8 @@ ZWOBayerPattern from_asi_bayer_pattern(ASI_BAYER_PATTERN pattern) {
     }
 }
 
-ZWOExposureStatus from_asi_exposure_status(ASI_EXPOSURE_STATUS status) {
+// The raw int the SDK wrote (util::sdk_raw), as from_asi_bayer_pattern().
+ZWOExposureStatus from_asi_exposure_status(int status) {
     switch (status) {
     case ASI_EXP_IDLE:
         return ZWOExposureStatus::Idle;
@@ -151,54 +154,52 @@ ASI_CONTROL_TYPE to_asi_control_type(ZWOControlType type) {
 
 std::string error_code_to_string(ASI_ERROR_CODE code) {
     switch (code) {
-    case ASI_SUCCESS:
-        return "ASI_SUCCESS";
-    case ASI_ERROR_INVALID_INDEX:
-        return "ASI_ERROR_INVALID_INDEX";
-    case ASI_ERROR_INVALID_ID:
-        return "ASI_ERROR_INVALID_ID";
-    case ASI_ERROR_INVALID_CONTROL_TYPE:
-        return "ASI_ERROR_INVALID_CONTROL_TYPE";
-    case ASI_ERROR_CAMERA_CLOSED:
-        return "ASI_ERROR_CAMERA_CLOSED";
-    case ASI_ERROR_CAMERA_REMOVED:
-        return "ASI_ERROR_CAMERA_REMOVED";
-    case ASI_ERROR_INVALID_PATH:
-        return "ASI_ERROR_INVALID_PATH";
-    case ASI_ERROR_INVALID_FILEFORMAT:
-        return "ASI_ERROR_INVALID_FILEFORMAT";
-    case ASI_ERROR_INVALID_SIZE:
-        return "ASI_ERROR_INVALID_SIZE";
-    case ASI_ERROR_INVALID_IMGTYPE:
-        return "ASI_ERROR_INVALID_IMGTYPE";
-    case ASI_ERROR_OUTOF_BOUNDARY:
-        return "ASI_ERROR_OUTOF_BOUNDARY";
-    case ASI_ERROR_TIMEOUT:
-        return "ASI_ERROR_TIMEOUT";
-    case ASI_ERROR_INVALID_SEQUENCE:
-        return "ASI_ERROR_INVALID_SEQUENCE";
-    case ASI_ERROR_BUFFER_TOO_SMALL:
-        return "ASI_ERROR_BUFFER_TOO_SMALL";
-    case ASI_ERROR_VIDEO_MODE_ACTIVE:
-        return "ASI_ERROR_VIDEO_MODE_ACTIVE";
-    case ASI_ERROR_EXPOSURE_IN_PROGRESS:
-        return "ASI_ERROR_EXPOSURE_IN_PROGRESS";
-    case ASI_ERROR_GENERAL_ERROR:
-        return "ASI_ERROR_GENERAL_ERROR";
-    case ASI_ERROR_INVALID_MODE:
-        return "ASI_ERROR_INVALID_MODE";
-    case ASI_ERROR_GPS_NOT_SUPPORTED:
-        return "ASI_ERROR_GPS_NOT_SUPPORTED";
-    case ASI_ERROR_GPS_VER_ERR:
-        return "ASI_ERROR_GPS_VER_ERR";
-    case ASI_ERROR_GPS_FPGA_ERR:
-        return "ASI_ERROR_GPS_FPGA_ERR";
-    case ASI_ERROR_GPS_PARAM_OUT_OF_RANGE:
-        return "ASI_ERROR_GPS_PARAM_OUT_OF_RANGE";
-    case ASI_ERROR_GPS_DATA_INVALID:
-        return "ASI_ERROR_GPS_DATA_INVALID";
-    default:
-        return "ASI_ERROR_UNKNOWN";
+        case ASI_ERROR_INVALID_INDEX:
+            return "ASI_ERROR_INVALID_INDEX";
+        case ASI_ERROR_INVALID_ID:
+            return "ASI_ERROR_INVALID_ID";
+        case ASI_ERROR_INVALID_CONTROL_TYPE:
+            return "ASI_ERROR_INVALID_CONTROL_TYPE";
+        case ASI_ERROR_CAMERA_CLOSED:
+            return "ASI_ERROR_CAMERA_CLOSED";
+        case ASI_ERROR_CAMERA_REMOVED:
+            return "ASI_ERROR_CAMERA_REMOVED";
+        case ASI_ERROR_INVALID_PATH:
+            return "ASI_ERROR_INVALID_PATH";
+        case ASI_ERROR_INVALID_FILEFORMAT:
+            return "ASI_ERROR_INVALID_FILEFORMAT";
+        case ASI_ERROR_INVALID_SIZE:
+            return "ASI_ERROR_INVALID_SIZE";
+        case ASI_ERROR_INVALID_IMGTYPE:
+            return "ASI_ERROR_INVALID_IMGTYPE";
+        case ASI_ERROR_OUTOF_BOUNDARY:
+            return "ASI_ERROR_OUTOF_BOUNDARY";
+        case ASI_ERROR_TIMEOUT:
+            return "ASI_ERROR_TIMEOUT";
+        case ASI_ERROR_INVALID_SEQUENCE:
+            return "ASI_ERROR_INVALID_SEQUENCE";
+        case ASI_ERROR_BUFFER_TOO_SMALL:
+            return "ASI_ERROR_BUFFER_TOO_SMALL";
+        case ASI_ERROR_VIDEO_MODE_ACTIVE:
+            return "ASI_ERROR_VIDEO_MODE_ACTIVE";
+        case ASI_ERROR_EXPOSURE_IN_PROGRESS:
+            return "ASI_ERROR_EXPOSURE_IN_PROGRESS";
+        case ASI_ERROR_GENERAL_ERROR:
+            return "ASI_ERROR_GENERAL_ERROR";
+        case ASI_ERROR_INVALID_MODE:
+            return "ASI_ERROR_INVALID_MODE";
+        case ASI_ERROR_GPS_NOT_SUPPORTED:
+            return "ASI_ERROR_GPS_NOT_SUPPORTED";
+        case ASI_ERROR_GPS_VER_ERR:
+            return "ASI_ERROR_GPS_VER_ERR";
+        case ASI_ERROR_GPS_FPGA_ERR:
+            return "ASI_ERROR_GPS_FPGA_ERR";
+        case ASI_ERROR_GPS_PARAM_OUT_OF_RANGE:
+            return "ASI_ERROR_GPS_PARAM_OUT_OF_RANGE";
+        case ASI_ERROR_GPS_DATA_INVALID:
+            return "ASI_ERROR_GPS_DATA_INVALID";
+        default:
+            return "ASI_ERROR_UNKNOWN";
     }
 }
 
@@ -284,14 +285,25 @@ void open_and_init(int camera_id) {
     }
 }
 
-ZWOCameraInfo convert_camera_info(const ASI_CAMERA_INFO& info) {
-    ZWOCameraInfo out;
+// One enumeration slot for read_zwo_camera_slots(): false, with the SDK error name, when the slot cannot be read.
+bool read_camera_slot(int slot, ASI_CAMERA_INFO& info, std::string& error) {
+    const ASI_ERROR_CODE code = ASIGetCameraProperty(&info, slot);
+    if (code != ASI_SUCCESS) {
+        error = error_code_to_string(code);
+        return false;
+    }
+    return true;
+}
+
+// `out` is a by-value parameter, not a local: gcov charges a returned local's exception cleanup to the closing
+// brace, a line no case can reach (#2878, as #2894).
+ZWOCameraInfo convert_camera_info(const ASI_CAMERA_INFO& info, ZWOCameraInfo out = {}) {
     out.camera_id = info.CameraID;
-    out.name = info.Name;
+    out.name = util::sdk_text(info.Name);
     out.max_width = static_cast<int>(info.MaxWidth);
     out.max_height = static_cast<int>(info.MaxHeight);
     out.is_color = (info.IsColorCam == ASI_TRUE);
-    out.bayer_pattern = from_asi_bayer_pattern(info.BayerPattern);
+    out.bayer_pattern = from_asi_bayer_pattern(util::sdk_raw(info.BayerPattern));
     out.pixel_size_um = info.PixelSize;
     out.has_shutter = (info.MechanicalShutter == ASI_TRUE);
     out.has_st4_port = (info.ST4Port == ASI_TRUE);
@@ -353,17 +365,7 @@ std::vector<ZWOCameraInfo> ZWOSDKWrapper::enumerate_cameras(std::vector<ZwoUnrea
     if (count <= 0) {
         return result;
     }
-    const auto slots = read_zwo_camera_slots<ASI_CAMERA_INFO>(
-        count,
-        [](int slot, ASI_CAMERA_INFO& info, std::string& error) {
-            const ASI_ERROR_CODE code = ASIGetCameraProperty(&info, slot);
-            if (code != ASI_SUCCESS) {
-                error = error_code_to_string(code);
-                return false;
-            }
-            return true;
-        },
-        unreadable);
+    const auto slots = read_zwo_camera_slots<ASI_CAMERA_INFO>(count, read_camera_slot, unreadable);
     result.reserve(slots.size());
     for (const auto& slot : slots) {
         result.push_back(convert_camera_info(slot.info));
@@ -461,8 +463,8 @@ std::vector<ZWOControlCaps> ZWOSDKWrapper::get_control_caps(int camera_id) {
             }
             ZWOControlCaps caps_entry;
             caps_entry.type = mapped.value();
-            caps_entry.name = sdk_caps.Name;
-            caps_entry.description = sdk_caps.Description;
+            caps_entry.name = util::sdk_text(sdk_caps.Name);
+            caps_entry.description = util::sdk_text(sdk_caps.Description);
             caps_entry.max_value = sdk_caps.MaxValue;
             caps_entry.min_value = sdk_caps.MinValue;
             caps_entry.default_value = sdk_caps.DefaultValue;
@@ -558,7 +560,7 @@ ZWOExposureStatus ZWOSDKWrapper::get_exposure_status(int camera_id) {
         [&] {
             ASI_EXPOSURE_STATUS status = ASI_EXP_IDLE;
             throw_on_error(ASIGetExpStatus(camera_id, &status), "ASIGetExpStatus");
-            return from_asi_exposure_status(status);
+            return from_asi_exposure_status(util::sdk_raw(status));
         },
         [](ZWOExposureStatus status) { return status == ZWOExposureStatus::Failed; });
 }

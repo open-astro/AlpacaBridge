@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Coverage ratchet: report each file whose missed lines grew against main (#2906).
+
+Compares two gcovr JSON files, the ones the coverage job writes
+(`coverage/combined-raw.json` in the `coverage` artifact) or that
+scripts/coverage.sh writes locally. A file is reported when its missed line
+count (lines gcov saw minus lines that ran) grew, or when it is new and below
+100%. Missed lines rather than a percentage: deleting a covered line lowers
+the percentage without losing any reach. Lines are matched by gcovr's md5 of
+the source line (and its occurrence in the file), so a line that only moved
+is the same line; the report lists the base-covered lines that no longer run
+and the new lines that never ran.
+
+In CI (`--find-base`) the base is the nearest first-parent ancestor of the
+given commit, at most MAX_WALK commits back, with a successful `main` push run
+of ci.yml that still has its `coverage` artifact: many main commits have none
+(a newer push cancels the run, and a merge-queue group pushes once). The
+script names the commit it used.
+
+--mode report (CI's setting today) writes the findings to the job summary and
+as ::warning:: annotations and exits 0, because line coverage is not yet
+deterministic: the same source gives 128+ lines that run in one run and not
+in the next (#2906). --mode fail exits 1 on any finding. A missing base is a
+warning in report mode and an error in fail mode.
+
+Usage:
+    coverage_ratchet.py --pr PR.json --base BASE.json [--only REGEX] [--mode report|fail]
+    coverage_ratchet.py --pr PR.json --find-base SHA --repo OWNER/NAME [--mode report|fail]
+    coverage_ratchet.py --self-test
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+MAX_WALK = 20
+WORKFLOW = "ci.yml"
+ARTIFACT = "coverage"
+ARTIFACT_FILE = "combined-raw.json"
+MAX_LINES_LISTED = 15
+
+
+def file_lines(entry):
+    """{line_number: (md5, count)} for one gcovr JSON file entry, code lines only."""
+    lines = {}
+    for line in entry.get("lines", []):
+        if line.get("gcovr/noncode") or line.get("gcovr/excluded"):
+            continue
+        number = line["line_number"]
+        md5, count = lines.get(number, (line.get("gcovr/md5", ""), 0))
+        lines[number] = (md5, count + line["count"])
+    return lines
+
+
+def keyed(lines):
+    """{(md5, occurrence): (line_number, count)}: a line keeps its key when it only moves."""
+    seen = {}
+    out = {}
+    for number in sorted(lines):
+        md5, count = lines[number]
+        seen[md5] = seen.get(md5, 0) + 1
+        out[(md5, seen[md5])] = (number, count)
+    return out
+
+
+def load(doc):
+    """{path: {line_number: (md5, count)}} from a parsed gcovr JSON document."""
+    if "files" not in doc:
+        raise ValueError("not a gcovr JSON report (no 'files')")
+    out = {}
+    for entry in doc["files"]:
+        merged = out.setdefault(entry["file"], {})
+        for number, (md5, count) in file_lines(entry).items():
+            old = merged.get(number, (md5, 0))
+            merged[number] = (md5, old[1] + count)
+    return out
+
+
+def missed(lines):
+    return sum(1 for _, count in lines.values() if count == 0)
+
+
+def compare(base, pr, only=None):
+    """Findings, one dict per file whose missed lines grew or which is new below 100%."""
+    findings = []
+    for path in sorted(pr):
+        if only and not re.search(only, path):
+            continue
+        now = pr[path]
+        total = len(now)
+        now_missed = missed(now)
+        if path not in base:
+            if now_missed:
+                findings.append({"file": path, "new": True, "before": None,
+                                 "after": (total - now_missed, total),
+                                 "lost": [], "new_uncovered": sorted(n for n, (_, c) in now.items() if c == 0)})
+            continue
+        was = base[path]
+        was_missed = missed(was)
+        if now_missed <= was_missed:
+            continue
+        was_keyed = keyed(was)
+        lost = []
+        new_uncovered = []
+        for key, (number, count) in keyed(now).items():
+            if count:
+                continue
+            if key not in was_keyed:
+                new_uncovered.append(number)
+            elif was_keyed[key][1]:
+                lost.append(number)
+        findings.append({"file": path, "new": False,
+                         "before": (len(was) - was_missed, len(was)),
+                         "after": (total - now_missed, total),
+                         "lost": sorted(lost), "new_uncovered": sorted(new_uncovered)})
+    return findings
+
+
+def numbers(lines):
+    shown = ", ".join(str(n) for n in lines[:MAX_LINES_LISTED])
+    return shown + (", ..." if len(lines) > MAX_LINES_LISTED else "")
+
+
+def describe(f):
+    covered, total = f["after"]
+    if f["new"]:
+        text = "new file at %d/%d lines covered (%d missed)" % (covered, total, total - covered)
+    else:
+        b_covered, b_total = f["before"]
+        text = "missed lines grew from %d to %d (%d/%d covered before, %d/%d now)" % (
+            b_total - b_covered, total - covered, b_covered, b_total, covered, total)
+    if f["lost"]:
+        text += "; no longer run: lines %s" % numbers(f["lost"])
+    if f["new_uncovered"]:
+        text += "; new lines never run: %s" % numbers(f["new_uncovered"])
+    return text
+
+
+def summary(findings, base_label, mode):
+    out = ["## Coverage ratchet (%s mode)\n" % mode, "Compared with %s.\n" % base_label]
+    if not findings:
+        out.append("No file lost line coverage.\n")
+        return "\n".join(out)
+    out.append("| File | Before (covered/total) | Now | Lines no longer run | New lines never run |")
+    out.append("|---|---:|---:|---|---|")
+    for f in findings:
+        before = "new" if f["new"] else "%d/%d" % f["before"]
+        out.append("| `%s` | %s | %d/%d | %s | %s |" % (
+            f["file"], before, f["after"][0], f["after"][1],
+            numbers(f["lost"]) or "-", numbers(f["new_uncovered"]) or "-"))
+    if mode == "report":
+        out.append("\nReport only: coverage is not deterministic yet, so a drop here can be a line that "
+                   "a timing-dependent test reaches only some of the time (#2906).")
+    return "\n".join(out) + "\n"
+
+
+def annotation(f, level):
+    first = (f["lost"] or f["new_uncovered"] or [1])[0]
+    return "::%s file=%s,line=%d,title=Coverage ratchet::%s %s" % (level, f["file"], first, f["file"], describe(f))
+
+
+# --- base lookup -------------------------------------------------------------
+
+def gh_json(args):
+    out = subprocess.run(["gh", "api"] + args, capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def first_parents(sha, count):
+    out = subprocess.run(["git", "rev-list", "--first-parent", "--max-count=%d" % count, sha],
+                         capture_output=True, text=True, check=True).stdout
+    return out.split()
+
+
+def coverage_run(repo, sha):
+    """The id of a successful main push run of ci.yml at sha with an unexpired coverage artifact, or None."""
+    runs = gh_json(["repos/%s/actions/workflows/%s/runs?head_sha=%s&event=push&branch=main&status=success"
+                    % (repo, WORKFLOW, sha)])
+    for run in runs.get("workflow_runs", []):
+        arts = gh_json(["repos/%s/actions/runs/%d/artifacts?name=%s" % (repo, run["id"], ARTIFACT)])
+        if any(not a.get("expired") for a in arts.get("artifacts", [])):
+            return run["id"]
+    return None
+
+
+def pick_base(shas, lookup):
+    """(sha, run id) of the first sha lookup() finds a run for, or None."""
+    for sha in shas:
+        run = lookup(sha)
+        if run is not None:
+            return sha, run
+    return None
+
+
+def fetch_base(repo, sha):
+    """(label, parsed base report), or (reason, None) when no ancestor has an artifact."""
+    shas = first_parents(sha, MAX_WALK + 1)
+    found = pick_base(shas, lambda s: coverage_run(repo, s))
+    if found is None:
+        return ("no %s artifact on the %d first-parent commits from %s" % (ARTIFACT, len(shas), sha[:12]), None)
+    base_sha, run = found
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["gh", "run", "download", str(run), "--repo", repo, "-n", ARTIFACT, "-D", tmp],
+                       check=True, capture_output=True)
+        with open(os.path.join(tmp, ARTIFACT_FILE)) as fh:
+            doc = json.load(fh)
+    steps = shas.index(base_sha)
+    label = "`%s` (main push run %d%s)" % (
+        base_sha[:12], run,
+        "" if steps == 0 else ", %d first-parent commit%s before the base" % (steps, "" if steps == 1 else "s"))
+    return label, doc
+
+
+# --- driver ------------------------------------------------------------------
+
+def run(pr_doc, base_doc, base_label, mode, only=None, out=sys.stdout, summary_path=None):
+    """Print the report and return the exit status."""
+    if base_doc is None:
+        level = "error" if mode == "fail" else "warning"
+        print("::%s title=Coverage ratchet::no base coverage to compare with: %s" % (level, base_label), file=out)
+        return 1 if mode == "fail" else 0
+    findings = compare(load(base_doc), load(pr_doc), only)
+    level = "error" if mode == "fail" else "warning"
+    for f in findings:
+        print(annotation(f, level), file=out)
+    text = summary(findings, base_label, mode)
+    print(text, file=out)
+    if summary_path:
+        with open(summary_path, "a") as fh:
+            fh.write(text)
+    return 1 if findings and mode == "fail" else 0
+
+
+def report(files):
+    """A gcovr JSON document from {path: [(line, md5, count), ...]}."""
+    return {"files": [{"file": p, "lines": [{"line_number": n, "gcovr/md5": m, "count": c} for n, m, c in ls]}
+                      for p, ls in files.items()]}
+
+
+def self_test():
+    import io
+    failures = []
+
+    def check(name, cond):
+        if not cond:
+            failures.append(name)
+
+    base = report({
+        "a.cpp": [(1, "x", 3), (2, "y", 1), (3, "z", 0), (4, "w", 2)],
+        "b.cpp": [(10, "p", 1), (11, "q", 1)],
+        "gone.cpp": [(1, "g", 0)],
+    })
+
+    def findings(pr, only=None):
+        return compare(load(base), load(pr), only)
+
+    # A test case removed: line 2 of a.cpp no longer runs.
+    dropped = report({"a.cpp": [(1, "x", 3), (2, "y", 0), (3, "z", 0), (4, "w", 2)],
+                      "b.cpp": [(10, "p", 1), (11, "q", 1)]})
+    f = findings(dropped)
+    check("a removed covered line is reported", len(f) == 1 and f[0]["file"] == "a.cpp" and f[0]["lost"] == [2])
+    check("its counts", f and f[0]["before"] == (3, 4) and f[0]["after"] == (2, 4))
+    check("the message names the file and counts",
+          f and "missed lines grew from 1 to 2 (3/4 covered before, 2/4 now)" in describe(f[0])
+          and "lines 2" in describe(f[0]))
+    out = io.StringIO()
+    check("report mode exits 0 on a drop", run(dropped, base, "base", "report", out=out) == 0)
+    check("report mode writes a warning annotation", "::warning file=a.cpp,line=2" in out.getvalue())
+    out = io.StringIO()
+    check("fail mode exits 1 on a drop", run(dropped, base, "base", "fail", out=out) == 1)
+    check("fail mode writes an error annotation", "::error file=a.cpp,line=2" in out.getvalue())
+
+    # Raise only: line 3 now runs.
+    raised = report({"a.cpp": [(1, "x", 3), (2, "y", 1), (3, "z", 5), (4, "w", 2)],
+                     "b.cpp": [(10, "p", 1), (11, "q", 1)]})
+    check("a raise-only change has no finding", findings(raised) == [])
+    check("a raise-only change passes in fail mode", run(raised, base, "base", "fail", out=io.StringIO()) == 0)
+
+    # Unchanged, and a file deleted in the PR.
+    same = report({"a.cpp": [(1, "x", 1), (2, "y", 1), (3, "z", 0), (4, "w", 1)],
+                   "b.cpp": [(10, "p", 9), (11, "q", 9)]})
+    check("unchanged coverage and a deleted file have no finding", findings(same) == [])
+
+    # Lines moved down by an added covered line: same reach, no finding.
+    moved = report({"a.cpp": [(1, "x", 3), (2, "new", 1), (3, "y", 1), (4, "z", 0), (5, "w", 2)],
+                    "b.cpp": [(10, "p", 1), (11, "q", 1)]})
+    check("a moved line keeps its coverage", findings(moved) == [])
+    moved_lost = report({"a.cpp": [(1, "x", 3), (2, "new", 1), (3, "y", 0), (4, "z", 0), (5, "w", 2)],
+                         "b.cpp": [(10, "p", 1), (11, "q", 1)]})
+    f = findings(moved_lost)
+    check("a moved line that stops running is named by its new number", f and f[0]["lost"] == [3])
+
+    # A covered line deleted: the percentage falls, missed lines do not grow.
+    deleted = report({"a.cpp": [(1, "x", 3), (3, "z", 0), (4, "w", 2)], "b.cpp": [(10, "p", 1), (11, "q", 1)]})
+    check("deleting a covered line is not a drop", findings(deleted) == [])
+
+    # A new uncovered line in an existing file.
+    added = report({"a.cpp": [(1, "x", 3), (2, "y", 1), (3, "z", 0), (4, "w", 2), (5, "v", 0)],
+                    "b.cpp": [(10, "p", 1), (11, "q", 1)]})
+    f = findings(added)
+    check("a new line that never runs is reported", f and f[0]["new_uncovered"] == [5] and f[0]["lost"] == [])
+
+    # Duplicate source text: the occurrence keeps the two lines apart.
+    dup_base = report({"d.cpp": [(1, "r", 1), (2, "r", 0)]})
+    dup_pr = report({"d.cpp": [(1, "r", 0), (2, "r", 0)]})
+    f = compare(load(dup_base), load(dup_pr))
+    check("the first of two identical lines is the one lost", f and f[0]["lost"] == [1])
+
+    # New files.
+    new_full = report({"a.cpp": [(1, "x", 3), (2, "y", 1), (3, "z", 0), (4, "w", 2)],
+                       "b.cpp": [(10, "p", 1), (11, "q", 1)], "c.cpp": [(1, "c", 1)]})
+    check("a new file at 100% passes", findings(new_full) == [])
+    new_part = report({"a.cpp": [(1, "x", 3), (2, "y", 1), (3, "z", 0), (4, "w", 2)],
+                       "b.cpp": [(10, "p", 1), (11, "q", 1)], "c.cpp": [(1, "c", 1), (2, "e", 0)]})
+    f = findings(new_part)
+    check("a new file below 100% is reported", f and f[0]["file"] == "c.cpp" and f[0]["new"]
+          and f[0]["after"] == (1, 2) and f[0]["new_uncovered"] == [2])
+    check("--only skips files it does not match", findings(new_part, only=r"^a\.cpp$") == [])
+
+    # Non-code and excluded lines do not count; split entries for one file add up.
+    noise = {"files": [
+        {"file": "a.cpp", "lines": [{"line_number": 1, "gcovr/md5": "x", "count": 3},
+                                    {"line_number": 2, "gcovr/md5": "y", "count": 0, "gcovr/noncode": True},
+                                    {"line_number": 3, "gcovr/md5": "z", "count": 0, "gcovr/excluded": True}]},
+        {"file": "a.cpp", "lines": [{"line_number": 1, "gcovr/md5": "x", "count": 2}]}]}
+    loaded = load(noise)
+    check("non-code and excluded lines are dropped", loaded["a.cpp"] == {1: ("x", 5)})
+
+    # Base lookup: the first commit with a run wins, and none found is reported.
+    check("the walk skips a commit with no run", pick_base(["s0", "s1", "s2"], {"s1": 7, "s2": 9}.get) == ("s1", 7))
+    check("the walk returns None when no commit has a run", pick_base(["s0"], {}.get) is None)
+    out = io.StringIO()
+    check("no base is a warning in report mode", run(dropped, None, "none", "report", out=out) == 0
+          and "::warning" in out.getvalue())
+    check("no base fails in fail mode", run(dropped, None, "none", "fail", out=io.StringIO()) == 1)
+
+    try:
+        load({"nope": []})
+        check("a document without files is refused", False)
+    except ValueError:
+        pass
+
+    print("coverage_ratchet self-test %s (%d failures)" % ("FAILED" if failures else "OK", len(failures)))
+    for name in failures:
+        print("  FAIL: " + name)
+    return 1 if failures else 0
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--self-test", action="store_true")
+    p.add_argument("--pr", help="the PR's gcovr JSON (coverage/combined-raw.json)")
+    p.add_argument("--base", help="the base's gcovr JSON")
+    p.add_argument("--find-base", metavar="SHA", help="walk first parents from SHA to a main run's artifact")
+    p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"), help="OWNER/NAME for --find-base")
+    p.add_argument("--only", metavar="REGEX", help="compare only files whose path matches")
+    p.add_argument("--mode", choices=("report", "fail"), default="fail")
+    args = p.parse_args(argv)
+    if args.self_test:
+        return self_test()
+    if not args.pr or bool(args.base) == bool(args.find_base):
+        p.error("give --pr and exactly one of --base or --find-base")
+    with open(args.pr) as fh:
+        pr_doc = json.load(fh)
+    if args.base:
+        with open(args.base) as fh:
+            base_doc = json.load(fh)
+        label = "`%s`" % args.base
+    else:
+        if not args.repo:
+            p.error("--find-base needs --repo or GITHUB_REPOSITORY")
+        try:
+            label, base_doc = fetch_base(args.repo, args.find_base)
+        except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as e:
+            label, base_doc = "base lookup failed: %s" % e, None
+    return run(pr_doc, base_doc, label, args.mode, args.only, summary_path=os.environ.get("GITHUB_STEP_SUMMARY"))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

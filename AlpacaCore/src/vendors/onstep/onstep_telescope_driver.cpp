@@ -28,6 +28,7 @@
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
 #include <alpacacore/util/motion_policy.h>
+#include <alpacacore/util/motion_safety.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/raw_command_policy.h>
@@ -1203,7 +1204,7 @@ public:
 
     std::vector<std::string> get_supported_actions() const override {
         if (!get_connected()) return {};  // listed while connected, like every telescope action
-        return {std::string(util::kFindHomeSensorSearchAction)};
+        return {std::string(util::kFindHomeSensorSearchAction), std::string(util::kMotionSafetyAction)};
     }
 
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
@@ -1215,11 +1216,18 @@ public:
             const bool sensor_search = false;
             return util::format_findhome_sensor_search(sensor_search, util::kFindHomeGotoStoredHome, "");
         }
+        if (util::is_motion_safety_action(action_name)) {
+            // #2819: SideOfPier is OnStepX's own :GU# letter or the hour-angle model, never encoders the driver
+            // reads; the horizon and meridian limits are the firmware's.
+            if (!get_connected()) throw AlpacaException("Not connected to OnStep mount", AlpacaError::NotConnected);
+            return util::format_motion_safety(!allow_raw_motion_commands(), util::PierSideSource::HaModel, true);
+        }
         throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
     }
 
     bool can_action(std::string_view action_name) const override {
-        return get_connected() && util::is_findhome_sensor_search_action(action_name);
+        return get_connected() &&
+               (util::is_findhome_sensor_search_action(action_name) || util::is_motion_safety_action(action_name));
     }
 
     // #2818: each Command* member sends only a read on the OnStep allow-list (util/raw_command_policy.h), whatever

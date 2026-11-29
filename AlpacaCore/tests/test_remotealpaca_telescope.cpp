@@ -442,6 +442,22 @@ TEST_CASE("Remote Alpaca Telescope Driver - PulseGuide, syncs and DestinationSid
     CHECK(std::count(puts.begin(), puts.end(), "setpark") == 1);
 }
 
+// #1753 ConformU against the ASCOM Alpaca Simulators: SyncToTarget forwarded the sync but left the frame alone, so
+// RightAscension and Declination read the position before the sync until the next poll (ConformU: "Synced to sync
+// position 3598.5 arc seconds away from RA target"). The synced position is the targets, written through as the
+// other two syncs write theirs.
+TEST_CASE("Remote Alpaca Telescope Driver - SyncToTarget writes the targets through as the synced position",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    t.set_target_right_ascension(9.5);
+    t.set_target_declination(-20.0);
+    t.sync_to_target();
+    CHECK(t.get_right_ascension() == 9.5);
+    CHECK(t.get_declination() == -20.0);
+}
+
 TEST_CASE("Remote Alpaca Telescope Driver - Value range validation", "[remotealpaca][telescope][unit]") {
     SECTION("an argument out of every telescope's range is InvalidValue before NotConnected, and sends nothing") {
         Rig rig;
@@ -1179,4 +1195,18 @@ TEST_CASE(
         rig.connect();
         CHECK(rig.upstream.calls("abortslew") == 0);
     }
+}
+
+// #2819: the proxied telescope's pier side and limits are the upstream server's, not AlpacaBridge's, so it does not
+// list motionsafety and Ara and the guider refuse automated polar alignment through it (fail closed).
+TEST_CASE("Remote Alpaca Telescope Driver - motionsafety is not listed or answered",
+          "[remotealpaca][telescope][unit][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    const auto actions = t.get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") == actions.end());
+    CHECK_FALSE(t.can_action("motionsafety"));
+    require_alpaca_error([&] { (void)t.action("motionsafety", ""); }, AlpacaError::ActionNotImplemented);
+    CHECK(rig.upstream.calls("action") == 0);
 }

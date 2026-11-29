@@ -163,6 +163,10 @@ public:
         maybe_fail_locked("get_control_value");
         require_open_locked(camera_id);
         auto it = values_.find(type);
+        if (refused_value_reads_ > 0) {
+            --refused_value_reads_;
+            return false;
+        }
         if (it == values_.end()) return false;
         value = it->second;
         is_auto = auto_values_[type];
@@ -400,7 +404,7 @@ public:
         std::lock_guard lock(mutex_);
         record_locked("get_sdk_version");
         maybe_fail_locked("get_sdk_version");
-        return "fake-svbony-sdk";
+        return sdk_version_;
     }
     std::string get_firmware_version(int camera_id) override {
         std::lock_guard lock(mutex_);
@@ -445,6 +449,34 @@ public:
     void set_camera_present(bool present) {
         std::lock_guard lock(mutex_);
         camera_present_ = present;
+    }
+    // Edits the camera enumerate_cameras() and get_camera_info_by_index() report (bayer pattern, bit depth, bins,
+    // pulse-guide support). Call it before the driver is built or connects.
+    void edit_camera(const std::function<void(CameraInfo&)>& edit) {
+        std::lock_guard lock(mutex_);
+        edit(camera_);
+    }
+    // Edits the caps get_control_caps() reports (drop a control, make one read-only, narrow a range). Call it
+    // before the driver connects.
+    void edit_controls(const std::function<void(std::vector<ControlCaps>&)>& edit) {
+        std::lock_guard lock(mutex_);
+        edit(controls_);
+    }
+    // The next get_control_value() answers false, as the native wrapper does for any non-success code from
+    // SVBGetControlValue.
+    void refuse_next_value_read() {
+        std::lock_guard lock(mutex_);
+        ++refused_value_reads_;
+    }
+    // The next call of `method` runs `thrower` (one-shot, queued per method, before every other scripted failure):
+    // a std::exception that is no AlpacaException, or a throw that is no std::exception at all.
+    void throw_next(std::string method, std::function<void()> thrower) {
+        std::lock_guard lock(mutex_);
+        raw_throws_[std::move(method)].push_back(std::move(thrower));
+    }
+    void set_sdk_version(std::string version) {
+        std::lock_guard lock(mutex_);
+        sdk_version_ = std::move(version);
     }
     /// Times exposures and guide pulses on `clock` (nullptr, the default: both at once; see KNOWN PARITY LIMITS).
     /// Set before a driver connects (#2693).
@@ -621,6 +653,9 @@ private:
     std::map<std::string, int> call_counts_;
     std::map<std::string, int> one_shot_failures_;
     std::map<std::string, std::deque<std::pair<int, std::string>>> scripted_errors_;
+    std::map<std::string, std::deque<std::function<void()>>> raw_throws_;
+    std::string sdk_version_{"fake-svbony-sdk"};
+    int refused_value_reads_{0};
     int held_read_failure_code_{alpacacore::AlpacaError::DriverException};
     std::set<std::string> persistent_failures_;
     std::vector<std::string> events_;
@@ -647,6 +682,11 @@ private:
         events_.push_back(method);
     }
     void maybe_fail_locked(const std::string& method) {
+        if (auto raw = raw_throws_.find(method); raw != raw_throws_.end() && !raw->second.empty()) {
+            auto thrower = std::move(raw->second.front());
+            raw->second.pop_front();
+            thrower();
+        }
         if (auto scripted = scripted_errors_.find(method);
             scripted != scripted_errors_.end() && !scripted->second.empty()) {
             auto [code, message] = std::move(scripted->second.front());

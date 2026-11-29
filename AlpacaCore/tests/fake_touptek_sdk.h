@@ -136,6 +136,8 @@ public:
     bool frame_events = true;
     // What is_guiding() answers: the SDK side of a pulse the driver started.
     bool guiding = false;
+    // The direction of the last pulse_guide() call, unset before the first.
+    std::optional<ToupGuideDirection> last_guide_direction;
     std::optional<std::pair<unsigned, unsigned>> delivered_dimensions;
     // What get_raw_format() answers as {four_cc, bits}; unset = mono 'YYYY', 16 bits. The driver re-reads
     // colour, Bayer pattern and bit depth from it at connect, so ToupCameraInfo::is_color/bayer/bit_depth_max
@@ -176,6 +178,9 @@ public:
     std::string hw_version;
     std::string fpga_version;
     std::string production_date;
+    // A fault for one AAF read: aaf_get(action) runs the listed callable, which throws, instead of answering
+    // (throw_from fails every aaf_get). Set before the driver exists.
+    std::map<int, std::function<void()>> aaf_get_fault;
     // What AAF ISMOVING answers; set before the driver reads it (the AAF registers are not synchronised).
     void set_aaf_moving(bool moving) { aaf_values_[vendor::touptek::ToupAAF::IsMoving] = moving ? 1 : 0; }
 
@@ -580,9 +585,10 @@ public:
         y = pixel_size_um ? pixel_size_um->second : 3.76F;
     }
 
-    void pulse_guide(HToupcam h, ToupGuideDirection, unsigned) override {
+    void pulse_guide(HToupcam h, ToupGuideDirection direction, unsigned) override {
         hit("pulse_guide");
         require_open(h);
+        last_guide_direction = direction;
     }
     bool is_guiding(HToupcam h) override {
         hit("is_guiding");
@@ -628,6 +634,7 @@ public:
         hit("aaf_get");
         require_open(h);
         require_aaf_direction(action, /*write=*/false);
+        if (auto fault = aaf_get_fault.find(action); fault != aaf_get_fault.end()) fault->second();
         // The move lands on the ISMOVING read that ends it, so the GETPOSITION after a "moving" answer still reads
         // the start: the two reads of one status frame agree.
         if (action == vendor::touptek::ToupAAF::IsMoving && aaf_target_) {

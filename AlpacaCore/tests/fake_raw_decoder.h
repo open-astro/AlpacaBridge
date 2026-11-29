@@ -23,10 +23,10 @@ namespace alpacacore::test {
 /**
  * Fake RawDecoder (issue #489 fault-injection seam): returns a canned
  * DecodedFrame instead of running libraw over real RAW bytes -- no RAW
- * fixtures are committed to this repo, so the libraw decode path itself
- * stays untested by design; this fake only exercises the driver code that
- * consumes a DecodedFrame (apply_decoded_frame_locked, geometry caching,
- * ROI cropping).
+ * fixtures are committed to this repo. This fake exercises the driver code
+ * that consumes a DecodedFrame (apply_decoded_frame_locked, geometry caching,
+ * ROI cropping); LibRawDecoder itself is tested on small DNG files the test
+ * builds in memory (test_gphoto_camera.cpp).
  */
 class FakeRawDecoder : public vendor::gphoto::RawDecoder {
 public:

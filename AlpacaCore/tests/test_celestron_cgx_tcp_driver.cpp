@@ -661,11 +661,37 @@ TEST_CASE("Celestron CGX WiFi Telescope Driver - value ranges and unsupported me
     require_alpaca_error([&] { rig.driver->slew_to_alt_az_async(45.0, 180.0); }, AlpacaError::NotImplemented);
     require_alpaca_error([&] { rig.driver->set_right_ascension_rate(0.0); }, AlpacaError::NotImplemented);
     require_alpaca_error([&] { rig.driver->set_side_of_pier(1); }, AlpacaError::NotImplemented);
-    // The only action is findhomeissensorsearch (#2550): the CGX home is the AUX home switch search.
-    CHECK(rig.driver->get_supported_actions() == std::vector<std::string>{"findhomeissensorsearch"});
+    // The actions are findhomeissensorsearch (#2550, the AUX home switch search) and motionsafety (#2819).
+    CHECK(rig.driver->get_supported_actions() == std::vector<std::string>{"findhomeissensorsearch", "motionsafety"});
     require_alpaca_error([&] { static_cast<void>(rig.driver->action("gps_status", "")); },
                          AlpacaError::ActionNotImplemented);
     // Nothing above reached the wire as motion.
     CHECK(rig.adapter.count(kRa, 0x02) == 0);
     CHECK(rig.adapter.count(kRa, 0x26) == 0);
+}
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("Celestron CGX TCP motionsafety reports its v1 payload and sends nothing",
+          "[celestron][cgx][telescope][tcp][goto-safety]") {
+    TcpRig rig;
+    rig.set_connected(true);
+    REQUIRE(rig.driver->get_connected());
+    auto& driver = rig.driver;
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = rig.adapter.received().size();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"mechanical\","
+        "\"driver_limits\":false}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(rig.adapter.received().size() == sent);
+    rig.set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
 }

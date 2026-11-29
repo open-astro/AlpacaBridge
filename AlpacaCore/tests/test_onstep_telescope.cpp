@@ -5365,3 +5365,45 @@ TEST_CASE("OnStep raw commands - CommandBool with raw=false returns the reply (#
     CHECK_FALSE(ctl.driver->command_bool(":GXA3#", false));  // "0#"
     CHECK_FALSE(ctl.driver->command_bool(":GXA3#", true));
 }
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("OnStep motionsafety reports its v1 payload and sends nothing", "[onstep][telescope][unit][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    Controller ctl;
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, ctl.info(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the poll is parked: only the case talks
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = ctl.state->commands().size();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"ha_model\","
+        "\"driver_limits\":true}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(ctl.state->commands().size() == sent);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("OnStep motionsafety reports no raw motion filter while raw motion commands are allowed",
+          "[onstep][telescope][unit][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    Controller ctl;
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, ctl.info(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the poll is parked: only the case talks
+    driver->set_allow_raw_motion_commands(true);
+    const auto sent = ctl.state->commands().size();
+    CHECK(driver->action("motionsafety", "") ==
+          "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":false,\"pier_side_source\":\"ha_model\","
+          "\"driver_limits\":true}");
+    CHECK(ctl.state->commands().size() == sent);
+    driver->set_connected(false);
+}

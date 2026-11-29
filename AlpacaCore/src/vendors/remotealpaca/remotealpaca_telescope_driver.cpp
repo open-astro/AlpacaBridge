@@ -744,9 +744,21 @@ public:
         });
     }
 
+    // The synced position is the targets this server holds (written through, or read at Connect or after a slew).
     void sync_to_target() override {
         require_frame();
-        run([this](util::OperationContext&) { proxy_.client().put("synctotarget"); });
+        run([this](util::OperationContext& ctx) {
+            proxy_.client().put("synctotarget");
+            write_through(ctx, [this](Proxy::State& state) {
+                const Answer<double> ra = settings_.target_right_ascension;
+                const Answer<double> dec = settings_.target_declination;
+                if (!ra.value || !dec.value) return;  // the upstream took a target this server never read: the poll
+                state.write([&ra, &dec](Frame& frame) {
+                    frame.right_ascension = ra;
+                    frame.declination = dec;
+                });
+            });
+        });
     }
 
     void sync_to_alt_az(double altitude, double azimuth) override {

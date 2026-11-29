@@ -20,6 +20,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
+#include <alpacacore/util/motion_safety.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/poll_settle.h>
 #include <alpacacore/util/polled_state.h>
@@ -247,11 +248,12 @@ public:
 
     std::vector<std::string> get_supported_actions() const override {
         if (!get_connected()) return {};  // listed while connected, like every telescope action
-        return {std::string(util::kFindHomeSensorSearchAction)};
+        return {std::string(util::kFindHomeSensorSearchAction), std::string(util::kMotionSafetyAction)};
     }
     std::string action(std::string_view, std::string_view) override;
     bool can_action(std::string_view action_name) const override {
-        return get_connected() && util::is_findhome_sensor_search_action(action_name);
+        return get_connected() &&
+               (util::is_findhome_sensor_search_action(action_name) || util::is_motion_safety_action(action_name));
     }
     std::string command_blind(std::string_view, bool) override;
     bool command_bool(std::string_view, bool) override;
@@ -1341,6 +1343,12 @@ std::string CelestronCgxTelescopeDriver::action(std::string_view action_name, st
         // MC_LEVEL_START, which drives each axis to its switch: a real sensor search whenever connected.
         require_connected();
         return util::format_findhome_sensor_search(true, util::kFindHomeSwitchSearch, "");
+    }
+    if (util::is_motion_safety_action(action_name)) {
+        // #2819: every Command* is refused (no override exists), SideOfPier comes from the Dec encoder counts, and
+        // the CGX has no altitude or meridian limit, only the travel guard.
+        require_connected();
+        return util::format_motion_safety(true, util::PierSideSource::Mechanical, false);
     }
     throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
 }
@@ -2534,7 +2542,7 @@ void CelestronCgxTelescopeDriver::log_home_wait(std::chrono::steady_clock::time_
 
 void CelestronCgxTelescopeDriver::run_home_operation(util::OperationContext& context, const util::MotionClaim& claim,
                                                      bool park_after) {
-    const auto deadline = clock_.now() + std::chrono::seconds(180);
+    const auto deadline = clock_.now() + util::kMaxHomeSearchDuration;  // #2823: the shared home-search bound
     auto next_log = clock_.now() + std::chrono::seconds(10);
     HomeSearch search(clock_.now());
     try {
@@ -2706,7 +2714,7 @@ void CelestronCgxTelescopeDriver::supervise_home_search(util::OperationContext& 
                 require_cgx_ack(protocol_.exchange(request), "axis stop");
             }))
             return;
-        // For RA this still-wait delays the Dec check below; the 180 s home deadline bounds it.
+        // For RA this still-wait delays the Dec check below; the home deadline (kMaxHomeSearchDuration) bounds it.
         while (!protocol_.is_axis_slew_done(axis)) {
             // A cancel (AbortSlew, disconnect) or a supersede (a newer slew, Park or FindHome) ends the still-wait.
             if (motion_stop_reason(context, claim) != util::StopReason::None) return;
@@ -2905,7 +2913,8 @@ void CelestronCgxTelescopeDriver::run_flip_slew_operation(util::OperationContext
         calibrated_ = reference_established;
         if (!reference_established) sync_correction_active_ = false;
     };
-    const auto deadline = clock_.now() + std::chrono::seconds(180);
+    // #2823: the route's home search and its flip leg share the home-search bound.
+    const auto deadline = clock_.now() + util::kMaxHomeSearchDuration;
     auto next_log = clock_.now() + std::chrono::seconds(10);
     HomeSearch search(clock_.now());
     try {

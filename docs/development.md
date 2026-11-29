@@ -94,10 +94,10 @@ sudo apt install git build-essential cmake g++ \
     libltdl-dev libexif-dev libjpeg-dev libraw-dev \
     nlohmann-json3-dev libcurl4-openssl-dev \
     zlib1g-dev libsystemd-dev pkgconf \
-    catch2
+    catch2 gcovr
 ```
 
-This matches the `Build-Depends` field of `debian/control`, the authoritative list, plus `git` and `catch2` for the tests.
+This matches the `Build-Depends` field of `debian/control`, the authoritative list, plus `git` and `catch2` for the tests and `gcovr` for `scripts/coverage.sh`, which measures line coverage the way CI does (see [Testing](../.github/instructions/testing.instructions.md#measure-line-coverage-before-pushing)).
 
 libgphoto2 is not taken from apt. A build with `ALPACACORE_ENABLE_GPHOTO=ON` needs the bundled copy first: run `sudo scripts/build_bundled_gphoto.sh` once (it builds the vendored tarball into `/usr/lib/alpacabridge/libgphoto2`; `build_and_run.sh` and `install_alpaca_service.sh` do this for you when the installed copy is missing or at another version), or build into a scratch tree with `scripts/build_bundled_gphoto.sh --destdir DIR` and configure with `-DALPACACORE_GPHOTO_STAGE=DIR`. CMake stops with that instruction when the bundle is missing. On a host with the `.deb` installed, the first `build_and_run.sh` or `install_alpaca_service.sh` run rebuilds the bundle over the package's files, because the package ships no `pkgconfig/` file to read the version from; the rebuild writes that file, so later runs skip it. The gphoto link passes `--disable-new-dtags`, so an executable that links the gphoto driver (the server among them) gets its whole rpath as a `DT_RPATH`, which the loader searches before `LD_LIBRARY_PATH`: in a vendors-ON dev build, `LD_LIBRARY_PATH` cannot override a library found on that rpath.
 

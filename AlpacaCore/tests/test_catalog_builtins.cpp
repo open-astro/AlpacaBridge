@@ -2976,6 +2976,14 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
     REQUIRE(focuser_driver != nullptr);
     CHECK(focuser_driver->get_device_type() == DeviceType::Focuser);
 
+    // No id: the factory binds by index (#2892).
+    DeviceConfig focuser_by_index;
+    focuser_by_index.set("focuserIndex", std::int64_t{2});
+    auto focuser_by_index_driver = catalog.create(kTouptekFocuserKey, focuser_by_index, 9);
+    REQUIRE(focuser_by_index_driver != nullptr);
+    CHECK(focuser_by_index_driver->get_device_type() == DeviceType::Focuser);
+    CHECK(focuser_by_index_driver->get_device_number() == 9);
+
     DeviceConfig wheel;
     wheel.set("filterwheelIndex", std::int64_t{1});
     wheel.set("filterNames", std::vector<std::string>{"L", "R"});
@@ -3035,6 +3043,23 @@ TEST_CASE("Builtin catalog - ToupTek switch normalize accepts thermal and stella
         CHECK(*api.rejection ==
               std::string("Unknown ToupTek switchType '") + bad + "' (expected 'thermal' or 'stellavita')");
     }
+}
+
+TEST_CASE("Builtin catalog - a ToupTek thermal cameraIndex below -1 is refused by the API and loads as Auto",
+          "[catalog][touptek][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    DeviceConfig cfg;
+    cfg.set("switchType", std::string{"thermal"});
+    cfg.set("cameraIndex", std::int64_t{-2});
+
+    const auto api = catalog.normalize(kTouptekSwitchKey, cfg, Source::Api);
+    REQUIRE(api.rejection.has_value());
+    CHECK(*api.rejection == "cameraIndex must be -1 (Auto) or a camera index");
+
+    const auto stored = catalog.normalize(kTouptekSwitchKey, cfg, Source::Persisted);
+    CHECK_FALSE(stored.rejection.has_value());
+    CHECK(stored.warnings == std::vector<std::string>{"cameraIndex below -1 loads as Auto"});
 }
 
 #ifdef ALPACACORE_TOUPTEK_STELLAVITA

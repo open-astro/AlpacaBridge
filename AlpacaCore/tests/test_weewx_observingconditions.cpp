@@ -25,7 +25,9 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -154,6 +156,31 @@ TEST_CASE("WeeWX current parsing", "[weewx]") {
     REQUIRE(std::abs(v.pressure_hpa - 1015.9166) < 1e-3);
     REQUIRE(std::abs(v.sky_quality - 21.3) < 1e-6);
     REQUIRE(std::abs(v.sky_temperature_c - 5.0) < 1e-6);
+}
+
+// #2894: a payload with no lcd_datasheet object, or a key with no object after it, has no current block.
+TEST_CASE("WeeWX current parsing - a payload with no lcd_datasheet object is refused", "[weewx]") {
+    using alpacacore::vendor::weewx::parse_weewx_current;
+    CHECK_FALSE(parse_weewx_current("garbage").has_value());
+    CHECK_FALSE(parse_weewx_current(R"({"lcd_datasheet":1})").has_value());
+}
+
+// #2894: a value the parser cannot read (null, a string, a key with no "value", a "value" with no colon) is unset,
+// never a number.
+TEST_CASE("WeeWX current parsing - an unreadable value is unset", "[weewx]") {
+    using alpacacore::vendor::weewx::parse_weewx_current;
+    const auto values =
+        parse_weewx_current(R"({"lcd_datasheet":{"current":{"outTemp":{"value":null},"outHumidity":{"value":"abc"},)"
+                            R"("dewpoint":{"value":32.0},"barometer":30.0}}})");
+    REQUIRE(values.has_value());
+    CHECK(std::isnan(values->temperature_c));
+    CHECK(std::isnan(values->humidity));
+    CHECK(std::abs(values->dewpoint_c - 0.0) < 1e-6);
+    CHECK(std::isnan(values->pressure_hpa));  // "barometer" has no "value" after it
+
+    const auto no_colon = parse_weewx_current(R"({"lcd_datasheet":{"current":{"sqm":{"value"}}}})");
+    REQUIRE(no_colon.has_value());
+    CHECK(std::isnan(no_colon->sky_quality));
 }
 
 TEST_CASE("WeeWX ObservingConditions Driver - Defaults", "[weewx]") {
@@ -1036,4 +1063,109 @@ TEST_CASE("WeeWX ObservingConditions Driver - the poll waits on the task clock a
     driver->set_connected(false);
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(1));
     CHECK_FALSE(driver->get_connected());
+}
+
+namespace {
+
+// A feed whose current block is `current` and, when `generation_s` is set, whose generation_time is that epoch.
+std::string feed_with(const std::string& current, std::optional<long long> generation_s = std::nullopt) {
+    const std::string generation =
+        generation_s ? R"("generation_time":{"value":)" + std::to_string(*generation_s) + "}," : std::string{};
+    return "{" + generation + R"("lcd_datasheet":{"current":{"outTemp":{"value":50.0},)" + current + "}}}";
+}
+
+long long now_s() { return static_cast<long long>(std::time(nullptr)); }
+
+// The Temperature age a Connect over `body` reports.
+double temperature_age_over(const std::string& body) {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{[body] { return body; }};
+    auto driver = make_fake_driver(fake, clock);
+    connect_parked(*driver, clock);
+    const double age = driver->get_time_since_last_update("Temperature");
+    driver->set_connected(false);
+    return age;
+}
+
+}  // namespace
+
+// #2894: the observation time is read from a bare epoch as well as a {"value": n} one, and an epoch in milliseconds
+// is converted to seconds.
+TEST_CASE("WeeWX ObservingConditions Driver - the observation time is read from a bare or a millisecond epoch",
+          "[weewx]") {
+    const double bare = temperature_age_over(feed_with(R"("dateTime":)" + std::to_string(now_s() - 600)));
+    INFO("bare=" << bare);
+    CHECK(bare >= 599.0);
+    CHECK(bare < 640.0);
+    const double millis =
+        temperature_age_over(feed_with(R"("dateTime":{"value":)" + std::to_string((now_s() - 600) * 1000) + "}"));
+    INFO("millis=" << millis);
+    CHECK(millis >= 599.0);
+    CHECK(millis < 640.0);
+}
+
+// #2894: a current dateTime of 0, one with nothing after its colon and one with no colon fall through to the
+// payload's generation_time.
+TEST_CASE("WeeWX ObservingConditions Driver - an unusable observation time falls back to generation_time", "[weewx]") {
+    const long long generated = now_s() - 600;
+    for (const char* current : {R"("dateTime":{"value":0})", R"("dateTime":)", R"("dateTime")"}) {
+        INFO("current=" << current);
+        const double age = temperature_age_over(feed_with(current, generated));
+        INFO("age=" << age);
+        CHECK(age >= 599.0);
+        CHECK(age < 640.0);
+    }
+}
+
+// #2894: the feed URL is required.
+TEST_CASE("WeeWX ObservingConditions Driver - an empty URL is refused at construction", "[weewx]") {
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    alpacacore::vendor::weewx::WeeWxHttpConfig config;
+    CHECK(error_code_of([&] {
+              (void)alpacacore::vendor::weewx::create_weewx_observingconditions(0, config, fake.client());
+          }) == alpacacore::AlpacaError::InvalidValue);
+    CHECK(fake.calls() == 0);
+}
+
+// #2894: a Connect whose poll thread the OS refuses fails and leaves the driver disconnected (no poll, no Connected),
+// and a later Connect works.
+TEST_CASE("WeeWX ObservingConditions Driver - a refused poll thread fails the Connect", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    auto driver = make_fake_driver(fake, clock);
+    alpacacore::vendor::weewx::set_poll_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK(error_code_of([&] { driver->set_connected(true); }) == alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(error_code_of([&] { (void)driver->get_temperature(); }) == alpacacore::AlpacaError::NotConnected);
+    CHECK(clock.waiter_count() == 0);
+
+    alpacacore::vendor::weewx::set_poll_spawn_for_testing(
+        *driver, [](std::function<void()> body) { return std::thread(std::move(body)); });
+    connect_parked(*driver, clock);
+    CHECK(std::abs(driver->get_temperature() - 10.0) < 1e-6);
+    driver->set_connected(false);
+}
+
+// #2894: a fetch that throws something other than a std::exception is still one failed poll; three latch the fault.
+TEST_CASE("WeeWX ObservingConditions Driver - a fetch that throws a non-std exception counts as a failed poll",
+          "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client state outlive the driver
+    std::atomic<bool> failing{false};
+    alpacacore::test::FakeHttpClient fake{[&]() -> std::string {
+        if (failing.load()) {
+            throw 42;  // not a std::exception
+        }
+        return canned_feed();
+    }};
+    auto driver = make_fake_driver(fake, clock);
+    connect_parked(*driver, clock);
+
+    failing.store(true);
+    latch_fault(clock);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault() == "WeeWX fetch failed (3 consecutive failures)");
+    failing.store(false);
+    driver->set_connected(false);
 }

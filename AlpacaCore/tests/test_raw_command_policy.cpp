@@ -93,6 +93,27 @@ TEST_CASE("Raw command policy: OnStep passes gets and the exact reads, never a s
     CHECK(refused(p, ":G" + std::string(80, 'X') + "#"));
 }
 
+TEST_CASE("Raw command policy: OnStep refuses an unlisted :G get", "[goto-safety][raw-command-policy]") {
+    const auto p = RawCommandProtocol::OnStep;
+    CHECK(refused(p, ":GXZZ#"));  // in neither firmware
+    CHECK(refused(p, ":GQ#"));    // in neither firmware
+    CHECK(refused(p, ":GXFA#"));  // OnStep 4.x resets its worst-loop-time counter
+}
+
+TEST_CASE("Raw command policy: OnStep passes every listed get of both firmwares", "[goto-safety][raw-command-policy]") {
+    const auto p = RawCommandProtocol::OnStep;
+    for (const std::string_view get : alpacacore::util::raw_command_detail::kOnStepGets) {
+        const std::string framed = ":" + std::string(get) + "#";
+        CAPTURE(framed);
+        CHECK(allowed_raw_read(p, framed) == framed);
+        CHECK(allowed_raw_read(p, get) == framed);
+    }
+    CHECK(allowed_raw_read(p, ":GXA1#") == ":GXA1#");      // 4.x axis settings
+    CHECK(allowed_raw_read(p, ":GXA1,M#") == ":GXA1,M#");  // OnStepX motor name
+    CHECK(allowed_raw_read(p, ":GRa#") == ":GRa#");        // the driver's own RA read
+    CHECK(refused(p, ":GXA1,1#"));                         // an axis parameter: p is unbounded, not listed
+}
+
 TEST_CASE("Raw command policy: Sky-Watcher direct passes no-data inquiries and the two extended inquiries",
           "[goto-safety][raw-command-policy]") {
     const auto p = RawCommandProtocol::SkyWatcherDirect;

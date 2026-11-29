@@ -248,6 +248,10 @@ inline std::chrono::nanoseconds slew_time_budget(double distance_degrees,
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(seconds));
 }
 
+/// The deadline of a Park (#2824): slew_time_budget() with no known rate, which is the kMaxSlewDuration cap. No mount
+/// driver knows its slew rate, so the way to the park position does not shorten it.
+inline std::chrono::nanoseconds park_time_budget() { return slew_time_budget(0.0, std::nullopt); }
+
 /// A configured MoveAxis time limit in seconds: kMoveAxisDurationMin to kMoveAxisDurationMax, else InvalidValue
 /// (never clamped). The default is kMaxMoveAxisDuration.
 inline std::chrono::nanoseconds validate_move_axis_time_limit(double seconds) {
