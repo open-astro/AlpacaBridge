@@ -16,6 +16,7 @@
 #include <alpacacore/version.h>
 
 #include <array>
+#include <cmath>
 #include <functional>
 
 #include "catch2_compat.h"
@@ -1383,12 +1384,14 @@ TEST_CASE("Gemini PDH Switch Driver - auto-detect refuses an empty scan and an i
     CHECK(hub.commands().empty());
 }
 
-TEST_CASE("Gemini PDH Switch Driver - a DEW output in Auto reads its enable flag, a read-only id refuses a write",
-          "[gemini][switch][unit][fake]") {
+TEST_CASE(
+    "Gemini PDH Switch Driver - a DEW output in Auto reads its enable flag, a read-only id or a NaN refuses a write",
+    "[gemini][switch][unit][fake]") {
     FakeGeminiPdh hub;
     hub.set_dew_enabled(6, true);  // Manual at 0 % reads 0; the same channel in Auto reads its enable flag, 1
     auto driver = connect_fake_hub(hub);
     require_alpaca_error([&] { driver->set_switch_value(15, 12.0); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { driver->set_switch_value(11, std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(driver->get_switch_value(11) == 0.0);
 
     driver->set_switch_value(13, 0.0);  // DEW6 mode Auto: the post-write >G# brings the frame that says so

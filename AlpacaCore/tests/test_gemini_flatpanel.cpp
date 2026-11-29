@@ -1221,32 +1221,36 @@ TEST_CASE("Gemini Flat Panel Driver - a repeated Connected value changes nothing
 
 TEST_CASE("Gemini Flat Panel Driver - a Disconnect recorded before the connect task runs keeps the panel down",
           "[gemini][flatpanel][unit][fake]") {
-    alpacacore::test::FakeGeminiFlatPanel panel(alpacacore::test::GeminiPanelFirmware::Lite);
-    auto driver = gemini::create_gemini_flatpanel(0, panel.slave_path());
-    // Hold the connect task at its entry log line, before it reaches set_connected(true), so the synchronous
-    // disconnect below runs while the task is in flight and finds the panel down (no thread-start race).
-    alpacacore::test::Latch held;
-    const auto previous_sink = alpacacore::logging::get_log_sink();
-    const auto previous_level = alpacacore::logging::get_log_level();
-    struct Restore {
-        alpacacore::logging::LogSink sink;
-        alpacacore::logging::LogLevel level;
-        ~Restore() {
-            alpacacore::logging::set_log_sink(sink);
-            alpacacore::logging::set_log_level(level);
-        }
-    } restore{previous_sink, previous_level};
-    alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Trace);
-    alpacacore::logging::set_log_sink([&](alpacacore::logging::LogLevel, std::string_view, std::string_view message) {
-        if (message == "run_connection_task: entry connect=true") held.block();
-    });
+    for (const bool v2 : {false, true}) {
+        INFO(v2);
+        alpacacore::test::FakeGeminiFlatPanel panel(v2 ? alpacacore::test::GeminiPanelFirmware::Rev2
+                                                       : alpacacore::test::GeminiPanelFirmware::Lite);
+        auto driver = v2 ? gemini::create_gemini_flatpanel_v2(0, panel.slave_path())
+                         : gemini::create_gemini_flatpanel(0, panel.slave_path());
+        // Hold the connect task at its entry log line, before it reaches set_connected(true), so the synchronous
+        // disconnect below runs while the task is in flight and finds the panel down (no thread-start race).
+        alpacacore::test::Latch held;
+        struct Restore {
+            alpacacore::logging::LogSink sink = alpacacore::logging::get_log_sink();
+            alpacacore::logging::LogLevel level = alpacacore::logging::get_log_level();
+            ~Restore() {
+                alpacacore::logging::set_log_sink(sink);
+                alpacacore::logging::set_log_level(level);
+            }
+        } restore;
+        alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Trace);
+        alpacacore::logging::set_log_sink(
+            [&](alpacacore::logging::LogLevel, std::string_view, std::string_view message) {
+                if (message == "run_connection_task: entry connect=true") held.block();
+            });
 
-    driver->connect();
-    REQUIRE(held.wait_entered());
-    driver->set_connected(false);  // recorded for the task in flight, nothing to tear down
-    held.release();
-    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
-    alpacacore::logging::set_log_sink(previous_sink);
-    CHECK_FALSE(driver->get_connected());
-    CHECK(panel.commands().empty());  // the task consumed the disconnect and never opened the port
+        driver->connect();
+        REQUIRE(held.wait_entered());
+        driver->set_connected(false);  // recorded for the task in flight, nothing to tear down
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+        alpacacore::logging::set_log_sink(restore.sink);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(panel.commands().empty());  // the task consumed the disconnect and never opened the port
+    }
 }
