@@ -5734,3 +5734,44 @@ TEST_CASE("iOptron CommandBool with raw=false returns the reply (#2858)",
     CHECK_FALSE(driver->command_bool(":GAL#", true));
     driver->set_connected(false);
 }
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("iOptron motionsafety reports its v1 payload and sends nothing",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = mount.commands().size();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"ha_model\","
+        "\"driver_limits\":true}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(mount.commands().size() == sent);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("iOptron motionsafety reports no raw motion filter while raw motion commands are allowed",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_allow_raw_motion_commands(true);
+    const auto sent = mount.commands().size();
+    CHECK(driver->action("motionsafety", "") ==
+          "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":false,\"pier_side_source\":\"ha_model\","
+          "\"driver_limits\":true}");
+    CHECK(mount.commands().size() == sent);
+    driver->set_connected(false);
+}

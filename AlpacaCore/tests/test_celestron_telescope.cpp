@@ -3363,3 +3363,50 @@ TEST_CASE("Celestron raw commands - CommandBool with raw=false returns the reply
     CHECK_FALSE(driver.command_bool("L", false));  // "0#": no GOTO
     CHECK_FALSE(driver.command_bool("L", true));
 }
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("Celestron NexStar motionsafety reports its v1 payload and sends nothing",
+          "[celestron][telescope][snapshot][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<SnapshotMount>();
+    alpacacore::test::FakeMountServer server([st](const std::string& c) { return snapshot_reply(*st, c); });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+    REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the poll is parked: only the case talks
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = st->transactions.load();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"ha_model\","
+        "\"driver_limits\":false}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(st->transactions.load() == sent);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("Celestron NexStar motionsafety reports no raw motion filter while raw motion commands are allowed",
+          "[celestron][telescope][snapshot][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<SnapshotMount>();
+    alpacacore::test::FakeMountServer server([st](const std::string& c) { return snapshot_reply(*st, c); });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+    REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the poll is parked: only the case talks
+    driver->set_allow_raw_motion_commands(true);
+    const auto sent = st->transactions.load();
+    CHECK(driver->action("motionsafety", "") ==
+          "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":false,\"pier_side_source\":\"ha_model\","
+          "\"driver_limits\":false}");
+    CHECK(st->transactions.load() == sent);
+    driver->set_connected(false);
+}

@@ -669,3 +669,29 @@ TEST_CASE("Celestron CGX WiFi Telescope Driver - value ranges and unsupported me
     CHECK(rig.adapter.count(kRa, 0x02) == 0);
     CHECK(rig.adapter.count(kRa, 0x26) == 0);
 }
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("Celestron CGX TCP motionsafety reports its v1 payload and sends nothing",
+          "[celestron][cgx][telescope][tcp][goto-safety]") {
+    TcpRig rig;
+    rig.set_connected(true);
+    REQUIRE(rig.driver->get_connected());
+    auto& driver = rig.driver;
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = rig.adapter.received().size();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"mechanical\","
+        "\"driver_limits\":false}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(rig.adapter.received().size() == sent);
+    rig.set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}

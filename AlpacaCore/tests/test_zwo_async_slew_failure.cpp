@@ -2525,3 +2525,43 @@ TEST_CASE("ZWO CommandBlind of a read waits for its reply", "[zwo][telescope][go
     CHECK(count_exact(rig.mount, ":GU") == status_before + 1);
     CHECK(rig.driver->command_string(":GVP#", true) == "AM5");
 }
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("ZWO motionsafety reports its v1 payload and sends nothing", "[zwo][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    auto& driver = rig.driver;
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the poll is parked: only the case talks
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = rig.mount.commands().size();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"ha_model\","
+        "\"driver_limits\":true}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(rig.mount.commands().size() == sent);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("ZWO motionsafety reports no raw motion filter while raw motion commands are allowed",
+          "[zwo][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    auto& driver = rig.driver;
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the poll is parked: only the case talks
+    driver->set_allow_raw_motion_commands(true);
+    const auto sent = rig.mount.commands().size();
+    CHECK(driver->action("motionsafety", "") ==
+          "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":false,\"pier_side_source\":\"ha_model\","
+          "\"driver_limits\":true}");
+    CHECK(rig.mount.commands().size() == sent);
+    driver->set_connected(false);
+}

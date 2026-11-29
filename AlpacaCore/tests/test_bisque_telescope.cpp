@@ -3684,3 +3684,36 @@ TEST_CASE("Bisque motion owner - PulseGuide on an axis whose MoveAxis start is o
     rig.mount.on_move_start = nullptr;
     REQUIRE_NOTHROW(rig.driver->move_axis(axis, 0.0));
 }
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("Bisque motionsafety reports its v1 payload and sends nothing", "[bisque][telescope][unit][goto-safety]") {
+    std::atomic<int> requests{0};
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeMountServer server{[&requests](const std::string& chunk) {
+        requests.fetch_add(1);
+        return std::string(chunk.find("try {") != std::string::npos ? "|No error. Error = 0.OK#" : "1#");
+    }};
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::bisque::create_bisque_telescope(0, loopback(server.port()), clock);
+    REQUIRE_NOTHROW(driver->set_connected(true));
+    pause_poll(*driver);
+    REQUIRE(driver->get_connected());
+    // The paused poll sends nothing: only the case talks to TheSkyX.
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = requests.load();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"ha_model\","
+        "\"driver_limits\":false}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(requests.load() == sent);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}

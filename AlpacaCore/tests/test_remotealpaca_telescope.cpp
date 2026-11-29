@@ -1180,3 +1180,17 @@ TEST_CASE(
         CHECK(rig.upstream.calls("abortslew") == 0);
     }
 }
+
+// #2819: the proxied telescope's pier side and limits are the upstream server's, not AlpacaBridge's, so it does not
+// list motionsafety and Ara and the guider refuse automated polar alignment through it (fail closed).
+TEST_CASE("Remote Alpaca Telescope Driver - motionsafety is not listed or answered",
+          "[remotealpaca][telescope][unit][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    const auto actions = t.get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") == actions.end());
+    CHECK_FALSE(t.can_action("motionsafety"));
+    require_alpaca_error([&] { (void)t.action("motionsafety", ""); }, AlpacaError::ActionNotImplemented);
+    CHECK(rig.upstream.calls("action") == 0);
+}
