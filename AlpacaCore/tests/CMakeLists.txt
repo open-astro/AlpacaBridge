@@ -324,6 +324,7 @@ if(TARGET alpacacore_celestron)
          test_celestron_cgx_telemetry.cpp
          test_celestron_cgx_link_loss.cpp
          test_celestron_cgx_tcp_transport.cpp
+         test_celestron_cgx_fake_motion_mode.cpp
          test_celestron_cgx_tcp_driver.cpp
          test_celestron_cgx_goto_direction.cpp
          test_celestron_cgx_goto_safety.cpp
