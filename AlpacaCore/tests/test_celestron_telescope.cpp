@@ -796,7 +796,19 @@ TEST_CASE("Celestron Telescope Driver - AbortSlew reports a stop it could not se
             std::lock_guard<std::mutex> lock(*log_mutex);
             log->clear();
         }
+        // #2920: the stop check's body starts on its own thread. Stepping the clock before it waits pushed its first
+        // read past 500 ms, so the stillness pair could not complete inside the 1 s round and the stop went out again.
+        // The status poll and the MoveAxis cap wait now; the step loop starts once a third thread (the check) waits.
+        REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
+        const auto waiting_before = clock.waiter_threads();
         REQUIRE_NOTHROW(driver->abort_slew());
+        REQUIRE(alpacacore::test::wait_until(
+            [&] {
+                const auto now = clock.waiter_threads();
+                return std::any_of(now.begin(), now.end(),
+                                   [&](const std::thread::id& t) { return waiting_before.count(t) == 0; });
+            },
+            std::chrono::seconds(5)));
         // #2409: Slewing stays true until the verified stop sees the mount still (two reads 500 ms apart). Each step
         // waits for the status poll and the stop check on the clock.
         for (int i = 0; i < 100 && driver->get_slewing(); ++i) {
