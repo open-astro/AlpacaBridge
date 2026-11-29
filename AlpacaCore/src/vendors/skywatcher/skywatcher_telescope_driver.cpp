@@ -6461,9 +6461,10 @@ private:
                         continue;
                     }
                     const uint32_t position = protocol.inquire_position(channel);
-                    if (last_position[i]) {
-                        const int64_t distance = std::abs(count_delta(*last_position[i], position));
-                        braking[i] = last_distance[i] && distance < *last_distance[i];
+                    if (const std::optional<uint32_t> previous = last_position[i]; previous.has_value()) {
+                        const int64_t distance = std::abs(count_delta(*previous, position));
+                        const std::optional<int64_t> previous_distance = last_distance[i];
+                        braking[i] = previous_distance.has_value() && distance < *previous_distance;
                         last_distance[i] = distance;
                     }
                     last_position[i] = position;
