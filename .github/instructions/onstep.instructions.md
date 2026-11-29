@@ -1081,7 +1081,7 @@ command channel. Nothing scans the network; the host is typed in.
     holds until a frame measured after the change publishes, so the position does not jump back to an older frame.
     A sync anchors at the synced position; a GOTO, park, home, MoveAxis start, a MoveAxis stop that ends a move or a
     pulse, a pulse guide, the stops and a `Tracking` write drop the anchor. A frame whose `:GRa#`/`:GDe#` read is
-    older than the model's last driver-side change (a re-anchor, a sync or a drop, `offset_model_floor_`) changes
+    older than the model's last driver-side change (a re-anchor, a sync or a drop, the model's floor) changes
     nothing: a tick that sampled before the change and publishes after it (the poll publishes under `mutex_` alone,
     so it can land inside a command's exchange) neither ends that hold nor anchors the model.
     Extrapolation stops `kSnapshotMaxAge` (3 s) after the last publish: the stale frame is served as it is (decision
@@ -1090,6 +1090,9 @@ command channel. Nothing scans the network; the host is typed in.
     time the model drifts 2 arcsec from it. Tests: the `[offset-model]` cases in `test_onstep_telescope_snapshot.cpp`,
     whose fake moves `:GRa#`/`:GDe#` with the virtual clock in 0.5 arcsec steps at the `:SXTR`/`:SXTD` offsets
     (`SnapshotMount::offsets_move`). Fake evidence only; the bare-mount ConformU run on the HM-17 is still owed.
+    The anchor, the extrapolation, the re-anchor, the drop and the floor are the shared `util::RateOffsetModel`
+    (`util/rate_offset_model.h`, #2923), which the remotealpaca telescope uses too; the 2 arcsec guard,
+    `kOffsetModelHold`, the allowed states and the unit conversion stay here.
   - **`GuideRate`** is the mount's pulse-guide rate: `:GX90#` (a multiple of sidereal) times 15.0410686 arcseconds per
     second, in degrees per second, on both axes. It is read at connect (any firmware) and again when the pulse-guide
     digit of `:GU#` changes. A mount that does not answer it, or answers something that is not a positive decimal,

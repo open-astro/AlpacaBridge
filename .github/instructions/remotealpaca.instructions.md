@@ -222,6 +222,22 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   `SideOfPier`, `IsPulseGuiding`. `UTCDate` is a `util::UtcOffset` anchored where the poll read it, or where this
   server wrote it (decision 0014); `SiderealTime` is served advanced by the frame's age. A stale frame
   is served; a latched fault refuses it; `DeviceState` is the telescope base's, its `TimeStamp` the frame's age.
+- **Rate offsets (#2923).** The frame is up to a poll period old, so ConformU's extended `RightAscensionRate` and
+  `DeclinationRate` tests (two reads 10 s apart) measured the rate short by the frame's age at the second read (12 to
+  16 % at the 2 s poll). While this server's stored offsets are non-zero, `RightAscension` and `Declination` (and
+  `DeviceState` with them) serve the shared rate-offset model (`util::RateOffsetModel`, `util/rate_offset_model.h`):
+  the frame's position at its `RightAscension` GET (`Frame::position_at`) plus the offsets times the time since.
+  `RightAscensionRate` is seconds of RA per sidereal second and `DeclinationRate` arcseconds per SI second. The model
+  runs only while the frame says `Tracking` true, `Slewing`, `IsPulseGuiding` and `AtPark` false, no GoTo, Park,
+  FindHome, flip or `MoveAxis` of this server runs, `TrackingRate` is sidereal, and the frame is not stale (decision
+  0010 rule 6: a stale frame is served as it is); otherwise the frame is served as read. Before a
+  `RightAscensionRate`, `DeclinationRate` or `TrackingRate` write goes out, the model re-anchors at the position the
+  old offsets reached, and that time becomes the floor: a frame whose position was read before it does not anchor
+  the model, and every frame read after it does (no step guard: an upstream's position has no known step). A slew,
+  Park, FindHome, flip, `MoveAxis` start or stop, `PulseGuide`, `AbortSlew`, a `Tracking` write and `SyncToAltAz` drop
+  the anchor; the coordinate syncs anchor at the synced position while an offset runs; Connect and Disconnect clear
+  it. An offset another client sets upstream is not seen until the next Connect (the rates are read at Connect), so
+  the model runs on this server's offsets; each fresh frame re-anchors it, which bounds the error to one poll period.
 - **Commands** refuse in the gate's order (`util/telescope_command_gate.h`): the argument ranges every telescope
   shares (`InvalidValue`), connected, the link fault; the upstream judges parked, Tracking and its own ranges, and its
   error passes through. The async slews, `Park`, `FindHome`, a `SideOfPier` write and a non-zero `MoveAxis` write
