@@ -1308,7 +1308,11 @@ public:
                     // just cost a redundant re-apply, so the split matters only
                     // for correctness of the failed one.
                     std::lock_guard<std::mutex> lock(mutex_);
-                    if (link_.is_open()) record_body_capture_stop_locked(/*failed=*/!stopped, stop_seen);
+                    // A body that started no capture has no stop result of its own: recording one would clear a
+                    // stop the body before it could not confirm (#2890).
+                    if (link_.is_open() && capture_start_attempted) {
+                        record_body_capture_stop_locked(/*failed=*/!stopped, stop_seen);
+                    }
                     if (need_roi_update && !roi_applied) roi_dirty_ = true;
                     if (need_speed_update && !speed_applied) frame_speed_dirty_ = true;
                 }
