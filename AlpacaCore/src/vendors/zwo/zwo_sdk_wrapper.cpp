@@ -53,7 +53,8 @@ ASI_IMG_TYPE to_asi_image_type(ZWOImageType type) {
     throw AlpacaException("Unsupported ZWO image format", AlpacaError::DriverException);
 }
 
-ZWOBayerPattern from_asi_bayer_pattern(ASI_BAYER_PATTERN pattern) {
+// The raw int the SDK wrote (util::sdk_raw): ASI_BAYER_PATTERN names only 0..3, so a newer value is not one to load.
+ZWOBayerPattern from_asi_bayer_pattern(int pattern) {
     switch (pattern) {
     case ASI_BAYER_RG:
         return ZWOBayerPattern::RG;
@@ -68,7 +69,8 @@ ZWOBayerPattern from_asi_bayer_pattern(ASI_BAYER_PATTERN pattern) {
     }
 }
 
-ZWOExposureStatus from_asi_exposure_status(ASI_EXPOSURE_STATUS status) {
+// The raw int the SDK wrote (util::sdk_raw), as from_asi_bayer_pattern().
+ZWOExposureStatus from_asi_exposure_status(int status) {
     switch (status) {
     case ASI_EXP_IDLE:
         return ZWOExposureStatus::Idle;
@@ -292,7 +294,7 @@ ZWOCameraInfo convert_camera_info(const ASI_CAMERA_INFO& info) {
     out.max_width = static_cast<int>(info.MaxWidth);
     out.max_height = static_cast<int>(info.MaxHeight);
     out.is_color = (info.IsColorCam == ASI_TRUE);
-    out.bayer_pattern = from_asi_bayer_pattern(info.BayerPattern);
+    out.bayer_pattern = from_asi_bayer_pattern(util::sdk_raw(info.BayerPattern));
     out.pixel_size_um = info.PixelSize;
     out.has_shutter = (info.MechanicalShutter == ASI_TRUE);
     out.has_st4_port = (info.ST4Port == ASI_TRUE);
@@ -559,7 +561,7 @@ ZWOExposureStatus ZWOSDKWrapper::get_exposure_status(int camera_id) {
         [&] {
             ASI_EXPOSURE_STATUS status = ASI_EXP_IDLE;
             throw_on_error(ASIGetExpStatus(camera_id, &status), "ASIGetExpStatus");
-            return from_asi_exposure_status(status);
+            return from_asi_exposure_status(util::sdk_raw(status));
         },
         [](ZWOExposureStatus status) { return status == ZWOExposureStatus::Failed; });
 }

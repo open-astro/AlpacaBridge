@@ -25,4 +25,14 @@ std::string sdk_text(const char (&field)[N]) {
     return std::string(field, strnlen(field, N));
 }
 
+/// The int a C SDK wrote into an enum field. The C library writes an int, and a value the C++ enum does not name
+/// is undefined behaviour to load as that enum; this reads it without forming one (#2878).
+template <class Enum>
+int sdk_raw(const Enum& field) {
+    static_assert(sizeof(Enum) == sizeof(int), "an SDK enum field is an int");
+    int raw = 0;
+    std::memcpy(&raw, &field, sizeof(int));
+    return raw;
+}
+
 }  // namespace alpacacore::util
