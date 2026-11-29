@@ -363,7 +363,7 @@ false, and even when true trusts AtHome only after a FindHome it sent in this se
 
 Tests: the `[findhome-sensor]` cases, one per driver.
 
-### Telescope `motionsafety` action (every telescope driver)
+### Telescope `motionsafety` action (every native telescope driver)
 
 `Action("motionsafety")` returns the JSON string
 `{"version":1,"refusal_reaim":false,"raw_motion_filter":<bool>,"pier_side_source":"ha_model|mechanical","driver_limits":<bool>}`,
@@ -390,7 +390,7 @@ format lives in `util/motion_safety.h`. A new field bumps `version`.
 | Driver | `raw_motion_filter` | `pier_side_source` | `driver_limits` | Why |
 | --- | --- | --- | --- | --- |
 | iOptron | override | `ha_model` | true | HA model with a site (the `:GEP#` digit is not read yet); the firmware's altitude limit holds on GoTo and tracking. |
-| ZWO AM | override | `ha_model` | true | HA model with a site; the firmware's horizon and height limits. |
+| ZWO AM | override | `ha_model` | false | HA model with a site; the firmware's horizon and height limits hold on GoTo, but its meridian limit (`:STa`) applies to tracking only and is not read. |
 | OnStep | override | `ha_model` | true | OnStepX GEM reports its own `:GU#` side letter, else the HA model; the firmware's horizon and meridian limits. |
 | Sky-Watcher direct | override | `mechanical` | true only with both #436 limits set | SideOfPier from the Dec axis position the board reports (`k` is +1 on a board with no measured Dec sense). The board has no limits; the driver's are off by default, and one alone is false. |
 | Celestron NexStar | override | `ha_model` | false | The hand controller's `p` pointing state; its limits are neither read nor verified, and the forced flip bypasses them (#2767). |
