@@ -66,6 +66,8 @@ inline const Field<double> kIoptronSiteElevation{.key = "siteElevation", .defaul
 inline const Field<bool> kIoptronSyncTimeOnConnect{.key = "syncTimeOnConnect", .default_value = false};
 inline const Field<double> kIoptronApertureDiameter{.key = "apertureDiameter", .default_value = 0.0};
 inline const Field<double> kIoptronFocalLength{.key = "focalLength", .default_value = 0.0};
+// #2818: off refuses every Command* string off the read list; the web UI is the only way to set it.
+inline const Field<bool> kIoptronAllowRawMotionCommands{.key = "allowRawMotionCommands", .default_value = false};
 
 inline const std::vector<FieldRef>& ioptron_telescope_fields() {
     static const std::vector<FieldRef> fields{kIoptronConnectionType.ref(),
@@ -80,7 +82,8 @@ inline const std::vector<FieldRef>& ioptron_telescope_fields() {
                                               kIoptronSiteElevation.ref(),
                                               kIoptronSyncTimeOnConnect.ref(),
                                               kIoptronApertureDiameter.ref(),
-                                              kIoptronFocalLength.ref()};
+                                              kIoptronFocalLength.ref(),
+                                              kIoptronAllowRawMotionCommands.ref()};
     return fields;
 }
 

@@ -1,0 +1,65 @@
+vendor	deviceType	fakeHeader	status	slice	reportPath	reason
+skywatcher	telescope	fake_skywatcher_mount.h	run	1	AlpacaCore/conformu/Sky-Watcher/Fake/Fake-Linux-arm64.txt	-
+skywatcher	telescope	fake_skywatcher_serial_board.h	run	2	AlpacaCore/conformu/Sky-Watcher/Fake/Fake-telescope-fake_skywatcher_serial_board-Linux-arm64.txt	-
+zwo	telescope	fake_mount_server.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-telescope-fake_mount_server-Linux-arm64.txt	-
+zwo	camera	fake_zwo_sdk.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-camera-fake_zwo_sdk-Linux-arm64.txt	-
+zwo	filterwheel	fake_zwo_efw_sdk.h	run	4	AlpacaCore/conformu/ZWO/Fake/Fake-filterwheel-fake_zwo_efw_sdk-Linux-arm64.txt	-
+zwo	focuser	fake_zwo_eaf_sdk.h	run	3	AlpacaCore/conformu/ZWO/Fake/Fake-focuser-fake_zwo_eaf_sdk-Linux-arm64.txt	-
+zwo	rotator	fake_zwo_caa_sdk.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-rotator-fake_zwo_caa_sdk-Linux-arm64.txt	-
+celestron	telescope	fake_mount_server.h	pending	6	-	the fake moves (FakeCelestronHandset ConformU mode on the shared motion model) and the row is hosted, but an x64 run fails 11 checks: the driver does not refuse Tracking = true while parked, and it aims every slew 27 arc seconds east (ra_slew_offset_hours_, a CGX-L tuning) where this fake lands exactly, so ConformU reads 35 to 61 arc seconds off a target in ten slews against its 10 arc second tolerance; an Alt-Az GOTO (b/B) is not modelled
+celestron	telescope	fake_celestron_cgx_mount.h	pending	6	-	needs a CGX simulator: motion completes only on a test opt-in (instant or scripted encoder steps), guide pulses do not move the encoders, and there is no sidereal drift or acceleration model
+celestron	telescope	fake_celestron_aux_tcp_adapter.h	pending	6	-	needs a CGX simulator behind the adapter: a GOTO moves linearly over a set time with no acceleration, a guide pulse moves nothing, tracking writes change nothing and there is no sidereal drift; the adapter's real loss mechanism is scripted per request
+celestron	focuser	fake_celestron_focuser.h	run	6	AlpacaCore/conformu/Celestron/Fake/Fake-focuser-fake_celestron_focuser-Linux-arm64.txt	-
+synscan	telescope	fake_mount_server.h	run	6	AlpacaCore/conformu/SynScan/Fake/Fake-telescope-fake_mount_server-Linux-arm64.txt	-
+onstep	telescope	fake_mount_server.h	pending	6	-	the fake moves and the row is hosted (FakeOnStepMount on the shared motion model: a GOTO takes its travel time with the :MS# refusal digits, :CM# re-labels the position, tracking and the rate offsets follow the sky, a MoveAxis ends at the 10 s guide time limit, guide pulses move their axis, Park and FindHome are reached) but an x64 full run of ConformU 4.6.0-rc.1 fails two checks that are driver defects: Parked:MoveAxis Primary and Parked:MoveAxis Secondary, "MoveAxis ... didn't raise an error when Parked as required" (ConformU sends rate 0; the driver accepts a MoveAxis stop while parked since #2435, and ConformU Parked:MoveAxis Primary/Secondary expect an error); no arm64 ConformU run has been made either; the OnStep pier flips are off, so CanSetPierSide is false
+onstep	focuser	fake_mount_server.h	run	3	AlpacaCore/conformu/OnStep/Fake/Fake-focuser-fake_mount_server-Linux-arm64.txt	-
+onstep	rotator	fake_mount_server.h	run	6	AlpacaCore/conformu/OnStep/Fake/Fake-rotator-fake_mount_server-Linux-arm64.txt	-
+onstep	switch	fake_mount_server.h	run	6	AlpacaCore/conformu/OnStep/Fake/Fake-switch-fake_mount_server-Linux-arm64.txt	-
+ioptron	telescope	fake_ioptron_mount.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-telescope-fake_ioptron_mount-Linux-arm64.txt	-
+ioptron	focuser	fake_ioptron_ieaf.h	run	3	AlpacaCore/conformu/iOptron/Fake/Fake-focuser-fake_ioptron_ieaf-Linux-arm64.txt	-
+ifr	focuser	fake_ioptron_ifr.h	run	3	AlpacaCore/conformu/iOptron/Fake/Fake-focuser-fake_ioptron_ifr-Linux-arm64.txt	-
+ifr	rotator	fake_ioptron_ifr.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-rotator-fake_ioptron_ifr-Linux-arm64.txt	-
+ioptron	switch	fake_ioptron_gpio.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-switch-fake_ioptron_gpio-Linux-arm64.txt	-
+iguider	camera	fake_iguider_v4l2.h	run	5	AlpacaCore/conformu/iOptron/Fake/Fake-camera-fake_iguider_v4l2-Linux-arm64.txt	-
+astroasis	focuser	fake_astroasis_hid.h	run	6	AlpacaCore/conformu/Astroasis/Fake/Fake-focuser-fake_astroasis_hid-Linux-arm64.txt	-
+gemini	focuser	fake_gemini_focuser.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-focuser-fake_gemini_focuser-Linux-arm64.txt	-
+gemini	covercalibrator	fake_gemini_flatpanel.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel-Linux-arm64.txt	-
+gemini	switch	fake_gemini_pdh.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-switch-fake_gemini_pdh-Linux-arm64.txt	-
+qhy	camera	fake_qhy_sdk.h	run	6	AlpacaCore/conformu/QHY/Fake/Fake-camera-fake_qhy_sdk-Linux-arm64.txt	-
+qhy	filterwheel	fake_qhy_cfw3.h	run	4	AlpacaCore/conformu/QHY/Fake/Fake-filterwheel-fake_qhy_cfw3-Linux-arm64.txt	-
+qhy	filterwheel	fake_qhy_sdk.h	run	6	AlpacaCore/conformu/QHY/Fake/Fake-filterwheel-fake_qhy_sdk-Linux-arm64.txt	-
+qhy	focuser	fake_qhy_qfocuser.h	run	3	AlpacaCore/conformu/QHY/Fake/Fake-focuser-fake_qhy_qfocuser-Linux-arm64.txt	-
+playerone	camera	fake_playerone_sdk.h	run	6	AlpacaCore/conformu/Player One/Fake/Fake-camera-fake_playerone_sdk-Linux-arm64.txt	-
+playerone	filterwheel	fake_playerone_pw_sdk.h	run	4	AlpacaCore/conformu/Player One/Fake/Fake-filterwheel-fake_playerone_pw_sdk-Linux-arm64.txt	-
+touptek	camera	fake_touptek_sdk.h	run	6	AlpacaCore/conformu/ToupTek/Fake/Fake-camera-fake_touptek_sdk-Linux-arm64.txt	-
+touptek	switch	fake_touptek_powerbox_sdk.h	run	6	AlpacaCore/conformu/ToupTek/Fake/Fake-switch-fake_touptek_powerbox_sdk-Linux-arm64.txt	-
+altair	camera	fake_touptek_sdk.h	run	6	AlpacaCore/conformu/Altair/Fake/Fake-camera-fake_touptek_sdk-Linux-arm64.txt	-
+svbony	camera	fake_svbony_sdk.h	run	6	AlpacaCore/conformu/SVBONY/Fake/Fake-camera-fake_svbony_sdk-Linux-arm64.txt	-
+gphoto	camera	fake_gphoto_sdk.h	run	5	AlpacaCore/conformu/GPhoto/Fake/Fake-camera-fake_gphoto_sdk-Linux-arm64.txt	-
+wandererastro	covercalibrator	fake_serial_streamer.h	run	6	AlpacaCore/conformu/WandererAstro/Fake/Fake-covercalibrator-fake_serial_streamer-Linux-arm64.txt	-
+wandererastro	filterwheel	fake_serial_streamer.h	run	6	AlpacaCore/conformu/WandererAstro/Fake/Fake-filterwheel-fake_serial_streamer-Linux-arm64.txt	-
+wandererastro	switch	fake_serial_streamer.h	pending	6	-	ConformU time, not the fake: the row hosts and passes every check it reached in a 10-minute run, but ConformU steps each of the three 0-255 dew heater outputs through every value at four offsets with a 3.5 s pause per step (about an hour per output), so a full run takes about three hours against the 45-minute CI job limit; runs once the job limit or the step count allows it
+wandererastro	rotator	fake_wandererastro_rotator.h	run	6	AlpacaCore/conformu/WandererAstro/Fake/Fake-rotator-fake_wandererastro_rotator-Linux-arm64.txt	-
+bisque	telescope	fake_bisque_mount.h	pending	6	-	the fake moves (FakeBisqueMount ConformU mode on the shared motion model) and the row is hosted; the first arm64 ConformU 4.6.0-rc.1 run (at 91cd1906) raised 6 issues and 2 timing findings, all driver defects: the 6 issues (AbortSlew and Tracking = true not refused while parked, MoveAxis taking a rate past the AxisRates maximum) are fixed by #2806, #2807 and #2808, while Park (12 s) and FindHome (21 s) still wait for the mount where ITelescopeV4 asks them to return at once (#2809), so the row stays pending until #2809 lands and a run re-measures it
+weewx	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/WeeWX/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
+remotealpaca	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
+remotealpaca	safetymonitor	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
+remotealpaca	rotator	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
+remotealpaca	filterwheel	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
+remotealpaca	switch	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
+remotealpaca	telescope	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
+remotealpaca	focuser	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
+remotealpaca	camera	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
+remotealpaca	dome	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
+remotealpaca	covercalibrator	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
+zwo	switch	fake_zwo_sdk.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-switch-fake_zwo_sdk-Linux-arm64.txt	-
+zwo	switch	fake_zwo_asiair_gpiod.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-switch-fake_zwo_asiair_gpiod-Linux-arm64.txt	-
+zwo	switch	fake_zwo_asiair_plus_ioctl.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-switch-fake_zwo_asiair_plus_ioctl-Linux-arm64.txt	-
+touptek	switch	fake_touptek_sdk.h	run	6	AlpacaCore/conformu/ToupTek/Fake/Fake-switch-fake_touptek_sdk-Linux-arm64.txt	-
+touptek	filterwheel	fake_touptek_sdk.h	run	6	AlpacaCore/conformu/ToupTek/Fake/Fake-filterwheel-fake_touptek_sdk-Linux-arm64.txt	-
+touptek	focuser	fake_touptek_sdk.h	run	6	AlpacaCore/conformu/ToupTek/Fake/Fake-focuser-fake_touptek_sdk-Linux-arm64.txt	-
+ioptron	filterwheel	fake_ioptron_ieaf.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-filterwheel-fake_ioptron_ieaf-Linux-arm64.txt	-
+ioptron	camera	fake_playerone_sdk.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-camera-fake_playerone_sdk-Linux-arm64.txt	-
+playerone	switch	fake_playerone_sdk.h	run	6	AlpacaCore/conformu/Player One/Fake/Fake-switch-fake_playerone_sdk-Linux-arm64.txt	-
+gemini	covercalibrator	fake_gemini_flatpanel_rev2.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel_rev2-Linux-arm64.txt	-
+gemini	covercalibrator	fake_gemini_flatpanel_lite.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel_lite-Linux-arm64.txt	-

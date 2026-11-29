@@ -69,6 +69,8 @@ inline const Field<bool> kZwoSyncTimeOnConnect{.key = "syncTimeOnConnect", .defa
 // Applied only when > 0, as the router arm did.
 inline const Field<double> kZwoApertureDiameter{.key = "apertureDiameter", .default_value = 0.0};
 inline const Field<double> kZwoFocalLength{.key = "focalLength", .default_value = 0.0};
+// #2818: off refuses every Command* string off the read list; the web UI is the only way to set it.
+inline const Field<bool> kZwoAllowRawMotionCommands{.key = "allowRawMotionCommands", .default_value = false};
 
 // SDK-bound devices: an id (>= 0) wins over an index (>= 0), and one of the two is
 // required. -1 means "not set", as the arm read it.
@@ -169,10 +171,19 @@ inline const Field<std::vector<DeviceConfig>> kZwoPorts{
     .key = "ports", .default_value = {}, .record_fields = zwo_port_fields()};
 
 inline const std::vector<FieldRef>& zwo_telescope_fields() {
-    static const std::vector<FieldRef> fields{
-        kZwoConnectionType.ref(), kZwoPortPath.ref(),          kZwoBaudRate.ref(),         kZwoHost.ref(),
-        kZwoTcpPort.ref(),        kZwoResponseTimeoutMs.ref(), kZwoSiteLatitude.ref(),     kZwoSiteLongitude.ref(),
-        kZwoSiteElevation.ref(),  kZwoSyncTimeOnConnect.ref(), kZwoApertureDiameter.ref(), kZwoFocalLength.ref()};
+    static const std::vector<FieldRef> fields{kZwoConnectionType.ref(),
+                                              kZwoPortPath.ref(),
+                                              kZwoBaudRate.ref(),
+                                              kZwoHost.ref(),
+                                              kZwoTcpPort.ref(),
+                                              kZwoResponseTimeoutMs.ref(),
+                                              kZwoSiteLatitude.ref(),
+                                              kZwoSiteLongitude.ref(),
+                                              kZwoSiteElevation.ref(),
+                                              kZwoSyncTimeOnConnect.ref(),
+                                              kZwoApertureDiameter.ref(),
+                                              kZwoFocalLength.ref(),
+                                              kZwoAllowRawMotionCommands.ref()};
     return fields;
 }
 

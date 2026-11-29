@@ -20,6 +20,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -29,6 +30,9 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "connect_hold_gate.h"
+#include "fake_timed_completion.h"
 
 namespace alpacacore::test {
 
@@ -45,12 +49,26 @@ namespace alpacacore::test {
 // - The synthetic frame payload is deterministic and is not a sensor model.
 // - Fake failures throw immediately; these seam tests do not cover the native
 //   wrapper's SVB_ERROR_GENERAL_ERROR retry policy.
+// - The SVB_ERROR_* to AlpacaError mapping lives in the native wrapper
+//   (map_error_code) and is not reachable from here: fail_with_removal() and
+//   remove_during_held_read() throw the NotConnected the wrapper makes of
+//   SVB_ERROR_CAMERA_REMOVED, and fail_next_with() any other code (InvalidValue
+//   for SVB_ERROR_INVALID_ID). Whether a real cable pull returns a removal code
+//   at all is unverified on hardware (issue #1986). A call on a closed id here
+//   is a DriverException, never the CAMERA_CLOSED the native SDK returns.
 // - Timeout results are returned directly by the seam; this fake does not
 //   verify the native wrapper's SVB_ERROR_TIMEOUT translation.
+// - Without set_timing_clock() a capture's first read delivers the frame and
+//   pulse_guide() returns at once. With it (#2693) a read waits up to its
+//   wait_ms for the Exposure value to pass since start_video_capture and
+//   reports Timeout until then, and pulse_guide() blocks for its pulse as
+//   SVBPulseGuide does. The video stream after the first frame is not
+//   modelled: every later read of the capture delivers at once.
 class FakeSVBSDK final : public vendor::svbony::SVBSDK {
 public:
     // Test-only hook, null by default, before the fake mutex. Set before starting an operation and never
-    // change it while a call is in flight; capture-start callbacks also run under the driver's state lock.
+    // change it while a call is in flight; capture-start callbacks, and the capture-stop callbacks of
+    // AbortExposure and of a Disconnect's pre-join stop, also run under the driver's state lock.
     std::function<void(const std::string&)> before_call;
 
     using CameraInfo = vendor::svbony::SVBCameraInfo;
@@ -80,7 +98,13 @@ public:
             {Control::FrameSpeedMode, "Frame Speed", "Frame speed mode", 0, 2, 0, false, true},
             {Control::CurrentTemperature, "Temperature", "Temperature", -500, 500, 0, false, false},
         };
-        values_ = {{Control::Exposure, 1000}, {Control::Gain, 10}, {Control::Offset, 10}, {Control::FrameSpeedMode, 0}};
+        // CurrentTemperature is in 0.1 C, like the TargetTemperature of add_cooler_controls(); 25.0 C. The caps above
+        // list it, so the read answers, as SVBGetControlValue does for a control SVBGetControlCaps reports (#2693).
+        values_ = {{Control::Exposure, 1000},
+                   {Control::Gain, 10},
+                   {Control::Offset, 10},
+                   {Control::FrameSpeedMode, 0},
+                   {Control::CurrentTemperature, 250}};
     }
 
     std::vector<CameraInfo> enumerate_cameras() override {
@@ -102,7 +126,7 @@ public:
         // Outside the mutex, so the delay holds only the caller (the driver's connect), not other fake calls.
         if (before_call) before_call("open_camera");
         const auto delay = std::chrono::milliseconds(open_delay_ms_.load());
-        if (delay.count() > 0) std::this_thread::sleep_for(delay);
+        alpacacore::test::connect_hold(delay);  // connect_hold_gate.h
         std::lock_guard lock(mutex_);
         record_locked("open_camera");
         maybe_fail_locked("open_camera");
@@ -120,6 +144,7 @@ public:
             throw alpacacore::AlpacaException("Fake SVBONY camera closed during an active frame read",
                                               alpacacore::AlpacaError::DriverException);
         }
+        if (pulses_in_sdk_.contains(camera_id)) ++closes_during_pulse_;  // #2748: the id SVBPulseGuide still runs on
         capture_ids_.erase(camera_id);
         release_read_ = true;
         video_data_cv_.notify_all();
@@ -169,6 +194,7 @@ public:
         if (type == Control::FrameSpeedMode) frame_speed_written_at_ = std::chrono::system_clock::now();
     }
     ROI get_roi_format(int camera_id) override {
+        if (before_call) before_call("get_roi_format");
         std::lock_guard lock(mutex_);
         record_locked("get_roi_format");
         maybe_fail_locked("get_roi_format");
@@ -228,6 +254,7 @@ public:
         maybe_fail_locked("start_video_capture");
         require_open_locked(camera_id);
         capture_ids_.insert(camera_id);
+        timing_.start(std::chrono::microseconds(values_[Control::Exposure]));
         if (hold_next_capture_) {
             hold_next_capture_ = false;
             block_video_data_ = true;
@@ -236,6 +263,7 @@ public:
         }
     }
     void stop_video_capture(int camera_id) override {
+        if (before_call) before_call("stop_video_capture");
         std::lock_guard lock(mutex_);
         record_locked("stop_video_capture");
         maybe_fail_locked("stop_video_capture");
@@ -289,8 +317,11 @@ public:
                 record_locked("get_video_data_complete");
                 ++completed_video_data_reads_;
                 video_data_cv_.notify_all();
-                throw alpacacore::AlpacaException("scripted late SVBONY read failure",
-                                                  alpacacore::AlpacaError::DriverException);
+                if (held_read_failure_code_ == alpacacore::AlpacaError::NotConnected) {
+                    throw alpacacore::AlpacaException("SVBGetVideoData: SVB_ERROR_CAMERA_REMOVED",
+                                                      alpacacore::AlpacaError::NotConnected);
+                }
+                throw alpacacore::AlpacaException("scripted late SVBONY read failure", held_read_failure_code_);
             }
         }
         video_data_held_ = false;
@@ -305,6 +336,15 @@ public:
         }
         if (timeout_reads_remaining_ > 0) {
             --timeout_reads_remaining_;
+            record_locked("get_video_data_complete");
+            ++completed_video_data_reads_;
+            video_data_cv_.notify_all();
+            return vendor::svbony::SVBVideoDataResult::Timeout;
+        }
+        if (!timing_.wait_ready(lock, video_data_cv_, std::chrono::milliseconds(std::max(0, wait_ms)),
+                                [this, camera_id] { return !capture_ids_.contains(camera_id); })) {
+            // SVBGetVideoData's finite wait ended before the exposure did, or the capture stopped under it.
+            require_open_locked(camera_id);
             record_locked("get_video_data_complete");
             ++completed_video_data_reads_;
             video_data_cv_.notify_all();
@@ -327,12 +367,20 @@ public:
         video_data_cv_.notify_all();
         return vendor::svbony::SVBVideoDataResult::Frame;
     }
-    void pulse_guide(int camera_id, vendor::svbony::SVBGuideDirection, int) override {
+    void pulse_guide(int camera_id, vendor::svbony::SVBGuideDirection direction, int duration_ms) override {
         if (before_call) before_call("pulse_guide");
+        {
+            std::lock_guard lock(mutex_);
+            record_locked("pulse_guide");
+            pulses_.push_back(Pulse{direction, duration_ms, std::this_thread::get_id()});
+            maybe_fail_locked("pulse_guide");
+            require_open_locked(camera_id);
+            pulses_in_sdk_.insert(camera_id);
+        }
+        // Outside the mutex, like open_camera's delay: only the caller waits for the pulse.
+        timing_.block_for(std::chrono::milliseconds(duration_ms));
         std::lock_guard lock(mutex_);
-        record_locked("pulse_guide");
-        maybe_fail_locked("pulse_guide");
-        require_open_locked(camera_id);
+        pulses_in_sdk_.erase(pulses_in_sdk_.find(camera_id));
     }
     float get_sensor_pixel_size(int camera_id) override {
         std::lock_guard lock(mutex_);
@@ -398,6 +446,12 @@ public:
         std::lock_guard lock(mutex_);
         camera_present_ = present;
     }
+    /// Times exposures and guide pulses on `clock` (nullptr, the default: both at once; see KNOWN PARITY LIMITS).
+    /// Set before a driver connects (#2693).
+    void set_timing_clock(util::TaskClock* clock) {
+        std::lock_guard lock(mutex_);
+        timing_.set_clock(clock);
+    }
     void set_auto(Control control, bool is_auto) {
         std::lock_guard lock(mutex_);
         auto_values_[control] = is_auto;
@@ -440,6 +494,14 @@ public:
     void fail_next_held_read() {
         std::lock_guard lock(mutex_);
         fail_after_held_read_ = true;
+        held_read_failure_code_ = alpacacore::AlpacaError::DriverException;
+    }
+    // The held read, once released, reports the camera removed (the wrapper's NotConnected), as an unplug during
+    // an exposure would.
+    void remove_during_held_read() {
+        std::lock_guard lock(mutex_);
+        fail_after_held_read_ = true;
+        held_read_failure_code_ = alpacacore::AlpacaError::NotConnected;
     }
     void block_video_data() {
         std::lock_guard lock(mutex_);
@@ -477,6 +539,16 @@ public:
         ++one_shot_failures_[std::move(method)];
     }
     void fail_next_capture_start() { fail_next("start_video_capture"); }
+    // The next call of `method` throws `code` with `message` (one-shot, queued per method, before fail_next()'s).
+    void fail_next_with(std::string method, int code, std::string message) {
+        std::lock_guard lock(mutex_);
+        scripted_errors_[std::move(method)].emplace_back(code, std::move(message));
+    }
+    // The next call of `method` reports the camera removed: the NotConnected the native wrapper throws for
+    // SVB_ERROR_CAMERA_REMOVED.
+    void fail_with_removal(const std::string& method) {
+        fail_next_with(method, alpacacore::AlpacaError::NotConnected, method + ": SVB_ERROR_CAMERA_REMOVED");
+    }
     void set_persistent_failure(std::string method, bool enabled = true) {
         std::lock_guard lock(mutex_);
         if (enabled)
@@ -493,9 +565,24 @@ public:
         std::lock_guard lock(mutex_);
         return events_;
     }
+    // One pulse_guide() call as the driver made it (#2735): what it asked for and the thread that sent it.
+    struct Pulse {
+        vendor::svbony::SVBGuideDirection direction;
+        int duration_ms;
+        std::thread::id thread;
+    };
+    std::vector<Pulse> pulses() const {
+        std::lock_guard lock(mutex_);
+        return pulses_;
+    }
     int open_count() const {
         std::lock_guard lock(mutex_);
         return open_count_;
+    }
+    // close_camera() calls made while a pulse_guide() on the same id had not returned (#2748).
+    int closes_during_pulse() const {
+        std::lock_guard lock(mutex_);
+        return closes_during_pulse_;
     }
     std::size_t last_buffer_capacity() const {
         std::lock_guard lock(mutex_);
@@ -517,6 +604,7 @@ private:
     std::vector<ControlCaps> controls_;
     std::map<Control, long> values_;
     std::map<Control, bool> auto_values_;
+    FakeTimedCompletion timing_;  // the exposure and the guide pulse (#2693)
     ROI roi_{0, 0, 16, 8, 1};
     std::optional<ROI> returned_roi_;
     ImageType type_{ImageType::Raw16};
@@ -528,10 +616,15 @@ private:
     }();
     std::set<int> opened_ids_;
     std::set<int> capture_ids_;
+    std::multiset<int> pulses_in_sdk_;  // ids with a pulse_guide() call that has not returned
+    int closes_during_pulse_{0};
     std::map<std::string, int> call_counts_;
     std::map<std::string, int> one_shot_failures_;
+    std::map<std::string, std::deque<std::pair<int, std::string>>> scripted_errors_;
+    int held_read_failure_code_{alpacacore::AlpacaError::DriverException};
     std::set<std::string> persistent_failures_;
     std::vector<std::string> events_;
+    std::vector<Pulse> pulses_;
     std::size_t last_buffer_capacity_{0};
     int last_video_wait_ms_{0};
     int max_read_wait_ms_{250};
@@ -554,6 +647,12 @@ private:
         events_.push_back(method);
     }
     void maybe_fail_locked(const std::string& method) {
+        if (auto scripted = scripted_errors_.find(method);
+            scripted != scripted_errors_.end() && !scripted->second.empty()) {
+            auto [code, message] = std::move(scripted->second.front());
+            scripted->second.pop_front();
+            throw alpacacore::AlpacaException(message, code);
+        }
         if (persistent_failures_.contains(method)) {
             throw alpacacore::AlpacaException("scripted persistent SVBONY failure: " + method,
                                               alpacacore::AlpacaError::DriverException);

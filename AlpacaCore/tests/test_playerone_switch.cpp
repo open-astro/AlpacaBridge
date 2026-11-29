@@ -24,6 +24,7 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_playerone_sdk.h"
+#include "fake_task_clock.h"
 
 namespace {
 
@@ -107,10 +108,10 @@ TEST_CASE("Player One Switch Driver - Unsupported actions", "[playerone][switch]
     CHECK(driver->get_supported_actions().empty());
     CHECK_FALSE(driver->can_action("anything"));
 
-    CHECK_THROWS_AS(driver->action("test", ""), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_blind("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_bool("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_string("test", false), alpacacore::AlpacaException);
+    require_alpaca_error([&] { driver->action("test", ""); }, alpacacore::AlpacaError::ActionNotImplemented);
+    require_alpaca_error([&] { driver->command_blind("test", false); }, alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&] { driver->command_bool("test", false); }, alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&] { driver->command_string("test", false); }, alpacacore::AlpacaError::MethodNotImplemented);
 }
 
 TEST_CASE("Player One Switch Driver - Invalid Switch ID", "[playerone][switch][unit]") {
@@ -190,6 +191,20 @@ TEST_CASE("Player One Switch Driver - Auto binds the one camera with a heater or
     CHECK(sdk.operation_after_close() == false);
 }
 
+// Decision 0024. Falsified by: playerone_switch_driver.cpp get_name() returning "Player One Thermal Switch" while
+// connected.
+TEST_CASE("Player One Switch Driver - the Name is the camera model and Thermal Switch",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    add_cooled_camera(sdk, 18, "Uranus-C Pro", "POA-18");
+    auto driver =
+        alpacacore::vendor::playerone::create_playerone_switch(0, alpacacore::util::kAutoThermalCamera, "", sdk);
+    CHECK(driver->get_name() == "Player One Thermal Switch");
+    driver->set_connected(true);
+    CHECK(driver->get_name() == "Player One Uranus-C Pro Thermal Switch");
+    driver->set_connected(false);
+}
+
 TEST_CASE("Player One Switch Driver - a serial binds its camera whatever the index",
           "[playerone][switch][unit][fakesdk]") {
     FakePlayerOneSDK sdk;
@@ -252,6 +267,72 @@ TEST_CASE("Player One thermal camera listing - probes cooled cameras and closes 
     CHECK(sdk.open_refs(18) == 0);
     // The uncooled camera is never opened for the probe.
     CHECK(sdk.open_count() == 1);
+}
+
+// FakePlayerOneSDK thermal controls (#2697): POA_HEATER_POWER and POA_FAN_POWER keep what was written, per camera, so
+// a client reads back its own write (the fake ConformU switch row needs it). Falsified by: the fake's
+// set_heater_power_percent or set_fan_power_percent dropping the value, or thermal_locked() returning the default
+// camera's values for a listed camera.
+TEST_CASE("FakePlayerOneSDK - the heater and fan keep the value written, per camera",
+          "[playerone][switch][unit][fakesdk][fake]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    add_cooled_camera(sdk, 18, "Uranus-C Pro", "POA-18");
+    sdk.open_camera(17);
+    sdk.open_camera(18);
+    CHECK(sdk.get_heater_power_percent(17) == 0);
+    CHECK(sdk.get_fan_power_percent(17) == 0);
+
+    sdk.set_heater_power_percent(17, 40);
+    sdk.set_fan_power_percent(17, 70);
+    sdk.set_heater_power_percent(18, 5);
+    CHECK(sdk.get_heater_power_percent(17) == 40);
+    CHECK(sdk.get_fan_power_percent(17) == 70);
+    CHECK(sdk.get_heater_power_percent(18) == 5);
+    CHECK(sdk.get_fan_power_percent(18) == 0);
+    sdk.close_camera(18);
+    sdk.close_camera(17);
+}
+
+// The fake refuses what POASetConfig refuses (decision 0015 rule 4): a value outside the control's range
+// (POA_ERROR_OUT_OF_LIMIT, InvalidValue), a read-only control (POA_ERROR_CONF_CANNOT_WRITE, NotImplemented) and a
+// control the camera does not have (POA_ERROR_INVALID_CONFIG, InvalidValue). A refused write keeps the old value.
+// Falsified by: deleting the range check, the writable check or either require_control() call in
+// fake_playerone_sdk.h.
+TEST_CASE("FakePlayerOneSDK - the heater and fan refuse what POASetConfig refuses",
+          "[playerone][switch][unit][fakesdk][fake]") {
+    FakePlayerOneSDK sdk;
+    FakePlayerOneSDK::CameraInfo info;
+    info.camera_id = 18;
+    info.name = "Uranus-C Pro";
+    info.serial_number = "POA-18";
+    info.has_cooler = true;
+    FakePlayerOneSDK::ConfigCaps caps;
+    caps.has_heater_power = true;
+    caps.heater_power_writable = true;
+    caps.heater_power_max = 100;
+    caps.has_fan_power = true;
+    caps.fan_power_writable = false;  // read-only
+    caps.fan_power_min = 1;
+    caps.fan_power_max = 100;
+    caps.fan_power_default = 50;
+    sdk.add_listed_camera(info, caps);
+    sdk.open_camera(17);  // the default camera has neither control
+    sdk.open_camera(18);
+
+    sdk.set_heater_power_percent(18, 30);
+    require_alpaca_error([&] { sdk.set_heater_power_percent(18, 101); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { sdk.set_heater_power_percent(18, -1); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sdk.get_heater_power_percent(18) == 30);
+    require_alpaca_error([&] { sdk.set_fan_power_percent(18, 60); }, alpacacore::AlpacaError::NotImplemented);
+    CHECK(sdk.get_fan_power_percent(18) == 50);
+
+    require_alpaca_error([&] { (void)sdk.get_heater_power_percent(17); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { (void)sdk.get_fan_power_percent(17); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { sdk.set_heater_power_percent(17, 10); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { sdk.set_fan_power_percent(17, 10); }, alpacacore::AlpacaError::InvalidValue);
+    sdk.close_camera(18);
+    sdk.close_camera(17);
 }
 
 // ---- open-astro#294: one status burst per DeviceState, static members free ----
@@ -342,14 +423,16 @@ struct FakeThermalSdk final : alpacacore::vendor::playerone::PlayerOneThermalSdk
     }
 };
 
-void wait_past_status_ttl() { std::this_thread::sleep_for(std::chrono::milliseconds(150)); }
+// Past the driver's 100 ms status TTL on the fake clock.
+void advance_past_status_ttl(alpacacore::test::FakeTaskClock& clock) { clock.advance(std::chrono::milliseconds(150)); }
 
 }  // namespace
 
 TEST_CASE("Player One Switch Driver - DeviceState reads the camera once per status frame",
           "[playerone][switch][unit]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
     FakeThermalSdk sdk;
-    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk);
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
@@ -364,7 +447,7 @@ TEST_CASE("Player One Switch Driver - DeviceState reads the camera once per stat
     CHECK_FALSE(state.empty());
     CHECK(sdk.reads == after_values);
 
-    wait_past_status_ttl();
+    advance_past_status_ttl(clock);
     (void)driver->get_device_state();
     CHECK(sdk.reads == after_values + 2);
 }
@@ -401,16 +484,20 @@ TEST_CASE("Player One Switch Driver - a write and a reconnect drop the cached fr
     CHECK(driver->get_switch_value(0) == 55.0);
 }
 
+// Falsified by: playerone_switch_driver.cpp dropping its get_link_fault() override (decision 0009 rule 5: the
+// latched fault text reads empty while reads throw "communications compromised").
 TEST_CASE("Player One Switch Driver - a dead link is not served from the cache", "[playerone][switch][unit]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
     FakeThermalSdk sdk;
-    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk);
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
     driver->set_connected(true);
     CHECK(driver->get_switch_value(0) == 40.0);
 
     sdk.fail_reads = true;
-    wait_past_status_ttl();
+    advance_past_status_ttl(clock);
     for (int i = 0; i < 3; ++i) {
-        CHECK_THROWS_AS(driver->get_switch_value(0), alpacacore::AlpacaException);
+        // Two raw SDK failures, then the latch: all DriverException.
+        require_alpaca_error([&] { (void)driver->get_switch_value(0); }, alpacacore::AlpacaError::DriverException);
     }
     // Latched: the error names the compromised link, and the old frame is gone.
     try {
@@ -418,11 +505,15 @@ TEST_CASE("Player One Switch Driver - a dead link is not served from the cache",
         FAIL("Expected AlpacaException");
     } catch (const alpacacore::AlpacaException& ex) {
         CHECK(std::string(ex.what()).find("communications compromised") != std::string::npos);
+        // Decision 0009 rule 5: get_link_fault() is the one fault text, the one the getter throws.
+        REQUIRE_FALSE(driver->get_link_fault().empty());
+        CHECK(std::string(ex.what()).find(driver->get_link_fault()) != std::string::npos);
     }
     CHECK(driver->get_connected());
 
     sdk.fail_reads = false;
     CHECK(driver->get_switch_value(0) == 40.0);
+    CHECK(driver->get_link_fault().empty());
 }
 
 TEST_CASE("Player One Switch Driver - no-I/O getters do not wait behind the connect handshake",
@@ -438,7 +529,7 @@ TEST_CASE("Player One Switch Driver - no-I/O getters do not wait behind the conn
     CHECK_FALSE(driver->get_unique_id().empty());
     CHECK(driver->get_max_switch() == 2);
     CHECK_FALSE(driver->get_connected());
-    CHECK_THROWS_AS(driver->get_switch_name(5), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)driver->get_switch_name(5); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(Clock::now() - start < std::chrono::milliseconds(20));
 
     connect.join();

@@ -68,14 +68,19 @@ inline const Field<bool> kSynScanSyncTimeOnConnect{.key = "syncTimeOnConnect", .
 // Applied only when > 0, as the router arm did.
 inline const Field<double> kSynScanApertureDiameter{.key = "apertureDiameter", .default_value = 0.0};
 inline const Field<double> kSynScanFocalLength{.key = "focalLength", .default_value = 0.0};
+// #2818: off refuses every Command* string not on the SynScan read allow-list. Set from the web UI only, never
+// through Alpaca.
+inline const Field<bool> kSynScanAllowRawMotionCommands{.key = "allowRawMotionCommands", .default_value = false};
 
 inline const std::vector<FieldRef>& synscan_telescope_fields() {
-    static const std::vector<FieldRef> fields{
-        kSynScanConnectionType.ref(),    kSynScanMountIndex.ref(),        kSynScanVersion.ref(),
-        kSynScanPortPath.ref(),          kSynScanBaudRate.ref(),          kSynScanHost.ref(),
-        kSynScanTcpPort.ref(),           kSynScanResponseTimeoutMs.ref(), kSynScanAlignmentMode.ref(),
-        kSynScanSiteLatitude.ref(),      kSynScanSiteLongitude.ref(),     kSynScanSiteElevation.ref(),
-        kSynScanSyncTimeOnConnect.ref(), kSynScanApertureDiameter.ref(),  kSynScanFocalLength.ref()};
+    static const std::vector<FieldRef> fields{kSynScanConnectionType.ref(),    kSynScanMountIndex.ref(),
+                                              kSynScanVersion.ref(),           kSynScanPortPath.ref(),
+                                              kSynScanBaudRate.ref(),          kSynScanHost.ref(),
+                                              kSynScanTcpPort.ref(),           kSynScanResponseTimeoutMs.ref(),
+                                              kSynScanAlignmentMode.ref(),     kSynScanSiteLatitude.ref(),
+                                              kSynScanSiteLongitude.ref(),     kSynScanSiteElevation.ref(),
+                                              kSynScanSyncTimeOnConnect.ref(), kSynScanApertureDiameter.ref(),
+                                              kSynScanFocalLength.ref(),       kSynScanAllowRawMotionCommands.ref()};
     return fields;
 }
 

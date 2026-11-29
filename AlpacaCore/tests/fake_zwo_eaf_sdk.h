@@ -13,11 +13,14 @@
 #pragma once
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/zwo/zwo_eaf_sdk.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -25,6 +28,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "connect_hold_gate.h"
 
 namespace alpacacore::test {
 
@@ -45,18 +50,28 @@ namespace alpacacore::test {
 // The *_entered flags and `busy` are atomics a test polls from another thread; close_focuser_link()
 // sets closed_while_busy when a driver asks to close while a delayed call is still in flight.
 
-// KNOWN PARITY GAPS: move() settles a move at once (position/degree jump to the target and
-// the moving flag stays whatever a test set), where the real EAFIsMoving reports motion until the unit
-// arrives. A test that needs a moving window sets `moving` itself.
+// Motion: without motion_clock, move() settles at once (the position jumps to the target and the moving flag stays
+// whatever a test set; a test that needs a moving window sets `moving` itself). With motion_clock set, a move travels
+// as the rig's EAFN did (firmware 3.8.2, SDK 1.8.1, Raspberry Pi 5, 2026-11-29): kStepsPerSecond, EAFIsMoving true
+// until the unit arrives, a move to the current position never moving, EAFMove during a move refused with
+// EAF_ERROR_MOVING (the first target wins), EAFStop coasting kStopCoastSteps over kStopCoast, and a target below 0
+// stopping at 0. KNOWN PARITY GAPS: the unit slows over its last ~10 steps and EAFMove itself blocked ~200 ms on the
+// rig (motion starting inside the call); the fake travels at one rate and returns at once. A target above the step
+// range was accepted (EAF_SUCCESS) and moved on the rig, but where it stops was not measured; the fake goes to it.
 class FakeZWOEAFSDK final : public vendor::zwo::ZWOEAFSDK {
 public:
     using Info = vendor::zwo::ZWOEAFFocuserInfo;
 
     int id{3};
+    // The unit's EAF_INFO / EFW_INFO / CAA_INFO name; the SDK reports "EAF".
+    std::string name{"EAF"};
     int slot_index{0};
     // What get_firmware_version() answers; an empty string is an unreadable one. fail_firmware makes it throw.
     std::string firmware{"1.0"};
     bool fail_firmware{false};
+    // What get_type() answers (EAFGetType); fail_type makes it throw.
+    std::string type{"EAFN"};
+    bool fail_type{false};
     std::atomic<int> firmware_calls{0};
     // The connect's info read fails (after the firmware read).
     bool fail_info{false};
@@ -82,6 +97,7 @@ public:
     int max_step_calls{0};
     int step_range_calls{0};
     int set_max_step_calls{0};
+    int reset_position_calls{0};
     int last_set_max_step{-1};
     int open_calls{0};
     int last_open_id{-1};
@@ -103,6 +119,10 @@ public:
     std::atomic<bool> move_entered{false};
     std::atomic<int> busy{0};
     std::atomic<bool> closed_while_busy{false};
+    const util::TaskClock* motion_clock{nullptr};
+    static constexpr int kStepsPerSecond{500};
+    static constexpr int kStopCoastSteps{13};
+    static constexpr std::chrono::milliseconds kStopCoast{160};
 
     // Issue #1500: a USB drop. remove() makes the open and every per-device call throw what the wrapper throws
     // for EAF_ERROR_REMOVED (NotConnected) and the focusers vanish from enumeration; replug(id) brings this one
@@ -121,9 +141,9 @@ public:
         const auto unchecked = table_.lock_unchecked();
         std::lock_guard<std::mutex> lock(mutex_);
         if (removed) return {};
-        std::vector<Info> focusers{Info{id, "EAF", max_step, slot_index}};
+        std::vector<Info> focusers{Info{id, name, max_step, slot_index}};
         if (second_id >= 0)
-            focusers.insert(second_id < id ? focusers.begin() : focusers.end(), Info{second_id, "EAF", max_step});
+            focusers.insert(second_id < id ? focusers.begin() : focusers.end(), Info{second_id, name, max_step});
         if (second_id >= 0) {
             for (std::size_t i = 0; i < focusers.size(); ++i) focusers[i].slot_index = static_cast<int>(i);
         }
@@ -135,7 +155,7 @@ public:
         if (fail_info || removed || (focuser_id != id && focuser_id != second_id)) {
             return false;
         }
-        info = Info{focuser_id, "EAF", max_step};
+        info = Info{focuser_id, name, max_step};
         return true;
     }
     bool get_focuser_info_by_index(int index, Info& info) override {
@@ -173,6 +193,14 @@ public:
     void stop(int focuser_id) override {
         table_.call(focuser_id, [&] { raw_stop(focuser_id); });
     }
+    void reset_position(int focuser_id, int value) override {
+        table_.call(focuser_id, [&] {
+            std::lock_guard<std::mutex> lock(mutex_);
+            check_unit(focuser_id);
+            ++reset_position_calls;
+            position = value;  // the unit's counter only: nothing moves
+        });
+    }
     int get_max_step(int focuser_id) override {
         return table_.call(focuser_id, [&] { return raw_max_step(focuser_id); });
     }
@@ -190,6 +218,14 @@ public:
     }
     std::string get_firmware_version(int focuser_id) override {
         return table_.call(focuser_id, [&] { return raw_firmware(focuser_id); });
+    }
+    std::string get_type(int focuser_id) override {
+        return table_.call(focuser_id, [&] {
+            std::lock_guard<std::mutex> lock(mutex_);
+            check_unit(focuser_id);
+            if (fail_type) throw AlpacaException("EAFGetType: EAF_ERROR_GENERAL_ERROR", AlpacaError::DriverException);
+            return type;
+        });
     }
     std::string get_sdk_version() override { return "1, 7, 0, 0"; }
 
@@ -217,7 +253,7 @@ private:
         if (fail_reads) {
             throw AlpacaException("link down", AlpacaError::DriverException);
         }
-        return moving;
+        return moving || advance_motion_locked();
     }
     int raw_position(int focuser_id) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -227,6 +263,7 @@ private:
         if (fail_reads) {
             throw AlpacaException("link down", AlpacaError::DriverException);
         }
+        advance_motion_locked();
         return position;
     }
     void raw_move(int focuser_id, int target) {
@@ -234,13 +271,25 @@ private:
         std::lock_guard<std::mutex> lock(mutex_);
         check_unit(focuser_id);
         last_move_id = focuser_id;
-        position = target;
+        if (motion_clock == nullptr) {
+            position = target;
+            return;
+        }
+        if (advance_motion_locked()) throw AlpacaException("EAFMove: EAF_ERROR_MOVING", AlpacaError::InvalidOperation);
+        target = std::max(target, 0);
+        const auto travel = std::chrono::milliseconds(std::abs(target - position) * 1000 / kStepsPerSecond);
+        segment_ = Segment{position, target, motion_clock->now(), motion_clock->now() + travel};
     }
     void raw_stop(int focuser_id) {
         const InFlight in_flight(*this, move_delay, move_entered);
         std::lock_guard<std::mutex> lock(mutex_);
         check_unit(focuser_id);
         moving = false;
+        if (advance_motion_locked()) {
+            const int coast = std::min(kStopCoastSteps, std::abs(segment_->to - position));
+            const int to = position + (segment_->to > position ? coast : -coast);
+            segment_ = Segment{position, to, motion_clock->now(), motion_clock->now() + kStopCoast};
+        }
     }
     int raw_max_step(int focuser_id) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -297,6 +346,21 @@ private:
         return firmware;
     }
 
+    // Brings `position` up to the motion clock; true while a timed move is still travelling.
+    bool advance_motion_locked() {
+        if (!segment_.has_value()) return false;
+        const auto now = motion_clock->now();
+        if (now >= segment_->end) {
+            position = segment_->to;
+            segment_.reset();
+            return false;
+        }
+        const double done = std::chrono::duration<double>(now - segment_->start) /
+                            std::chrono::duration<double>(segment_->end - segment_->start);
+        position = segment_->from + static_cast<int>((segment_->to - segment_->from) * done);
+        return true;
+    }
+
     void throw_if_removed() const {
         if (removed) throw AlpacaException("EAF_ERROR_REMOVED", AlpacaError::NotConnected);
     }
@@ -314,13 +378,21 @@ private:
         InFlight(FakeZWOEAFSDK& fake, std::chrono::milliseconds delay, std::atomic<bool>& entered) : fake_(fake) {
             ++fake_.busy;
             entered = true;
-            if (delay.count() > 0) std::this_thread::sleep_for(delay);
+            alpacacore::test::connect_hold(delay);  // connect_hold_gate.h
         }
         ~InFlight() { --fake_.busy; }
         InFlight(const InFlight&) = delete;
         InFlight& operator=(const InFlight&) = delete;
         FakeZWOEAFSDK& fake_;
     };
+
+    struct Segment {
+        int from;
+        int to;
+        util::TaskClock::clock::time_point start;
+        util::TaskClock::clock::time_point end;
+    };
+    std::optional<Segment> segment_;  // the timed move in flight (motion_clock only)
 
     mutable std::mutex mutex_;
     // The product's open bookkeeping over the raw units, as the real wrapper composes it over the SDK.

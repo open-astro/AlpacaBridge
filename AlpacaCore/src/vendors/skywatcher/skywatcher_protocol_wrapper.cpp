@@ -19,8 +19,6 @@
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/synscan_handset_probe.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
-
-#ifndef _WIN32
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -34,14 +32,12 @@
 #include <termios.h>
 #include <unistd.h>
 
-#include <filesystem>
-#endif
-
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstddef>
+#include <filesystem>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -317,7 +313,6 @@ uint32_t SkyWatcherProtocolWrapper::decode_u24(const std::string& data) {
 
 // ── Serial probe / enumeration ──────────────────────────────────────────────
 
-#ifndef _WIN32
 namespace {
 
 // Operator-facing owner name for the serial-port registry (#1202): the probe
@@ -452,17 +447,13 @@ bool raw_port_looks_like_skywatcher_candidate(const std::string& port_path) {
     if (!descriptor) return false;
     // Wave-series mounts expose an STM32 CDC-ACM virtual COM port (0483:5740,
     // /dev/ttyACM*); also accept the classic EQDIRECT cable chips.
-    return alpacacore::util::usb_tty_descriptor_matches(
-        *descriptor, {"STM32", "STMicroelectronics", "0483", "Prolific", "PL2303", "067b", "FTDI", "CP210", "CH340",
-                      "CH341", "1a86", "Silicon_Labs", "USB_Serial", "USB-Serial"});
+    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, skywatcher_usb_tokens());
 }
 }  // namespace
-#endif  // _WIN32
 
 std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports() {
     std::vector<SkyWatcherPortInfo> results;
 
-#ifndef _WIN32
     std::set<std::string> probed;
 
     // One candidate, in scan order (#1202; issue #230 before it). A port
@@ -535,7 +526,6 @@ std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports() {
         probed.insert(resolved);
         consider(resolved, "");
     }
-#endif
 
     return results;
 }
@@ -544,7 +534,6 @@ std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports() {
 
 namespace {
 
-#ifndef _WIN32
 // Probe one host with ":e1\r" over UDP. Returns firmware string or empty.
 std::string probe_skywatcher_udp(const std::string& host, int port, int timeout_ms) {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -653,13 +642,11 @@ void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, int port, int 
     }
     close(fd);
 }
-#endif  // _WIN32
 
 }  // namespace
 
 std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms) {
     std::vector<SkyWatcherHostInfo> results;
-#ifndef _WIN32
     constexpr int kPort = 11880;
     // AP-mode address per the MC command set spec.
     std::string fw = probe_skywatcher_udp("192.168.4.1", kPort, 500);
@@ -668,9 +655,6 @@ std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms) {
         ALPACA_LOG_INFO("SkyWatcher", "Found motor controller at 192.168.4.1 (MC firmware " + fw + ")");
     }
     broadcast_discover(results, kPort, timeout_ms);
-#else
-    (void)timeout_ms;
-#endif
     return results;
 }
 
@@ -706,6 +690,9 @@ public:
                                    std::memory_order_relaxed);
         bool ok = info.type == ConnectionType::Serial ? connect_serial(info) : connect_udp(info);
         connected_ = ok;
+        // A connect, failed or done, leaves the serial link's verdict clear (#2262); a loss in the driver's
+        // handshake that follows latches it again.
+        link_.clear_loss();
         return ok;
     }
 
@@ -723,10 +710,13 @@ public:
     }
 
     // The client's own connect or disconnect settles a loss (decision 0009,
-    // point 5): the kept fault text and the sticky flag go; the lost-at stamp
-    // stays for the relink's outage-length decision.
+    // point 5): the kept fault text and the sticky flag go, and so does the
+    // serial link's own verdict (#2262; disconnect_locked(), the port release
+    // after a loss, keeps it); the lost-at stamp stays for the relink's
+    // outage-length decision.
     void clear_loss_locked() {
         link_lost_.store(false);
+        link_.clear_loss();
         std::lock_guard<std::mutex> lock(health_mutex_);
         lost_fault_.clear();
     }
@@ -764,7 +754,6 @@ public:
             // judge the current one.
             return connected_.load() && !link_lost_.load();
         }
-#ifndef _WIN32
         bool present = true;
         const std::uint64_t generation = session_generation();
         {
@@ -800,7 +789,6 @@ public:
             }
             return false;
         }
-#endif
         return connected_.load();
     }
 
@@ -848,7 +836,6 @@ public:
                     note_exchange_ok();
                 } else if (exchange_timed_out_) {
                     note_exchange_failed(e.what());
-#ifndef _WIN32
                     // open-astro#912: line settings belong to the tty, not the
                     // fd, so another process's open can leave it at the wrong
                     // rate while this fd keeps talking. Re-apply ours on every
@@ -856,7 +843,6 @@ public:
                     if (info_.type == ConnectionType::Serial) {
                         (void)link_.restore_line_settings();
                     }
-#endif
                 }
             }
             throw;
@@ -1041,19 +1027,16 @@ private:
         // link_path_ is cleared below it has no node to check, so a later
         // store left Connected reading true mid-close (open-astro#882).
         connected_ = false;
-#ifndef _WIN32
         {
             std::lock_guard<std::mutex> lock(link_id_mutex_);
             link_path_.clear();
         }
-#endif
         {
             // open-astro#505: a fault belongs to the session that latched it.
             std::lock_guard<std::mutex> lock(health_mutex_);
             link_health_.reset();
             ++session_generation_;
         }
-#ifndef _WIN32
         // SerialLink::close() drops TIOCEXCL (open-astro#912: the flag lives on
         // the tty and survives our close while anything else still holds it
         // open, so a reconnect would fail EBUSY), closes the fd and releases
@@ -1064,7 +1047,6 @@ private:
             close(socket_fd_);
             socket_fd_ = -1;
         }
-#endif
     }
 
     // Decision 0009 point 2: a socket errno is lost-at-once only when it says
@@ -1096,7 +1078,6 @@ private:
         throw AlpacaException(what + "; network link to the motor controller lost", AlpacaError::NotConnected);
     }
 
-#ifndef _WIN32
     // open-astro#445: the serial fd is unusable (the adapter left the bus).
     // Close it -- releasing the port name and its registry claim -- and report
     // NotConnected, which is what the client needs to act on, rather than a
@@ -1115,10 +1096,20 @@ private:
         struct stat st {};
         return ::fstat(serial_fd_, &st) != 0 || st.st_nlink == 0;
     }
-#endif
+
+    // Whether a failed serial write, poll or read lost the link. The errno
+    // verdict is the link's (util::SerialLink, #2262: EIO, ENXIO, ENODEV and
+    // EBADF on its fd); this wrapper keeps no serial errno list. Its own
+    // poll()-bounded loops run behind the serial_read_/serial_write_ seams
+    // rather than link_.read()/write_all() (decision 0017 rule 5), so each
+    // failure's errno, a seam's included, is fed to the link here. A removed
+    // node is a loss with no errno, judged by the wrapper as before.
+    bool serial_failure_lost_locked(int err) {
+        (void)link_.note_error(err);
+        return link_.lost() || serial_node_removed_locked();
+    }
 
     bool connect_serial(const ConnectionInfo& info) {
-#ifndef _WIN32
         // SerialLink::open (#1202) claims the port in the cross-vendor registry
         // BEFORE opening it (issue #230: a by-id symlink and its /dev/ttyUSBn
         // target compare equal there), so a port another connected device
@@ -1172,14 +1163,9 @@ private:
                                 util::errno_string(errno));
         }
         return true;
-#else
-        (void)info;
-        return false;
-#endif
     }
 
     bool connect_udp(const ConnectionInfo& info) {
-#ifndef _WIN32
         socket_fd_ = socket(AF_INET, SOCK_DGRAM, 0);
         if (socket_fd_ < 0) {
             connect_failure_ = "no network socket could be created (" + util::errno_string(errno) + ")";
@@ -1228,10 +1214,6 @@ private:
             return false;
         }
         return true;
-#else
-        (void)info;
-        return false;
-#endif
     }
 
     // Absorb a late reply on the serial link: read and discard everything
@@ -1256,30 +1238,20 @@ private:
     // never relies on VTIME, so the caller's deadline is always enforced, on
     // every tty.
     int poll_serial_readable(int budget_ms) {
-#ifndef _WIN32
         struct pollfd pfd {};
         pfd.fd = serial_fd_;
         pfd.events = POLLIN;
         pfd.revents = 0;
         return ::poll(&pfd, 1, budget_ms);
-#else
-        (void)budget_ms;
-        return 0;
-#endif
     }
 
     // Mirror of poll_serial_readable for the write side.
     int poll_serial_writable(int budget_ms) {
-#ifndef _WIN32
         struct pollfd pfd {};
         pfd.fd = serial_fd_;
         pfd.events = POLLOUT;
         pfd.revents = 0;
         return ::poll(&pfd, 1, budget_ms);
-#else
-        (void)budget_ms;
-        return 0;
-#endif
     }
 
     // Write the whole frame on the non-blocking fd, bounded by a deadline SHARED
@@ -1292,7 +1264,6 @@ private:
     // POLLOUT until the deadline instead, the write-side mirror of the poll-bounded
     // reads. errno is left set on failure for the caller's link-loss classification.
     bool write_all_bounded(const char* data, std::size_t len, std::chrono::steady_clock::time_point deadline) {
-#ifndef _WIN32
         std::size_t total = 0;
         while (total < len) {
             const auto remaining =
@@ -1334,16 +1305,9 @@ private:
             return false;
         }
         return true;
-#else
-        (void)data;
-        (void)len;
-        (void)deadline;
-        return false;
-#endif
     }
 
     void settle_serial(int window_ms) {
-#ifndef _WIN32
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(window_ms);
         for (;;) {
             const auto remaining =
@@ -1382,13 +1346,9 @@ private:
             }
         }
         tcflush(serial_fd_, TCIFLUSH);
-#else
-        (void)window_ms;
-#endif
     }
 
     std::string exchange_serial(const std::string& frame, int timeout_ms, int attempts = 1) {
-#ifndef _WIN32
         for (int attempt = 0; attempt < attempts; ++attempt) {
             // Leftover bytes from a timed-out earlier exchange would be parsed
             // as this command's reply — drain them first. A plain flush only
@@ -1414,7 +1374,7 @@ private:
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
             if (!write_all_bounded(frame.data(), frame.size(), deadline)) {
                 const int err = errno;
-                if (err == EIO || err == ENXIO || err == ENODEV || err == EBADF || serial_node_removed_locked()) {
+                if (serial_failure_lost_locked(err)) {
                     lose_serial_link_locked("Serial write failed: " + util::errno_string(err));
                 }
                 // A non-blocking write can stop part-way (deadline hit after a partial
@@ -1447,7 +1407,7 @@ private:
                         continue;
                     }
                     const int err = errno;
-                    if (err == EIO || err == ENXIO || err == ENODEV || err == EBADF || serial_node_removed_locked()) {
+                    if (serial_failure_lost_locked(err)) {
                         lose_serial_link_locked("Serial poll failed: " + util::errno_string(err));
                     }
                     throw AlpacaException("Serial poll failed: " + util::errno_string(err));
@@ -1467,7 +1427,7 @@ private:
                     }
                 } else if (r < 0 && errno != EAGAIN && errno != EINTR) {
                     const int err = errno;
-                    if (err == EIO || err == ENXIO || err == ENODEV || err == EBADF || serial_node_removed_locked()) {
+                    if (serial_failure_lost_locked(err)) {
                         lose_serial_link_locked("Serial read failed: " + util::errno_string(err));
                     }
                     throw AlpacaException("Serial read failed: " + util::errno_string(err));
@@ -1507,16 +1467,9 @@ private:
             throw AlpacaException("Timeout waiting for motor controller reply to '" + frame + "'");
         }
         throw AlpacaException("Timeout waiting for motor controller reply to '" + frame + "'");  // unreachable
-#else
-        (void)frame;
-        (void)timeout_ms;
-        (void)attempts;
-        throw AlpacaException("Serial not supported on this platform");
-#endif
     }
 
     std::string exchange_udp(const std::string& frame, int timeout_ms, int expected_data_len) {
-#ifndef _WIN32
         for (int attempt = 0; attempt < kUdpRetries; ++attempt) {
             // Drain any stale datagram (a late reply to a timed-out command)
             // before sending, so replies can't get off-by-one.
@@ -1566,8 +1519,8 @@ private:
                 setsockopt(socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
                 char buf[64] = {};
                 // Serialized transport: bounded by SO_RCVTIMEO.
-                ssize_t n =
-                    recv(socket_fd_, buf, sizeof(buf) - 1, 0);  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+                // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- SO_RCVTIMEO bounds the wait
+                ssize_t n = recv(socket_fd_, buf, sizeof(buf) - 1, 0);
                 if (n > 0) {
                     exchange_saw_frame_ = true;  // open-astro#505: the board is talking
                     std::string reply(buf, static_cast<std::size_t>(n));
@@ -1608,20 +1561,14 @@ private:
         exchange_timed_out_ = true;
         throw AlpacaException("Timeout waiting for motor controller reply to '" + frame + "' after " +
                               std::to_string(kUdpRetries) + " attempts");
-#else
-        (void)frame;
-        (void)timeout_ms;
-        throw AlpacaException("Network not supported on this platform");
-#endif
     }
 
-#ifndef _WIN32
     void drain_udp() {
         char buf[64];
         while (true) {
             // MSG_DONTWAIT: non-blocking drain, never actually blocks.
-            ssize_t n =
-                recv(socket_fd_, buf, sizeof(buf), MSG_DONTWAIT);  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- MSG_DONTWAIT, returns at once
+            ssize_t n = recv(socket_fd_, buf, sizeof(buf), MSG_DONTWAIT);
             if (n <= 0) {
                 break;
             }
@@ -1685,8 +1632,8 @@ private:
             tv.tv_usec = static_cast<long>(100) * 1000;
             setsockopt(socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             char buf[64] = {};
-            ssize_t n =
-                recv(socket_fd_, buf, sizeof(buf) - 1, 0);  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- 100 ms SO_RCVTIMEO bounds the wait
+            ssize_t n = recv(socket_fd_, buf, sizeof(buf) - 1, 0);
             if (n <= 0) {
                 continue;
             }
@@ -1711,12 +1658,12 @@ private:
             tv.tv_sec = 0;
             tv.tv_usec = static_cast<long>(50) * 1000;
             setsockopt(socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-            if (recv(socket_fd_, buf, sizeof(buf), 0) > 0) {  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
-                exchange_saw_frame_ = true;                   // open-astro#505: still answering
+            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- 50 ms SO_RCVTIMEO bounds the wait
+            if (recv(socket_fd_, buf, sizeof(buf), 0) > 0) {
+                exchange_saw_frame_ = true;  // open-astro#505: still answering
             }
         }
     }
-#endif
 
     SerialRead serial_read_;
     SerialWrite serial_write_;
@@ -1725,7 +1672,6 @@ private:
     std::atomic<bool> connected_{false};
     ConnectionInfo info_{};
     std::atomic<bool> step_period_readback_{true};  // see step_period_readback()
-#ifndef _WIN32
     // The connected serial port (#1202): registry claim + fd + TIOCEXCL, and
     // the line settings re-applied on silence (#912). Closed while
     // disconnected or on UDP. serial_fd_ is link_.fd() while it is open.
@@ -1772,9 +1718,6 @@ private:
     bool link_dirty_ = false;
     bool serial_dirty_ = false;  // a serial exchange timed out; settle before the next write
     std::string fw_reply_;
-#endif
-    // Outside the platform guard: connect()/default_timeout() touch it on
-    // every platform (the Windows stubs still compile against it).
     std::atomic<int> response_timeout_ms_{1000};
 };
 
@@ -2097,6 +2040,13 @@ uint32_t SkyWatcherProtocolWrapper::get_feature(int axis, uint32_t inquiry) {
 
 void SkyWatcherProtocolWrapper::set_feature(int axis, uint32_t command) {
     send_command('W', axis, encode_u24(command));
+}
+
+const std::vector<std::string>& skywatcher_usb_tokens() {
+    static const std::vector<std::string> tokens{
+        "STM32", "STMicroelectronics", "0483",       "Prolific",  "PL2303", "067b", "FTDI", "CP210", "CH340", "CH341",
+        "1a86",  "Silicon_Labs",       "USB_Serial", "USB-Serial"};
+    return tokens;
 }
 
 }  // namespace alpacacore::vendor::skywatcher

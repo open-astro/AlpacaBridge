@@ -15,7 +15,6 @@
 // background, Slewing stays true until the mount arrives, and AtPark flips
 // true in the same step Slewing drops. A FakeMountServer plays a SynScan
 // handset whose GOTO takes ~1.5 s, so the whole lifecycle runs hardware-free.
-#ifndef _WIN32
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
@@ -24,6 +23,7 @@
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -39,160 +39,23 @@
 #include "concurrency_stress.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
+#include "send_fault_guard.h"
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
-struct FakeSynScanState {
-    std::atomic<int> tracking_mode{1};  // the handset's `T` mode: the status poll reads it back
-    // The GOTO timer reads the driver's task clock (a FakeTaskClock in the park
-    // cases), so a park runs in virtual time like the driver's own waits.
-    alpacacore::util::TaskClock* clock = &alpacacore::util::default_task_clock();
-    alpacacore::util::TaskClock::clock::time_point now() const { return clock->now(); }
-    std::atomic<bool> goto_seen{false};
-    std::atomic<bool> no_motion{false};        // GOTO acked, mount stays put, L says idle
-    std::atomic<bool> silent_position{false};  // position reads go unanswered once a GOTO was seen
-    std::atomic<int> goto_count{0};
-    // A precise GOTO ends this fraction of the way from the held position to its aim: a limit stopped it (#2763).
-    std::atomic<double> goto_fraction{1.0};
-    // The next N precise GOTOs end this many RA counts (of 2^32) past their aim: the ~49' miss of #1105.
-    std::atomic<int> miss_gotos{0};
-    static constexpr uint32_t kMissCounts = 9764864;  // 2,947"
-    std::atomic<Clock::rep> goto_started{0};
-    // #742: with `hold_goto` set the next GOTO goes unanswered and sets
-    // `goto_held`, which is the test's cue to drop the connection before the
-    // GOTO's read times out.
-    std::atomic<bool> hold_goto{false};
-    std::atomic<bool> goto_held{false};
-    std::atomic<unsigned char> model_id{50};
-    std::atomic<bool> invalid_slew_status{false};
-    // The next N slew-status queries go unanswered (a dropped reply), then the handset answers again.
-    std::atomic<int> drop_slew_status{0};
-    // While set, the GOTO never lands, so a test controls exactly when the slew-status queries see it end.
-    std::atomic<bool> goto_never_ends{false};
-    std::atomic<bool> reject_tracking_stop{false};
-    // With `no_location` set the handset never answers the location query,
-    // so the driver has no site unless config or a client supplies one.
-    std::atomic<bool> no_location{false};
-    std::atomic<int> slew_status_polls{0};
-    std::atomic<int> tracking_stop_attempts{0};
-    std::mutex mutex;
-    std::string position = "00000000,00000000#";
-    std::vector<std::string> gotos;
+using alpacacore::test::FakeSynScanHandset;
+using alpacacore::test::SynScanGotoLanding;
+using alpacacore::test::wait_until;
+using namespace std::chrono_literals;
 
-    void set_position(std::string value) {
-        std::lock_guard<std::mutex> lock(mutex);
-        position = std::move(value);
-    }
-
-    std::vector<std::string> goto_snapshot() {
-        std::lock_guard<std::mutex> lock(mutex);
-        return gotos;
-    }
-
-    static constexpr auto kGotoDuration = std::chrono::milliseconds(1500);
-    bool goto_in_progress() const {
-        if (!goto_seen.load() || no_motion.load()) return false;
-        if (goto_never_ends.load()) return true;
-        const auto started = Clock::time_point(Clock::duration(goto_started.load()));
-        return now() - started < kGotoDuration;
-    }
-};
-
-alpacacore::test::FakeMountServer::Responder synscan_responder(std::shared_ptr<FakeSynScanState> st) {
-    return [st](const std::string& chunk) -> std::string {
-        if (chunk.empty()) return "0#";
-        switch (chunk[0]) {
-            case 'K':  // protocol echo: "K" + byte -> byte + "#" (the connect-time link check)
-                return std::string(1, chunk.size() > 1 ? chunk[1] : 'K') + "#";
-            case 'e':
-            case 'E':
-            case 'z':
-            case 'Z': {
-                if (st->silent_position.load() && st->goto_seen.load()) return "";
-                std::lock_guard<std::mutex> lock(st->mutex);
-                return st->position;  // parseable 16/24-bit position pair
-            }
-            case 'r':
-            case 'R':
-            case 'b':
-            case 'B':
-                if (st->hold_goto.load()) {
-                    st->goto_held.store(true);
-                    return "";
-                }
-                {
-                    std::lock_guard<std::mutex> lock(st->mutex);
-                    st->gotos.push_back(chunk);
-                    // A precise GOTO lands on its aim, so the landing check after it (#1105) sees an arrival.
-                    if ((chunk[0] == 'r' || chunk[0] == 'b') && chunk.size() >= 18 && !st->no_motion.load()) {
-                        const std::string start = st->position;
-                        st->position = chunk.substr(1, 17) + "#";
-                        if (st->goto_fraction.load() < 1.0) {
-                            const auto part = [&](std::size_t at) {
-                                const auto from = static_cast<uint32_t>(std::stoul(start.substr(at, 8), nullptr, 16));
-                                const auto aim =
-                                    static_cast<uint32_t>(std::stoul(chunk.substr(at + 1, 8), nullptr, 16));
-                                const auto travel = static_cast<int32_t>(aim - from);
-                                char out[9];
-                                std::snprintf(
-                                    out, sizeof out, "%08X",
-                                    from + static_cast<uint32_t>(std::lround(travel * st->goto_fraction.load())));
-                                return std::string(out);
-                            };
-                            st->position = part(0) + "," + part(9) + "#";
-                        }
-                        if (st->miss_gotos.load() > 0) {
-                            st->miss_gotos.fetch_sub(1);
-                            char ra[9];
-                            std::snprintf(ra, sizeof ra, "%08X",
-                                          static_cast<unsigned>(std::stoul(chunk.substr(1, 8), nullptr, 16)) +
-                                              FakeSynScanState::kMissCounts);
-                            st->position = std::string(ra) + chunk.substr(9, 9) + "#";
-                        }
-                    }
-                }
-                st->goto_started.store(st->now().time_since_epoch().count());
-                st->goto_seen.store(true);
-                st->goto_count.fetch_add(1);
-                return "#";
-            case 'w':
-                if (st->no_location.load()) return "";
-                return std::string(8, '\0') + "#";
-            case 'W':
-                return "#";
-            case 'L':
-                st->slew_status_polls.fetch_add(1);
-                if (st->drop_slew_status.load() > 0) {
-                    st->drop_slew_status.fetch_sub(1);
-                    return "";
-                }
-                if (st->invalid_slew_status.load()) return "?#";
-                return st->goto_in_progress() ? "1#" : "0#";
-            case 'M':  // cancel goto
-                st->goto_seen.store(false);
-                return "#";
-            case 't':  // tracking mode read: sidereal tracking on until a `T` says otherwise (open-astro#775 slew gate)
-                return std::string(1, static_cast<char>(st->tracking_mode.load())) + "#";
-            case 'T':
-                if (st->reject_tracking_stop.load() && chunk.size() > 1 && chunk[1] == 0) {
-                    st->tracking_stop_attempts.fetch_add(1);
-                    return "";
-                }
-                if (chunk.size() > 1) {
-                    st->tracking_mode.store(chunk[1]);
-                }
-                return "#";
-            case 'P':  // tracking mode write / passthrough
-                return "#";
-            case 'm':  // model id: chr(model) + "#"; 50 = EQM-35 Pro
-                return std::string(1, static_cast<char>(st->model_id.load())) + "#";
-            default:
-                return "0#";
-        }
-    };
+// This file's handset: a GOTO lands on its aim, and the mount starts at RA 0, Dec 0.
+std::shared_ptr<FakeSynScanHandset> make_handset(
+    alpacacore::util::TaskClock& clock = alpacacore::util::default_task_clock()) {
+    return std::make_shared<FakeSynScanHandset>(clock, SynScanGotoLanding::OnTarget, "00000000,00000000#");
 }
 
 alpacacore::vendor::synscan::ConnectionInfo endpoint(int port) {
@@ -202,16 +65,6 @@ alpacacore::vendor::synscan::ConnectionInfo endpoint(int port) {
     info.tcp_port = port;
     info.response_timeout_ms = 200;
     return info;
-}
-
-bool wait_until(const std::function<bool()>& pred, int timeout_ms) {
-    const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
-    while (Clock::now() < deadline) {
-        if (pred()) return true;
-        // Real time: the fake mount and the test's own polling run on the host clock, not the driver's task clock.
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return pred();
 }
 
 // RA in hours of a SynScan GOTO command: "r%08X,%08X" (precise) or "R%04X,%04X".
@@ -315,7 +168,7 @@ TEST_CASE("SynScan - get_connected() answers at once while a connect is in fligh
         alpacacore::vendor::synscan::create_synscan_telescope(0, info, alpacacore::vendor::synscan::SynScanVersion::V4);
 
     driver->connect();
-    REQUIRE(wait_until([&] { return driver->get_connecting(); }, 1000));
+    REQUIRE(wait_until([&] { return driver->get_connecting(); }, 1s));
     // Past the port open and the echo, inside the stalled firmware query:
     // the connect task is in the handshake for the next few hundred milliseconds; it holds transition_mutex_ and
     // never mutex_ across an exchange.
@@ -352,7 +205,7 @@ TEST_CASE("SynScan - a silent handset fails the connect instead of reporting a p
 
     const auto t0 = Clock::now();
     driver->connect();
-    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 5000));
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 5s));
     const auto connect_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
     CHECK_FALSE(driver->get_connected());
     CHECK(connect_ms < 1000);     // one echo timeout, not five swallowed query timeouts
@@ -456,34 +309,47 @@ TEST_CASE("SynScan - a persistently garbled echo fails the connect rather than p
 
     const auto t0 = Clock::now();
     driver->connect();
-    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 5000));
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 5s));
     const auto connect_ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
     CHECK_FALSE(driver->get_connected());
     CHECK(connect_ms < 1000);     // two quick mismatched replies, not five swallowed query timeouts
     CHECK(queries->load() == 2);  // only the two echo attempts - never firmware/model/site
 }
 
-TEST_CASE("SynScan - Name carries the model and the (SynScan) suffix once connected", "[synscan][telescope][async]") {
+TEST_CASE("SynScan - Name carries the model once connected", "[synscan][telescope][async]") {
     // PR #278: a mount reachable over both the hand controller and the
     // direct motor-controller path resolves to the same model string in
-    // both drivers; the "(SynScan)" suffix is what tells them apart in a
-    // client's device list. Asserted here rather than only on hardware.
-    auto st = std::make_shared<FakeSynScanState>();
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    // both drivers. Decision 0024 gives both the same Name; the Description
+    // tells them apart.
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
-    CHECK(driver->get_name() == "Sky-Watcher Mount (SynScan)");  // no model known yet
+    CHECK(driver->get_name() == "Sky-Watcher Telescope");  // no model known yet
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
-    CHECK(driver->get_name() == "Sky-Watcher EQM-35 Pro (SynScan)");  // fake answers model id 50
+    CHECK(driver->get_name() == "Sky-Watcher EQM-35 Pro");  // fake answers model id 50
+    REQUIRE(alpacacore::test::settle_connected(*driver, false, std::chrono::seconds(10)));
+}
+
+// Decision 0024. Falsified by: synscan_telescope_driver.cpp synscan_model_id_to_name() returning "Mount (ID n)" for an
+// id not in its table.
+TEST_CASE("SynScan - an unknown model id is named Sky-Watcher Telescope", "[synscan][telescope][async]") {
+    auto st = make_handset();
+    st->model_id.store(77);  // in no row of the V3/V4 table
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    CHECK(driver->get_name() == "Sky-Watcher Telescope");
     REQUIRE(alpacacore::test::settle_connected(*driver, false, std::chrono::seconds(10)));
 }
 
 TEST_CASE("SynScan async - Park returns immediately, AtPark flips when the slew ends", "[synscan][telescope][async]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -497,7 +363,7 @@ TEST_CASE("SynScan async - Park returns immediately, AtPark flips when the slew 
     CHECK(park_ms < 1000);           // ConformU 4.5 STANDARD target for an async initiator
     REQUIRE(driver->get_slewing());  // parking reports Slewing until AtPark
     REQUIRE_FALSE(driver->get_at_park());
-    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5000));  // the GOTO was dispatched
+    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));  // the GOTO was dispatched
     // Park while a park is in flight is a no-op: the running slew is neither
     // cancelled nor restarted (still exactly one GOTO on the wire).
     driver->park();
@@ -522,16 +388,15 @@ TEST_CASE("SynScan async - Park returns immediately, AtPark flips when the slew 
 
 TEST_CASE("SynScan async - Park survives dropped status replies below the threshold", "[synscan][telescope][async]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
         std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     driver->park();
-    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5000));
+    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
     st->drop_slew_status.store(2);
     REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
     CHECK(st->drop_slew_status.load() == 0);  // both drops were consumed by Park polls
@@ -540,16 +405,15 @@ TEST_CASE("SynScan async - Park survives dropped status replies below the thresh
 
 TEST_CASE("SynScan async - Park failure count resets on a good status reply", "[synscan][telescope][async]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
         std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     driver->park();
-    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5000));
+    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
     st->goto_never_ends.store(true);
     st->drop_slew_status.store(2);
     REQUIRE(advance_until(clock, [&] { return st->drop_slew_status.load() == 0; }));
@@ -569,16 +433,15 @@ TEST_CASE("SynScan async - Park failure count resets on a good status reply", "[
 
 TEST_CASE("SynScan async - a new Park starts its failure count at zero", "[synscan][telescope][async]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
         std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     driver->park();
-    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5000));
+    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
     st->drop_slew_status.store(1000);
     bool park_failed = false;
     REQUIRE(advance_until(clock, [&] {
@@ -596,7 +459,7 @@ TEST_CASE("SynScan async - a new Park starts its failure count at zero", "[synsc
     st->goto_seen.store(false);
     // The second Park meets one dropped reply; a count left at three would fail it at once.
     driver->park();
-    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5000));
+    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
     st->drop_slew_status.store(1);
     // The first Park's fault stays latched until a poll is answered, and AtPark refuses meanwhile.
     REQUIRE(advance_until(clock, [&] {
@@ -611,9 +474,8 @@ TEST_CASE("SynScan async - a new Park starts its failure count at zero", "[synsc
 
 TEST_CASE("SynScan async - Park fails after three consecutive dropped status replies", "[synscan][telescope][async]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -623,7 +485,7 @@ TEST_CASE("SynScan async - Park fails after three consecutive dropped status rep
     // drops too.
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     driver->park();
-    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5000));
+    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
     // Exactly three: the stop after the failure is verified (#2412), and its reads must answer.
     st->drop_slew_status.store(3);
     // The failed Park surfaces on the next Slewing read as its stored error.
@@ -644,9 +506,8 @@ TEST_CASE("SynScan async - Park fails after three consecutive dropped status rep
 
 TEST_CASE("SynScan SetPark - parked hour angle follows sidereal-time shifts", "[synscan][telescope][park]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -661,7 +522,7 @@ TEST_CASE("SynScan SetPark - parked hour angle follows sidereal-time shifts", "[
     st->set_position("40000000,00000000#");  // six hours later, the same mount position reads RA=6h
     driver->set_site_longitude(90.0);        // longitude +90 degrees has the same six-hour LST effect
     driver->park();
-    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5000));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
 
     const auto gotos = st->goto_snapshot();
     REQUIRE(gotos.size() == 1);
@@ -672,11 +533,10 @@ TEST_CASE("SynScan SetPark - parked hour angle follows sidereal-time shifts", "[
 
 TEST_CASE("SynScan SetPark - Alt-Az mount retains azimuth and altitude", "[synscan][telescope][park]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
+    auto st = make_handset(clock);
     st->model_id.store(128);  // AZ GOTO
     st->set_position("40000000,20000000#");
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -686,7 +546,7 @@ TEST_CASE("SynScan SetPark - Alt-Az mount retains azimuth and altitude", "[synsc
     driver->set_park();
     st->set_position("00000000,00000000#");
     driver->park();
-    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5000));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
 
     const auto gotos = st->goto_snapshot();
     REQUIRE(gotos.size() == 1);
@@ -700,11 +560,10 @@ TEST_CASE("SynScan SetPark - AZ-EQ park follows the configured alignment mode (#
     {
         // Alt-Az: the park keeps azimuth and altitude, as on an AZ GOTO mount.
         alpacacore::test::FakeTaskClock clock;
-        auto st = std::make_shared<FakeSynScanState>();
-        st->clock = &clock;
+        auto st = make_handset(clock);
         st->model_id.store(5);  // AZ-EQ6
         st->set_position("40000000,20000000#");
-        alpacacore::test::FakeMountServer server(synscan_responder(st));
+        alpacacore::test::FakeMountServer server(st->responder());
         REQUIRE(server.ok());
         auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
             0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -714,7 +573,7 @@ TEST_CASE("SynScan SetPark - AZ-EQ park follows the configured alignment mode (#
         driver->set_park();
         st->set_position("00000000,00000000#");
         driver->park();
-        REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5000));
+        REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
 
         const auto gotos = st->goto_snapshot();
         REQUIRE(gotos.size() == 1);
@@ -725,10 +584,9 @@ TEST_CASE("SynScan SetPark - AZ-EQ park follows the configured alignment mode (#
     {
         // Equatorial: the park keeps the hour angle, so a sidereal shift moves the RA target.
         alpacacore::test::FakeTaskClock clock;
-        auto st = std::make_shared<FakeSynScanState>();
-        st->clock = &clock;
+        auto st = make_handset(clock);
         st->model_id.store(6);  // AZ-EQ5
-        alpacacore::test::FakeMountServer server(synscan_responder(st));
+        alpacacore::test::FakeMountServer server(st->responder());
         REQUIRE(server.ok());
         auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
             0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -744,7 +602,7 @@ TEST_CASE("SynScan SetPark - AZ-EQ park follows the configured alignment mode (#
         st->set_position("40000000,00000000#");  // six hours later, the same mount position reads RA=6h
         driver->set_site_longitude(90.0);        // longitude +90 degrees has the same six-hour LST effect
         driver->park();
-        REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5000));
+        REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
 
         const auto gotos = st->goto_snapshot();
         REQUIRE(gotos.size() == 1);
@@ -759,10 +617,9 @@ TEST_CASE("SynScan ambiguous or unknown mount - Park keeps the RA/Dec fallback",
          {static_cast<unsigned char>(5), static_cast<unsigned char>(6), static_cast<unsigned char>(255)}) {
         for (const bool set_park_first : {false, true}) {
             alpacacore::test::FakeTaskClock clock;
-            auto st = std::make_shared<FakeSynScanState>();
-            st->clock = &clock;
+            auto st = make_handset(clock);
             st->model_id.store(model_id);
-            alpacacore::test::FakeMountServer server(synscan_responder(st));
+            alpacacore::test::FakeMountServer server(st->responder());
             REQUIRE(server.ok());
             auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
                 0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -772,7 +629,7 @@ TEST_CASE("SynScan ambiguous or unknown mount - Park keeps the RA/Dec fallback",
                 CHECK_NOTHROW(driver->set_park());
             }
             CHECK_NOTHROW(driver->park());
-            REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5000));
+            REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
             driver->set_connected(false);
         }
     }
@@ -781,10 +638,9 @@ TEST_CASE("SynScan ambiguous or unknown mount - Park keeps the RA/Dec fallback",
 TEST_CASE("SynScan equatorial mount without a site - Park keeps the RA/Dec fallback", "[synscan][telescope][park]") {
     for (const bool set_park_first : {false, true}) {
         alpacacore::test::FakeTaskClock clock;
-        auto st = std::make_shared<FakeSynScanState>();
-        st->clock = &clock;  // model 50, EQM-35 Pro: known equatorial
+        auto st = make_handset(clock);  // model 50, EQM-35 Pro: known equatorial
         st->no_location.store(true);
-        alpacacore::test::FakeMountServer server(synscan_responder(st));
+        alpacacore::test::FakeMountServer server(st->responder());
         REQUIRE(server.ok());
         auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
             0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -794,7 +650,7 @@ TEST_CASE("SynScan equatorial mount without a site - Park keeps the RA/Dec fallb
             CHECK_NOTHROW(driver->set_park());
         }
         CHECK_NOTHROW(driver->park());
-        REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5000));
+        REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
         driver->set_connected(false);
     }
 }
@@ -802,9 +658,8 @@ TEST_CASE("SynScan equatorial mount without a site - Park keeps the RA/Dec fallb
 TEST_CASE("SynScan hour-angle park after a reconnect without a site - Park uses the last known longitude",
           "[synscan][telescope][park]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -817,7 +672,7 @@ TEST_CASE("SynScan hour-angle park after a reconnect without a site - Park uses 
     st->no_location.store(true);  // the reconnected handset reports no site
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     CHECK_NOTHROW(driver->park());
-    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5000));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
 
     // Same mechanical position at +90 degrees longitude reads RA=6h, plus the
     // sidereal time the reconnect took (an RA/Dec fallback would read 0h).
@@ -830,9 +685,8 @@ TEST_CASE("SynScan hour-angle park after a reconnect without a site - Park uses 
 
 TEST_CASE("SynScan async - Unpark during a park cancels it", "[synscan][telescope][async]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -843,7 +697,7 @@ TEST_CASE("SynScan async - Unpark during a park cancels it", "[synscan][telescop
     REQUIRE(driver->get_slewing());
     alpacacore::test::call_stepping(clock, [&] { driver->unpark(); });  // its park stop is verified (#2412)
     REQUIRE_FALSE(driver->get_at_park());
-    REQUIRE(wait_until([&] { return !driver->get_slewing(); }, 5000));
+    REQUIRE(wait_until([&] { return !driver->get_slewing(); }, 5s));
     // The cancelled park task must never flip AtPark afterwards.
     // Virtual time well past the GOTO and the start grace.
     CHECK_FALSE(advance_until(clock, [&] { return driver->get_at_park(); }, std::chrono::milliseconds(250), 12));
@@ -853,9 +707,12 @@ TEST_CASE("SynScan async - Unpark during a park cancels it", "[synscan][telescop
     // slew or axis jog cannot silently clobber it (ParkedException, 0x408).
     driver->park();
     REQUIRE(driver->get_slewing());
-    CHECK_THROWS_AS(driver->move_axis(0, 0.5), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->slew_to_coordinates_async(5.0, 20.0), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->sync_to_coordinates(5.0, 20.0), alpacacore::AlpacaException);
+    alpacacore::test::require_alpaca_error([&] { driver->move_axis(0, 0.5); },
+                                           alpacacore::AlpacaError::InvalidWhileParked);
+    alpacacore::test::require_alpaca_error([&] { driver->slew_to_coordinates_async(5.0, 20.0); },
+                                           alpacacore::AlpacaError::InvalidWhileParked);
+    alpacacore::test::require_alpaca_error([&] { driver->sync_to_coordinates(5.0, 20.0); },
+                                           alpacacore::AlpacaError::InvalidWhileParked);
     try {
         driver->move_axis(0, 0.5);
     } catch (const alpacacore::AlpacaException& ex) {
@@ -865,7 +722,7 @@ TEST_CASE("SynScan async - Unpark during a park cancels it", "[synscan][telescop
     // ...but AbortSlew may cancel it (its stop verified on the task clock, #2412)
     alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
     REQUIRE_FALSE(driver->get_at_park());
-    REQUIRE(wait_until([&] { return !driver->get_slewing(); }, 5000));
+    REQUIRE(wait_until([&] { return !driver->get_slewing(); }, 5s));
 
     // Disconnect with a park in flight joins the task cleanly.
     driver->park();
@@ -880,11 +737,11 @@ TEST_CASE("SynScan async - Unpark during a park cancels it", "[synscan][telescop
 // after that fails).
 // Unpark must throw once the park task is joined, and Slewing must not read
 // false: the park slew may still be running.
-TEST_CASE("SynScan async - Unpark reports stops it could not send", "[synscan][telescope][async]") {
+TEST_CASE("SynScan async - Unpark over a lost link reports the stop and Slewing answers NotConnected",
+          "[synscan][telescope][async]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -893,7 +750,7 @@ TEST_CASE("SynScan async - Unpark reports stops it could not send", "[synscan][t
 
     driver->park();
     REQUIRE(driver->get_slewing());
-    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5000));  // the park slew is on the wire
+    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));  // the park slew is on the wire
     REQUIRE(server.drop_connections());
 
     try {
@@ -903,13 +760,13 @@ TEST_CASE("SynScan async - Unpark reports stops it could not send", "[synscan][t
         CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
         CHECK(std::string(ex.what()).rfind("Unpark could not stop the park slew: ", 0) == 0);
     }
-    CHECK_FALSE(driver->get_at_park());
+    // The reset connection is a lost link at once (decision 0009 rule 2a, #2718): every read answers NotConnected.
+    CHECK_FALSE(driver->get_connected());
     try {
         static_cast<void>(driver->get_slewing());
-        FAIL("Slewing must surface the failed Unpark stop");
+        FAIL("Slewing must not read a value over a lost link");
     } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
-        CHECK(std::string(ex.what()).find("Unpark could not stop") != std::string::npos);
+        CHECK(ex.error_code() == alpacacore::AlpacaError::NotConnected);
     }
 
     driver->set_connected(false);
@@ -919,7 +776,8 @@ TEST_CASE("SynScan async - Unpark reports stops it could not send", "[synscan][t
 // drops) it stops the mount; those stops were swallowed and Slewing set false.
 // A stop that fails must be logged at ERROR, and Slewing must not read false
 // while the mount cannot be reached.
-TEST_CASE("SynScan async - a failed park logs the stops it could not send", "[synscan][telescope][async]") {
+TEST_CASE("SynScan async - a park over a lost link logs the stop it could not send and Slewing answers NotConnected",
+          "[synscan][telescope][async]") {
     std::atomic<int> stop_errors{0};
     struct SinkGuard {
         alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
@@ -935,9 +793,8 @@ TEST_CASE("SynScan async - a failed park logs the stops it could not send", "[sy
         });
 
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     // A long reply timeout leaves the test ample time to drop the link while
     // the driver still waits on the GOTO, so the stops always meet a closed
@@ -949,15 +806,117 @@ TEST_CASE("SynScan async - a failed park logs the stops it could not send", "[sy
         std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
-    st->hold_goto.store(true);
+    st->reject_goto.store(true);
     driver->park();
     // No driver call until the link is down: the park task holds the driver
     // mutex while it waits on the GOTO, so a getter here would block until
     // the GOTO failed and the stops had already gone out on a live link.
-    REQUIRE(wait_until([&] { return st->goto_held.load(); }, 5000));
+    REQUIRE(wait_until([&] { return st->goto_held.load(); }, 5s));
     REQUIRE(server.drop_connections());
-    REQUIRE(wait_until([&] { return stop_errors.load() > 0; }, 10000));
+    REQUIRE(wait_until([&] { return stop_errors.load() > 0; }, 10s));
     CHECK(stop_errors.load() == 1);
+    // The reset connection is a lost link at once (decision 0009 rule 2a, #2718): every read answers NotConnected.
+    CHECK_FALSE(driver->get_connected());
+    try {
+        static_cast<void>(driver->get_slewing());
+        FAIL("Slewing must not read a value over a lost link");
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::NotConnected);
+    }
+
+    driver->set_connected(false);
+}
+
+// The two cases above on a link that stays up (#2753): the stops fail as a send timeout or EHOSTUNREACH fails them, not
+// as a hangup, so the link is not lost and the failure is kept for Slewing.
+namespace {
+using SynScanSendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+
+// The stops: the cancel-GOTO and the axis rate commands.
+bool is_stop_command(const std::string& command) {
+    return !command.empty() && (command[0] == 'M' || command[0] == 'P');
+}
+}  // namespace
+
+// #742: Unpark must throw once the park task is joined, and Slewing must not read false: the park slew may still be
+// running.
+TEST_CASE("SynScan async - Unpark reports stops it could not send", "[synscan][telescope][async][send-fault]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
+        std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    driver->park();
+    REQUIRE(driver->get_slewing());
+    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));  // the park slew is on the wire
+    SynScanSendFault fault(EHOSTUNREACH, is_stop_command);
+    fault.arm();
+
+    try {
+        driver->unpark();
+        FAIL("Unpark returned success although the stops could not be sent");
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(ex.what()).rfind("Unpark could not stop the park slew: ", 0) == 0);
+    }
+    CHECK(fault.failed() >= 1);
+    CHECK(driver->get_connected());  // the link stayed up
+    CHECK_FALSE(driver->get_at_park());
+    try {
+        static_cast<void>(driver->get_slewing());
+        FAIL("Slewing must surface the failed Unpark stop");
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(ex.what()).find("Unpark could not stop") != std::string::npos);
+    }
+
+    fault.disarm();
+    driver->set_connected(false);
+}
+
+// #742: when the park task fails (here the GOTO goes unanswered) it stops the mount; those stops were swallowed and
+// Slewing set false. A stop that fails must be logged at ERROR, and Slewing must not read false while the mount cannot
+// be reached.
+TEST_CASE("SynScan async - a failed park logs the stops it could not send", "[synscan][telescope][async][send-fault]") {
+    std::atomic<int> stop_errors{0};
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
+    } sink_guard;
+    alpacacore::logging::set_log_sink(
+        [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Error && component == "SynScan" &&
+                message.find("stop after park failure failed: ") != std::string_view::npos &&
+                message.find("the mount may still be moving") != std::string_view::npos) {
+                ++stop_errors;
+            }
+        });
+
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto info = endpoint(server.port());
+    info.response_timeout_ms = 2000;
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
+        0, info, alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt, std::nullopt,
+        std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    st->reject_goto.store(true);
+    driver->park();
+    // No driver call until the stops are armed: the park task holds the driver mutex while it waits on the GOTO, so a
+    // getter here would block until the GOTO failed and the stops had already gone out.
+    REQUIRE(wait_until([&] { return st->goto_held.load(); }, 5s));
+    SynScanSendFault fault(EHOSTUNREACH, is_stop_command);
+    fault.arm();
+    REQUIRE(wait_until([&] { return stop_errors.load() > 0; }, 10s));
+    CHECK(stop_errors.load() == 1);
+    CHECK(driver->get_connected());  // the link stayed up
     CHECK_FALSE(driver->get_at_park());
     try {
         static_cast<void>(driver->get_slewing());
@@ -967,28 +926,48 @@ TEST_CASE("SynScan async - a failed park logs the stops it could not send", "[sy
         CHECK(std::string(ex.what()).find("stopping after failure failed") != std::string::npos);
     }
 
+    fault.disarm();
     driver->set_connected(false);
 }
 
 TEST_CASE("SynScan async - malformed Park status reply persists through Slewing",
           "[synscan][telescope][async][parkfailure]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
+    auto st = make_handset(clock);
     st->invalid_slew_status.store(true);
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    // Names the Park body's thread, so each step waits for the body's own wait, not the status poll's: the poll is
+    // always parked on the clock, so a waiter count is met while the body is still sending its GOTO (#2561).
+    std::atomic<std::thread::id> park_thread{};
+    const auto park_ended = std::make_shared<std::atomic<bool>>(false);  // the body thread never outlives it
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
         std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(
+        *driver, [&park_thread, park_ended](std::function<void()> body) {
+            std::thread thread([park_ended, body = std::move(body)] {
+                body();
+                park_ended->store(true);
+            });
+            park_thread.store(thread.get_id());
+            return thread;
+        });
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    // The status poll runs here, once per second of fake time, so its three bad replies latch the fault before the
+    // Park's 8 s hold ends. A live poll can be inside one exchange while the steps run, and then latches nothing.
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
 
     REQUIRE_NOTHROW(driver->park());
     bool surfaced = false;
+    // 120 steps: the stop after the failed Park is verified on the task clock (#2412).
     for (int i = 0; i < 120 && !surfaced; ++i) {
-        clock.wait_for_waiters(1, std::chrono::milliseconds(100));
+        REQUIRE((park_ended->load() || clock.wait_for_waiter_thread(park_thread.load(), std::chrono::seconds(5))));
         clock.advance(std::chrono::milliseconds(250));
-        clock.wait_for_woken_settled(std::chrono::seconds(2));
+        REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+        if (i % 4 == 3) {
+            alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+        }
         try {
             (void)driver->get_slewing();
         } catch (const alpacacore::AlpacaException& ex) {
@@ -1013,9 +992,8 @@ TEST_CASE("SynScan async - malformed Park status reply persists through Slewing"
 TEST_CASE("SynScan async - a Park tracking-stop failure persists through Slewing",
           "[synscan][telescope][async][parkfailure]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     ParkBodyThread park_body;
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
@@ -1067,13 +1045,18 @@ TEST_CASE("SynScan sync slew - superseded by AbortSlew, Park or MoveAxis throws 
          }},
         {"Park", [](alpacacore::TelescopeDriver& d, alpacacore::test::FakeTaskClock&) { d.park(); }},
         {"MoveAxis", [](alpacacore::TelescopeDriver& d, alpacacore::test::FakeTaskClock&) { d.move_axis(0, 0.5); }},
+        // #2263: a MoveAxis claims (or, stopping, cancels) its own axis only; the slew owns both, so either ends it.
+        {"MoveAxis Dec", [](alpacacore::TelescopeDriver& d, alpacacore::test::FakeTaskClock&) { d.move_axis(1, 0.5); }},
+        {"MoveAxis RA stop",
+         [](alpacacore::TelescopeDriver& d, alpacacore::test::FakeTaskClock&) { d.move_axis(0, 0.0); }},
+        {"MoveAxis Dec stop",
+         [](alpacacore::TelescopeDriver& d, alpacacore::test::FakeTaskClock&) { d.move_axis(1, 0.0); }},
     };
     for (const auto& c : cases) {
         INFO(c.name);
         alpacacore::test::FakeTaskClock clock;
-        auto st = std::make_shared<FakeSynScanState>();
-        st->clock = &clock;
-        alpacacore::test::FakeMountServer server(synscan_responder(st));
+        auto st = make_handset(clock);
+        alpacacore::test::FakeMountServer server(st->responder());
         REQUIRE(server.ok());
         auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
             0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -1091,7 +1074,7 @@ TEST_CASE("SynScan sync slew - superseded by AbortSlew, Park or MoveAxis throws 
             }
             done.store(true);
         });
-        REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5000));  // the GOTO is on the wire
+        REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));  // the GOTO is on the wire
         c.supersede(*driver, clock);
         // The slewer sleeps on the task clock between polls; step it until it has noticed.
         const bool finished = advance_until(clock, [&] { return done.load(); });
@@ -1104,9 +1087,8 @@ TEST_CASE("SynScan sync slew - superseded by AbortSlew, Park or MoveAxis throws 
 
 TEST_CASE("SynScan sync slew - uncontended slew returns normally", "[synscan][telescope][async]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -1142,9 +1124,8 @@ std::unique_ptr<alpacacore::TelescopeDriver> mk(int port, alpacacore::util::Task
 // Case A: saved park Dec 0; mount reads Dec +30 deg; GOTO acked, mount never moves.
 TEST_CASE("SynScan case A - refused park GOTO must not report AtPark", "[park][synscan]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
@@ -1169,9 +1150,8 @@ TEST_CASE("SynScan case A - refused park GOTO must not report AtPark", "[park][s
 
 TEST_CASE("SynScan case B - already at park target still parks", "[park][synscan]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
@@ -1193,7 +1173,7 @@ TEST_CASE("SynScan case B - already at park target still parks", "[park][synscan
 // The mount is held 3 h of RA from where SetPark stored the park position, and the status poll has read it (a stale
 // or unread origin never allows the far-miss repeat, #2763).
 void move_mount_away(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,
-                     FakeSynScanState& st) {
+                     FakeSynScanHandset& st) {
     st.set_position("20000000,00000000#");
     REQUIRE(advance_until(clock, [&] { return std::abs(driver.get_right_ascension() - 3.0) < 0.01; }));
 }
@@ -1201,9 +1181,8 @@ void move_mount_away(alpacacore::test::FakeTaskClock& clock, alpacacore::Telesco
 // #1105: the park GOTO runs no landing refinement, so the handset's far miss gets one repeat GOTO here.
 TEST_CASE("SynScan - a park GOTO the handset ends 49 arcmin off is repeated once and parks", "[park][synscan]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
@@ -1221,9 +1200,8 @@ TEST_CASE("SynScan - a park GOTO the handset ends 49 arcmin off is repeated once
 
 TEST_CASE("SynScan - a park that misses by 49 arcmin twice fails", "[park][synscan]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
@@ -1245,11 +1223,10 @@ TEST_CASE("SynScan - a park that misses by 49 arcmin twice fails", "[park][synsc
 TEST_CASE("SynScan - an alt-az park the mount does not reach fails and one it reaches parks", "[park][synscan]") {
     for (const bool moves : {false, true}) {
         alpacacore::test::FakeTaskClock clock;
-        auto st = std::make_shared<FakeSynScanState>();
-        st->clock = &clock;
+        auto st = make_handset(clock);
         st->model_id.store(128);  // AZ GOTO
         st->set_position("40000000,20000000#");
-        alpacacore::test::FakeMountServer server(synscan_responder(st));
+        alpacacore::test::FakeMountServer server(st->responder());
         REQUIRE(server.ok());
         auto driver = mk(server.port(), clock);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
@@ -1272,9 +1249,8 @@ TEST_CASE("SynScan - an alt-az park the mount does not reach fails and one it re
 TEST_CASE("SynScan - a park whose position check cannot read the mount fails without a repeat GOTO",
           "[park][synscan]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
@@ -1301,9 +1277,8 @@ TEST_CASE("SynScan - a park GOTO the mount never moves for, or a limit stops hal
           "[park][synscan][goto-safety]") {
     for (const bool refused : {true, false}) {
         alpacacore::test::FakeTaskClock clock;
-        auto st = std::make_shared<FakeSynScanState>();
-        st->clock = &clock;
-        alpacacore::test::FakeMountServer server(synscan_responder(st));
+        auto st = make_handset(clock);
+        alpacacore::test::FakeMountServer server(st->responder());
         REQUIRE(server.ok());
         auto driver = mk(server.port(), clock);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
@@ -1339,9 +1314,8 @@ TEST_CASE("SynScan - a park GOTO the mount never moves for, or a limit stops hal
 // cap of the #1105 shape) is not repeated either.
 TEST_CASE("SynScan - a park GOTO a limit stops in the last quarter is not repeated", "[park][synscan][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<FakeSynScanState>();
-    st->clock = &clock;
-    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
@@ -1365,5 +1339,3 @@ TEST_CASE("SynScan - a park GOTO a limit stops in the last quarter is not repeat
     CHECK(std::abs(driver->get_right_ascension() - 0.3) < 0.01);  // 3 h -> 0 h, stopped at 90%
     driver->set_connected(false);
 }
-
-#endif  // !_WIN32

@@ -30,14 +30,13 @@
 #include <vector>
 
 #include "catch2_compat.h"
-#include "driver_rig.h"
-#include "sidereal_time_check.h"
-
-#ifndef _WIN32
 #include "concurrency_stress.h"
+#include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
-#endif
+#include "hc_motion_rig.h"
+#include "sidereal_time_check.h"
 
 using alpacacore::DeviceType;
 
@@ -45,7 +44,6 @@ namespace {
 
 using alpacacore::test::require_alpaca_error;
 
-#ifndef _WIN32
 std::unique_ptr<alpacacore::TelescopeDriver> make_connected_driver(const alpacacore::test::FakeMountServer& server) {
     alpacacore::vendor::synscan::ConnectionInfo conn;
     conn.type = alpacacore::vendor::synscan::ConnectionType::Network;
@@ -57,7 +55,6 @@ std::unique_ptr<alpacacore::TelescopeDriver> make_connected_driver(const alpacac
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     return driver;
 }
-#endif
 
 } // namespace
 
@@ -121,6 +118,24 @@ TEST_CASE("SynScan Telescope Driver - Target Range Validation", "[synscan][teles
     require_alpaca_error([&]() { driver->set_target_declination(45.0); }, alpacacore::AlpacaError::NotConnected);
 }
 
+TEST_CASE("SynScan Telescope Driver - slew and sync arguments are checked before the connection",
+          "[synscan][telescope][unit]") {
+    // AGENTS.md: InvalidValue precedes the connection check (open-astro#2084).
+    alpacacore::vendor::synscan::ConnectionInfo conn;
+    conn.type = alpacacore::vendor::synscan::ConnectionType::Serial;
+    conn.port_path = "/dev/null";
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, conn, alpacacore::vendor::synscan::SynScanVersion::Auto);
+
+    require_alpaca_error([&]() { driver->slew_to_coordinates(25.0, 10.0); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->slew_to_coordinates_async(25.0, 10.0); },
+                         alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->sync_to_coordinates(25.0, 10.0); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->sync_to_coordinates(12.0, 91.0); }, alpacacore::AlpacaError::InvalidValue);
+    // A valid pair still reports the connection.
+    require_alpaca_error([&]() { driver->sync_to_coordinates(12.0, 10.0); }, alpacacore::AlpacaError::NotConnected);
+}
+
 TEST_CASE("SynScan Telescope Driver - Axis Rate Ranges", "[synscan][telescope][unit]") {
     alpacacore::vendor::synscan::ConnectionInfo conn;
     conn.type = alpacacore::vendor::synscan::ConnectionType::Serial;
@@ -155,7 +170,7 @@ TEST_CASE("SynScan Telescope Driver - Device metadata", "[synscan][telescope][un
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
         3, conn, alpacacore::vendor::synscan::SynScanVersion::Auto);
 
-    CHECK(driver->get_name() == "Sky-Watcher Mount (SynScan)");  // fallback before a model id is read
+    CHECK(driver->get_name() == "Sky-Watcher Telescope");  // fallback before a model id is read
     CHECK(driver->get_description() == "Sky-Watcher SynScan V3/V4 Mount Driver");
     CHECK(driver->get_driver_info() == "AlpacaCore SynScan Driver v0.1");
     CHECK(driver->get_driver_version() == alpacacore::kVersion);
@@ -174,27 +189,38 @@ TEST_CASE("SynScan Telescope Driver - Disconnected Behavior", "[synscan][telesco
     REQUIRE_FALSE(driver->get_connected());
 
     // Position queries require connection
-    CHECK_THROWS_AS(driver->get_right_ascension(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->get_declination(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->get_altitude(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->get_azimuth(), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)driver->get_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_declination(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_altitude(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_azimuth(); }, alpacacore::AlpacaError::NotConnected);
 
     // Tracking requires connection
-    CHECK_THROWS_AS(driver->get_tracking(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->set_tracking(true), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)driver->get_tracking(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_tracking(true); }, alpacacore::AlpacaError::NotConnected);
 
-    // Slew and park require connection (or target not set, both throw AlpacaException)
-    CHECK_THROWS_AS(driver->slew_to_target_async(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->park(), alpacacore::AlpacaException);
+    // Slew and park require connection; the connection check precedes the unset target (#2075)
+    require_alpaca_error([&] { driver->slew_to_target_async(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->park(); }, alpacacore::AlpacaError::NotConnected);
+
+    // Unsupported members report the connection first, then their NotImplemented answer once connected (#1919)
+    require_alpaca_error([&] { driver->set_declination_rate(0.0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_right_ascension_rate(0.0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_side_of_pier(0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_does_refraction(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_does_refraction(true); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_tracking_rate(0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->find_home(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->slew_to_alt_az(45.0, 180.0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->slew_to_alt_az_async(45.0, 180.0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->sync_to_alt_az(45.0, 180.0); }, alpacacore::AlpacaError::NotConnected);
 
     // Action and command methods
-    CHECK_THROWS_AS(driver->action("test", ""), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_blind("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_bool("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_string("test", false), alpacacore::AlpacaException);
+    require_alpaca_error([&] { driver->action("test", ""); }, alpacacore::AlpacaError::ActionNotImplemented);
+    require_alpaca_error([&] { driver->command_blind("test", false); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->command_bool("test", false); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->command_string("test", false); }, alpacacore::AlpacaError::NotConnected);
 }
 
-#ifndef _WIN32  // needs the fake mount server
 TEST_CASE("SynScan Telescope Driver - Target Coordinate Persistence", "[synscan][telescope][unit]") {
     // A target write needs the connection (decision 0009 rule 3, open-astro#1786).
     alpacacore::test::FakeMountServer server;
@@ -222,7 +248,6 @@ TEST_CASE("SynScan Telescope Driver - Target Coordinate Persistence", "[synscan]
     ALPACA_REQUIRE_APPROX(driver->get_target_declination(), 90.0);
     driver->set_connected(false);
 }
-#endif
 
 // Falsified by: AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp get_destination_side_of_pier: putting back
 // the old "<op>: RA out of range" / "<op>: Dec out of range" check, or changing the validate_ra_dec message text in
@@ -285,17 +310,15 @@ TEST_CASE("SynScan Telescope Driver - Telescope Properties", "[synscan][telescop
 
     CHECK(driver->get_interface_version() >= 3);
 
-    auto eq = driver->get_equatorial_system();
-    CHECK((eq == alpacacore::EquatorialSystem::Topocentric ||
-           eq == alpacacore::EquatorialSystem::J2000 ||
-           eq == alpacacore::EquatorialSystem::Other));
+    // Pinned, not an OR of every value (#1858): the driver reports J2000 coordinates.
+    CHECK(driver->get_equatorial_system() == alpacacore::EquatorialSystem::J2000);
 
     require_alpaca_error([&] { (void)driver->get_alignment_mode(); }, alpacacore::AlpacaError::NotConnected);
 
     auto rates = driver->get_tracking_rates();
     CHECK_FALSE(rates.empty());
 
-    CHECK(driver->get_slew_settle_time() >= 0);
+    require_alpaca_error([&] { (void)driver->get_slew_settle_time(); }, alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("SynScan Telescope Driver - ASCOM Error Codes", "[synscan][telescope][unit]") {
@@ -341,6 +364,24 @@ TEST_CASE("SynScan Telescope Driver - motion argument errors precede NotConnecte
     require_alpaca_error([&]() { driver->move_axis(0, 0.0); }, alpacacore::AlpacaError::NotConnected);
 }
 
+// #2258: the command gate checks the PulseGuide direction before the duration, so a call with both wrong names the
+// direction (before the gate, SynScan named the duration). The code is InvalidValue either way.
+TEST_CASE("SynScan Telescope Driver - a PulseGuide with a bad direction and a negative duration names the direction",
+          "[synscan][telescope][unit]") {
+    alpacacore::vendor::synscan::ConnectionInfo conn;
+    conn.type = alpacacore::vendor::synscan::ConnectionType::Serial;
+    conn.port_path = "/dev/null";
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, conn, alpacacore::vendor::synscan::SynScanVersion::Auto);
+    try {
+        driver->pulse_guide(5, -1);
+        FAIL("a bad direction and a negative duration must be refused");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::InvalidValue);
+        CHECK(std::string(e.what()) == "Invalid PulseGuide direction");
+    }
+}
+
 // open-astro#1786: the guide-rate range check (0 to 1x sidereal, per axis) ran
 // after the connection check, so a disconnected mount answered an out-of-range
 // GuideRateRightAscension or GuideRateDeclination write with NotConnected.
@@ -378,7 +419,6 @@ TEST_CASE("SynScan Telescope Driver - guide-rate range errors precede NotConnect
 // flag let a write to either unlock both, so a client reading the target it
 // did not set got a default 0 rather than an error -- which ConformU reports as
 // "Read before write should generate an error and didn't".
-#ifndef _WIN32  // needs the fake mount server
 TEST_CASE("SynScan Telescope Driver - the two target properties are independent", "[synscan][telescope][unit]") {
     alpacacore::test::FakeMountServer server;
     REQUIRE(server.ok());
@@ -406,9 +446,6 @@ TEST_CASE("SynScan Telescope Driver - the two target properties are independent"
     CHECK(driver->get_target_declination() == -30.25);
     driver->set_connected(false);
 }
-#endif
-
-#ifndef _WIN32
 
 TEST_CASE("SynScan Telescope Driver - UTCDate requires a mount sample or successful write without getter I/O",
           "[synscan][telescope][unit][utcdate]") {
@@ -859,7 +896,10 @@ TEST_CASE("SynScan Telescope Driver - AbortSlew reports a stop it could not send
         CHECK(axis_stops == 4);  // each axis gets both stop directions
     }
 
-    SECTION("a dropped link throws DriverException and keeps the slew error observable") {
+    // Over TCP the dropped connection is a lost link at once (decision 0009 rule 2a, #2718): AbortSlew reports the
+    // stops it could not send, and the Slewing read that follows answers NotConnected; neither waits for the
+    // staleness bound.
+    SECTION("a dropped link is lost at once: AbortSlew reports it and Slewing throws NotConnected") {
         REQUIRE(server.drop_connections());
         try {
             driver->abort_slew();
@@ -868,12 +908,12 @@ TEST_CASE("SynScan Telescope Driver - AbortSlew reports a stop it could not send
             CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
             CHECK(std::string(ex.what()).rfind("AbortSlew stop failed: ", 0) == 0);
         }
+        CHECK_FALSE(driver->get_connected());
         try {
             (void)driver->get_slewing();
-            FAIL("Slewing returned a completion value after the stop failed");
+            FAIL("Slewing returned a value over a lost link");
         } catch (const alpacacore::AlpacaException& ex) {
-            CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
-            CHECK(std::string(ex.what()).rfind("AbortSlew stop failed: ", 0) == 0);
+            CHECK(ex.error_code() == alpacacore::AlpacaError::NotConnected);
         }
     }
 
@@ -939,14 +979,18 @@ TEST_CASE("SynScan Telescope Driver - a cancelled pulse whose stop fails logs th
         CHECK(errors == 1);
     }
 
-    // Falsified by: synscan_telescope_driver.cpp run_pulse_stop_body cancel branch, drop the manual_axis_slewing_
-    // write: the replacement is then refused with the link error instead of InvalidOperation.
-    SECTION("a replacement pulse is refused while the axis may still be moving") {
+    // The dropped TCP link is a lost link at once (decision 0009 rule 2a, #2718), so after AbortSlew's stops fail
+    // a pulse is refused with NotConnected: the link, not the cancelled pulse's axis, is the reason. (The
+    // InvalidOperation "axis may still be moving" refusal needs a failed stop on a link that stays up, which a
+    // blind send over TCP cannot give.)
+    SECTION("after the cancel over a dropped link a pulse is refused as NotConnected") {
+        // abort_slew's own write meets the lost link, so it throws NotConnected (decision 0009 rule 2a, #2718).
+        require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::NotConnected);
         try {
-            driver->pulse_guide(2, 300);  // cancels and joins the first pulse; its stop fails
-            FAIL("PulseGuide started although the cancelled pulse's stop failed");
+            driver->pulse_guide(2, 300);
+            FAIL("PulseGuide started over a lost link");
         } catch (const alpacacore::AlpacaException& ex) {
-            CHECK(ex.error_code() == alpacacore::AlpacaError::InvalidOperation);
+            CHECK(ex.error_code() == alpacacore::AlpacaError::NotConnected);
         }
         CHECK(errors == 1);
         driver.reset();
@@ -1015,14 +1059,14 @@ TEST_CASE("SynScan Telescope Driver - failed tracking restore after an RA stop d
         REQUIRE(driver->get_slewing());
         fail_t->store(true);
         // AbortSlew verifies its stop on the task clock (#2412).
-        CHECK_THROWS_AS(alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); }),
-                        alpacacore::AlpacaException);
+        require_alpaca_error([&] { alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); }); },
+                             alpacacore::AlpacaError::DriverException);
     }
     SECTION("MoveAxis stop") {
         driver->move_axis(0, 1.0);
         REQUIRE(driver->get_slewing());
         fail_t->store(true);
-        CHECK_THROWS_AS(driver->move_axis(0, 0.0), alpacacore::AlpacaException);
+        require_alpaca_error([&] { driver->move_axis(0, 0.0); }, alpacacore::AlpacaError::DriverException);
     }
     SECTION("PulseGuide end") {
         driver->pulse_guide(2, 300);  // East, RA
@@ -1143,8 +1187,6 @@ TEST_CASE("SynScan Telescope Driver - AbortSlew after a failed pulse-guide end r
     driver->set_connected(false);
 }
 
-#endif  // _WIN32
-
 // #1298: the LST helper cut UTC to whole seconds.
 TEST_CASE("SynScan Telescope Driver - SiderealTime follows the clock to under a second", "[synscan][telescope][unit]") {
     alpacacore::vendor::synscan::ConnectionInfo conn;
@@ -1176,17 +1218,50 @@ TEST_CASE("SynScan Telescope Driver spec audit - DestinationSideOfPier rejects o
                          alpacacore::AlpacaError::InvalidValue);
 }
 
-TEST_CASE("SynScan Telescope Driver spec audit - DoesRefraction is not implemented",
+TEST_CASE("SynScan Telescope Driver - connected unsupported members keep their NotImplemented answers",
           "[synscan][telescope][unit][spec-audit]") {
-    alpacacore::vendor::synscan::ConnectionInfo conn;
-    conn.type = alpacacore::vendor::synscan::ConnectionType::Serial;
-    conn.port_path = "/dev/null";
-    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
-        0, conn, alpacacore::vendor::synscan::SynScanVersion::Auto);
-    // The driver applies no refraction correction: ITelescopeV4 has it raise on read and on write.
+    alpacacore::test::FakeMountServer server;
+    REQUIRE(server.ok());
+    auto driver = make_connected_driver(server);
+    REQUIRE(driver->get_connected());
+
+    // The connection check comes first (#1919); once connected each absent capability keeps its ITelescopeV4 answer.
+    // The driver applies no refraction correction, so DoesRefraction raises on read and on write.
+    require_alpaca_error([&] { driver->set_declination_rate(0.0); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { driver->set_right_ascension_rate(0.0); },
+                         alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { driver->set_side_of_pier(0); }, alpacacore::AlpacaError::PropertyNotImplemented);
     require_alpaca_error([&] { (void)driver->get_does_refraction(); }, alpacacore::AlpacaError::PropertyNotImplemented);
     require_alpaca_error([&] { driver->set_does_refraction(true); }, alpacacore::AlpacaError::PropertyNotImplemented);
     require_alpaca_error([&] { driver->set_does_refraction(false); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { driver->set_tracking_rate(0); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { driver->find_home(); }, alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&] { driver->slew_to_alt_az(45.0, 180.0); }, alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&] { driver->slew_to_alt_az_async(45.0, 180.0); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&] { driver->sync_to_alt_az(45.0, 180.0); }, alpacacore::AlpacaError::MethodNotImplemented);
+    driver->set_connected(false);
+}
+
+// Issue #1867: the driver applies no rate offset, so a connected DeclinationRate and RightAscensionRate read 0.0
+// (their setters are PropertyNotImplemented, above), and Tracking is settable.
+TEST_CASE("SynScan Telescope Driver - connected rate getters read zero and CanSetTracking is true",
+          "[synscan][telescope][unit][spec-audit]") {
+    alpacacore::test::FakeMountServer server;
+    REQUIRE(server.ok());
+    auto driver = make_connected_driver(server);
+    REQUIRE(driver->get_connected());
+
+    CHECK(driver->get_can_set_tracking());
+    CHECK_FALSE(driver->get_can_set_declination_rate());
+    CHECK_FALSE(driver->get_can_set_right_ascension_rate());
+    CHECK(driver->get_declination_rate() == 0.0);
+    CHECK(driver->get_right_ascension_rate() == 0.0);
+
+    driver->set_connected(false);
+    // Disconnected, both getters check the connection.
+    require_alpaca_error([&] { (void)driver->get_declination_rate(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_right_ascension_rate(); }, alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("SynScan Telescope Driver spec audit - SiteElevation never set throws InvalidOperation",
@@ -1200,4 +1275,101 @@ TEST_CASE("SynScan Telescope Driver spec audit - SiteElevation never set throws 
     require_alpaca_error([&] { (void)driver->get_site_elevation(); }, alpacacore::AlpacaError::InvalidOperation);
     driver->set_site_elevation(42.0);
     CHECK(driver->get_site_elevation() == 42.0);
+}
+
+// FakeSynScanHandset in ConformU mode (#2692): the handset wire answered from FakeMountMotionModel, driven by a clock
+// the case advances. The cases talk to the responder directly, as test_ioptron_fake_motion_mode.cpp does.
+namespace {
+
+using std::chrono::seconds;
+
+using ModelledHandset = alpacacore::test::HcMotionRig<alpacacore::test::FakeSynScanHandset>;
+
+}  // namespace
+
+TEST_CASE("FakeSynScanHandset ConformU mode: a GOTO reports slewing and the target only after its travel time",
+          "[synscan][fake][mount-model][unit]") {
+    ModelledHandset rig;
+    REQUIRE(rig.handset.motion() != nullptr);
+    rig.ask(std::string("T") + '\x02');
+    const double aim_ra = std::fmod(rig.handset.motion()->lst_hours() + 1.0, 24.0);
+    const double dec_before = rig.dec_degrees();
+    REQUIRE(rig.ask("r" + ModelledHandset::pair_of(aim_ra * 15.0, -30.0)) == "#");
+
+    CHECK(rig.slewing());
+    rig.advance(seconds(5));
+    CHECK(rig.slewing());
+    const double mid = rig.dec_degrees();
+    CHECK(mid != Catch::Approx(dec_before).margin(0.5));
+    CHECK(mid != Catch::Approx(-30.0).margin(0.5));  // on its way, not there
+
+    rig.advance(seconds(60));
+    CHECK_FALSE(rig.slewing());
+    CHECK(rig.dec_degrees() == Catch::Approx(-30.0).margin(1e-3));
+    CHECK(ModelledHandset::ra_gap_hours(rig.ra_hours(), aim_ra) == Catch::Approx(0.0).margin(1e-4));
+}
+
+TEST_CASE("FakeSynScanHandset ConformU mode: a Sync re-labels the reported position",
+          "[synscan][fake][mount-model][unit]") {
+    ModelledHandset rig;
+    const double dec_before = rig.dec_degrees();
+    REQUIRE(rig.ask("s" + ModelledHandset::pair_of(90.0, 40.0)) == "#");  // 6 h, +40 degrees
+    CHECK(rig.dec_degrees() != Catch::Approx(dec_before).margin(1.0));
+    CHECK(rig.dec_degrees() == Catch::Approx(40.0).margin(1e-3));
+    CHECK(rig.ra_hours() == Catch::Approx(6.0).margin(1e-4));
+    CHECK_FALSE(rig.slewing());  // a sync moves nothing
+}
+
+TEST_CASE("FakeSynScanHandset ConformU mode: tracking holds RA and stopped tracking lets it drift east",
+          "[synscan][fake][mount-model][unit]") {
+    ModelledHandset rig;
+    rig.ask("s" + ModelledHandset::pair_of(90.0, 40.0));
+    rig.ask(std::string("T") + '\x02');
+    CHECK(rig.ask("t") == std::string(1, '\x02') + "#");
+    rig.advance(seconds(600));
+    CHECK(rig.ra_hours() == Catch::Approx(6.0).margin(1e-4));  // tracking: the sky position holds
+
+    REQUIRE(rig.ask(std::string("T") + '\0') == "#");
+    CHECK(rig.ask("t") == std::string(1, '\0') + "#");
+    rig.advance(seconds(600));
+    // An hour of sidereal time is 1.00274 hours of RA east; 600 s is 600 * 360.98564736629 / 86400 degrees.
+    CHECK(rig.ra_hours() == Catch::Approx(6.0 + 600.0 * 360.98564736629 / 86400.0 / 15.0).margin(1e-3));
+}
+
+TEST_CASE("FakeSynScanHandset ConformU mode: a variable-rate move moves its axis and replaces tracking",
+          "[synscan][fake][mount-model][unit]") {
+    ModelledHandset rig;
+    rig.ask("s" + ModelledHandset::pair_of(90.0, 40.0));
+    rig.ask(std::string("T") + '\x02');
+    // Dec at 600"/s (scaled by 4: 2400 = 0x0960), positive (code 6). The mount points west ('W', OTA east of the pier),
+    // where the Dec motor runs the other way (the driver sends code 7 for north there), so code 6 runs Dec south.
+    const std::string dec_north = std::string("P\x03\x11\x06\x09\x60\0\0", 8);
+    REQUIRE(rig.ask(dec_north) == "#");
+    rig.advance(seconds(10));
+    REQUIRE(rig.ask("p") == "W#");
+    CHECK(rig.dec_degrees() == Catch::Approx(40.0 - 600.0 * 10.0 / 3600.0).margin(1e-2));
+    rig.ask(std::string("P\x03\x11\x06\0\0\0\0", 8));
+    const double stopped = rig.dec_degrees();
+    rig.advance(seconds(10));
+    CHECK(rig.dec_degrees() == Catch::Approx(stopped).margin(1e-6));
+
+    // An RA variable-rate move replaces tracking: the handset's mode reads 0 until a T write.
+    rig.ask(std::string("P\x03\x10\x07\0\x04\0\0", 8));
+    CHECK(rig.ask("t") == std::string(1, '\0') + "#");
+}
+
+TEST_CASE("FakeSynScanHandset ConformU mode: a fixed-rate move runs its axis at its sidereal multiple",
+          "[synscan][fake][mount-model][unit]") {
+    ModelledHandset rig;
+    rig.ask("s" + ModelledHandset::pair_of(90.0, 40.0));
+    rig.ask(std::string("T") + '\x02');
+    constexpr double kSiderealDegPerSec = 360.98564736629 / 86400.0;
+    // Fixed rate 3 (8x sidereal) on the Dec motor, positive (code 36).
+    REQUIRE(rig.ask(std::string("P\x02\x11\x24\x03\0\0\0", 8)) == "#");
+    rig.advance(seconds(10));
+    CHECK(rig.dec_degrees() == Catch::Approx(40.0 + 8.0 * kSiderealDegPerSec * 10.0).margin(1e-3));
+    REQUIRE(rig.ask(std::string("P\x02\x11\x25\0\0\0\0", 8)) == "#");  // rate 0: the stop
+    const double stopped = rig.dec_degrees();
+    rig.advance(seconds(10));
+    CHECK(rig.dec_degrees() == Catch::Approx(stopped).margin(1e-6));
 }
