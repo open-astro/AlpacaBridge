@@ -3287,6 +3287,10 @@ TEST_CASE("Celestron Telescope Driver - enabling Tracking while parked is refuse
 TEST_CASE("Celestron Telescope Driver - a short blocking slew lands and restores tracking before the 8 s hold ends",
           "[celestron][telescope][fake][mount-model][unit]") {
     ModelledNexStar rig;
+    // The driver reads the sidereal time from the host clock, and the forced flip it refuses (#2767) follows from that
+    // hour angle and the pier side the model reports from its own. The model's clock starts at the host's so the two
+    // agree; on the rig's fixed 2026-01-01 clock the case wanted the flip for part of every day.
+    *rig.now = std::chrono::system_clock::now();
     alpacacore::test::FakeMountServer server(rig.handset.responder());
     REQUIRE(server.ok());
     alpacacore::vendor::celestron::ConnectionInfo conn;

@@ -1,0 +1,2 @@
+### Fixed (tests)
+- **The NexStar short blocking slew case no longer fails for part of every day**, AlpacaCore tests. The driver takes the sidereal time from the host clock, while the case's mount model ran on a fixed 2026-01-01 clock, so the driver saw the target at a different hour angle and refused the forced meridian flip it then wanted (#2767): "SlewToCoordinates refused: the target needs a forced meridian flip" (CI shard 1/3 on PR #2911 and PR #2915). The model's clock now starts at the host clock.
