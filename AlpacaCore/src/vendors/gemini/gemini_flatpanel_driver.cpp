@@ -31,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::gemini {
 
@@ -471,9 +472,10 @@ public:
             spawn = g_slot_spawn;
         }
         if (spawn) {
-            cover_op_.set_spawn_for_testing([spawn](std::function<void()> body) { return spawn("cover", body); });
+            cover_op_.set_spawn_for_testing(
+                [spawn](std::function<void()> body) { return spawn("cover", std::move(body)); });
             calibrator_op_.set_spawn_for_testing(
-                [spawn](std::function<void()> body) { return spawn("calibrator", body); });
+                [spawn](std::function<void()> body) { return spawn("calibrator", std::move(body)); });
         }
     }
 
