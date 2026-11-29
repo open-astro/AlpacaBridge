@@ -11,8 +11,8 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // Issue #2765, iOptron: a site latitude or longitude write changes the limit maths of a motion under way, so it is
-// refused while the mount moves. A hemisphere flip, or a latitude change over 1 degree, needs the mount parked or at
-// Home. An accepted write logs the old and the new value.
+// refused while the mount moves. A hemisphere flip needs the mount parked or at Home. An accepted write logs the old
+// and the new value.
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/telescope_driver.h>
