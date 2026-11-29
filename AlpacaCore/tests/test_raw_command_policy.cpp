@@ -93,6 +93,13 @@ TEST_CASE("Raw command policy: OnStep passes gets and the exact reads, never a s
     CHECK(refused(p, ":G" + std::string(80, 'X') + "#"));
 }
 
+TEST_CASE("Raw command policy: OnStep refuses an unlisted :G get", "[goto-safety][raw-command-policy]") {
+    const auto p = RawCommandProtocol::OnStep;
+    CHECK(refused(p, ":GXZZ#"));  // in neither firmware
+    CHECK(refused(p, ":GQ#"));    // in neither firmware
+    CHECK(refused(p, ":GXFA#"));  // OnStep 4.x resets its worst-loop-time counter
+}
+
 TEST_CASE("Raw command policy: Sky-Watcher direct passes no-data inquiries and the two extended inquiries",
           "[goto-safety][raw-command-policy]") {
     const auto p = RawCommandProtocol::SkyWatcherDirect;
