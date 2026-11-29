@@ -26,11 +26,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::touptek {
 
@@ -317,6 +319,7 @@ public:
         if (position < 0) {
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
+        std::function<void()> io_wait_hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             // The connection check: handle_ and the slot count are published and cleared together under
@@ -328,7 +331,9 @@ public:
             if (position >= slots_.slot_count().value_or(0)) {
                 throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
             }
+            io_wait_hook = move_io_wait_hook_;
         }
+        if (io_wait_hook) io_wait_hook();  // test seam: the window the I/O-lock check below guards
         try {
             std::lock_guard<std::mutex> io(io_mutex_);
             // Race (invariant B4 i): mutex_ was released after validation, so a disconnect can win the I/O
@@ -367,6 +372,11 @@ public:
     void set_names(const std::vector<std::string>& names) override {
         std::lock_guard<std::mutex> lock(mutex_);
         slots_.set_names(names);
+    }
+
+    void set_move_io_wait_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        move_io_wait_hook_ = std::move(hook);
     }
 
 private:
@@ -485,6 +495,8 @@ private:
     std::mutex transition_mutex_;
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
+    // Guarded by mutex_. Test seam (set_move_io_wait_hook_for_testing); empty in production.
+    std::function<void()> move_io_wait_hook_;
     mutable util::TtlStatusCache<Status> status_cache_;
 };
 
@@ -506,6 +518,12 @@ std::unique_ptr<FilterWheelDriver> create_touptek_filterwheel_by_index(int devic
 std::unique_ptr<FilterWheelDriver> create_touptek_filterwheel_by_id(int device_number, const std::string& wheel_id,
                                                                     ToupTekSDK& sdk, util::TaskClock& clock) {
     return std::make_unique<ToupTekFilterWheelDriver>(device_number, std::nullopt, wheel_id, sdk, clock);
+}
+
+void set_move_io_wait_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
+    if (auto* wheel = dynamic_cast<ToupTekFilterWheelDriver*>(&driver)) {
+        wheel->set_move_io_wait_hook_for_testing(std::move(hook));
+    }
 }
 
 }  // namespace alpacacore::vendor::touptek

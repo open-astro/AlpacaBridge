@@ -591,29 +591,21 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a move that waits out a disconnect 
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeToupTekSDK fake;
     fake.wheels.push_back(fake_wheel());
-    alpacacore::test::Latch first_move;
-    std::atomic<bool> hold{false};
-    fake.before_call = [&](const std::string& fn) {
-        if (fn == "set_filter_wheel_position" && hold.exchange(false)) first_move.block();
-    };
     auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
     REQUIRE(connect_stepping(*driver, clock) == 0);
 
-    hold = true;
-    auto holder = std::async(std::launch::async, [&] { return worker_code_of([&] { driver->set_position(1); }); });
-    REQUIRE(first_move.wait_entered());  // the first move holds the I/O lock inside the SDK call
-    auto waiter = std::async(std::launch::async, [&] { return worker_code_of([&] { driver->set_position(2); }); });
-    // Real time, not a driver timer: no call marks the waiter parked on the I/O lock after its validation, so
-    // give it that long to get there before the disconnect clears the session.
-    std::this_thread::sleep_for(100ms);
-    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
-    REQUIRE(wait_until([&] { return !driver->get_connected(); }));
-    first_move.release();
-
-    CHECK(holder.get() == 0);
-    CHECK(waiter.get() == AlpacaError::NotConnected);
-    disconnect.get();
-    CHECK(fake.call_count("set_filter_wheel_position") == 1);
+    // The seam runs after the move passed its checks under the state lock and before it takes the I/O lock: a
+    // whole disconnect lands there, so the move must find the wheel closed under the I/O lock (#2037).
+    int disconnects = 0;
+    alpacacore::vendor::touptek::set_move_io_wait_hook_for_testing(*driver, [&] {
+        if (disconnects++ == 0) driver->set_connected(false);
+    });
+    std::string message;
+    CHECK(error_code_of([&] { driver->set_position(2); }, &message) == AlpacaError::NotConnected);
+    CHECK(message == "Filter wheel not connected");
+    CHECK(disconnects == 1);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("set_filter_wheel_position") == 0);  // the closed wheel was never moved
     CHECK(fake.ref_count("fake-afw-0") == 0);
 }
 
