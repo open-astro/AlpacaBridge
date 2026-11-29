@@ -742,6 +742,22 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - a move not renewed within 60 s is 
     CHECK_FALSE(t.get_slewing());
 }
 
+// #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
+// silence interval.
+TEST_CASE("Remote Alpaca Telescope MoveAxis - a cap stop ends that MoveAxis in the lease book",
+          "[remotealpaca][telescope][goto-safety][move-axis-lease]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    auto& book = t.move_axis_leases();
+    t.move_axis(0, 2.0);
+    book.note_move_axis("client-1", 0, 2.0, std::chrono::steady_clock::now(), book.generation());
+    run_to_cap(rig);
+    CHECK(book.move_axis_running());
+    REQUIRE(stop_steps_until_raised(rig, 40) >= 0);  // the cap's verified stop was kept
+    CHECK_FALSE(book.move_axis_running());
+}
+
 TEST_CASE("Remote Alpaca Telescope MoveAxis - each new MoveAxis starts the 60 s bound again",
           "[remotealpaca][telescope][goto-safety]") {
     Rig rig;

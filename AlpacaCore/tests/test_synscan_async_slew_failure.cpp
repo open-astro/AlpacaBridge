@@ -2525,6 +2525,21 @@ TEST_CASE("SynScan MoveAxis - a MoveAxis not renewed for 60 s is stopped and Sle
     CHECK(read_slewing(*rig.driver) == SlewingRead::False);
 }
 
+// #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
+// silence interval.
+TEST_CASE("SynScan MoveAxis - a 60 s bound stop ends that MoveAxis in the lease book",
+          "[synscan][telescope][goto-safety][move-axis-lease]") {
+    MoveAxisBoundRig rig;
+    auto& book = rig.driver->move_axis_leases();
+    rig.start_move(1);
+    book.note_move_axis("client-1", 1, 1.0, std::chrono::steady_clock::now(), book.generation());
+    rig.advance(std::chrono::seconds(59));
+    CHECK(book.move_axis_running());
+    rig.advance(std::chrono::seconds(2));
+    REQUIRE(read_slewing(*rig.driver) == SlewingRead::Threw);  // the cap's verified stop was kept
+    CHECK_FALSE(book.move_axis_running());
+}
+
 // #2412: a rate command that threw may still have reached the handset, which then moves the axis. The driver cannot
 // know, so it fails closed on a link that stays up. Over TCP the write that fails on a socket the peer closed is a
 // lost link at once (decision 0009 rule 2a, #2718), so the premise of a bound watching the axis over a live link

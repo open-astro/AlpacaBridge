@@ -1038,6 +1038,7 @@ private:
             proxy_.with_state([this, axis, &ctx, &kept](Proxy::State&) {
                 if (ctx.stop_reason() != util::StopReason::None || !get_connected()) return;
                 axis_moving_[static_cast<std::size_t>(axis)] = false;
+                move_axis_leases().note_axis_stopped(axis);  // #2856: so does the book's MoveAxis
                 motion_error_ = kept;
             });
             ALPACA_LOG_INFO(detail::kComponent, "Upstream telescope: " + kept);

@@ -3751,6 +3751,7 @@ private:
             ALPACA_LOG_WARN("iOptron", last_slew_error_);
             return;
         }
+        move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         last_slew_error_ = expired;
         (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = false;
         try {

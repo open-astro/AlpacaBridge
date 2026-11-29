@@ -6816,6 +6816,34 @@ TEST_CASE("SkyWatcher async - a MoveAxis with no new call is stopped after 60 s"
     driver->set_connected(false);
 }
 
+// #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
+// silence interval.
+TEST_CASE("SkyWatcher async - a MoveAxis cap stop ends that MoveAxis in the lease book",
+          "[skywatcher][async][moveaxis][goto-safety][move-axis-lease]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    auto& book = driver->move_axis_leases();
+    driver->move_axis(1, 1.0);
+    book.note_move_axis("client-1", 1, 1.0, std::chrono::steady_clock::now(), book.generation());
+    REQUIRE(mount.axis_running(2));
+    for (int i = 0; i < 59; ++i) {
+        REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));
+        clock.advance(std::chrono::seconds(1));
+        REQUIRE(clock.wait_for_woken_settled(kRendezvous));
+    }
+    CHECK(book.move_axis_running());
+    for (int i = 0; i < 24; ++i) {
+        REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
+        clock.advance(std::chrono::milliseconds(250));
+        REQUIRE(clock.wait_for_woken_settled(kRendezvous));
+    }
+    REQUIRE_THROWS_AS(driver->get_slewing(), alpacacore::AlpacaException);  // the cap's verified stop was kept
+    CHECK_FALSE(book.move_axis_running());
+    driver->set_connected(false);
+}
+
 // open-astro#2407: SiteLongitude sets the sidereal time a goto aims by and the limit guard measures by, so it is
 // refused while a driver motion runs and accepted again once it ends. UTCDate is not (decision 0001 rule 2).
 TEST_CASE("SkyWatcher async - SiteLongitude is refused while a MoveAxis runs",

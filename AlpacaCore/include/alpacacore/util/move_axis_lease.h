@@ -158,6 +158,22 @@ public:
         }
     }
 
+    /**
+     * @brief The driver itself stopped @p axis: its MoveAxis cap fired (open-astro#2856).
+     *
+     * Drops that axis's running flag and entry, as MoveAxis(axis, 0) does; the other axes and the generation stay.
+     * The driver calls it under its own state lock, where a renewal MoveAxis supersedes the cap, so a renewal is
+     * always noted after it. Ignored for an axis outside 0..2.
+     */
+    void note_axis_stopped(int axis) {
+        if (axis < 0 || axis >= kAxes) {
+            return;
+        }
+        const std::lock_guard<std::mutex> lock(mutex_);
+        running_[static_cast<std::size_t>(axis)] = false;
+        entries_[static_cast<std::size_t>(axis)].reset();
+    }
+
     /// Drops every lease, entry and running flag: the device itself disconnected.
     void clear() {
         const std::lock_guard<std::mutex> lock(mutex_);
