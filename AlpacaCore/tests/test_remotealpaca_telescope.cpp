@@ -450,6 +450,55 @@ TEST_CASE("Remote Alpaca Telescope rate offsets - a stale frame is served as it 
     remote::set_poll_paused_for_testing(t, false);
 }
 
+// #2923: a sync while an offset runs anchors the model at the synced position, now: Declination reads the synced
+// value at once and moves on at the offset from there. Without the anchor, the synced position would be extrapolated
+// from the time the held frame was measured.
+TEST_CASE("Remote Alpaca Telescope rate offsets - a sync anchors the model at the synced position",
+          "[remotealpaca][telescope][unit]") {
+    OffsetMount mount;
+    Rig rig(std::chrono::seconds(2));
+    mount.install(rig);
+    rig.connect();
+    auto& t = *rig.driver;
+    mount.change(rig, 0.0, 36.0 / 3600.0);
+    t.set_declination_rate(36.0);
+    rig.poll(std::chrono::seconds(2));
+    rig.clock.advance(std::chrono::seconds(1));  // the held frame is 1 s old at the sync
+    SECTION("SyncToCoordinates") { t.sync_to_coordinates(8.0, 40.0); }
+    SECTION("SyncToTarget") {
+        t.set_target_right_ascension(8.0);
+        t.set_target_declination(40.0);
+        t.sync_to_target();
+    }
+    CHECK(t.get_right_ascension() == 8.0);
+    CHECK(t.get_declination() == 40.0);
+    rig.clock.advance(std::chrono::seconds(1));
+    CHECK(std::abs(t.get_declination() - 40.01) < 1e-9);
+}
+
+// #2923: AbortSlew, a MoveAxis stop, a Tracking write and SyncToAltAz drop the model. The rate write anchored it at
+// the write (no poll since); after the command, Declination is the frame as read until a frame measured after the
+// command anchors the model again, where the old anchor would have moved it on by the offset (36 arcsec, 0.01 degree).
+TEST_CASE("Remote Alpaca Telescope rate offsets - a command that moves the mount or turns Tracking drops the model",
+          "[remotealpaca][telescope][unit]") {
+    OffsetMount mount;
+    Rig rig(std::chrono::seconds(2));
+    mount.install(rig);
+    rig.connect();
+    auto& t = *rig.driver;
+    mount.change(rig, 0.0, 36.0 / 3600.0);
+    t.set_declination_rate(36.0);
+    rig.clock.advance(std::chrono::seconds(1));
+    double moved = 0.0;
+    SECTION("the model runs") { moved = 0.01; }
+    SECTION("AbortSlew") { t.abort_slew(); }
+    SECTION("a MoveAxis stop") { t.move_axis(1, 0.0); }
+    SECTION("a Tracking write") { t.set_tracking(true); }
+    SECTION("SyncToAltAz") { t.sync_to_alt_az(45.0, 90.0); }
+    CAPTURE(moved);
+    CHECK(std::abs(t.get_declination() - 30.0 - moved) < 1e-9);  // the frame measured at Connect read 30
+}
+
 TEST_CASE(
     "Remote Alpaca Telescope Driver - SlewToCoordinatesAsync is forwarded and Slewing and the targets read at once",
     "[remotealpaca][telescope][unit]") {

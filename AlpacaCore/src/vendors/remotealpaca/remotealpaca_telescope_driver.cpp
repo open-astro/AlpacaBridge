@@ -559,8 +559,8 @@ public:
         require_frame();
         run([this, tracking](util::OperationContext& ctx) {
             proxy_.client().put("tracking", {{"Tracking", on_off(tracking)}});
+            drop_offset_model();  // first: a read between the two never extrapolates the old frame as tracking
             write_frame(ctx, [tracking](Frame& frame) { frame.tracking = set_to(tracking); });
-            drop_offset_model();
         });
     }
 
