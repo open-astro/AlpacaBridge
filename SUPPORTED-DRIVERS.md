@@ -442,7 +442,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the FilterWheel de
 
 ## Focuser Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device of another Alpaca server through this one. `IsMoving` and `Position` are the values of the last poll of the other server; a `Move` reads `IsMoving` true at once, and `Halt` is sent even while the polls fail. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device of another Alpaca server through this one. `IsMoving` and `Position` are the values of the last poll of the other server; a `Move` reads `IsMoving` true at once, and `Halt` is sent even while the polls fail. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-focuser-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 ### Astroasis
 
