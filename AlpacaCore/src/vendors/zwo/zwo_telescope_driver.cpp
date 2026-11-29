@@ -875,9 +875,13 @@ public:
             return util::format_findhome_sensor_search(sensor_search, util::kFindHomeGotoStoredHome, "");
         }
         if (util::is_motion_safety_action(action_name)) {
-            // #2819: SideOfPier is the hour-angle model with a site; the horizon and height limits are the firmware's.
+            // #2819: SideOfPier is the hour-angle model with a site. driver_limits is false: the firmware's horizon and
+            // height limits hold on GoTo, but its meridian limit (:STa, read by :GTa) is documented for tracking only
+            // (error 8, protocol v2.1) and the driver does not read it.
+            // TODO(#2819): check on an AM5 whether GoTo respects the :STa meridian setting; if it does, read :GTa at
+            // connect and report true while a limit is set.
             if (!get_connected()) throw AlpacaException("Telescope is not connected", AlpacaError::NotConnected);
-            return util::format_motion_safety(!allow_raw_motion_commands(), util::PierSideSource::HaModel, true);
+            return util::format_motion_safety(!allow_raw_motion_commands(), util::PierSideSource::HaModel, false);
         }
         throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
     }

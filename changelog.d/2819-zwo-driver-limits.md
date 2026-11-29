@@ -1,0 +1,2 @@
+### Fixed
+- **ZWO AM `motionsafety` no longer claims driver limits** (AlpacaCore, #2819 follow-up): the Action now reports `driver_limits:false` on ZWO AM mounts. The firmware's horizon and height limits hold on GoTo, but its meridian limit (`:STa`) is documented for tracking only and the driver does not read it, so the rule (an altitude and a meridian limit on every slew) does not hold. A polar-alignment client keeps its own limits on these mounts.

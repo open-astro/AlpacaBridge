@@ -2541,7 +2541,7 @@ TEST_CASE("ZWO motionsafety reports its v1 payload and sends nothing", "[zwo][te
     const auto sent = rig.mount.commands().size();
     const std::string expected =
         "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"ha_model\","
-        "\"driver_limits\":true}";
+        "\"driver_limits\":false}";
     CHECK(driver->action("motionsafety", "") == expected);
     CHECK(driver->action("MotionSafety", "") == expected);
     CHECK(rig.mount.commands().size() == sent);
@@ -2561,7 +2561,7 @@ TEST_CASE("ZWO motionsafety reports no raw motion filter while raw motion comman
     const auto sent = rig.mount.commands().size();
     CHECK(driver->action("motionsafety", "") ==
           "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":false,\"pier_side_source\":\"ha_model\","
-          "\"driver_limits\":true}");
+          "\"driver_limits\":false}");
     CHECK(rig.mount.commands().size() == sent);
     driver->set_connected(false);
 }
