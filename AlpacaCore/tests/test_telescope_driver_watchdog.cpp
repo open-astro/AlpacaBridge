@@ -154,8 +154,12 @@ public:
 
     std::atomic<int> aborts{0};
     std::atomic<int> abort_throw_countdown{0};
+    std::function<void()> on_abort_slew;  // runs inside the watchdog's stop, before its lease clear (#2922)
     void abort_slew() override {
         ++aborts;
+        if (on_abort_slew) {
+            on_abort_slew();
+        }
         if (abort_throw_countdown.load() > 0) {
             abort_throw_countdown.fetch_sub(1);
             throw std::runtime_error("simulated abort_slew failure");
@@ -515,4 +519,32 @@ TEST_CASE(
     CHECK_FALSE(driver.stop_motion_if_client_silent(t1 + seconds(29), kConfigured));
     CHECK(driver.aborts.load() == 1);
     CHECK(driver.stop_motion_if_client_silent(t1 + seconds(30), kConfigured));
+}
+
+// open-astro#2922: a client MoveAxis that the driver finishes and the route notes while the watchdog's stop runs is
+// not one the stop ended, so it keeps its running flag and its lease entry.
+TEST_CASE("TelescopeDriver watchdog - a MoveAxis noted during its own stop keeps its running flag and lease",
+          "[telescope][motion-watchdog][move-axis-lease][unit]") {
+    using std::chrono::seconds;
+    constexpr auto kConfigured = std::chrono::milliseconds(seconds(30));
+    WatchdogUnitStubDriver driver;
+    auto& book = driver.move_axis_leases();
+    REQUIRE(book.set_lease("client-1", 2));
+    driver.slewing.store(true);
+    const auto t0 = std::chrono::steady_clock::now();
+    driver.note_client_activity(t0);
+    book.note_move_axis("client-1", 0, 1.0, t0, book.generation());
+    const auto stop_at = t0 + alpacacore::util::kMoveAxisSilenceStopInterval;
+    driver.on_abort_slew = [&] {
+        // The client resumes after the silence re-check: its MoveAxis reads the generation, runs and is noted.
+        book.note_move_axis("client-1", 1, 1.0, stop_at, book.generation());
+    };
+    REQUIRE(driver.stop_motion_if_client_silent(stop_at, kConfigured));
+    CHECK(book.move_axis_running());
+    // The lease entry is still there: the axis is stopped when the client does not renew it within 2 s.
+    driver.moves.clear();
+    CHECK(driver.stop_expired_move_axis_leases(stop_at + seconds(1)) == 0);
+    CHECK(driver.stop_expired_move_axis_leases(stop_at + seconds(2)) == 1);
+    REQUIRE(driver.moves.size() == 1);
+    CHECK(driver.moves[0] == std::pair<int, double>(1, 0.0));
 }

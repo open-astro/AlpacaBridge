@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -122,6 +123,7 @@ public:
         }
         const std::lock_guard<std::mutex> lock(mutex_);
         const auto index = static_cast<std::size_t>(axis);
+        noted_[index] = ++notes_;
         if (generation != generation_) {
             if (rate != 0.0) {
                 running_[index] = true;
@@ -149,12 +151,31 @@ public:
      * Drops every axis entry and running flag, so an expiry never stops a GoTo that followed a leased MoveAxis.
      * The leases themselves stay; they belong to the clients, not to a motion.
      */
-    void note_motion_ended() {
+    void note_motion_ended() { note_motion_ended_through(std::numeric_limits<std::uint64_t>::max()); }
+
+    /**
+     * @brief The note count to pass to note_motion_ended_through() for a stop about to be sent (open-astro#2922).
+     */
+    std::uint64_t notes() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return notes_;
+    }
+
+    /**
+     * @brief A stop sent after notes() returned @p notes ended every MoveAxis noted up to then (open-astro#2922).
+     *
+     * As note_motion_ended(), but an axis noted after @p notes keeps its running flag and entry: that MoveAxis may
+     * have reached the mount after the stop. Keeping them is the safe side: the shorter silence interval and the
+     * lease expiry still stand behind it.
+     */
+    void note_motion_ended_through(std::uint64_t notes) {
         const std::lock_guard<std::mutex> lock(mutex_);
         ++generation_;
-        running_.fill(false);
-        for (auto& entry : entries_) {
-            entry.reset();
+        for (std::size_t index = 0; index < entries_.size(); ++index) {
+            if (noted_[index] <= notes) {
+                running_[index] = false;
+                entries_[index].reset();
+            }
         }
     }
 
@@ -226,6 +247,8 @@ private:
     std::array<std::optional<Entry>, kAxes> entries_{};
     std::array<bool, kAxes> running_{};
     std::uint64_t generation_ = 0;
+    std::uint64_t notes_ = 0;                   // note_move_axis() calls so far
+    std::array<std::uint64_t, kAxes> noted_{};  // notes_ at each axis's last note
 };
 
 }  // namespace alpacacore::util
