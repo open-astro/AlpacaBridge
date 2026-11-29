@@ -102,13 +102,13 @@ constexpr int kCmdHoldCurrent = 16;
 // answered by every firmware; deliberately not used here.
 // {"idx":-1} is an unsolicited reboot notice; replies carrying it are skipped.
 
-std::string printable(const std::string& raw) {
-    std::string out;
-    out.reserve(raw.size());
-    for (unsigned char ch : raw) {
-        out += std::isprint(ch) ? static_cast<char>(ch) : '.';
+// Edits its own copy in place: a local built and returned here left a closing line that only its exception
+// cleanup runs (#2887).
+std::string printable(std::string raw) {
+    for (char& ch : raw) {
+        if (!std::isprint(static_cast<unsigned char>(ch))) ch = '.';
     }
-    return out;
+    return raw;
 }
 
 bool parse_int(const std::map<std::string, std::string>& fields, const char* key, std::int32_t& out) {
@@ -299,14 +299,14 @@ namespace {
 // restrict it to the GigaDevice GD32 CDC-ACM interface the Q-Focuser ships
 // with so the scan never opens an unrelated ACM device (a mount hand
 // controller, a GPS puck) just to send it JSON.
-bool raw_port_looks_like_qfocuser_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_qfocuser_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, qfocuser_usb_tokens());
 }
 }  // namespace
 
-std::vector<QFocuserPortInfo> enumerate_qfocuser_ports() {
+std::vector<QFocuserPortInfo> enumerate_qfocuser_ports(const catalog::AttachedDeviceRoots& roots) {
     std::vector<QFocuserPortInfo> results;
 
     std::set<std::string> probed;
@@ -337,9 +337,8 @@ std::vector<QFocuserPortInfo> enumerate_qfocuser_ports() {
         }
     };
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+    if (alpacacore::util::path_exists(roots.serial_by_id)) {
+        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
             const std::string& name = sym.name;
             // udev name seen on hardware: usb-GigaDevice_GD32-CDC_ACM_<serial>-if00
             const bool is_candidate = (name.find("GigaDevice") != std::string::npos) ||
@@ -360,13 +359,13 @@ std::vector<QFocuserPortInfo> enumerate_qfocuser_ports() {
     // and only one gets a symlink, so the other is visible only here. It is
     // filtered by USB descriptor and deduped against the by-id pass above.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyACM" + std::to_string(i);
+        const std::filesystem::path port = roots.dev / ("ttyACM" + std::to_string(i));
         if (!alpacacore::util::path_exists(port)) continue;
         std::error_code canon_ec;
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_qfocuser_candidate(resolved)) continue;
+        if (!raw_port_looks_like_qfocuser_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         add_candidate(resolved, "");
     }
@@ -483,8 +482,6 @@ public:
         return pos;
     }
 
-    QFocuserTelemetry get_telemetry() { return get_telemetry(config_.serial_timeout_ms); }
-
     QFocuserTelemetry get_telemetry(int timeout_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected_locked();
@@ -598,11 +595,8 @@ private:
 
     std::map<std::string, std::string> transact_locked(const std::string& cmd, int expected_idx, int timeout_ms,
                                                        int alt_idx = -2) {
-        if (serial_fd_ < 0) {
-            // The port was released by an earlier link-loss detection (below)
-            // and nothing has reconnected since.
-            throw AlpacaException("Q-Focuser link lost on " + config_.serial_port, AlpacaError::NotConnected);
-        }
+        // The port is open here: connect() opens it first, and every other caller checks connected_, which a
+        // link-loss release clears with the close (fail_link_locked()).
         ALPACA_LOG_TRACE(kLogTag, "Q-Focuser command: " + cmd);
         tcflush(serial_fd_, TCIOFLUSH);
         if (!link_.write_all(cmd)) {
@@ -657,12 +651,9 @@ private:
             if (link_dead) fail_link_locked();
             if (reply.empty()) {
                 if (stale.has_value()) {
-                    // No fresh reply inside the window: the link is not one behind (or the fresh reply was lost),
-                    // so the first match stands. No re-kick: a kick only re-transmits what is already read.
-                    if (std::chrono::steady_clock::now() >= fresh_deadline) {
-                        finish(stale_idx);
-                        return *stale;
-                    }
+                    // No fresh reply yet. The loop top returns the first match once the window has run out: the
+                    // link is not one behind (or the fresh reply was lost). No re-kick: a kick only re-transmits
+                    // what is already read.
                     continue;
                 }
                 // Fallback: the proactive kick did not clock the reply out
@@ -738,7 +729,6 @@ void QFocuserProtocolWrapper::disconnect() { impl_->disconnect(); }
 bool QFocuserProtocolWrapper::is_connected() const { return impl_->is_connected(); }
 bool QFocuserProtocolWrapper::link_alive() const noexcept { return impl_->link_alive(); }
 std::int32_t QFocuserProtocolWrapper::get_position() { return impl_->get_position(); }
-QFocuserTelemetry QFocuserProtocolWrapper::get_telemetry() { return impl_->get_telemetry(); }
 QFocuserTelemetry QFocuserProtocolWrapper::get_telemetry(int timeout_ms) { return impl_->get_telemetry(timeout_ms); }
 void QFocuserProtocolWrapper::move_to(std::int32_t position) { impl_->move_to(position); }
 void QFocuserProtocolWrapper::halt() { impl_->halt(); }

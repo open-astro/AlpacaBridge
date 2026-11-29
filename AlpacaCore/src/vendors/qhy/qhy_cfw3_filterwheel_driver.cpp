@@ -27,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace alpacacore::vendor::qhy {
@@ -196,10 +197,9 @@ public:
         // and the move body publishes the arrival slot into the cache.
         if (pending_target_.has_value()) return -1;
         if (move_failure_.has_value()) throw AlpacaException(*move_failure_, AlpacaError::DriverException);
-        if (position_cache_.has_value()) return position_cache_.value();
-        // Unreachable while connected: connect fills the cache, an arrival
-        // refills it and a failure is kept above.
-        throw AlpacaException("Filter wheel position unknown", AlpacaError::DriverException);
+        // Set while connected: connect fills the cache, an arrival refills it and a failure is kept above. Only a
+        // cancelled move leaves it empty, and only teardown cancels, after Connected went false (checked above).
+        return position_cache_.value();
     }
 
     void set_position(int position) override {
@@ -228,13 +228,12 @@ public:
             // NotConnected from the body, or worse, run a real move after a
             // reconnect).
             ensure_connected();
-            const std::optional<int> slot_count = slots_.slot_count();
-            if (!slot_count.has_value()) {
-                throw AlpacaException("Filter wheel slot count unavailable", AlpacaError::DriverException);
-            }
-            if (position >= *slot_count) {
+            // Published (at least 1: the handshake refuses a lower count) before Connected goes true, and cleared
+            // only by teardown after it went false, so it is set here.
+            const int slot_count = slots_.slot_count().value();
+            if (position >= slot_count) {
                 throw AlpacaException(
-                    "Filter position out of range (wheel has " + std::to_string(*slot_count) + " slots)",
+                    "Filter position out of range (wheel has " + std::to_string(slot_count) + " slots)",
                     AlpacaError::InvalidValue);
             }
             if (pending_target_.has_value()) {
@@ -297,6 +296,10 @@ public:
     void set_position_read_gap_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(test_hook_mutex_);
         position_read_gap_hook_ = std::move(hook);
+    }
+
+    void set_move_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        move_op_.set_spawn_for_testing(std::move(spawn));
     }
 
 private:
@@ -445,8 +448,9 @@ std::unique_ptr<FilterWheelDriver> create_qhy_cfw3_filterwheel_deferred(
     return std::make_unique<QhyCfw3FilterWheelDriver>(device_number, Cfw3ConnectionConfig{}, std::move(resolver));
 }
 
-Cfw3ConnectionConfig resolve_qhy_cfw3_filterwheel_by_index(int wheel_index, const Cfw3Settings& settings) {
-    auto ports = enumerate_cfw3_ports(settings.boot_timeout_ms);
+Cfw3ConnectionConfig resolve_qhy_cfw3_filterwheel_by_index(int wheel_index, const Cfw3Settings& settings,
+                                                           const catalog::AttachedDeviceRoots& roots) {
+    auto ports = enumerate_cfw3_ports(settings.boot_timeout_ms, roots);
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("QHYCFW3 filter wheel"),
                               AlpacaError::NotConnected);
@@ -467,12 +471,13 @@ Cfw3ConnectionConfig resolve_qhy_cfw3_filterwheel_by_index(int wheel_index, cons
 }
 
 std::unique_ptr<FilterWheelDriver> create_qhy_cfw3_filterwheel_by_index(int device_number, int wheel_index,
-                                                                        const Cfw3Settings& settings) {
+                                                                        const Cfw3Settings& settings,
+                                                                        const catalog::AttachedDeviceRoots& roots) {
     // The serial scan runs at connect time (#659), not here. That matters
     // twice for this wheel: the probe DTR-resets every CP210x device on the
     // box, and at server start-up the wheel is often still booting.
-    return create_qhy_cfw3_filterwheel_deferred(device_number, [wheel_index, settings] {
-        return resolve_qhy_cfw3_filterwheel_by_index(wheel_index, settings);
+    return create_qhy_cfw3_filterwheel_deferred(device_number, [wheel_index, settings, roots] {
+        return resolve_qhy_cfw3_filterwheel_by_index(wheel_index, settings, roots);
     });
 }
 
@@ -486,6 +491,12 @@ std::optional<std::chrono::steady_clock::time_point> consume_link_lost_at_for_te
 void set_position_read_gap_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
     if (auto* cfw3 = dynamic_cast<QhyCfw3FilterWheelDriver*>(&driver)) {
         cfw3->set_position_read_gap_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_move_spawn_for_testing(FilterWheelDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* cfw3 = dynamic_cast<QhyCfw3FilterWheelDriver*>(&driver)) {
+        cfw3->set_move_spawn_for_testing(std::move(spawn));
     }
 }
 
