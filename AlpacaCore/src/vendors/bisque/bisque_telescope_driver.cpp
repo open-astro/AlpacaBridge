@@ -20,6 +20,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
+#include <alpacacore/util/motion_safety.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/telescope_command_gate.h>
@@ -417,7 +418,7 @@ public:
 
     std::vector<std::string> get_supported_actions() const override {
         if (!get_connected()) return {};  // listed while connected, like every telescope action
-        return {std::string(util::kFindHomeSensorSearchAction)};
+        return {std::string(util::kFindHomeSensorSearchAction), std::string(util::kMotionSafetyAction)};
     }
 
     std::string action(std::string_view action_name, std::string_view /*action_parameters*/) override {
@@ -428,11 +429,18 @@ public:
             const bool sensor_search = false;
             return util::format_findhome_sensor_search(sensor_search, util::kFindHomeExternal, "");
         }
+        if (util::is_motion_safety_action(action_name)) {
+            // #2819: every Command* is refused (no override exists). SideOfPier is TheSkyX's DoCommand(11), not
+            // encoders the driver reads, and the driver neither reads nor verifies TheSkyX's slew limits.
+            if (!get_connected()) throw AlpacaException("Not connected to TheSkyX", AlpacaError::NotConnected);
+            return util::format_motion_safety(true, util::PierSideSource::HaModel, false);
+        }
         throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
     }
 
     bool can_action(std::string_view action_name) const override {
-        return get_connected() && util::is_findhome_sensor_search_action(action_name);
+        return get_connected() &&
+               (util::is_findhome_sensor_search_action(action_name) || util::is_motion_safety_action(action_name));
     }
 
     std::string command_blind(std::string_view command, bool /*raw*/) override {
@@ -2193,10 +2201,11 @@ private:
         }
     }
 
-    // The Park body (#2809): polls IsParked once a second for up to 120 s. A timeout keeps its error in motion_error_
-    // (stop_timed_out_park), which AtPark, AtHome and Slewing raise until the next motion command or a connect. A newer
-    // Park or FindHome supersedes it; AbortSlew, Unpark and a disconnect cancel it: a retired body returns at its next
-    // poll boundary and writes neither parked_ nor parking_ (open-astro#2062, decision 0006 rule 6).
+    // The Park body (#2809): polls IsParked once a second up to util::park_time_budget() (#2824). A timeout keeps its
+    // error in motion_error_ (stop_timed_out_park), which AtPark, AtHome and Slewing raise until the next motion
+    // command or a connect. A newer Park or FindHome supersedes it; AbortSlew, Unpark and a disconnect cancel it: a
+    // retired body returns at its next poll boundary and writes neither parked_ nor parking_ (open-astro#2062, decision
+    // 0006 rule 6).
     void run_park_poll(util::OperationContext& ctx, const util::MotionClaim& claim) {
         struct ParkingGuard {  // cleared on every exit
             BisqueTelescopeDriver& self;
@@ -2213,9 +2222,9 @@ private:
         try {
             while (true) {
                 if (retired()) return;
-                auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(clock_.now() - start).count();
-                if (elapsed > 120) {
-                    stop_timed_out_park(claim, last_error);
+                if (clock_.now() - start >= util::park_time_budget()) {
+                    stop_timed_out_park(ctx, claim, last_error);
+                    return;
                 }
                 try {
                     if (protocol.is_parked()) break;
@@ -2242,7 +2251,8 @@ private:
         publish_measurement();
     }
 
-    // The FindHome body (#2809): sends FindHome, then polls IsSlewComplete once a second for up to 60 s. A refused
+    // The FindHome body (#2809): sends FindHome, then polls IsSlewComplete once a second up to
+    // util::kMaxHomeSearchDuration (#2823), whose expiry gets the verified stop (stop_at_deadline()). A refused
     // FindHome, a timeout or a lost link keeps its error in motion_error_, which AtHome, AtPark and Slewing raise until
     // the next motion command or a connect. A retired body (a newer motion, AbortSlew, Unpark or a disconnect) reports
     // nothing.
@@ -2270,15 +2280,18 @@ private:
                 }
                 protocol.find_home();
             }
-            const auto start = clock_.now();  // the 60 s bound runs from the send's reply
+            const auto start = clock_.now();  // the bound runs from the send's reply
             while (true) {
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (!owns()) return;
                 }
-                if (clock_.now() - start > std::chrono::seconds(60)) {
-                    fail("FindHome timed out after 60 seconds" +
-                         (last_error.empty() ? "" : "; last IsSlewComplete error: " + last_error));
+                if (clock_.now() - start >= util::kMaxHomeSearchDuration) {  // #2823: the shared home-search bound
+                    stop_at_deadline(ctx, owns,
+                                     "FindHome timed out after " +
+                                         std::to_string(util::kMaxHomeSearchDuration.count()) + " seconds" +
+                                         (last_error.empty() ? "" : "; last IsSlewComplete error: " + last_error),
+                                     [&] { homing_ = false; });
                     return;
                 }
                 try {
@@ -2309,34 +2322,69 @@ private:
         publish_measurement();
     }
 
-    // Park's 120 s deadline (#2410): sends the verified Abort() (TheSkyX's Park docs monitor a park with
-    // IsSlewComplete) and throws. A newer Park, an AbortSlew, an Unpark or a disconnect since (`claim` retired,
-    // parking_) owns the mount and is left alone. Call with no driver lock held.
-    [[noreturn]] void stop_timed_out_park(const util::MotionClaim& claim, const std::string& last_error) {
-        const std::string kTimedOut =
-            "Park timed out after 120 seconds" + (last_error.empty() ? "" : "; last IsParked error: " + last_error);
-        std::lock_guard<std::mutex> ilock(initiator_mutex_);  // order: initiator_mutex_, the wrapper, mutex_
-        std::unique_lock<std::mutex> lock(mutex_);
-        if (motion_owner_.stop_reason(claim) != util::StopReason::None || !parking_) {
-            throw AlpacaException(kTimedOut);
+    // Park's deadline (#2410, #2824): util::park_time_budget(), then stop_at_deadline(). A newer Park, an AbortSlew,
+    // an Unpark or a disconnect (`claim` retired, parking_) owns the mount and is left alone. Call with no driver lock
+    // held.
+    void stop_timed_out_park(util::OperationContext& ctx, const util::MotionClaim& claim,
+                             const std::string& last_error) {
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(util::park_time_budget()).count();
+        stop_at_deadline(
+            ctx, [&] { return parking_ && motion_owner_.stop_reason(claim) == util::StopReason::None; },
+            "Park timed out after " + std::to_string(seconds) + " seconds" +
+                (last_error.empty() ? "" : "; last IsParked error: " + last_error),
+            [] {});
+    }
+
+    // A Park or FindHome body past its deadline (#2824, #2823): util::run_verified_stop() with Abort() (TheSkyX's Park
+    // docs monitor a park with IsSlewComplete), then `timed_out` is kept for Slewing. A stop that does not verify keeps
+    // Slewing true and is sent again kFailedStopRetry later by the poll. `owns_locked` (under mutex_) says the body
+    // still owns the motion; `end_locked` clears its flag, under mutex_, once the outcome is kept. Call with no driver
+    // lock held.
+    void stop_at_deadline(util::OperationContext& ctx, const std::function<bool()>& owns_locked,
+                          const std::string& timed_out, const std::function<void()>& end_locked) {
+        uint64_t session = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            session = session_;
         }
-        const uint64_t session = session_;
-        lock.unlock();
-        const std::string stop_failure = send_verified_abort();
-        lock.lock();
-        if (session != session_) {
-            throw AlpacaException(kTimedOut);  // the state is the new session's (decision 0016 rule 6)
+        // A disconnect and reconnect during the stop leave the state to the new session (decision 0016 rule 6).
+        const auto owns = [&] { return connected_ && session == session_ && owns_locked(); };
+        util::StopVerifyHooks hooks;
+        hooks.send_stop = [&] {
+            std::lock_guard<std::mutex> ilock(initiator_mutex_);  // order: initiator_mutex_, the wrapper, mutex_
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!owns()) return;
+            }
+            BisqueProtocolWrapper::instance().abort();
+        };
+        hooks.read_status = [this]() -> std::optional<util::MotionStatusReading> {
+            const bool moving = !BisqueProtocolWrapper::instance().is_slew_complete();
+            return util::MotionStatusReading{moving, clock_.now()};
+        };
+        hooks.read_position = [this]() -> std::optional<util::PositionReading> {
+            const auto position = BisqueProtocolWrapper::instance().get_ra_dec();
+            return util::PositionReading{util::MountPosition{position.ra_hours, position.dec_degrees}, clock_.now()};
+        };
+        std::string stop_failure;
+        try {
+            if (!util::run_verified_stop(ctx, clock_, hooks)) return;  // cancelled: the canceller owns the mount
+        } catch (const AlpacaException& e) {
+            stop_failure = e.what();
         }
+        run_stop_sent_hook();  // test seam: a disconnect and reconnect land during the stop
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!owns()) return;
+        end_locked();
         if (stop_failure.empty()) {
-            motion_error_ = kTimedOut + "; the driver stopped the mount";
+            motion_error_ = timed_out + "; the driver stopped the mount";
             ALPACA_LOG_WARN("Bisque", motion_error_);
         } else {
-            motion_error_ = kTimedOut + ", and stopping it failed: " + stop_failure;
+            motion_error_ = timed_out + ", and stopping it failed: " + stop_failure;
             ALPACA_LOG_ERROR("Bisque", motion_error_);
-            retry_failed_slew_stop_locked(kTimedOut);
+            retry_failed_slew_stop_locked(timed_out);
         }
         drop_poll_in_flight_locked();
-        throw AlpacaException(motion_error_, AlpacaError::DriverException);
     }
 
     // Each status poll tick, before its sample: stops an async slew past kMaxAsyncSlewDuration. The tick runs whether

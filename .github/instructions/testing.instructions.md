@@ -27,6 +27,30 @@ Related failure: [Release builds disabled HTTP assertions](../../docs/failures/0
 
 A test case that has never failed pins nothing. Every case a PR adds or renames is listed in the PR body in a `## Falsified by` section after `## What Changed`, one line each: `- "<case name>": <path>:<line> <change>`, where `<path>:<line>` is production code (under `AlpacaCore/src`, `AlpacaCore/include`, `AlpacaHTTP/src`, `AlpacaHTTP/include` or `AlpacaHTTP/web`) and `<change>` (at least three words) is the one edit that makes the case fail. A test-helper path is accepted only when the case is about the helper (`Fake*`, `PtyPair`, `StressCallGuard`, `[stress-guard]`, `[driver_rig]`). New means a Catch2 registration macro, a `test('...')` in `AlpacaHTTP/tests/web/`, or a top-level `main()` block in an AlpacaHTTP hand-rolled test that opens with `// case: <name>`, whose name is absent from that file at the merge-base, unless the base declared it in a file that no longer does (a moved case); a renamed case is new. A hand-rolled file whose `main()` is flat (no scoped `    {` blocks) never produces a new case. A merge-down PR (head `merge-down/X.Y-to-<main|X.Z>` against that base, adding no commit that is not already on `stable/X.Y`; `scripts/merge_down.py`, `docs/beta-channel.md`) is exempt: its cases were listed on the fix PRs that landed them on `stable/X.Y`. `scripts/check_falsified_by.py` checks the shape only (`--self-test` covers the parser); the review chain applies the mutation and confirms the case fails. A PR that adds or renames no case writes one `- None` bullet under the heading (optionally `- None: <reason>`); the checker reads it as no cases, and refuses it beside a case line.
 
+### Measure line coverage before pushing
+
+`scripts/coverage.sh` builds a coverage tree the way CI's coverage job does (`--coverage -O0 -g`,
+`-fprofile-update=atomic` through compiler wrappers, CI's gcovr excludes and filters) and writes the per-file table
+to `<build-dir>/coverage.txt` and the gcovr JSON to `<build-dir>/coverage.json`. It needs `gcovr` (apt). Use a new
+build directory, or one the script made: CMake caches the flags of the first configure. A second run there rebuilds
+incrementally and clears the old counters. For one vendor:
+
+```sh
+scripts/coverage.sh --filter 'AlpacaCore/src/vendors/astroasis/' \
+    --test 'AlpacaCore/tests/alpacacore_tests "[astroasis]"' AlpacaHTTP/build-cov-astroasis \
+    -- -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_ASTROASIS=ON
+```
+
+To see what CI's coverage ratchet will report, compare the JSON with a `main` push run's `coverage` artifact:
+`gh run download <run id> --repo open-astro/AlpacaBridge -n coverage -D /tmp/main-cov`, then
+`python3 scripts/coverage_ratchet.py --base /tmp/main-cov/combined-raw.json --pr <build-dir>/coverage.json --only '<the files the run is about>'`.
+The local run counts only the test command it is given, while CI merges the AlpacaCore and AlpacaHTTP suites of
+every vendor, so a run of part of the suite reaches less shared code (hence `--only`). The build hosts' gcc 14
+(Debian trixie) and CI's gcc 13 (Ubuntu 24.04) can count a line more or fewer in a file (the Astroasis focuser
+driver: 176 lines locally, 175 in CI), so compare a local run with another local run (the base commit, then your branch) when exact counts matter. The PR's CI report
+(all vendors, three shards merged) is the record; the [CI gates rules](ci-gates.instructions.md) say what the ratchet
+enforces.
+
 ### Required Test Cases for Every New Vendor Device Driver
 
 Every new driver **must** ship with at least the following 8 unit test cases, plus the config round-trip test (case 9). Use the existing tests (e.g. `test_svbony_camera.cpp`, `test_gemini_focuser.cpp`) as reference.
@@ -171,6 +195,20 @@ unit-testable without hardware (`test_touptek_fake_sdk.cpp`). Rules:
   consecutive-run core but has a clock-deadline budget and a dual exit
   (target-reached OR stabilized) — forcing it onto the poll-budget API would
   fake a parameter. Unify if a third instance of that extended shape appears.
+
+### Vendor wrappers over a fake C library
+
+The seam fakes above replace a wrapper whole, so the wrapper itself (its SDK error-code mapping, struct conversion, slot lookups and open bookkeeping) never runs in a test. A fake of the C library below it runs it. There are two shapes; pick by what the C library is:
+
+- **A shared system C library that only one vendor's code calls** (libgpiod for the ASIAIR switches, hidapi for Astroasis, likely V4L2 for the iGuider): stub its functions inside `alpacacore_tests`, in one file that is the only one defining those symbols (`zwo_asiair_stubs.cpp`; `astroasis_hidapi_stubs.cpp` in #2879). Nothing else in the binary calls the library, so nothing loses the real one.
+- **A static vendor SDK `.a`** (ZWO, then QHY, SVBONY, Player One, libgphoto2 and the ToupTek family): the wrapper sources compile again into their own test executable and link against the fake in place of the `.a`, which cannot share a binary with the real static libraries `alpacacore_tests` links. ZWO is the first (#2878): `fake_zwo_c_api.cpp` and `fake_zwo_c_api.h`, cases in `test_zwo_c_api_wrappers.cpp`, executable `alpacacore_zwo_c_api_tests`. The rest of this section is this shape; the fake rules apply to both.
+
+A wrapper that already has a compile-time seam below it (the ToupTek family's `Api` traits, `test_toupcam_family_sdk.cpp`) keeps it.
+
+- **The fake.** One `.cpp` defines every C function the wrappers call, including the vendor headers so a signature drift is a compile error; it is the only file in its executable that may define them. A header is the cases' control surface: one state struct per library holding each unit in the SDK's own structs (slot order, plus the values the calls read and write and a `listed` flag for a pulled unit), `reset()`, and two tools every follower keeps. `script(fn, {codes})` makes the next calls of that function return those codes without doing the work (`kPass` answers normally), so a case fails the exact call it means. The call ledger records each call and the id it named, so a case asserts what the wrapper sent (a close after a failed init, no call after a retired link). The fake answers the SDK's error codes on the harsher side ([decision 0015](../../docs/decisions/0015-sdk-seams.md) rule 4): an unknown id, a unit not open, a pulled unit as the rig saw it. It keeps a `KNOWN PARITY GAPS` block, never blocks (rule 5), and is single-threaded: the cases call the wrapper from the test thread.
+- **Singletons.** A wrapper is a process-wide singleton, so its open table outlives a case: every case closes each link it opens (an RAII holder), and `reset()` throws when a unit is still open.
+- **Build.** The vendor's `CMakeLists.txt` publishes two properties on its target: `ALPACACORE_SDK_WRAPPER_SOURCES` (absolute paths of the sources that include an SDK header, plus any SDK-free source they need) and `ALPACACORE_SDK_INCLUDE_DIRS`. `AlpacaCore/tests/CMakeLists.txt` adds the executable with one call, `alpacacore_add_fake_c_api_tests(alpacacore_<vendor> <fake.cpp> <test.cpp>)` inside `if(TARGET alpacacore_<vendor>)`; the function links `alpacacore` and Catch2's main only, never a vendor library, so the fake's symbols never meet the real ones, and registers the cases with `catch_discover_tests`. ctest then runs them in every job that runs the suite (the coverage shards and ASan+UBSan included), and gcovr merges the wrapper lines of both executables by source path. Nothing is added to `TEST_SOURCES`, and `alpacacore_tests` is unchanged.
+- **What it finds.** Run the cases under ASan+UBSan before calling a wrapper clean. #2878 found C-string copies of fixed SDK char arrays (now `util::sdk_text()`) and loads of SDK enum values the C++ enum does not name (now `util::sdk_raw()`, `alpacacore/util/sdk_text.h`); both helpers are vendor-neutral. A wrapper line that only an exception can run (gcov `=====`, an NRVO local's cleanup on a closing brace or a lambda's header) is reshaped, not excluded: the converter takes its result by value, the lambda becomes a named function (#2878, #2894).
 
 ### pty-backed fakes: never write to the master with a blocking write
 

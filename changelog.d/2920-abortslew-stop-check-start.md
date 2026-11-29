@@ -1,0 +1,2 @@
+### Fixed (tests)
+- **The Celestron "AbortSlew reports a stop it could not send" case no longer sees the stop sent twice**, AlpacaCore tests, issue #2920. Its step loop advanced the fake task clock before the stop check's body had started waiting, so the body's first read landed at 700 ms instead of 250 ms; the two stillness reads 500 ms apart could not fit in the 1 s round, and the check sent the stop again (`M` counted 2). The case now starts stepping only once the check's thread waits on the clock.

@@ -43,27 +43,32 @@ void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view displa
     catalog.add(std::move(schema));
 }
 
+// The thermal switch's cameraIndex rule, applied to a copy of the config. `result` is a parameter, not a local, so
+// the caller owns its cleanup if a write throws: the function has no line that only an exception reaches (#2892).
+NormalizeResult refuse_touptek_switch(NormalizeResult result, Source source) {
+    result.rejection = touptek_switch_refusal(result.config);
+    if (!result.rejection && result.config.get(kTouptekSwitchType) == "thermal" &&
+        result.config.get(kTouptekThermalCameraIndex) < util::kAutoThermalCamera) {
+        if (source == Source::Api) {
+            result.rejection = "cameraIndex must be -1 (Auto) or a camera index";
+        } else {
+            result.warnings.emplace_back("cameraIndex below -1 loads as Auto");
+        }
+    }
+    return result;
+}
+
+NormalizeResult normalize_touptek_switch(const DeviceConfig& in, Source source) {
+    return refuse_touptek_switch(NormalizeResult{in, {}, {}}, source);
+}
+
 }  // namespace
 
 void register_touptek_schema(DeviceCatalog& catalog) {
     add_schema(catalog, DeviceType::Camera, "ToupTek Camera", touptek_camera_fields());
     add_schema(catalog, DeviceType::Focuser, "ToupTek AAF Focuser", touptek_focuser_fields());
     add_schema(catalog, DeviceType::FilterWheel, "ToupTek AFW Filter Wheel", touptek_filterwheel_fields());
-    add_schema(catalog, DeviceType::Switch, "ToupTek Switch", touptek_switch_fields(),
-               [](const DeviceConfig& in, Source source) {
-                   NormalizeResult result;
-                   result.config = in;
-                   result.rejection = touptek_switch_refusal(in);
-                   if (!result.rejection && in.get(kTouptekSwitchType) == "thermal" &&
-                       in.get(kTouptekThermalCameraIndex) < util::kAutoThermalCamera) {
-                       if (source == Source::Api) {
-                           result.rejection = "cameraIndex must be -1 (Auto) or a camera index";
-                       } else {
-                           result.warnings.emplace_back("cameraIndex below -1 loads as Auto");
-                       }
-                   }
-                   return result;
-               });
+    add_schema(catalog, DeviceType::Switch, "ToupTek Switch", touptek_switch_fields(), normalize_touptek_switch);
 }
 
 }  // namespace alpacacore::catalog

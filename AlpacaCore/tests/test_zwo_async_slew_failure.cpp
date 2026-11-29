@@ -1841,6 +1841,47 @@ TEST_CASE("ZWO goto-safety - an async GOTO still running at the slew bound is st
     CHECK(message.find("did not end within 15 min") != std::string::npos);
 }
 
+// #2824: a Park gets the shared slew budget (util::park_time_budget(), 300 s) on the poll's motion bound, and the
+// stop is verified (util::StopVerifier).
+TEST_CASE("ZWO goto-safety - a Park still running at the 300 s slew budget is stopped and AtPark raises",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.hold_running(true);  // the park never settles
+    REQUIRE_NOTHROW(rig.driver->park());
+    REQUIRE(rig.mount.count(":hP") == 1);
+    run_polls(rig, std::chrono::seconds(296));
+    CHECK(count_exact(rig.mount, ":Q") == 0);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    run_polls(rig, std::chrono::seconds(8), std::chrono::milliseconds(250));
+    REQUIRE(wait_until([&] { return count_exact(rig.mount, ":Q") == 1; }, 5s));
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("Park did not end within 300 s; the driver stopped it") != std::string::npos);
+    CHECK_THROWS_AS(rig.driver->get_at_park(), alpacacore::AlpacaException);
+    CHECK(count_exact(rig.mount, ":Q") == 1);  // verified: no resend
+}
+
+// #2823: a FindHome gets the shared home-search bound (util::kMaxHomeSearchDuration, 300 s) on the poll's motion
+// bound, and the stop is verified (util::StopVerifier).
+TEST_CASE("ZWO goto-safety - a FindHome still running at the 300 s home-search bound is stopped and Slewing raises",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.hold_running(true);  // the home never settles
+    REQUIRE_NOTHROW(rig.driver->find_home());
+    REQUIRE(rig.mount.count(":hC") == 1);
+    run_polls(rig, std::chrono::seconds(296));
+    CHECK(count_exact(rig.mount, ":Q") == 0);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    run_polls(rig, std::chrono::seconds(8), std::chrono::milliseconds(250));
+    REQUIRE(wait_until([&] { return count_exact(rig.mount, ":Q") == 1; }, 5s));
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("FindHome did not end within 300 s; the driver stopped it") != std::string::npos);
+    CHECK(count_exact(rig.mount, ":Q") == 1);  // verified: no resend
+}
+
 TEST_CASE("ZWO goto-safety - a GOTO that comes to rest far from its target fails",
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
@@ -2524,4 +2565,44 @@ TEST_CASE("ZWO CommandBlind of a read waits for its reply", "[zwo][telescope][go
     CHECK(rig.driver->command_blind(":GU#", true).empty());
     CHECK(count_exact(rig.mount, ":GU") == status_before + 1);
     CHECK(rig.driver->command_string(":GVP#", true) == "AM5");
+}
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("ZWO motionsafety reports its v1 payload and sends nothing", "[zwo][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    auto& driver = rig.driver;
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the poll is parked: only the case talks
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = rig.mount.commands().size();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"ha_model\","
+        "\"driver_limits\":false}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(rig.mount.commands().size() == sent);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("ZWO motionsafety reports no raw motion filter while raw motion commands are allowed",
+          "[zwo][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    auto& driver = rig.driver;
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the poll is parked: only the case talks
+    driver->set_allow_raw_motion_commands(true);
+    const auto sent = rig.mount.commands().size();
+    CHECK(driver->action("motionsafety", "") ==
+          "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":false,\"pier_side_source\":\"ha_model\","
+          "\"driver_limits\":false}");
+    CHECK(rig.mount.commands().size() == sent);
+    driver->set_connected(false);
 }

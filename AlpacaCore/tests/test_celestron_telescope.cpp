@@ -796,7 +796,19 @@ TEST_CASE("Celestron Telescope Driver - AbortSlew reports a stop it could not se
             std::lock_guard<std::mutex> lock(*log_mutex);
             log->clear();
         }
+        // #2920: the stop check's body starts on its own thread. Stepping the clock before it waits pushed its first
+        // read past 500 ms, so the stillness pair could not complete inside the 1 s round and the stop went out again.
+        // The status poll and the MoveAxis cap wait now; the step loop starts once a third thread (the check) waits.
+        REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
+        const auto waiting_before = clock.waiter_threads();
         REQUIRE_NOTHROW(driver->abort_slew());
+        REQUIRE(alpacacore::test::wait_until(
+            [&] {
+                const auto now = clock.waiter_threads();
+                return std::any_of(now.begin(), now.end(),
+                                   [&](const std::thread::id& t) { return waiting_before.count(t) == 0; });
+            },
+            std::chrono::seconds(5)));
         // #2409: Slewing stays true until the verified stop sees the mount still (two reads 500 ms apart). Each step
         // waits for the status poll and the stop check on the clock.
         for (int i = 0; i < 100 && driver->get_slewing(); ++i) {
@@ -3033,7 +3045,8 @@ TEST_CASE("Celestron snapshot - gps_status reports the GPS module's link and rea
     auto driver = snapshot_driver(server, clock);
     REQUIRE(driver->get_connected());
 
-    CHECK(driver->get_supported_actions() == std::vector<std::string>{"gps_status", "findhomeissensorsearch"});
+    CHECK(driver->get_supported_actions() ==
+          std::vector<std::string>{"gps_status", "findhomeissensorsearch", "motionsafety"});
     CHECK(driver->can_action("gps_status"));
     CHECK(driver->can_action("GPS_Status"));  // action names are case-insensitive
     CHECK(driver->action("GPS_STATUS", "") == driver->action("gps_status", ""));
@@ -3098,7 +3111,7 @@ TEST_CASE("Celestron snapshot - gps_status is not listed on a mount without a GP
     auto driver = snapshot_driver(server, clock);
     REQUIRE(driver->get_connected());
 
-    CHECK(driver->get_supported_actions() == std::vector<std::string>{"findhomeissensorsearch"});
+    CHECK(driver->get_supported_actions() == std::vector<std::string>{"findhomeissensorsearch", "motionsafety"});
     CHECK_FALSE(driver->can_action("gps_status"));
     require_alpaca_error([&] { (void)driver->action("gps_status", ""); },
                          alpacacore::AlpacaError::ActionNotImplemented);
@@ -3366,4 +3379,51 @@ TEST_CASE("Celestron raw commands - CommandBool with raw=false returns the reply
     rig.connect();
     CHECK_FALSE(driver.command_bool("L", false));  // "0#": no GOTO
     CHECK_FALSE(driver.command_bool("L", true));
+}
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("Celestron NexStar motionsafety reports its v1 payload and sends nothing",
+          "[celestron][telescope][snapshot][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<SnapshotMount>();
+    alpacacore::test::FakeMountServer server([st](const std::string& c) { return snapshot_reply(*st, c); });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+    REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the poll is parked: only the case talks
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = st->transactions.load();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"ha_model\","
+        "\"driver_limits\":false}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(st->transactions.load() == sent);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("Celestron NexStar motionsafety reports no raw motion filter while raw motion commands are allowed",
+          "[celestron][telescope][snapshot][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<SnapshotMount>();
+    alpacacore::test::FakeMountServer server([st](const std::string& c) { return snapshot_reply(*st, c); });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+    REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the poll is parked: only the case talks
+    driver->set_allow_raw_motion_commands(true);
+    const auto sent = st->transactions.load();
+    CHECK(driver->action("motionsafety", "") ==
+          "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":false,\"pier_side_source\":\"ha_model\","
+          "\"driver_limits\":false}");
+    CHECK(st->transactions.load() == sent);
+    driver->set_connected(false);
 }

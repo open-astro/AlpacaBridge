@@ -254,6 +254,62 @@ TEST_CASE("SkyWatcher async - AbortSlew's own cancellation is not reported as a 
     driver->set_connected(false);
 }
 
+// #2824: the park deadline is the shared slew budget (util::park_time_budget(), 300 s), and its stop is verified.
+TEST_CASE("SkyWatcher async - a park still running at the 300 s slew budget gets a verified stop",
+          "[skywatcher][async][parkfailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.jump_axis_degrees(1, 20.0);
+    mount.jump_axis_degrees(2, 20.0);
+    const auto parked_at = clock.now();
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(10000)));
+    // Dec stalls, running in goto mode without moving until a stop clears it.
+    mount.set_axis_running(2, true, /*speed_mode=*/false);
+    std::string message;
+    REQUIRE(run_clock_until(
+        clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; },
+        std::chrono::milliseconds(320000)));
+    CHECK(clock.now() - parked_at >= std::chrono::seconds(300));
+    CHECK(message.find("the park did not end within 300 s; the driver stopped the mount") != std::string::npos);
+    CHECK_FALSE(driver->get_at_park());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
+    REQUIRE_NOTHROW(driver->abort_slew());
+    driver->set_connected(false);
+}
+
+// #2823: an AutoHome phase past the shared home-search bound (util::kMaxHomeSearchDuration, 300 s) gets a verified
+// stop.
+TEST_CASE("SkyWatcher async - an AutoHome still running at the 300 s home-search bound gets a verified stop",
+          "[skywatcher][async][homefailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.set_home_index_degrees(1, 2.0);
+    mount.set_home_index_degrees(2, 2.0);
+    auto driver = connected_driver(mount, clock);
+    const auto homed_at = clock.now();
+    REQUIRE_NOTHROW(driver->find_home());
+    REQUIRE(run_clock_until(clock, [&] { return mount.start_count(1) >= 1; }, std::chrono::milliseconds(10000)));
+    // RA stalls, running in goto mode without moving until a stop clears it.
+    mount.set_axis_running(1, true, /*speed_mode=*/false);
+    std::string message;
+    REQUIRE(run_clock_until(
+        clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; },
+        std::chrono::milliseconds(320000)));
+    CHECK(clock.now() - homed_at >= std::chrono::seconds(300));
+    CHECK(message.find("FindHome failed: AutoHome: axes did not stop after 300 s; the driver stopped the mount") !=
+          std::string::npos);
+    CHECK_FALSE(driver->get_at_home());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
+    REQUIRE_NOTHROW(driver->abort_slew());
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - Park dispatch failure surfaces through Slewing and leaves AtPark false",
           "[skywatcher][async][parkfailure]") {
     alpacacore::test::FakeTaskClock clock;
@@ -508,6 +564,37 @@ void reconnect_through_refused_disconnect_stop(alpacacore::TelescopeDriver& driv
 }
 
 }  // namespace
+
+// #2824: a Park deadline stop the board ignores does not verify: Slewing raises it, and the next connect owes the stop
+// (the disconnect's own stop is refused here, so only the owed stop can end the motion).
+TEST_CASE(
+    "SkyWatcher async - a park deadline stop the board ignores raises the not-verified text and is owed to the "
+    "next connect",
+    "[skywatcher][async][parkfailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.jump_axis_degrees(1, 20.0);
+    mount.jump_axis_degrees(2, 20.0);
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(10000)));
+    // Dec stalls, running in goto mode without moving, and the board ignores every ":L" on it.
+    mount.set_axis_running(2, true, /*speed_mode=*/false);
+    mount.ignore_instant_stops(2, 100);
+    std::string message;
+    REQUIRE(run_clock_until(
+        clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; },
+        std::chrono::milliseconds(320000)));
+    CHECK(message.find(std::string("the park did not end within 300 s; the stop failed (") +
+                       alpacacore::util::kStopNotVerifiedText + "), the mount may still be moving") !=
+          std::string::npos);
+    REQUIRE(mount.axis_running(2));
+    mount.ignore_instant_stops(2, 0);  // the board takes ":L" again
+    reconnect_through_refused_disconnect_stop(*driver, mount);
+    CHECK_FALSE(mount.axis_running(2));  // the stop owed since the deadline went out on the connect
+    driver->set_connected(false);
+}
 
 TEST_CASE("SkyWatcher async - a GoTo whose disconnect stop failed is stopped by the next connect",
           "[skywatcher][async][slewfailure][goto-safety]") {
@@ -1268,5 +1355,72 @@ TEST_CASE("SkyWatcher raw commands - with Allow raw motion commands on, a motion
     driver->set_allow_raw_motion_commands(true);
     REQUIRE_NOTHROW(driver->command_blind(":J1", true));
     CHECK(mount.frames_seen('J') == 1);
+    driver->set_connected(false);
+}
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("SkyWatcher motionsafety reports its v1 payload and sends nothing", "[skywatcher][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_waiters(1, kRendezvous));  // the poll is parked: only the case talks
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = mount.frames_seen();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"mechanical\","
+        "\"driver_limits\":false}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(mount.frames_seen() == sent);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("SkyWatcher motionsafety reports no raw motion filter while raw motion commands are allowed",
+          "[skywatcher][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_waiters(1, kRendezvous));  // the poll is parked: only the case talks
+    driver->set_allow_raw_motion_commands(true);
+    const auto sent = mount.frames_seen();
+    CHECK(driver->action("motionsafety", "") ==
+          "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":false,\"pier_side_source\":\"mechanical\","
+          "\"driver_limits\":false}");
+    CHECK(mount.frames_seen() == sent);
+    driver->set_connected(false);
+}
+
+// The board has no limits of its own; the driver's are the device settings' (#436), off by default. driver_limits is
+// true only when both the altitude and the meridian limit are set.
+TEST_CASE("SkyWatcher motionsafety claims driver limits only with both limits configured",
+          "[skywatcher][goto-safety]") {
+    const auto [altitude, meridian] = GENERATE(std::make_pair(false, false), std::make_pair(true, false),
+                                               std::make_pair(false, true), std::make_pair(true, true));
+    alpacacore::util::MotionLimits limits;
+    if (altitude) limits.min_altitude_deg = 15.0;
+    if (meridian) limits.meridian_limit_minutes = 10.0;
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, limits, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const std::string both = (altitude && meridian) ? "true" : "false";
+    CHECK(driver->action("motionsafety", "") ==
+          "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"mechanical\","
+          "\"driver_limits\":" +
+              both + "}");
     driver->set_connected(false);
 }

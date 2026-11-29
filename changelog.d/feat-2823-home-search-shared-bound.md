@@ -1,0 +1,3 @@
+### Changed
+
+- **One shared bound for a home search**, Bisque, Celestron NexStar, Celestron CGX, Sky-Watcher, iOptron and ZWO AM drivers, issue #2823. A FindHome, a Sky-Watcher AutoHome phase, the CGX home and its meridian home route, and the iOptron `:MH#` go-to-home now end at `util::kMaxHomeSearchDuration` (300 s) and stop a mount still moving then with a verified stop (the CGX with its own stop rounds). The NexStar and ZWO AM FindHome and the iOptron go-to-home had no deadline before. The Bisque FindHome bound goes from 60 s to 300 s and the CGX home from 180 s to 300 s. OnStep keeps its park/home bound and the iOptron zero sensor search its 120 s bound.

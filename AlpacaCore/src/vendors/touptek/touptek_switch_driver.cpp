@@ -27,8 +27,9 @@ namespace {
 constexpr const char* kLogCategory = "TOUPTEK_STELLAVITA";
 constexpr const char* kGpioConsumer = "alpacabridge-stellavita-powerbox";
 
-util::PowerPortProfile stellavita_profile(const TouptekSwitchConfig& config) {
-    util::PowerPortProfile profile;
+// `profile` is a parameter, not a local, so the caller owns its cleanup if a copy throws: the function has no line
+// that only an exception reaches (#2892).
+util::PowerPortProfile stellavita_profile(const TouptekSwitchConfig& config, util::PowerPortProfile profile = {}) {
     profile.name = "ToupTek " + config.model_name;
     profile.description = "ToupTek " + config.model_name + " DC power switch (" + config.gpio_chip_path + ")";
     profile.driver_info = "AlpacaCore ToupTek " + config.model_name + " Switch";
