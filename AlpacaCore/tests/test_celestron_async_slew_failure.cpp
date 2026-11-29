@@ -2502,12 +2502,15 @@ TEST_CASE("Celestron GOTO - a GOTO reply other than # is not a confirmed GOTO",
     auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     st->odd_goto_reply.store(true);
+    // Slewing raises the failure as soon as fail_slew() stores it, before its stop reaches the mount: the M is held
+    // 300 ms so the case waits for it instead of racing it (it failed CI that way on #2909).
+    st->stop_gate_ms.store(300);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
     std::string message;
     REQUIRE(wait_until([&] { return read_slewing(*driver, &message) != SlewingRead::True; }, 10s));
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
     CHECK(message.find("not confirmed") != std::string::npos);
-    CHECK(st->cancel_goto_count.load() >= 1);
+    CHECK(wait_until([&] { return st->cancel_goto_count.load() >= 1; }, 3s));  // the unconfirmed GOTO got a stop
     driver->set_connected(false);
 }
 
