@@ -2571,6 +2571,24 @@ public:
         move_axis_cap_before_start_hook_ = std::move(hook);
     }
 
+    void set_abort_verify_hook_for_testing(std::function<void(const char*)> hook) {
+        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
+        abort_verify_hook_ = std::move(hook);
+    }
+
+    // Test seam (#2698): runs with no driver lock held, in the stop check's start gap ("before_start") and before
+    // each status read of its body ("read_status").
+    void run_abort_verify_hook(const char* where) const {
+        std::function<void(const char*)> hook;
+        {
+            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
+            hook = abort_verify_hook_;
+        }
+        if (hook) {
+            hook(where);
+        }
+    }
+
     void set_connect_before_state_lock_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
         connect_before_state_lock_hook_ = std::move(hook);
@@ -5107,10 +5125,12 @@ private:
 
     void request_abort_verify_locked() const { abort_verify_pending_.store(true); }
 
-    // Every motion command ends the check of an older stop (begin_motion_command_locked()). cancel() never blocks, so
-    // mutex_ may be held (rule 10).
+    // Every motion command (and a connect) ends the check of an older stop (begin_motion_command_locked()): the epoch
+    // a body owns moves on, so a body started late, or one cancelled while it waited for the lock, owns nothing.
+    // cancel() never blocks, so mutex_ may be held (rule 10).
     void end_abort_verify_locked() const {
         abort_verify_pending_.store(false);
+        ++abort_verify_epoch_;
         abort_verify_.cancel();
     }
 
@@ -5119,11 +5139,14 @@ private:
     void start_pending_abort_verify() const noexcept {
         if (!abort_verify_pending_.load()) return;
         try {
+            std::uint64_t epoch = 0;
             {
                 StateLock lock(lock_gate_, StateLock::Mode::State);
                 if (!abort_verify_pending_.exchange(false) || !connected_) return;
+                epoch = abort_verify_epoch_;
             }
-            abort_verify_.start([this](util::OperationContext& ctx) { run_abort_verify(ctx); });
+            run_abort_verify_hook("before_start");
+            abort_verify_.start([this, epoch](util::OperationContext& ctx) { run_abort_verify(ctx, epoch); });
         } catch (const std::exception& ex) {
             ALPACA_LOG_WARN("OnStep", std::string("The AbortSlew stop check did not start: ") + ex.what());
         } catch (...) {
@@ -5143,14 +5166,12 @@ private:
     // AbortSlew's stops go out again when a round ends unverified, util::kStopResendRounds stops in all. One that never
     // verifies appends util::kStopNotVerifiedText to bound_error_, so a GOTO the 120 s bound stopped still says so.
     // Every hook takes the operation lock for its own exchange only (decision 0016) and sends nothing once the check
-    // is cancelled (decision 0006 rule 6).
-    void run_abort_verify(util::OperationContext& ctx) const {
+    // is cancelled or its `epoch` is over (decision 0006 rule 6). A body that owns nothing never cancels the slot:
+    // cancel() would reach a newer body.
+    void run_abort_verify(util::OperationContext& ctx, std::uint64_t epoch) const {
         const auto owns_locked = [&] {
-            if (connected_ && link_alive() && ctx.stop_reason() == util::StopReason::None) {
-                return true;
-            }
-            abort_verify_.cancel();  // ends the body at its next wait; never blocks
-            return false;
+            return connected_ && link_alive() && ctx.stop_reason() == util::StopReason::None &&
+                   abort_verify_epoch_ == epoch;
         };
         bool first_stop_already_sent = true;
         util::StopVerifyHooks hooks;
@@ -5168,6 +5189,7 @@ private:
             }
         };
         hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
+            run_abort_verify_hook("read_status");
             StateLock lock(lock_gate_);
             if (!owns_locked()) return std::nullopt;
             const MountStatus status = wire().get_status();
@@ -5187,7 +5209,7 @@ private:
             }
         } catch (const AlpacaException& ex) {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            if (connected_ && ctx.stop_reason() == util::StopReason::None) {
+            if (owns_locked()) {
                 bound_error_ = bound_error_.empty() ? std::string(ex.what()) : bound_error_ + "; " + ex.what();
                 ALPACA_LOG_ERROR("OnStep", bound_error_);
             }
@@ -5678,6 +5700,8 @@ private:
     // #2698: a stop asked for its check (request_abort_verify_locked()); read without a lock by
     // start_pending_abort_verify(), taken under mutex_.
     mutable std::atomic<bool> abort_verify_pending_{false};
+    // #2698: the motion epoch a stop check owns; every motion command and a connect move it on. Under mutex_.
+    mutable std::uint64_t abort_verify_epoch_ = 0;
 
     bool does_refraction_ = false;
     // From :GXEE# at connect on OnStepX; empty when unknown or disconnected.
@@ -5833,6 +5857,7 @@ private:
     std::function<bool()> move_axis_resend_before_send_hook_;
     std::function<void()> move_axis_send_hook_;
     std::function<void()> move_axis_cap_before_start_hook_;
+    std::function<void(const char*)> abort_verify_hook_;  // under disconnect_hook_mutex_ (#2698)
     // Test seam: runs at the start of the host clock re-sync body, with no driver lock held (#2419).
     std::function<void()> clock_resync_before_lock_hook_;
     std::function<void()> connect_before_state_lock_hook_;
@@ -5961,6 +5986,12 @@ void set_move_axis_send_hook_for_testing(TelescopeDriver& driver, std::function<
 void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
         onstep->set_move_axis_cap_before_start_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_abort_verify_hook_for_testing(TelescopeDriver& driver, std::function<void(const char*)> hook) {
+    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
+        onstep->set_abort_verify_hook_for_testing(std::move(hook));
     }
 }
 
