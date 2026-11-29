@@ -5287,3 +5287,54 @@ TEST_CASE("OnStep raw commands - with Allow raw motion commands on, a GOTO reach
     CHECK(alpacacore::test::wait_until([&] { return ctl.state->count(":MS") == 1; }, std::chrono::seconds(2)));
     t->set_connected(false);
 }
+
+// #2858: a read sent through CommandBlind or CommandBool is answered on its own exchange, so a reply that comes after
+// the blind drain (50 ms, at least one read slice) never answers the next command. The poll is parked on the task
+// clock, so only the case's own commands reach the controller.
+namespace {
+
+struct LateReadController {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    std::atomic<int> late_ms{0};            // the :GXA1# reply comes this late
+    alpacacore::test::FakeMountServer server{[this](const std::string& chunk) {
+        if (chunk == ":GXA1#") {
+            std::this_thread::sleep_for(std::chrono::milliseconds(late_ms.load()));
+            return std::string("late#");
+        }
+        if (chunk == ":GXA2#") return std::string("own#");
+        return std::string("0#");
+    }};
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+
+    LateReadController() {
+        REQUIRE(server.ok());
+        alpacacore::vendor::onstep::ConnectionInfo conn;
+        conn.type = alpacacore::vendor::onstep::ConnectionType::Network;
+        conn.host = "127.0.0.1";
+        conn.tcp_port = server.port();
+        conn.response_timeout_ms = 1000;
+        driver = alpacacore::vendor::onstep::create_onstep_telescope(0, conn, clock);
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+    }
+    ~LateReadController() {
+        if (driver) driver->set_connected(false);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("OnStep raw commands - CommandBlind of a read waits for its reply (#2858)",
+          "[onstep][telescope][goto-safety]") {
+    LateReadController ctl;
+    ctl.late_ms = 400;
+    CHECK(ctl.driver->command_blind(":GXA1#", true).empty());
+    CHECK(ctl.driver->command_string(":GXA2#", true) == "own");
+}
+
+TEST_CASE("OnStep raw commands - CommandBool with raw=false returns the reply (#2858)",
+          "[onstep][telescope][goto-safety]") {
+    LateReadController ctl;
+    CHECK_FALSE(ctl.driver->command_bool(":GXA3#", false));  // "0#"
+    CHECK_FALSE(ctl.driver->command_bool(":GXA3#", true));
+}

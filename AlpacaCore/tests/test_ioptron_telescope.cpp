@@ -5678,3 +5678,31 @@ TEST_CASE("iOptron Command* sends a motion command once the device allows it",
     CHECK(mount.count(":SAL-89#") == 1);
     driver->set_connected(false);
 }
+
+// ── Issue #2858: a raw read is answered on its own exchange ─────────────────────────────────────────────────────
+//
+// Sent blind, a read's reply that comes after the ack drain (50 ms over TCP) is read as the next command's reply.
+TEST_CASE("iOptron CommandBlind of a read waits for its reply (#2858)",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    mount.set_command_reply_delay(":GAL#", std::chrono::milliseconds(400));
+
+    CHECK(driver->command_blind(":GAL#", true).empty());
+    CHECK(driver->command_string(":GMT#", true) == "0030");
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron CommandBool with raw=false returns the reply (#2858)",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+
+    CHECK_FALSE(driver->command_bool(":GAL#", false));  // "+00", not "1"
+    CHECK_FALSE(driver->command_bool(":GAL#", true));
+    driver->set_connected(false);
+}
