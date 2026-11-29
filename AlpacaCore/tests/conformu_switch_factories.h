@@ -186,8 +186,8 @@ inline std::unique_ptr<SwitchDriver> make_touptek_thermal_switch(int device_numb
 #endif
 
 #ifdef FAKE_CONFORMU_WANDERERASTRO
-// The WandererBox Pro V3 status frame of the WandererAstro box tests, streamed every 500 ms. The streamer has no box
-// mode, so no output state follows a command.
+// The WandererBox Pro V3 status frame of the WandererAstro box tests, streamed every 500 ms. The streamer's box mode
+// is off, so no output state follows a command (the driver reports the commanded value either way).
 inline FakeSerialStreamer& wandererastro_box() {
     static FakeSerialStreamer streamer(
         "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n",

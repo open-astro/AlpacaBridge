@@ -23,11 +23,18 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <limits>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -2684,4 +2691,402 @@ TEST_CASE("GPhoto camera fake - a connect during a held close waits for the clos
     CHECK(fake.open_count == 2);
     driver->set_connected(false);
     CHECK(fake.open_count == fake.close_count);
+}
+
+// Line coverage of the driver (#2883): the cases below reach the paths no case above takes.
+
+namespace {
+
+// Runs a case in a fresh temporary working directory, so the driver's CWD-relative sensor cache starts empty and a
+// line keyed by an exact model name never reaches the cache file the other cases share. Restores the previous
+// directory and removes the temporary one on any exit.
+struct ScopedWorkingDir {
+    std::filesystem::path previous = std::filesystem::current_path();
+    std::filesystem::path dir;
+    ScopedWorkingDir() {
+        std::string pattern = (std::filesystem::temp_directory_path() / "gphoto-cwd-XXXXXX").string();
+        REQUIRE(::mkdtemp(pattern.data()) != nullptr);
+        dir = pattern;
+        std::filesystem::current_path(dir);
+    }
+    ~ScopedWorkingDir() {
+        std::error_code ec;
+        std::filesystem::current_path(previous, ec);
+        std::filesystem::remove_all(dir, ec);
+    }
+    ScopedWorkingDir(const ScopedWorkingDir&) = delete;
+    ScopedWorkingDir& operator=(const ScopedWorkingDir&) = delete;
+};
+
+constexpr const char* kSensorCachePath = "config/gphoto_sensor_cache.tsv";
+
+}  // namespace
+
+TEST_CASE("GPhoto camera fake - the RAW format pick takes RAW+JPEG only when no pure RAW choice is listed",
+          "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    auto cam = make_camera();
+    std::string expected;
+    SECTION("only a RAW+JPEG choice") {
+        cam.choices["imageformat"] = {"JPEG Fine", "ARW+JPEG", "JPEG Basic"};
+        expected = "ARW+JPEG";
+    }
+    SECTION("a pure RAW choice after a RAW+JPEG one") {
+        cam.choices["imageformat"] = {"JPEG Fine", "CR2+JPEG", "RAW+JPEG", "CR2"};
+        expected = "CR2";
+    }
+    fake.cameras.push_back(cam);
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);
+
+    CHECK(fake.choice_write_history["imageformat"] == std::vector<std::string>{expected});
+
+    driver->set_connected(false);
+}
+
+TEST_CASE("GPhoto camera fake - a second model's priming keeps the first model's sensor cache entry",
+          "[gphoto][camera][unit][fakesdk]") {
+    ScopedWorkingDir cwd;  // no cache file yet
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera("Nikon DSC D5300"));
+    fake.cameras.push_back(make_camera("Canon EOS 250D", "usb:001,006"));
+    FakeRawDecoder decoder;
+    for (const int index : {0, 1}) {  // each model primes once: the second misses on the first's line
+        auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(index, index, fake, decoder);
+        driver->set_connected(true);
+        driver->set_connected(false);
+    }
+    REQUIRE(decoder.decode_call_count.load() == 2);
+
+    auto again = alpacacore::vendor::gphoto::create_gphoto_camera(2, 0, fake, decoder);
+    again->set_connected(true);
+
+    CHECK(decoder.decode_call_count.load() == 2);  // the first model's line survived: no priming capture
+    CHECK(again->get_camera_x_size() == decoder.canned_frame.width);
+    again->set_connected(false);
+}
+
+TEST_CASE("GPhoto camera fake - a model name holding a tab primes but is never written to the sensor cache",
+          "[gphoto][camera][unit][fakesdk]") {
+    ScopedWorkingDir cwd;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera("Nikon\tDSC D5300"));
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);
+
+    CHECK(decoder.decode_call_count.load() == 1);
+    CHECK(driver->get_camera_x_size() == decoder.canned_frame.width);
+    CHECK_FALSE(std::filesystem::exists(kSensorCachePath));
+
+    driver->set_connected(false);
+}
+
+TEST_CASE("GPhoto camera fake - an unwritable sensor cache warns and the connect keeps the primed geometry",
+          "[gphoto][camera][unit][fakesdk]") {
+    ScopedWorkingDir cwd;
+    std::ofstream("config") << "a file where the cache directory goes\n";
+    GPhotoWarnCapture warns;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);
+
+    CHECK(driver->get_connected());
+    CHECK(driver->get_camera_x_size() == decoder.canned_frame.width);
+    CHECK(warns.count_containing("Unable to persist gphoto sensor geometry cache to config/gphoto_sensor_cache.tsv") ==
+          1);
+
+    driver->set_connected(false);
+}
+
+// The pixel-size table is keyed by the exact model, so these connects use real model names in their own directory.
+TEST_CASE("GPhoto camera fake - a listed model reports its pixel size, also behind a connection-mode suffix",
+          "[gphoto][camera][unit][fakesdk]") {
+    ScopedWorkingDir cwd;
+    const std::pair<const char*, double> models[] = {
+        {"Canon Digital Rebel XT", 6.4},  // the table's first entry
+        {"Nikon Zfc", 4.2},               // its last
+        {"Nikon DSC D5300", 3.91},
+        {"Nikon D100 (PTP mode)", 7.8},  // "(PTP mode)" stripped
+        {"Nikon D50 (Sierra Mode)", 7.8},
+        {"Unlisted Body (PTP mode)", 0.0},
+    };
+    for (const auto& [model, um] : models) {
+        CAPTURE(model);
+        FakeGPhotoSDK fake;
+        auto cam = make_camera();
+        cam.model = model;
+        fake.cameras.push_back(cam);
+        FakeRawDecoder decoder;
+        auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+        driver->set_connected(true);
+        CHECK(driver->get_pixel_size_x() == um);
+        CHECK(driver->get_pixel_size_y() == um);
+        driver->set_connected(false);
+    }
+}
+
+TEST_CASE("GPhoto camera fake - a non-Alpaca failure while reading the widgets fails the connect and closes the camera",
+          "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    fake.before_call = [](const std::string& name) {
+        if (name == "get_choices") throw std::runtime_error("widget tree vanished");
+    };
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message == "Failed to configure DSLR / mirrorless camera: widget tree vanished");
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.open_count == 1);
+    CHECK(fake.close_count == 1);
+}
+
+TEST_CASE("GPhoto camera fake - Gains lists the ISO choices and a Gain index outside them is InvalidValue",
+          "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);
+
+    CHECK(driver->get_gains() == std::vector<std::string>{"100", "200", "400", "800"});
+    require_alpaca_error([&] { driver->set_gain(-1); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->set_gain(4); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(driver->get_gain() == 1);
+    CHECK(fake.choice_write_history.count("iso") == 0);
+
+    driver->set_connected(false);
+}
+
+TEST_CASE("GPhoto camera fake - a camera with no iso widget raises NotImplemented for Gain, Gains and a Gain write",
+          "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    auto cam = make_camera();
+    cam.choices.erase("iso");
+    cam.choice_value.erase("iso");
+    fake.cameras.push_back(cam);
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);
+
+    require_alpaca_error([&] { (void)driver->get_gain(); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { (void)driver->get_gains(); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { driver->set_gain(0); }, alpacacore::AlpacaError::NotImplemented);
+
+    driver->set_connected(false);
+}
+
+// The connect publishes the handle before its priming capture, with mutex_ released and Connected still false: a
+// Gain write then must not reach the camera the capture is using (review PR #485).
+TEST_CASE("GPhoto camera fake - a Gain write during the connect's priming capture is NotConnected and writes no ISO",
+          "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    std::unique_ptr<alpacacore::CameraDriver> driver;
+    int code_during_priming = -1;
+    fake.before_call = [&](const std::string& name) {
+        if (name == "capture_and_download" && code_during_priming == -1) {
+            code_during_priming = alpacacore::test::error_code_of([&] { driver->set_gain(0); });
+        }
+    };
+    driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);
+
+    CHECK(code_during_priming == alpacacore::AlpacaError::NotConnected);
+    CHECK(fake.choice_write_history.count("iso") == 0);
+    CHECK(driver->get_connected());
+
+    driver->set_connected(false);
+}
+
+TEST_CASE("GPhoto camera fake - an enumerate failure leaves the default Name at construction and on a refresh",
+          "[gphoto][camera][unit][fakesdk]") {
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    fake.throw_from.insert("enumerate_cameras");
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);  // the preload fails
+
+    CHECK(driver->get_name() == "GPhoto Camera");  // the refresh fails too
+    CHECK(driver->get_sensor_name().empty());
+    CHECK(count_calls(fake, "enumerate_cameras") == 2);
+}
+
+TEST_CASE("GPhoto camera fake - a camera plugged in after construction names the disconnected driver",
+          "[gphoto][camera][unit][fakesdk]") {
+    FakeGPhotoSDK fake;  // nothing attached yet
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    REQUIRE(driver->get_name() == "GPhoto Camera");
+
+    fake.cameras.push_back(make_camera());
+    const std::string model = fake.cameras[0].model;
+
+    CHECK(driver->get_name() == model);
+    CHECK(driver->get_sensor_name() == model);
+}
+
+TEST_CASE("FakeGPhotoSDK - close_throws makes the next close throw once and leaves that handle open",
+          "[gphoto][camera][unit][fakesdk]") {
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    const int handle = fake.open_camera(fake.cameras[0].model, fake.cameras[0].port);
+    fake.close_throws = true;
+
+    CHECK_THROWS_AS(fake.close_camera(handle), std::system_error);
+    CHECK(fake.close_count == 0);
+    CHECK_FALSE(fake.close_throws.load());
+
+    fake.close_camera(handle);
+    CHECK(fake.close_count == 1);
+}
+
+TEST_CASE("GPhoto camera fake - destroying a connected driver whose close throws does not throw",
+          "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    GPhotoWarnCapture warns;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);
+    fake.close_throws = true;
+
+    driver.reset();  // the destructor's set_connected(false) close throws
+
+    CHECK_FALSE(fake.close_throws.load());
+    CHECK(warns.count_containing("Error during destruction: FakeGPhotoSDK: injected close failure") == 1);
+}
+
+TEST_CASE("GPhoto camera fake - a camera gone from the bus whose close also throws still refuses StartExposure",
+          "[gphoto][camera][unit][fakesdk][mlu]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_mlu_camera("mirrorlock", "0"));
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);
+    fake.before_call = [](const std::string& name) {
+        if (name == "has_widget") {
+            throw alpacacore::vendor::gphoto::GPhotoDeviceGoneException("Could not find the requested device",
+                                                                        alpacacore::AlpacaError::DriverException);
+        }
+    };
+    fake.close_throws = true;
+
+    require_alpaca_error([&] { driver->start_exposure(0.01, true); }, alpacacore::AlpacaError::NotConnected);
+
+    CHECK_FALSE(fake.close_throws.load());  // the close ran, and threw
+    CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("GPhoto camera fake - a failed bulb hold reports its own error when the close after it fails too",
+          "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_bulb_camera());
+    fake.skip_sleeps = true;
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+    GPhotoWarnCapture warns;
+    fake.throw_from.insert("drain_events");  // the first hold slice fails
+    std::atomic<int> toggles{0};
+    fake.before_call = [&](const std::string& name) {
+        if (name == "set_toggle_value" && ++toggles == 2) {  // 1: open, 2: the close after the failed hold
+            throw AlpacaException("FakeGPhotoSDK: close refused", alpacacore::AlpacaError::DriverException);
+        }
+    };
+
+    driver->start_exposure(0.25, true);  // > 1/50 s native ceiling => bulb path
+    wait_for_exposure_to_finish(*driver);
+
+    CHECK(toggles.load() == 2);
+    require_exposure_failure_reported(*driver, "injected failure in drain_events");
+    CHECK(warns.count_containing("Shutter close after a failed hold also failed: FakeGPhotoSDK: close refused") == 1);
+
+    driver->set_connected(false);
+}
+
+// A stop that lands while the body polls for the bulb file cuts the wait to the 15 s aborted window, so the file
+// of an exposure no one wants is not waited for the whole exposure-plus-30-s. The stop is the watchdog, which a
+// getter applies synchronously: the hold's one slice moves the clock to 80 s, so the file wait runs to 111 s while
+// the watchdog deadline is 92 s (1 s + 60 s + 31 s). The first poll moves the clock to 93 s and reads CameraState
+// from the body's thread; the wait then ends at 108 s, one poll per virtual second.
+TEST_CASE("GPhoto camera fake - a stop during the bulb file wait ends it after the aborted window",
+          "[gphoto][camera][unit][fakesdk][taskclock]") {
+    reset_gphoto_sensor_cache();
+    constexpr int kCap = 200;  // a wait that never ends throws through the cap, never spins
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_bulb_camera());
+    fake.skip_sleeps = true;
+    fake.bulb_file_polls_before_ready = 1000;  // the camera never posts the file
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+
+    std::atomic<bool> stopped{false};
+    std::atomic<alpacacore::CameraState> state_at_stop{alpacacore::CameraState::Exposing};
+    int calls = 0;
+    fake.before_call = [&](const std::string& name) {
+        if (name != "drain_events" && name != "poll_bulb_file_and_download") return;
+        if (++calls > kCap)
+            throw AlpacaException("bulb loops ran past the cap", alpacacore::AlpacaError::DriverException);
+        if (name == "drain_events") {
+            clock.advance(std::chrono::seconds(80));
+        } else if (!stopped.load()) {
+            clock.advance(std::chrono::seconds(13));
+            state_at_stop.store(driver->get_camera_state());  // applies the watchdog, which stops the body
+            stopped.store(true);
+        } else {
+            clock.advance(std::chrono::seconds(1));
+        }
+    };
+    driver->start_exposure(1.0, true);  // > 1/50 s native ceiling => bulb path
+    REQUIRE(alpacacore::test::wait_until([&] { return stopped.load(); }));
+    driver->set_connected(false);  // joins the body
+
+    CHECK(state_at_stop.load() == alpacacore::CameraState::Idle);
+    CHECK(fake.bulb_file_polls == 16);  // one at 80 s, then 93 s to 107 s
+    CHECK(clock.now().time_since_epoch() == std::chrono::seconds(108));
+}
+
+TEST_CASE("GPhoto camera fake - a software ROI crops the decoded frame to StartX, StartY, NumX and NumY",
+          "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;  // an 8x6 ramp: pixel (x, y) holds y * 8 + x
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);
+    driver->set_start_x(2);
+    driver->set_start_y(1);
+    driver->set_num_x(3);
+    driver->set_num_y(2);
+
+    driver->start_exposure(0.01, true);
+    wait_for_exposure_to_finish(*driver);
+    REQUIRE(driver->get_image_ready());
+    const auto image = driver->get_image_array();
+
+    CHECK(image.width == 3);
+    CHECK(image.height == 2);
+    CHECK(image.data == std::vector<std::int32_t>{10, 11, 12, 18, 19, 20});
+
+    driver->set_connected(false);
 }

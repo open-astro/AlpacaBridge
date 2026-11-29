@@ -28,6 +28,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
+#include <alpacacore/util/motion_safety.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/raw_command_policy.h>
@@ -809,9 +810,10 @@ public:
 
     std::vector<std::string> get_supported_actions() const override {
         // connected_ and the wrapper's loss latch are atomic: no mutex_, so a command_* exchange holding it cannot
-        // stall this getter. Both actions are listed while connected.
+        // stall this getter. Every action is listed while connected.
         if (!connected_.load() || link_lost()) return {};
-        return {std::string(kGpsStatusAction), std::string(util::kFindHomeSensorSearchAction)};
+        return {std::string(kGpsStatusAction), std::string(util::kFindHomeSensorSearchAction),
+                std::string(util::kMotionSafetyAction)};
     }
 
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
@@ -829,6 +831,14 @@ public:
                 sensor_search, sensor_search ? util::kFindHomeZeroSensorSearch : util::kFindHomeGotoStoredHome,
                 mount_info_.model_code);
         }
+        if (util::is_motion_safety_action(action_name)) {
+            // #2819: SideOfPier is the hour-angle model with a site (the :GEP# digit is not read); the altitude
+            // limit is the firmware's. No :MS2# re-aim since #2510.
+            if (!connected_.load() || link_lost()) {
+                throw AlpacaException("Not connected to mount", AlpacaError::NotConnected);
+            }
+            return util::format_motion_safety(!allow_raw_motion_commands(), util::PierSideSource::HaModel, true);
+        }
         if (!util::is_gps_status_action(action_name)) {
             throw AlpacaException("Action not supported: " + std::string(action_name),
                                   AlpacaError::ActionNotImplemented);
@@ -844,7 +854,9 @@ public:
     }
 
     bool can_action(std::string_view action_name) const override {
-        if (util::is_findhome_sensor_search_action(action_name)) return connected_.load() && !link_lost();
+        if (util::is_findhome_sensor_search_action(action_name) || util::is_motion_safety_action(action_name)) {
+            return connected_.load() && !link_lost();
+        }
         return connected_.load() && !link_lost() && util::is_gps_status_action(action_name);
     }
 
@@ -1878,26 +1890,40 @@ public:
             claim_slew_locked();
             driver_motion_ = zero_search ? DriverMotion::HomeSearch : DriverMotion::Home;
             if (zero_search) {
-                home_search_deadline_ = clock_.now() + kZeroSearchTimeout;  // only a search has a bound (#2432)
+                home_search_deadline_ = clock_.now() + kZeroSearchTimeout;  // the search's own bound (#2432)
                 home_search_seen_moving_ = false;
                 home_search_resent_ = false;
                 home_search_start_until_ = clock_.now() + kZeroSearchStartGrace;
+            } else {
+                // #2823: a :MH# go-to-home still moving at util::kMaxHomeSearchDuration is stopped by the motion
+                // bound watchdog, and the stop is verified (run_stop_verify()).
+                slew_bound_deadline_ = clock_.now() + util::kMaxHomeSearchDuration;
+                slew_bound_claim_ = slew_claim_;
             }
         }
         // Issue #2432: the bound runs on its own slot, so the :Q# goes out at kZeroSearchTimeout whether or not a
         // client reads the status. Started with no driver lock held (decision 0006 rule 4).
         if (zero_search) {
             start_zero_search_watchdog();
+        } else {
+            start_motion_bound_watchdog();
         }
     }
 
     void park() override {
+        if (send_park()) {
+            start_motion_bound_watchdog();  // #2824: the park's deadline, started with no driver lock held
+        }
+    }
+
+    // Park's exchange under the driver locks. False when the mount was already parked (nothing sent).
+    bool send_park() {
         StateLock lock(lock_gate_);
         check_connected();
 
         // A direct read: the already-parked check must not take a frame the last poll sampled before the mount parked.
         if (read_status_direct_locked().is_parked) {
-            return;
+            return false;
         }
 
         const Wire protocol = wire();
@@ -1914,6 +1940,10 @@ public:
         }
         claim_slew_locked();
         driver_motion_ = DriverMotion::Park;
+        // #2824: a park still moving at util::park_time_budget() is stopped by the motion bound watchdog, and the stop
+        // is verified (run_stop_verify()).
+        slew_bound_deadline_ = clock_.now() + util::park_time_budget();
+        slew_bound_claim_ = slew_claim_;
         park_override_until_ = std::chrono::steady_clock::time_point{};
         write_motion_started_locked();
         // HAE29C firmware quirk (hardware-verified 2026-07-14): :MP1# park
@@ -1933,6 +1963,7 @@ public:
                 throw_if_link_lost();  // :MP1# went out, but a pulled cable is reported in this call
             }
         }
+        return true;
     }
 
     void abort_slew() override {
@@ -3445,10 +3476,10 @@ private:
     void stop_zero_search_watchdog() { zero_search_watchdog_.cancel_all_and_join(); }
 
     // Issue #2396 (AB-8): (re)starts the motion bound watchdog. Call with no driver lock held (decision 0006
-    // rule 4), after the async GOTO published its deadline. The start supersedes a body already waiting, so a body
-    // that saw no motion and is on its way out can never leave the new motion unbounded. A start the slot refuses is
-    // logged and leaves the router's client-silence watchdog as the bound. The MoveAxis cap is not here: each axis
-    // has its own slot (move_axis_cap_).
+    // rule 4), after the async GOTO, the Park (#2824) or the :MH# FindHome (#2823) published its deadline. The start
+    // supersedes a body already waiting, so a body that saw no motion and is on its way out can never leave the new
+    // motion unbounded. A start the slot refuses is logged and leaves the router's client-silence watchdog as the
+    // bound. The MoveAxis cap is not here: each axis has its own slot (move_axis_cap_).
     void start_motion_bound_watchdog() {
         try {
             motion_bound_watchdog_.start([this](util::OperationContext& ctx) {
@@ -3460,10 +3491,11 @@ private:
         }
     }
 
-    // Waits on the task clock for the async GOTO's deadline. A GOTO of the bounded claim is checked at its deadline: a
+    // Waits on the task clock for the deadline of the async GOTO, the Park (#2824, util::park_time_budget()) or the
+    // :MH# FindHome (#2823, util::kMaxHomeSearchDuration). A motion of the bounded claim is checked at its deadline: a
     // status that still reads slewing, or one that cannot be read, stops it with :Q# and a stored error that Slewing
-    // raises; a mount that reads stopped is left for the Slewing read to land. Ends when no bounded GOTO runs, on a
-    // disconnect or when the slot stops it.
+    // raises; a mount that reads stopped is left for the Slewing read (or the poll's status, for a Park or a FindHome)
+    // to end. Ends when no bounded motion runs, on a disconnect or when the slot stops it.
     void run_motion_bound_watchdog(util::OperationContext& ctx) {
         while (true) {
             std::chrono::steady_clock::duration remaining{};
@@ -3472,22 +3504,30 @@ private:
                 // A lost link is the relink stop's (relink_stop_pending_, taken from the motion flags by the next
                 // Connect or Disconnect): send nothing and leave the flags for it.
                 if (!connected_ || link_lost() || ctx.stop_reason() != util::StopReason::None) return;
-                const bool slew_bounded =
-                    slew_in_progress_ && slew_bound_claim_.has_value() && owns_locked(*slew_bound_claim_);
+                // #2824: a Park the driver started is bounded the same way, by util::park_time_budget(); #2823: a
+                // :MH# go-to-home by util::kMaxHomeSearchDuration.
+                const bool park = driver_motion_ == DriverMotion::Park;
+                const bool home = driver_motion_ == DriverMotion::Home;
+                const bool slew_bounded = (slew_in_progress_ || park || home) && slew_bound_claim_.has_value() &&
+                                          owns_locked(*slew_bound_claim_);
                 if (!slew_bounded) return;
                 const auto now = clock_.now();
                 if (now >= slew_bound_deadline_) {
+                    const std::string what = park ? "park" : home ? "FindHome" : "slew";
+                    const auto seconds =
+                        park   ? std::chrono::duration_cast<std::chrono::seconds>(util::park_time_budget()).count()
+                        : home ? util::kMaxHomeSearchDuration.count()
+                               : kSlewTimeout.count();
                     try {
                         if (read_status_direct_locked().is_slewing) {
-                            stop_bounded_motion_locked("The slew did not end within " +
-                                                       std::to_string(kSlewTimeout.count()) + " s");
+                            stop_bounded_motion_locked("The " + what + " did not end within " +
+                                                       std::to_string(seconds) + " s");
                             return;
                         }
                     } catch (const std::exception& e) {
                         if (link_lost()) return;
-                        stop_bounded_motion_locked("The slew status could not be read at its " +
-                                                   std::to_string(kSlewTimeout.count()) + " s bound (" + e.what() +
-                                                   ")");
+                        stop_bounded_motion_locked("The " + what + " status could not be read at its " +
+                                                   std::to_string(seconds) + " s bound (" + e.what() + ")");
                         return;
                     }
                     slew_bound_claim_.reset();  // checked once: the Slewing read lands it

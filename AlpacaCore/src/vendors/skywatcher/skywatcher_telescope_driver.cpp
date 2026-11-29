@@ -25,6 +25,7 @@
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
 #include <alpacacore/util/motion_policy.h>
+#include <alpacacore/util/motion_safety.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/state_snapshot.h>
@@ -829,7 +830,7 @@ public:
 
     std::vector<std::string> get_supported_actions() const override {
         if (!get_connected()) return {};  // listed while connected, like every telescope action
-        return {std::string(util::kFindHomeSensorSearchAction)};
+        return {std::string(util::kFindHomeSensorSearchAction), std::string(util::kMotionSafetyAction)};
     }
 
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
@@ -845,11 +846,20 @@ public:
             return util::format_findhome_sensor_search(
                 sensor_search, sensor_search ? util::kFindHomeIndexSearch : util::kFindHomeGotoStoredHome, "");
         }
+        if (util::is_motion_safety_action(action_name)) {
+            // #2819: SideOfPier comes from the Dec axis position the board reports. The board has no limits; the
+            // driver's own (#436, set at construction) count only when both the altitude and meridian limit are set.
+            if (!get_connected())
+                throw AlpacaException("Not connected to Sky-Watcher mount", AlpacaError::NotConnected);
+            const bool limits = motion_limits_.altitude_limit_enabled() && motion_limits_.meridian_limit_enabled();
+            return util::format_motion_safety(!allow_raw_motion_commands(), util::PierSideSource::Mechanical, limits);
+        }
         throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
     }
 
     bool can_action(std::string_view action_name) const override {
-        return get_connected() && util::is_findhome_sensor_search_action(action_name);
+        return get_connected() &&
+               (util::is_findhome_sensor_search_action(action_name) || util::is_motion_safety_action(action_name));
     }
 
     // #2818: each Command* member sends only an inquiry on the Sky-Watcher allow-list (util/raw_command_policy.h),
@@ -1713,6 +1723,10 @@ public:
                         // busy: rate offsets deferred, the limit guard exempt.
                         set_slewing_cached_false_locked();
                     }
+                } catch (const HomeSearchTimedOut& ex) {
+                    fail_phase_at_deadline_locked(lock, ctx, homing_,
+                                                  std::string("FindHome failed: ") + ex.what() + " after " +
+                                                      std::to_string(util::kMaxHomeSearchDuration.count()) + " s");
                 } catch (const std::exception& ex) {
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, homing_);
@@ -1802,7 +1816,7 @@ public:
                 }
                 try {
                     dispatch_goto_locked(lock, target_ra_axis, target_dec_axis);
-                    wait_for_slew_complete(lock);
+                    wait_for_slew_complete(lock, nullptr, util::park_time_budget());
                     if (!owns_slew_state_locked(ctx)) {
                         return;  // superseded: the newer operation owns the axes
                     }
@@ -1814,6 +1828,12 @@ public:
                         parking_ = false;
                         at_home_ = target_ra_axis == 0.0 && target_dec_axis == 0.0;
                     }
+                } catch (const SlewTimedOut&) {
+                    const auto seconds =
+                        std::chrono::duration_cast<std::chrono::seconds>(util::park_time_budget()).count();
+                    fail_phase_at_deadline_locked(
+                        lock, ctx, parking_,
+                        "Park failed: the park did not end within " + std::to_string(seconds) + " s");
                 } catch (const std::exception& ex) {
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, parking_);
@@ -5991,7 +6011,7 @@ private:
     // Hardware/manual slewing state WITHOUT the parking_ override. The park
     // task's own wait_for_slew_complete must poll this variant: polling
     // get_slewing_locked() while parking_ is set can never see "stopped" and
-    // times out at 180s (AtPark stays false -- ConformU Park failure).
+    // times out at util::park_time_budget() (AtPark stays false -- ConformU Park failure).
     //
     // honor_force_window: client-facing reads (get_slewing_locked, the
     // FindHome already-at-home check) pass true, so Slewing reads true from
@@ -6059,8 +6079,8 @@ private:
         const Wire proto = wire();
         const auto start = clock_.now();
         while (proto.inquire_status(kAxisRa).running || proto.inquire_status(kAxisDec).running) {
-            if (clock_.now() - start > std::chrono::seconds(300)) {
-                throw AlpacaException("AutoHome: axes did not stop");
+            if (clock_.now() - start > util::kMaxHomeSearchDuration) {
+                throw HomeSearchTimedOut("AutoHome: axes did not stop");
             }
             autohome_sleep(lock, std::chrono::milliseconds(250));
         }
@@ -6137,8 +6157,8 @@ private:
             bool edge[2] = {false, false};
             const auto start = clock_.now();
             while (hunting[0] || hunting[1]) {
-                if (clock_.now() - start > std::chrono::seconds(300)) {
-                    throw AlpacaException("AutoHome: coarse hunt timed out");
+                if (clock_.now() - start > util::kMaxHomeSearchDuration) {
+                    throw HomeSearchTimedOut("AutoHome: coarse hunt timed out");
                 }
                 for (int i = 0; i < 2; ++i) {
                     if (!hunting[i]) continue;
@@ -6171,10 +6191,8 @@ private:
         start_speed_motion_locked(lock, kAxisDec, kAutoHomeDetectRateDegPerSec);
         const auto detect_start = clock_.now();
         while (!latched[0] || !latched[1]) {
-            if (clock_.now() - detect_start > std::chrono::seconds(300)) {
-                proto.stop_motion(kAxisRa);
-                proto.stop_motion(kAxisDec);
-                throw AlpacaException("AutoHome: index detect timed out");
+            if (clock_.now() - detect_start > util::kMaxHomeSearchDuration) {
+                throw HomeSearchTimedOut("AutoHome: index detect timed out");
             }
             for (int i = 0; i < 2; ++i) {
                 if (latched[i]) continue;
@@ -6251,9 +6269,20 @@ private:
                 " s after the controller reported it stopped");
     }
 
-    // `expected` (the synchronous slew's claim, which has no body) ends the wait once lost.
-    bool wait_for_slew_complete(StateLock& lock, const util::MotionClaim* expected = nullptr) {
-        const auto timeout = std::chrono::seconds(180);
+    // Thrown by wait_for_slew_complete() when the slew runs past its timeout.
+    struct SlewTimedOut : AlpacaException {
+        SlewTimedOut() : AlpacaException("Slew timed out") {}
+    };
+    // Thrown by an AutoHome phase past util::kMaxHomeSearchDuration (#2823): the FindHome body stops the axes with
+    // the verified stop (fail_phase_at_deadline_locked()).
+    struct HomeSearchTimedOut : AlpacaException {
+        explicit HomeSearchTimedOut(const std::string& what) : AlpacaException(what) {}
+    };
+
+    // `expected` (the synchronous slew's claim, which has no body) ends the wait once lost. `timeout` bounds each leg;
+    // Park passes util::park_time_budget() (#2824).
+    bool wait_for_slew_complete(StateLock& lock, const util::MotionClaim* expected = nullptr,
+                                std::chrono::nanoseconds timeout = std::chrono::seconds(180)) {
         auto start = clock_.now();
         const auto start_grace = std::chrono::seconds(2);
         bool saw_slewing = false;
@@ -6293,7 +6322,7 @@ private:
                 break;
             }
             if (clock_.now() - start > timeout) {
-                throw AlpacaException("Slew timed out");
+                throw SlewTimedOut();
             }
             sleep_unlocked(std::chrono::milliseconds(250));
         }
@@ -7101,6 +7130,67 @@ private:
         slew_hold_.clear();
         invalidate_position_cache_locked(false);
         ALPACA_LOG_WARN("SkyWatcher", full_error);
+    }
+
+    // #2824, #2823: a Park past util::park_time_budget() or an AutoHome past util::kMaxHomeSearchDuration. Both axes
+    // get the shared verified stop (util::run_verified_stop(), the locks released), then the phase (`phase_flag`:
+    // parking_ or homing_) fails as fail_async_phase_locked() fails it, with `timed_out`. A stop that does not verify
+    // keeps its error for Slewing and owes the next connect a stop. A cancelled or superseded body leaves the axes to
+    // the newer owner.
+    void fail_phase_at_deadline_locked(StateLock& lock, util::OperationContext& ctx, bool& phase_flag,
+                                       const std::string& timed_out) {
+        if (ctx.stop_reason() != util::StopReason::None) {
+            abandon_slew_body_locked(ctx, phase_flag);
+            return;
+        }
+        const auto owns_locked = [&] {
+            return connected_ && phase_flag && ctx.stop_reason() == util::StopReason::None;
+        };
+        util::StopVerifyHooks hooks;
+        hooks.send_stop = [&] {
+            StateLock stop_lock(lock_gate_);
+            if (!owns_locked()) return;
+            wire().instant_stop(kAxisRa);
+            wire().instant_stop(kAxisDec);
+        };
+        hooks.read_status = [this]() -> std::optional<util::MotionStatusReading> {
+            const bool running = wire().inquire_status(kAxisRa).running || wire().inquire_status(kAxisDec).running;
+            return util::MotionStatusReading{running, clock_.now()};
+        };
+        hooks.read_position = [this]() -> std::optional<util::PositionReading> {
+            uint32_t ra_cpr = 0;
+            uint32_t dec_cpr = 0;
+            {
+                StateLock state(lock_gate_, StateLock::Mode::State);
+                if (!connected_) return std::nullopt;
+                ra_cpr = axis_params_[0].counts_per_revolution;
+                dec_cpr = axis_params_[1].counts_per_revolution;
+            }
+            // The board's axis frame: axis 0 as hours (the field axis_miss_arcsec scales back by 15).
+            const double ra_degrees = counts_to_degrees(wire().inquire_position(kAxisRa), ra_cpr);
+            const double dec_degrees = counts_to_degrees(wire().inquire_position(kAxisDec), dec_cpr);
+            return util::PositionReading{{ra_degrees / 15.0, dec_degrees}, clock_.now()};
+        };
+        std::string stop_failure;
+        bool owned = true;
+        lock.unlock();
+        try {
+            owned = util::run_verified_stop(ctx, clock_, hooks);
+        } catch (const AlpacaException& e) {
+            stop_failure = e.what();
+        }
+        lock.lock();
+        if (!owned || ctx.stop_reason() != util::StopReason::None) {
+            abandon_slew_body_locked(ctx, phase_flag);
+            return;
+        }
+        if (stop_failure.empty()) {
+            fail_async_phase_locked(ctx, phase_flag, timed_out + "; the driver stopped the mount");
+            return;
+        }
+        relink_stop_pending_ = true;  // unverified: the next connect still owes a stop
+        fail_async_phase_locked(ctx, phase_flag,
+                                timed_out + "; the stop failed (" + stop_failure + "), the mount may still be moving");
     }
 
     // A Park or FindHome body that failed or was stopped: end its phase flag

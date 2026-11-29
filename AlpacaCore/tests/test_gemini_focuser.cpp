@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -756,9 +757,9 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     tree.add_by_id_link("usb-1a86_USB_Serial_F-if00-port0", other.slave_path());
     tree.add_by_id_link("usb-1a86_USB_Serial_G-if00-port0", pulled.slave_path());
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00-port0", found_raw.slave_path());  // not a candidate name
-    tree.add_tty_link("ttyUSB0", found_by_id.slave_path(), "1a86", "USB Serial");
-    tree.add_tty_link("ttyUSB1", found_raw.slave_path(), "1a86", "USB Serial");
-    tree.add_tty_link("ttyUSB2", not_candidate.slave_path());
+    tree.add_linked_port("ttyUSB0", found_by_id.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB1", found_raw.slave_path(), "1a86", "", "USB Serial");
+    std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
     FocuserScanRoots roots(tree);
 
     gemini::GeminiProtocolWrapper holder;

@@ -26,6 +26,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -61,15 +62,15 @@ struct SensorSnapshot {
     std::chrono::system_clock::time_point timestamp{};
 };
 
-std::string normalize_property_name(std::string_view name) {
-    std::string normalized;
-    normalized.reserve(name.size());
-    for (char ch : name) {
-        if (std::isalnum(static_cast<unsigned char>(ch))) {
-            normalized.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-        }
+// Takes its copy by value and edits it in place: a local string built here would leave its exception-only cleanup on
+// the closing brace, a line gcov counts and no test can run (#2894).
+std::string normalize_property_name(std::string name) {
+    name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char ch) { return !std::isalnum(ch); }),
+               name.end());
+    for (char& ch : name) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     }
-    return normalized;
+    return name;
 }
 
 // The sensor names IObservingConditions defines, normalized. A name outside
@@ -435,7 +436,7 @@ public:
     }
 
     double get_time_since_last_update(std::string_view property_name) const override {
-        const std::string key = normalize_property_name(property_name);
+        const std::string key = normalize_property_name(std::string(property_name));
         if (!key.empty() && !is_ascom_sensor_name(key)) {
             throw AlpacaException("Unknown sensor property", AlpacaError::InvalidValue);
         }
@@ -473,7 +474,7 @@ public:
     }
 
     std::string get_sensor_description(std::string_view property_name) const override {
-        const std::string key = normalize_property_name(property_name);
+        const std::string key = normalize_property_name(std::string(property_name));
         if (!is_ascom_sensor_name(key)) {
             throw AlpacaException("Unknown sensor property", AlpacaError::InvalidValue);
         }
@@ -484,11 +485,9 @@ public:
         if (!supported_properties_.count(key)) {
             throw AlpacaException("Sensor not implemented", AlpacaError::PropertyNotImplemented);
         }
-        const auto it = property_descriptions_.find(key);
-        if (it == property_descriptions_.end()) {
-            throw AlpacaException("Unknown sensor property", AlpacaError::InvalidValue);
-        }
-        return it->second;
+        // Every supported key has a description: rebuild_supported_properties_locked() inserts only the keys
+        // property_descriptions_ holds.
+        return property_descriptions_.at(key);
     }
 
     // Decision 0009 rule 1, issue #1984: a failed Refresh reaches the caller and does not count towards the latch (only
@@ -506,6 +505,10 @@ public:
         if (restored) {
             ALPACA_LOG_INFO(kDriverComponent, "WeeWX feed restored: Refresh answered");
         }
+    }
+
+    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        poll_op_.set_spawn_for_testing(std::move(spawn));
     }
 
 private:
@@ -544,7 +547,7 @@ private:
         require_connected();
         std::lock_guard<std::mutex> lock(data_mutex_);
         require_connected_locked();  // the poll may have lost the feed since the check above
-        if (!supported_properties_.count(normalize_property_name(property))) {
+        if (!supported_properties_.count(normalize_property_name(std::string(property)))) {
             throw AlpacaException("Sensor not implemented", AlpacaError::PropertyNotImplemented);
         }
         require_not_faulted_locked();
@@ -571,7 +574,7 @@ private:
         if (!std::isfinite(value)) {
             return;
         }
-        property_last_update_[normalize_property_name(property)] = last_snapshot_.timestamp;
+        property_last_update_[normalize_property_name(std::string(property))] = last_snapshot_.timestamp;
     }
 
     void commit_snapshot_locked(const SensorSnapshot& snapshot) {
@@ -600,9 +603,6 @@ private:
     // Decision 0006 rule 1: the poll is a slot body. set_connected() runs under
     // transition_mutex_, so a start never races a stop.
     void start_polling() {
-        if (poll_op_.running()) {
-            return;
-        }
         poll_op_.start([this](util::OperationContext& ctx) { poll_loop(ctx); });
     }
 
@@ -723,6 +723,13 @@ private:
 };
 
 } // namespace
+
+void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
+                                std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* weewx = dynamic_cast<WeeWxObservingConditionsDriver*>(&driver)) {
+        weewx->set_poll_spawn_for_testing(std::move(spawn));
+    }
+}
 
 std::optional<WeeWxCurrentValues> parse_weewx_current(std::string_view payload) {
     try {

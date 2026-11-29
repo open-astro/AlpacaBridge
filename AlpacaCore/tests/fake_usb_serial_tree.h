@@ -60,20 +60,22 @@ public:
         return node_path.string();
     }
 
-    // For a vendor scan that opens what it finds (#2882): /dev/<node> is a symlink to the real tty @p tty_path (a
-    // pty slave the test's fake answers on). A scan resolves the node before it reads sysfs, so a non-empty
-    // @p vendor_id files the descriptor under the tty's own name. Returns the node's path.
-    std::string add_tty_link(const std::string& node, const std::string& tty_path, const std::string& vendor_id = "",
-                             const std::string& product = "") {
+    // Adds /dev/<node> as a link to @p target, a real tty such as a fake's pty
+    // slave, for a scan that opens what it finds (an auto-detect probe). A scan
+    // resolves the node before it reads sysfs, so the USB descriptor is filed
+    // under the target's own name. A non-empty by_id_name also adds
+    // /dev/serial/by-id/<by_id_name> linking to the node. Returns the node's path.
+    std::string add_linked_port(const std::string& node, const std::string& target, const std::string& vendor_id,
+                                const std::string& manufacturer, const std::string& product,
+                                const std::string& by_id_name = "") {
         const auto node_path = dev() / node;
-        std::filesystem::create_symlink(tty_path, node_path);
-        if (!vendor_id.empty()) {
-            add_descriptor(std::filesystem::path(tty_path).filename().string(), vendor_id, "", product);
-        }
+        std::filesystem::create_symlink(target, node_path);
+        add_descriptor(std::filesystem::path(target).filename().string(), vendor_id, manufacturer, product);
+        if (!by_id_name.empty()) std::filesystem::create_symlink(node_path, by_id() / by_id_name);
         return node_path.string();
     }
 
-    // /dev/serial/by-id/<name> linking to @p target (which may not exist: a device unplugged mid-scan).
+    // Link to a tty directly, including a dangling link for a device unplugged during a scan.
     void add_by_id_link(const std::string& name, const std::string& target) {
         std::filesystem::create_symlink(target, by_id() / name);
     }
@@ -90,15 +92,16 @@ public:
     }
 
 private:
-    void add_descriptor(const std::string& node, const std::string& vendor_id, const std::string& manufacturer,
+    // The sysfs layout of one USB-serial port named @p class_name under /sys/class/tty.
+    void add_descriptor(const std::string& class_name, const std::string& vendor_id, const std::string& manufacturer,
                         const std::string& product) {
         const auto usb_device = root_ / "sys" / "devices" / "usb1" / ("1-" + std::to_string(++ports_));
-        const auto port_dir = usb_device / (usb_device.filename().string() + ":1.0") / node;
+        const auto port_dir = usb_device / (usb_device.filename().string() + ":1.0") / class_name;
         std::filesystem::create_directories(port_dir);
         std::ofstream(usb_device / "idVendor") << vendor_id << "\n";
         if (!manufacturer.empty()) std::ofstream(usb_device / "manufacturer") << manufacturer << "\n";
         std::ofstream(usb_device / "product") << product << "\n";
-        const auto class_dir = root_ / "sys" / "class" / "tty" / node;
+        const auto class_dir = root_ / "sys" / "class" / "tty" / class_name;
         std::filesystem::create_directories(class_dir);
         std::filesystem::create_directory_symlink(port_dir, class_dir / "device");
     }

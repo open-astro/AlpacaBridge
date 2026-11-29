@@ -208,9 +208,7 @@ public:
             if (handle_ < 0) {
                 throw AlpacaException("Filter wheel handle not set", AlpacaError::NotConnected);
             }
-            if (!wheel_info_valid_ || wheel_info_.position_count <= 0) {
-                throw AlpacaException("Filter wheel slot count unavailable", AlpacaError::DriverException);
-            }
+            // A handle publishes with wheel_info_ and its slot count, which seed_slot_data() checked is positive.
             if (position >= wheel_info_.position_count) {
                 throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
             }

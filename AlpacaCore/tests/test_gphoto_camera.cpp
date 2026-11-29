@@ -15,10 +15,16 @@
 #include <alpacacore/version.h>
 
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -348,6 +354,223 @@ TEST_CASE("GPhoto Camera Driver - Connected set_cooler_on answers PropertyNotImp
 
     require_alpaca_error([&] { driver->set_cooler_on(true); }, alpacacore::AlpacaError::PropertyNotImplemented);
     require_alpaca_error([&] { driver->set_cooler_on(false); }, alpacacore::AlpacaError::PropertyNotImplemented);
+
+    driver->set_connected(false);
+}
+
+// LibRawDecoder over DNG files the test builds in memory (no RAW fixture is committed): a little-endian TIFF with
+// one IFD and one uncompressed 16-bit strip, the smallest file libraw accepts as raw (both sides at least 22 px).
+namespace {
+
+struct TestDng {
+    int width = 32;
+    int height = 24;
+    bool linear_raw = false;             // PhotometricInterpretation LinearRaw: 3 samples, no CFA
+    std::uint8_t cfa[4] = {1, 0, 2, 1};  // GRBG: the red cell is (x 1, y 0)
+    std::uint32_t white_level = 4095;
+    bool truncated = false;                    // half the strip the header promises
+    std::optional<std::uint16_t> temperature;  // a Kodak IFD (tag 33424) whose tag 0x0413 libraw reads as
+                                               // the sensor temperature
+};
+
+std::uint16_t test_dng_pixel(std::size_t i) { return static_cast<std::uint16_t>(i % 4096); }
+
+std::vector<std::uint8_t> build_test_dng(const TestDng& o) {
+    struct Entry {
+        std::uint16_t type;
+        std::uint32_t count;
+        std::vector<std::uint8_t> bytes;
+    };
+    const auto put16 = [](std::vector<std::uint8_t>& v, std::uint32_t x) {
+        v.push_back(static_cast<std::uint8_t>(x & 0xff));
+        v.push_back(static_cast<std::uint8_t>((x >> 8) & 0xff));
+    };
+    const auto put32 = [&](std::vector<std::uint8_t>& v, std::uint32_t x) {
+        put16(v, x & 0xffff);
+        put16(v, x >> 16);
+    };
+    std::map<std::uint16_t, Entry> ifd;  // TIFF wants the tags in ascending order
+    const auto shorts = [&](std::uint16_t tag, const std::vector<std::uint16_t>& values) {
+        Entry e{3, static_cast<std::uint32_t>(values.size()), {}};
+        for (const auto value : values) put16(e.bytes, value);
+        ifd[tag] = e;
+    };
+    const auto long1 = [&](std::uint16_t tag, std::uint32_t value) {
+        Entry e{4, 1, {}};
+        put32(e.bytes, value);
+        ifd[tag] = e;
+    };
+    const auto bytes = [&](std::uint16_t tag, std::vector<std::uint8_t> values) {
+        ifd[tag] = Entry{1, static_cast<std::uint32_t>(values.size()), std::move(values)};
+    };
+    const auto ascii = [&](std::uint16_t tag, const std::string& text) {
+        Entry e{2, static_cast<std::uint32_t>(text.size() + 1), {text.begin(), text.end()}};
+        e.bytes.push_back(0);
+        ifd[tag] = e;
+    };
+
+    const int samples_per_pixel = o.linear_raw ? 3 : 1;
+    const std::size_t samples = static_cast<std::size_t>(o.width) * o.height * samples_per_pixel;
+    long1(254, 0);  // NewSubFileType: the main image
+    long1(256, static_cast<std::uint32_t>(o.width));
+    long1(257, static_cast<std::uint32_t>(o.height));
+    shorts(258, std::vector<std::uint16_t>(samples_per_pixel, 16));           // BitsPerSample
+    shorts(259, {1});                                                         // Compression: none
+    shorts(262, {static_cast<std::uint16_t>(o.linear_raw ? 34892 : 32803)});  // LinearRaw or CFA
+    ascii(271, "AlpacaCore");
+    ascii(272, "Test DNG");
+    long1(273, 0);  // StripOffsets, set below
+    shorts(277, {static_cast<std::uint16_t>(samples_per_pixel)});
+    long1(278, static_cast<std::uint32_t>(o.height));  // RowsPerStrip: one strip
+    long1(279, static_cast<std::uint32_t>(samples * 2));
+    shorts(284, {1});  // PlanarConfiguration: chunky
+    if (!o.linear_raw) {
+        shorts(33421, {2, 2});  // CFARepeatPatternDim
+        bytes(33422, {o.cfa[0], o.cfa[1], o.cfa[2], o.cfa[3]});
+    }
+    if (o.temperature) long1(33424, 0);  // KodakIFD offset, set below
+    bytes(50706, {1, 4, 0, 0});          // DNGVersion 1.4
+    ascii(50708, "AlpacaCore Test DNG");
+    long1(50717, o.white_level);
+
+    // Header, IFD, the values too long for an entry, the Kodak IFD, then the pixels.
+    const std::uint32_t ifd_offset = 8;
+    const std::uint32_t values_offset = ifd_offset + 2 + 12 * static_cast<std::uint32_t>(ifd.size()) + 4;
+    std::vector<std::uint8_t> table;
+    std::vector<std::uint8_t> values;
+    std::size_t strip_offset_at = 0;
+    std::size_t kodak_offset_at = 0;
+    put16(table, static_cast<std::uint32_t>(ifd.size()));
+    for (const auto& [tag, e] : ifd) {
+        put16(table, tag);
+        put16(table, e.type);
+        put32(table, e.count);
+        if (tag == 273) strip_offset_at = table.size();
+        if (tag == 33424) kodak_offset_at = table.size();
+        if (e.bytes.size() <= 4) {
+            auto inline_value = e.bytes;
+            inline_value.resize(4, 0);
+            table.insert(table.end(), inline_value.begin(), inline_value.end());
+        } else {
+            put32(table, values_offset + static_cast<std::uint32_t>(values.size()));
+            values.insert(values.end(), e.bytes.begin(), e.bytes.end());
+            if (values.size() % 2 != 0) values.push_back(0);
+        }
+    }
+    put32(table, 0);  // no next IFD
+    const std::uint32_t kodak_offset = values_offset + static_cast<std::uint32_t>(values.size());
+    if (o.temperature) {
+        put16(values, 1);       // one entry
+        put16(values, 0x0413);  // sensor temperature
+        put16(values, 3);       // SHORT
+        put32(values, 1);
+        put32(values, *o.temperature);
+        put32(values, 0);
+    }
+    const std::uint32_t data_offset = values_offset + static_cast<std::uint32_t>(values.size());
+    const auto patch32 = [&](std::size_t at, std::uint32_t x) {
+        for (int i = 0; i < 4; ++i) table[at + i] = static_cast<std::uint8_t>((x >> (8 * i)) & 0xff);
+    };
+    patch32(strip_offset_at, data_offset);
+    if (o.temperature) patch32(kodak_offset_at, kodak_offset);
+
+    std::vector<std::uint8_t> file{'I', 'I', 42, 0};
+    put32(file, ifd_offset);
+    file.insert(file.end(), table.begin(), table.end());
+    file.insert(file.end(), values.begin(), values.end());
+    const std::size_t written = o.truncated ? samples / 2 : samples;
+    for (std::size_t i = 0; i < written; ++i) put16(file, test_dng_pixel(i));
+    return file;
+}
+
+alpacacore::vendor::gphoto::DecodedFrame decode_test_dng(const TestDng& dng) {
+    alpacacore::vendor::gphoto::LibRawDecoder decoder;
+    return decoder.decode(build_test_dng(dng));
+}
+
+void require_decode_failure(const std::vector<std::uint8_t>& bytes, const std::string& text) {
+    alpacacore::vendor::gphoto::LibRawDecoder decoder;
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)decoder.decode(bytes); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find(text) != std::string::npos);
+}
+
+}  // namespace
+
+TEST_CASE("GPhoto LibRawDecoder - a CFA DNG decodes to its pixels, Bayer phase and white level",
+          "[gphoto][camera][unit]") {
+    const TestDng dng;
+    const auto frame = decode_test_dng(dng);
+
+    CHECK(frame.width == dng.width);
+    CHECK(frame.height == dng.height);
+    CHECK(frame.bayer_offset_x == 1);  // GRBG
+    CHECK(frame.bayer_offset_y == 0);
+    CHECK(frame.sensor_type == alpacacore::SensorType::RGGB);
+    CHECK(frame.max_adu == 4095);
+    CHECK_FALSE(frame.sensor_temperature.has_value());
+    REQUIRE(frame.pixels.size() == static_cast<std::size_t>(dng.width) * dng.height);
+    for (const std::size_t i : {std::size_t{0}, std::size_t{1}, std::size_t{33}, frame.pixels.size() - 1}) {
+        CAPTURE(i);
+        CHECK(frame.pixels[i] == test_dng_pixel(i));
+    }
+}
+
+TEST_CASE("GPhoto LibRawDecoder - a sensor temperature in the file is reported", "[gphoto][camera][unit]") {
+    TestDng dng;
+    dng.temperature = 31;
+    dng.cfa[0] = 0;  // RGGB: the red cell is (0, 0)
+    dng.cfa[1] = 1;
+    dng.cfa[2] = 1;
+    dng.cfa[3] = 2;
+
+    const auto frame = decode_test_dng(dng);
+
+    REQUIRE(frame.sensor_temperature.has_value());
+    CHECK(*frame.sensor_temperature == 31.0);
+    CHECK(frame.bayer_offset_x == 0);
+    CHECK(frame.bayer_offset_y == 0);
+}
+
+TEST_CASE("GPhoto LibRawDecoder - bytes libraw cannot open are refused", "[gphoto][camera][unit]") {
+    require_decode_failure(std::vector<std::uint8_t>(64, 0x5a), "libraw failed to open captured frame: ");
+}
+
+TEST_CASE("GPhoto LibRawDecoder - a frame cut short is refused at unpack", "[gphoto][camera][unit]") {
+    TestDng dng;
+    dng.truncated = true;
+    require_decode_failure(build_test_dng(dng), "libraw failed to unpack captured frame: ");
+}
+
+TEST_CASE("GPhoto LibRawDecoder - a LinearRaw DNG with no Bayer data is refused", "[gphoto][camera][unit]") {
+    TestDng dng;
+    dng.linear_raw = true;
+    require_decode_failure(build_test_dng(dng), "libraw produced no Bayer data for this frame");
+}
+
+// A camera left on JPEG, or a corrupt file, hands the real decoder bytes libraw refuses. The refusal must fail the
+// priming capture and the exposure with their messages, never end the process (#2883: with LibRaw on the stack, a
+// build with Ubuntu 24.04's gcc 13 ended in std::terminate at the first refusal).
+TEST_CASE("GPhoto Camera Driver - a frame libraw refuses fails the exposure and the server runs on",
+          "[gphoto][camera][unit]") {
+    alpacacore::test::reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_connectable_camera(alpacacore::test::unique_test_model("Nikon DSC D5300")));
+    fake.capture_result.data = std::vector<std::uint8_t>(64, 0x5a);  // not a RAW file
+    alpacacore::vendor::gphoto::LibRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);  // the priming decode is refused: geometry stays unknown
+    REQUIRE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_bayer_offset_x(); }, alpacacore::AlpacaError::InvalidOperation);
+
+    driver->start_exposure(0.01, true);
+    std::string message;
+    CHECK(alpacacore::test::wait_until([&] {
+        return alpacacore::test::error_code_of([&] { (void)driver->get_image_ready(); }, &message) ==
+               alpacacore::AlpacaError::DriverException;
+    }));
+    CHECK(message.find("libraw failed to open captured frame: ") != std::string::npos);
 
     driver->set_connected(false);
 }

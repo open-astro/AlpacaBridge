@@ -1,0 +1,130 @@
+01:59:04.937 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Tue 27 October 2026 03:09:42          
+01:59:04.940                                              
+01:59:04.940 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+01:59:04.940                                              
+01:59:04.940 Alpaca device:  (localhost:6900 FilterWheel/0)          
+01:59:04.940                                              
+01:59:04.940 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6900, Alpaca device number: 0
+01:59:04.954 CreateDevice                        INFO     Successfully created driver
+01:59:06.012 CreateDevice                        OK       Found a valid interface version: 3
+01:59:06.012 CreateDevice                        OK       Driver instance created successfully
+01:59:06.012                                              
+01:59:06.012 Connect to device                            
+01:59:06.100 Connected                           OK       Connected to device successfully using Connected = True
+01:59:06.652 Connected                           OK       Disconnected from device successfully using Connected = False
+01:59:07.156 Connect                             OK       Connected to device successfully using Connect()
+01:59:07.156                                              
+01:59:07.157 Common Driver Methods                        
+01:59:07.157 InterfaceVersion                    OK       3
+01:59:07.158 Connected                           OK       True
+01:59:07.161 Description                         OK       Simulator description
+01:59:07.162 DriverInfo                          OK       AlpacaCore Remote Alpaca FilterWheel Driver
+01:59:07.163 DriverVersion                       OK       5.0.2
+01:59:07.163 Name                                OK       Remote Alpaca Alpaca Filter Wheel Simulator
+01:59:07.163                                              
+01:59:07.166 SupportedActions                    OK       Driver returned an empty action list
+01:59:07.166 Action                              INFO     Conform cannot test the Action method
+01:59:07.166                                              
+01:59:07.170 DeviceState                         OK       Received 2 operational state properties.
+01:59:07.170 DeviceState                         OK         Position = 0
+01:59:07.170 DeviceState                         OK         TimeStamp = 29/11/2026 12:59:07
+01:59:07.173 DeviceState                         OK       Found all expected operational properties
+01:59:07.173                                              
+01:59:07.173 Pre-run Checks                               
+01:59:08.683 Pre-run Check                       OK       Filter wheel is stationary, ready to start tests
+01:59:08.684                                              
+01:59:08.684 Properties                                   
+01:59:08.694 FocusOffsets Get                    OK       Found 6 filter offset values
+01:59:08.694 FocusOffsets Get                    INFO     Filter 0 Offset: 2053
+01:59:08.694 FocusOffsets Get                    INFO     Filter 1 Offset: 8801
+01:59:08.694 FocusOffsets Get                    INFO     Filter 2 Offset: 3336
+01:59:08.694 FocusOffsets Get                    INFO     Filter 3 Offset: 5216
+01:59:08.694 FocusOffsets Get                    INFO     Filter 4 Offset: 5017
+01:59:08.694 FocusOffsets Get                    INFO     Filter 5 Offset: 448
+01:59:08.696 Names Get                           OK       Found 6 filter names
+01:59:08.696 Names Get                           INFO     Filter 0 Name: Red
+01:59:08.696 Names Get                           INFO     Filter 1 Name: Green
+01:59:08.696 Names Get                           INFO     Filter 2 Name: Blue
+01:59:08.696 Names Get                           INFO     Filter 3 Name: Clear
+01:59:08.696 Names Get                           INFO     Filter 4 Name: Ha
+01:59:08.696 Names Get                           INFO     Filter 5 Name: OIII
+01:59:08.696 Names Get                           OK       Number of filter offsets and number of names are the same: 6
+01:59:08.697 Position Get                        OK       Currently at position: 0
+01:59:08.697                                              
+01:59:08.697 Testing ascending sequential movement          
+01:59:10.702 Position Set 0                      OK       Reached position: 0 in: 2.0 seconds
+01:59:12.709 Position Set 1                      OK       Reached position: 1 in: 1.0 seconds
+01:59:16.714 Position Set 2                      OK       Reached position: 2 in: 3.0 seconds
+01:59:20.723 Position Set 3                      OK       Reached position: 3 in: 3.0 seconds
+01:59:24.730 Position Set 4                      OK       Reached position: 4 in: 3.0 seconds
+01:59:28.734 Position Set 5                      OK       Reached position: 5 in: 3.0 seconds
+01:59:29.735                                              
+01:59:29.735 Testing descending sequential movement          
+01:59:30.739 Position Set 5                      OK       Reached position: 5 in: 1.0 seconds
+01:59:34.743 Position Set 4                      OK       Reached position: 4 in: 3.0 seconds
+01:59:38.748 Position Set 3                      OK       Reached position: 3 in: 3.0 seconds
+01:59:42.758 Position Set 2                      OK       Reached position: 2 in: 3.0 seconds
+01:59:46.662 Position Set 1                      OK       Reached position: 1 in: 2.9 seconds
+01:59:48.667 Position Set 0                      OK       Reached position: 0 in: 1.0 seconds
+01:59:49.667                                              
+01:59:49.667 Testing potentially long distance moves          
+01:59:50.672 Position Set 0                      OK       Reached position: 0 in: 1.0 seconds
+01:59:52.677 Position Set 5                      OK       Reached position: 5 in: 1.0 seconds
+01:59:54.682 Position Set 4                      OK       Reached position: 4 in: 1.0 seconds
+01:59:58.686 Position Set 0                      OK       Reached position: 0 in: 3.0 seconds
+02:00:02.691 Position Set 2                      OK       Reached position: 2 in: 3.0 seconds
+02:00:06.696 Position Set 0                      OK       Reached position: 0 in: 3.0 seconds
+02:00:07.696                                              
+02:00:07.696 Testing error conditions                     
+02:00:07.711 Position Set                        OK       Correctly rejected bad position: -1
+02:00:07.712 Position Set                        OK       Correctly rejected bad position: 6
+02:00:07.712                                              
+02:00:07.712 Directionality assessment                    
+02:00:07.712 Directionality                      INFO     The filter wheel is bi-directional.
+02:00:07.712                                              
+02:00:07.712 Disconnect from device                       
+02:00:08.217 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+02:00:08.217                                              
+02:00:08.217 Conformance test has finished                
+02:00:08.217                                              
+02:00:08.217 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+02:00:08.217                                     
+02:00:08.217 Timing Summary                               See Help for further information.
+02:00:08.217 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+02:00:08.217 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+02:00:08.217 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+02:00:08.217 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+02:00:08.217                                              
+02:00:08.217 Connect                                      At 01:59:06.653 Connect                  0.001 seconds. ✓ (STANDARD)
+02:00:08.217 InterfaceVersion                             At 01:59:07.157 InterfaceVersion         0.000 seconds. ✓ (FAST)
+02:00:08.217 Connected                                    At 01:59:07.158 Connected                0.000 seconds. ✓ (FAST)
+02:00:08.217 Description                                  At 01:59:07.161 Description              0.003 seconds. ✓ (FAST)
+02:00:08.217 DriverInfo                                   At 01:59:07.162 DriverInfo               0.001 seconds. ✓ (FAST)
+02:00:08.217 DriverVersion                                At 01:59:07.163 DriverVersion            0.000 seconds. ✓ (FAST)
+02:00:08.217 Name                                         At 01:59:07.163 Name                     0.000 seconds. ✓ (FAST)
+02:00:08.217 SupportedActions                             At 01:59:07.166 SupportedActions         0.002 seconds. ✓ (FAST)
+02:00:08.217 DeviceState                                  At 01:59:07.170 DeviceState              0.004 seconds. ✓ (FAST)
+02:00:08.217 FocusOffsets                                 At 01:59:08.694 FocusOffsets             0.010 seconds. ✓ (FAST)
+02:00:08.217 Names                                        At 01:59:08.696 Names                    0.002 seconds. ✓ (FAST)
+02:00:08.217 Position                                     At 01:59:08.697 Position                 0.000 seconds. ✓ (FAST)
+02:00:08.217 Move to position 0                           At 01:59:08.699 Move to position 0       0.003 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 1                           At 01:59:11.704 Move to position 1       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 2                           At 01:59:13.712 Move to position 2       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 3                           At 01:59:17.716 Move to position 3       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 4                           At 01:59:21.727 Move to position 4       0.004 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 5                           At 01:59:25.732 Move to position 5       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 5                           At 01:59:29.737 Move to position 5       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 4                           At 01:59:31.742 Move to position 4       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 3                           At 01:59:35.746 Move to position 3       0.003 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 2                           At 01:59:39.752 Move to position 2       0.004 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 1                           At 01:59:43.760 Move to position 1       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 0                           At 01:59:47.665 Move to position 0       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 0                           At 01:59:49.670 Move to position 0       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 5                           At 01:59:51.674 Move to position 5       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 4                           At 01:59:53.679 Move to position 4       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 0                           At 01:59:55.684 Move to position 0       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 2                           At 01:59:59.689 Move to position 2       0.003 seconds. ✓ (STANDARD)
+02:00:08.217 Move to position 0                           At 02:00:03.694 Move to position 0       0.002 seconds. ✓ (STANDARD)
+02:00:08.217 Disconnect                                   At 02:00:07.715 Disconnect               0.001 seconds. ✓ (STANDARD)
+02:00:08.217                                              
+02:00:08.217 Congratulations, all members returned within their target response times!!          

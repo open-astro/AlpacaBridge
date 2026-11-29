@@ -27,6 +27,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
+#include <alpacacore/util/motion_safety.h>
 #include <alpacacore/util/park_slew.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
@@ -403,10 +404,11 @@ public:
 
     std::vector<std::string> get_supported_actions() const override {
         std::lock_guard<std::mutex> lock(mutex_);
-        // Both actions are listed while connected; gps_status only with the GPS module found.
+        // Every action is listed while connected; gps_status only with the GPS module found.
         if (!connected_ || link_lost()) return {};
-        if (!has_gps_) return {std::string(util::kFindHomeSensorSearchAction)};
-        return {std::string(kGpsStatusAction), std::string(util::kFindHomeSensorSearchAction)};
+        if (!has_gps_) return {std::string(util::kFindHomeSensorSearchAction), std::string(util::kMotionSafetyAction)};
+        return {std::string(kGpsStatusAction), std::string(util::kFindHomeSensorSearchAction),
+                std::string(util::kMotionSafetyAction)};
     }
 
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
@@ -425,6 +427,14 @@ public:
             return util::format_findhome_sensor_search(
                 sensor_search, sensor_search ? util::kFindHomeSwitchSearch : util::kFindHomeNoSensor,
                 mount_model_name_);
+        }
+        if (util::is_motion_safety_action(action_name)) {
+            // #2819: SideOfPier is the hand controller's `p` pointing state, not encoders the driver reads, and the
+            // driver neither reads nor verifies the hand controller's limits (the forced flip bypasses them, #2767).
+            if (!get_connected()) {
+                throw AlpacaException("Not connected to Celestron mount", AlpacaError::NotConnected);
+            }
+            return util::format_motion_safety(!allow_raw_motion_commands(), util::PierSideSource::HaModel, false);
         }
         if (!util::is_gps_status_action(action_name)) {
             throw AlpacaException("Action not supported: " + std::string(action_name),
@@ -445,7 +455,9 @@ public:
     }
 
     bool can_action(std::string_view action_name) const override {
-        if (util::is_findhome_sensor_search_action(action_name)) return get_connected();
+        if (util::is_findhome_sensor_search_action(action_name) || util::is_motion_safety_action(action_name)) {
+            return get_connected();
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         return connected_ && !link_lost() && has_gps_ && util::is_gps_status_action(action_name);
     }
@@ -1385,6 +1397,7 @@ public:
 
         homing_ = true;
         at_home_ = false;
+        home_started_at_ = clock_.now();  // #2823: the home-search bound runs from the command
         // The home took both axes from any jog (claim_slew_locked() cancelled the caps), so no jog is left to report:
         // as Park and the slews clear them once their command is out. Slewing would otherwise stay true after the
         // home lands (#2651).
@@ -1509,6 +1522,9 @@ public:
                     }
                 };
                 hooks.fail = [&](const std::string& message) { fail_park(lock, message, ctx); };
+                hooks.fail_at_deadline = [&](const std::string& message) {
+                    fail_park(lock, message, ctx, /*verify_stop=*/true);
+                };
                 hooks.verify_at_target = [&]() -> std::string {
                     const auto [ra_hours, dec_degrees] = measure_equatorial(lock);
                     if (!still_mine(ctx)) {
@@ -1859,7 +1875,11 @@ public:
     // Park task failure path: stop the hardware, then drop the parking state so
     // the caller can retry. A successful stop publishes Slewing=false; a failed
     // stop leaves a persistent Slewing error because the mount may still move.
-    void fail_park(std::unique_lock<std::mutex>& lock, const std::string& message, util::OperationContext& ctx) {
+    // `verify_stop` (the park deadline, #2824): an answered stop is checked by the shared verified stop
+    // (start_stop_check()), so Slewing stays true until the mount is still, and raises kStopNotVerifiedText if it
+    // never is.
+    void fail_park(std::unique_lock<std::mutex>& lock, const std::string& message, util::OperationContext& ctx,
+                   bool verify_stop = false) {
         const auto owns = [this, &ctx] { return body_owns_locked(ctx); };
         if (!owns()) {
             ALPACA_LOG_WARN("Celestron", "Park failure dropped, the park was taken over: " + message);
@@ -1883,6 +1903,9 @@ public:
         position_override_until_ = util::TaskClock::clock::time_point::min();
         flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
+        if (verify_stop && stop_error.empty()) {
+            start_stop_check(lock, "Park");
+        }
     }
 
     void fail_slew(std::unique_lock<std::mutex>& lock, const std::string& message, util::OperationContext& ctx) {
@@ -3956,6 +3979,7 @@ private:
                 landed = take_measurement(home_plan);
             }
             std::string failure;
+            bool past_bound = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (session_gone_locked()) {
@@ -3963,6 +3987,12 @@ private:
                 }
                 if (homing_ && !lost_locked(home_claim)) {
                     failure = apply_home_probe_locked(home, landed);
+                    // #2823: a home still running at util::kMaxHomeSearchDuration fails, and its stop is verified.
+                    if (failure.empty() && homing_ && clock_.now() - home_started_at_ >= util::kMaxHomeSearchDuration) {
+                        failure = "FindHome did not end within " +
+                                  std::to_string(util::kMaxHomeSearchDuration.count()) + " s; the driver stopped it";
+                        past_bound = true;
+                    }
                     if (!failure.empty()) {
                         begin_home_failure_locked(failure);
                     }
@@ -3971,6 +4001,14 @@ private:
             if (!failure.empty()) {
                 // The three stop exchanges go out only while no newer initiator owns the mount.
                 send_failure_stop(home_claim, failure, true);
+            }
+            if (past_bound) {
+                // The stops were answered (the failure is kept as it was) and no newer command took the mount: the
+                // shared verified stop checks the mount is still, as AbortSlew's stop is checked (#2409).
+                std::unique_lock<std::mutex> lock(mutex_);
+                if (connected_ && !lost_locked(home_claim) && last_slew_error_ == failure) {
+                    start_stop_check(lock, "FindHome");
+                }
             }
             if (home.error) {
                 // A check that got no answer or a bad reply is a failed probe (decision 0010 rule 7: nullopt means
@@ -5010,6 +5048,7 @@ private:
     mutable bool parked_;
     mutable bool at_home_;
     mutable bool homing_ = false;
+    util::TaskClock::clock::time_point home_started_at_{};  // #2823: when MC_LEVEL_START went out; under mutex_
     mutable bool slewing_cached_ = false;
     // open-astro#575: an async slew that fails AFTER slew_to_coordinates_async()
     // returned used to be logged and forgotten, leaving Slewing read FALSE --

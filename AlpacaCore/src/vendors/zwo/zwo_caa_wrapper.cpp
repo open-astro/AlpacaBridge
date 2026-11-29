@@ -12,6 +12,7 @@
 
 #include <CAA_API.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/zwo/zwo_caa_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_slots.h>
 
@@ -24,38 +25,36 @@ namespace {
 
 std::string error_code_to_string(CAA_ERROR_CODE code) {
     switch (code) {
-    case CAA_SUCCESS:
-        return "CAA_SUCCESS";
-    case CAA_ERROR_INVALID_INDEX:
-        return "CAA_ERROR_INVALID_INDEX";
-    case CAA_ERROR_INVALID_ID:
-        return "CAA_ERROR_INVALID_ID";
-    case CAA_ERROR_INVALID_VALUE:
-        return "CAA_ERROR_INVALID_VALUE";
-    case CAA_ERROR_REMOVED:
-        return "CAA_ERROR_REMOVED";
-    case CAA_ERROR_MOVING:
-        return "CAA_ERROR_MOVING";
-    case CAA_ERROR_ERROR_STATE:
-        return "CAA_ERROR_ERROR_STATE";
-    case CAA_ERROR_GENERAL_ERROR:
-        return "CAA_ERROR_GENERAL_ERROR";
-    case CAA_ERROR_NOT_SUPPORTED:
-        return "CAA_ERROR_NOT_SUPPORTED";
-    case CAA_ERROR_CLOSED:
-        return "CAA_ERROR_CLOSED";
-    case CAA_ERROR_OUT_RANGE:
-        return "CAA_ERROR_OUT_RANGE";
-    case CAA_ERROR_OVER_LIMIT:
-        return "CAA_ERROR_OVER_LIMIT";
-    case CAA_ERROR_STALL:
-        return "CAA_ERROR_STALL";
-    case CAA_ERROR_TIMEOUT:
-        return "CAA_ERROR_TIMEOUT";
-    case CAA_ERROR_INVALID_LENGTH:
-        return "CAA_ERROR_INVALID_LENGTH";
-    default:
-        return "CAA_ERROR_UNKNOWN";
+        case CAA_ERROR_INVALID_INDEX:
+            return "CAA_ERROR_INVALID_INDEX";
+        case CAA_ERROR_INVALID_ID:
+            return "CAA_ERROR_INVALID_ID";
+        case CAA_ERROR_INVALID_VALUE:
+            return "CAA_ERROR_INVALID_VALUE";
+        case CAA_ERROR_REMOVED:
+            return "CAA_ERROR_REMOVED";
+        case CAA_ERROR_MOVING:
+            return "CAA_ERROR_MOVING";
+        case CAA_ERROR_ERROR_STATE:
+            return "CAA_ERROR_ERROR_STATE";
+        case CAA_ERROR_GENERAL_ERROR:
+            return "CAA_ERROR_GENERAL_ERROR";
+        case CAA_ERROR_NOT_SUPPORTED:
+            return "CAA_ERROR_NOT_SUPPORTED";
+        case CAA_ERROR_CLOSED:
+            return "CAA_ERROR_CLOSED";
+        case CAA_ERROR_OUT_RANGE:
+            return "CAA_ERROR_OUT_RANGE";
+        case CAA_ERROR_OVER_LIMIT:
+            return "CAA_ERROR_OVER_LIMIT";
+        case CAA_ERROR_STALL:
+            return "CAA_ERROR_STALL";
+        case CAA_ERROR_TIMEOUT:
+            return "CAA_ERROR_TIMEOUT";
+        case CAA_ERROR_INVALID_LENGTH:
+            return "CAA_ERROR_INVALID_LENGTH";
+        default:
+            return "CAA_ERROR_UNKNOWN";
     }
 }
 
@@ -101,10 +100,11 @@ std::string read_serial_number(int rotator_id) {
     return oss.str();
 }
 
-ZWOCAARotatorInfo convert_rotator_info(const CAA_INFO& info) {
-    ZWOCAARotatorInfo out;
+// `out` is a by-value parameter, not a local: gcov charges a returned local's exception cleanup to the closing
+// brace, a line no case can reach (#2878, as #2894).
+ZWOCAARotatorInfo convert_rotator_info(const CAA_INFO& info, ZWOCAARotatorInfo out = {}) {
     out.rotator_id = info.ID;
-    out.name = info.Name;
+    out.name = util::sdk_text(info.Name);
     out.max_degree = static_cast<double>(info.MaxStep);
     return out;
 }
@@ -267,7 +267,7 @@ std::string ZWOCAASDKWrapper::get_firmware_version(int rotator_id) {
 std::string ZWOCAASDKWrapper::get_rotator_type(int rotator_id) {
     CAA_TYPE type{};
     pimpl_->table_.call(rotator_id, [&] { throw_on_error(CAAGetType(rotator_id, &type), "CAAGetType"); });
-    return type.type;
+    return util::sdk_text(type.type);
 }
 
 std::string ZWOCAASDKWrapper::get_sdk_version() {

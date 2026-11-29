@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -1138,9 +1139,9 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
     tree.add_by_id_link("usb-1a86_USB_Serial_G-if00-port0", pulled.slave_path());
     tree.add_by_id_link("usb-Espressif_USB_JTAG_serial_debug_unit_A-if00", found_by_id.slave_path());
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00-port0", found_raw.slave_path());  // not a candidate name
-    tree.add_tty_link("ttyACM0", found_by_id.slave_path(), "303a", "USB JTAG/serial debug unit");
-    const std::string raw = tree.add_tty_link("ttyUSB1", found_raw.slave_path(), "1a86", "USB Serial");
-    tree.add_tty_link("ttyUSB2", not_candidate.slave_path());
+    tree.add_linked_port("ttyACM0", found_by_id.slave_path(), "303a", "", "USB JTAG/serial debug unit");
+    const std::string raw = tree.add_linked_port("ttyUSB1", found_raw.slave_path(), "1a86", "", "USB Serial");
+    std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
     gemini::GeminiFlatPanelScanHooks hooks;
     hooks.roots = tree.roots();
     gemini::set_gemini_flatpanel_scan_hooks_for_testing(std::move(hooks));

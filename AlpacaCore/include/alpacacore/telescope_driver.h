@@ -311,6 +311,9 @@ public:
         // stopped and the watchdog re-arms to retry on the next tick, for
         // the same reason a throwing probe does (red-team finding on #547).
         bool any_stop_succeeded = false;
+        // open-astro#2922: a MoveAxis noted after this read may have reached the mount after the stop; it keeps its
+        // running flag and lease.
+        const auto notes_before_stop = move_axis_leases_.notes();
         try {
             abort_slew();
             any_stop_succeeded = true;
@@ -351,9 +354,9 @@ public:
                                               ": every stop call failed, will retry.");
             return false;
         }
-        // open-astro#2856: this stop ended every MoveAxis, as an AbortSlew does, so a later slew no route started gets
-        // the configured interval.
-        move_axis_leases_.note_motion_ended();
+        // open-astro#2856: this stop ended every MoveAxis noted before it, as an AbortSlew does, so a later slew no
+        // route started gets the configured interval.
+        move_axis_leases_.note_motion_ended_through(notes_before_stop);
         return true;
     }
 

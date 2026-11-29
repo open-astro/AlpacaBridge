@@ -592,3 +592,31 @@ TEST_CASE("Player One PW Filter Wheel Driver - a connected wheel expands shortha
     CHECK(driver->get_names() == std::vector<std::string>{"L", "R"});
     CHECK(driver->get_focus_offsets() == std::vector<int>{1, 2, 3});
 }
+
+// #2886: a focus offset the wheel cannot report reads 0, and the other slots keep theirs.
+TEST_CASE("Player One PW Filter Wheel Driver - an unreadable focus offset reads 0",
+          "[playerone][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    fake.set_offset(0, 40);
+    fake.set_offset(1, 25);
+    fake.fail_next("get_focus_offset");
+    auto driver = create_playerone_filterwheel(0, 0, fake);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_focus_offsets() == std::vector<int>{0, 25, 0, 0, 0});
+    driver->set_connected(false);
+}
+
+// #2886: destruction of a connected wheel whose close throws ends without the throw.
+TEST_CASE("Player One PW Filter Wheel Driver - destruction survives a close that throws",
+          "[playerone][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    fake.fail_next("close_wheel");
+
+    REQUIRE_NOTHROW(driver.reset());
+    CHECK(fake.call_count("close_wheel") == 1);
+}

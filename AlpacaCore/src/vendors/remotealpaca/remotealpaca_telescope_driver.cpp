@@ -17,6 +17,8 @@
 // - The frame (decision 0010): RightAscension, Declination, Altitude, Azimuth, SiderealTime, UTCDate, Slewing,
 //   Tracking, AtPark, AtHome, SideOfPier and IsPulseGuiding, twelve GETs per poll. They are clocks: SiderealTime is
 //   served advanced by the frame's age, UTCDate through util::UtcOffset anchored where it was read (decision 0014).
+//   While this server's RightAscensionRate or DeclinationRate offset runs, RightAscension and Declination serve the
+//   rate-offset model (util/rate_offset_model.h, #2923): the frame's position plus the offsets times its age.
 // - What the Connect reads once (Settings): the capabilities, CanMoveAxis and AxisRates per axis, the alignment, the
 //   optics, the site, the rates, the targets, DoesRefraction and SlewSettleTime. They change only by a write, so this
 //   server's writes write them through; a change another client makes upstream shows at the next Connect.
@@ -46,6 +48,7 @@
 #include <alpacacore/util/motion_policy.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
+#include <alpacacore/util/rate_offset_model.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/utc_offset.h>
@@ -80,6 +83,7 @@ using detail::Answer;
 using detail::answer_of;
 using detail::number_text;
 using TimePoint = std::chrono::system_clock::time_point;
+using TaskTime = util::TaskClock::clock::time_point;
 using RateRanges = std::vector<std::pair<double, double>>;
 
 // Every Alpaca telescope is at least an ITelescopeV3 (Alpaca began with Platform 6). Its members are the ones this
@@ -107,6 +111,7 @@ const util::TelescopeCommandLimits kLimits = command_limits();
 struct Frame {
     Answer<double> right_ascension;
     Answer<double> declination;
+    TaskTime position_at{};  // when the upstream answered RightAscension: the rate-offset model's anchor time
     Answer<double> altitude;
     Answer<double> azimuth;
     Answer<double> sidereal_time;
@@ -419,8 +424,8 @@ public:
     }
     void set_tracking_rate(int rate) override {
         util::check_tracking_rate_arguments(kLimits, rate);
-        write_setting("trackingrate", {{"TrackingRate", std::to_string(rate)}},
-                      [rate](Settings& s) { s.tracking_rate = set_to(rate); });
+        write_offset_setting("trackingrate", {{"TrackingRate", std::to_string(rate)}},
+                             [rate](Settings& s) { s.tracking_rate = set_to(rate); });
     }
 
     std::vector<int> get_tracking_rates() const override {
@@ -432,8 +437,8 @@ public:
     }
     void set_right_ascension_rate(double rate) override {
         util::check_rate_offset_arguments(kLimits, util::RateOffsetAxis::RightAscension, rate);
-        write_setting("rightascensionrate", {{"RightAscensionRate", number_text(rate)}},
-                      [rate](Settings& s) { s.right_ascension_rate = set_to(rate); });
+        write_offset_setting("rightascensionrate", {{"RightAscensionRate", number_text(rate)}},
+                             [rate](Settings& s) { s.right_ascension_rate = set_to(rate); });
     }
 
     double get_declination_rate() const override {
@@ -441,8 +446,8 @@ public:
     }
     void set_declination_rate(double rate) override {
         util::check_rate_offset_arguments(kLimits, util::RateOffsetAxis::Declination, rate);
-        write_setting("declinationrate", {{"DeclinationRate", number_text(rate)}},
-                      [rate](Settings& s) { s.declination_rate = set_to(rate); });
+        write_offset_setting("declinationrate", {{"DeclinationRate", number_text(rate)}},
+                             [rate](Settings& s) { s.declination_rate = set_to(rate); });
     }
 
     GuideRate get_guide_rate() const override {
@@ -495,8 +500,13 @@ public:
 
     // ── The frame: a stale frame is served, a latched fault refuses it (decision 0009 rule 1) ────────────────
 
-    double get_right_ascension() const override { return served(&Frame::right_ascension); }
-    double get_declination() const override { return served(&Frame::declination); }
+    // RightAscension and Declination: the frame as read, or the rate-offset model while it runs (#2923).
+    double get_right_ascension() const override {
+        return served_position(&Frame::right_ascension, &util::RateOffsetAnchor::ra_hours);
+    }
+    double get_declination() const override {
+        return served_position(&Frame::declination, &util::RateOffsetAnchor::dec_degrees);
+    }
     double get_altitude() const override { return served(&Frame::altitude); }
     double get_azimuth() const override { return served(&Frame::azimuth); }
     bool get_tracking() const override { return served(&Frame::tracking); }
@@ -549,6 +559,7 @@ public:
         require_frame();
         run([this, tracking](util::OperationContext& ctx) {
             proxy_.client().put("tracking", {{"Tracking", on_off(tracking)}});
+            drop_offset_model();  // first: a read between the two never extrapolates the old frame as tracking
             write_frame(ctx, [tracking](Frame& frame) { frame.tracking = set_to(tracking); });
         });
     }
@@ -594,6 +605,7 @@ public:
                     driver_motion_ = false;
                     axis_moving_ = {false, false, false};
                     motion_error_.clear();
+                    offset_model_.drop(proxy_.clock().now());
                 });
             },
             /*stop=*/true);
@@ -615,6 +627,7 @@ public:
                     proxy_.with_state([this, index](Proxy::State&) {
                         axis_moving_[index] = false;
                         motion_error_.clear();
+                        offset_model_.drop(proxy_.clock().now());
                     });
                 },
                 /*stop=*/true);
@@ -651,6 +664,7 @@ public:
             proxy_.client().put("pulseguide",
                                 {{"Direction", std::to_string(direction)}, {"Duration", std::to_string(duration)}});
             write_frame(ctx, [](Frame& frame) { frame.is_pulse_guiding = set_to(true); });
+            drop_offset_model();
         });
     }
 
@@ -736,17 +750,36 @@ public:
         run([this, ra, dec](util::OperationContext& ctx) {
             proxy_.client().put("synctocoordinates",
                                 {{"RightAscension", number_text(ra)}, {"Declination", number_text(dec)}});
-            write_frame(ctx, [ra, dec](Frame& frame) {
-                frame.right_ascension = set_to(ra);
-                frame.declination = set_to(dec);
+            write_through(ctx, [this, ra, dec](Proxy::State& state) {
+                state.write([ra, dec](Frame& frame) {
+                    frame.right_ascension = set_to(ra);
+                    frame.declination = set_to(dec);
+                });
+                anchor_offset_model_at_sync_locked(state, ra, dec);
             });
             read_targets(ctx);
         });
     }
 
+    // The synced position is the targets this server holds (written through, or read at Connect or after a slew).
     void sync_to_target() override {
         require_frame();
-        run([this](util::OperationContext&) { proxy_.client().put("synctotarget"); });
+        run([this](util::OperationContext& ctx) {
+            proxy_.client().put("synctotarget");
+            write_through(ctx, [this](Proxy::State& state) {
+                const Answer<double> ra = settings_.target_right_ascension;
+                const Answer<double> dec = settings_.target_declination;
+                if (!ra.value || !dec.value) {  // the upstream took a target this server never read: the poll
+                    offset_model_.drop(proxy_.clock().now());
+                    return;
+                }
+                state.write([&ra, &dec](Frame& frame) {
+                    frame.right_ascension = ra;
+                    frame.declination = dec;
+                });
+                anchor_offset_model_at_sync_locked(state, *ra.value, *dec.value);
+            });
+        });
     }
 
     void sync_to_alt_az(double altitude, double azimuth) override {
@@ -759,6 +792,7 @@ public:
                 frame.altitude = set_to(altitude);
                 frame.azimuth = set_to(azimuth);
             });
+            drop_offset_model();
         });
     }
 
@@ -823,6 +857,106 @@ private:
             [member](const Proxy::State& state) { return (state.served().value.*member).get(); });
     }
 
+    // RightAscension or Declination: the frame member's refusals first (a fault, no frame, the upstream's error), then
+    // the rate-offset model while this server's offsets are set and it runs, else the frame as read.
+    double served_position(Answer<double> Frame::*member, double util::RateOffsetAnchor::*coordinate) const {
+        return proxy_.with_connected([this, member, coordinate](const Proxy::State& state) {
+            const auto reading = state.served();
+            const double measured = (reading.value.*member).get();
+            if (!offsets_set_locked()) return measured;
+            const auto model = offset_model_position_locked(reading, proxy_.clock().now());
+            return model ? (*model).*coordinate : measured;
+        });
+    }
+
+    // ── The rate-offset model (#2923, util/rate_offset_model.h) ────────────────────────────────────────────────
+    // The frame is up to a poll period old. While an offset runs, ConformU's read just after the write sees the
+    // position at the write and the read 10 s later sees one a frame's age short, so the rate measured from the two
+    // falls short by that share. The model serves the position at the time of the read. Everything below runs under
+    // the proxy's state lock and makes no upstream call (decisions 0010 and 0016).
+
+    // This server's offsets in the model's units: RightAscensionRate is seconds of RA per sidereal second and
+    // DeclinationRate arcseconds per SI second (ITelescopeV4). An offset the upstream answered with an error is none.
+    util::RateOffsetRates offset_rates_locked() const {
+        return {settings_.right_ascension_rate.value.value_or(0.0) * kSiderealPerSolar / 3600.0,
+                settings_.declination_rate.value.value_or(0.0) / 3600.0};
+    }
+
+    bool offsets_set_locked() const {
+        const util::RateOffsetRates rates = offset_rates_locked();
+        return rates.ra_hours_per_second != 0.0 || rates.dec_degrees_per_second != 0.0;
+    }
+
+    // Whether the model may run for `frame`: the frame says Tracking true, Slewing false, IsPulseGuiding false and
+    // AtPark false (each read, not an error); no GoTo, Park, FindHome, flip or MoveAxis of this server runs; and
+    // TrackingRate is sidereal (ITelescopeV4: the offsets apply to sidereal tracking, and the model has no other term).
+    bool offset_model_allowed_locked(const Frame& frame) const {
+        const auto reads = [](const Answer<bool>& answer, bool value) {
+            return answer.value && *answer.value == value;
+        };
+        return reads(frame.tracking, true) && reads(frame.slewing, false) && reads(frame.is_pulse_guiding, false) &&
+               reads(frame.at_park, false) && !driver_motion_ &&
+               std::none_of(axis_moving_.begin(), axis_moving_.end(), [](bool m) { return m; }) &&
+               settings_.tracking_rate.value.value_or(-1) == 0;
+    }
+
+    // The model's position at `now` for `reading`, or nullopt when it does not run: a stale frame is served as it is
+    // (decision 0010 rule 6), and so is a frame with no position or in a state the model does not run in. A frame whose
+    // RightAscension was read after the model's last change anchors on its measurement; an older one leaves the anchor
+    // that change set (the floor rule), and with none the model does not run.
+    std::optional<util::RateOffsetAnchor> offset_model_position_locked(const Proxy::State::Reading& reading,
+                                                                       TaskTime now) const {
+        const Frame& frame = reading.value;
+        if (reading.stale || !frame.right_ascension.value || !frame.declination.value ||
+            !offset_model_allowed_locked(frame)) {
+            return std::nullopt;
+        }
+        if (!offset_model_.predates(frame.position_at)) {
+            return util::rate_offset_position(
+                {*frame.right_ascension.value, *frame.declination.value, frame.position_at}, offset_rates_locked(),
+                now);
+        }
+        return offset_model_.position(offset_rates_locked(), now);
+    }
+
+    // Before a RightAscensionRate, DeclinationRate or TrackingRate write is sent: the model holds the position the old
+    // offsets reached (the model, else the held frame carried forward under them), so the new offsets never apply to
+    // the time before the write; with no frame it may run for, no anchor. Now becomes the floor.
+    void reanchor_offset_model() {
+        proxy_.with_state([this](const Proxy::State& state) {
+            const auto now = proxy_.clock().now();
+            std::optional<util::RateOffsetAnchor> held;
+            if (const auto reading = state.read()) {
+                held = offset_model_position_locked(*reading, now);
+                const Frame& frame = reading->value;
+                if (!held && !reading->stale && frame.right_ascension.value && frame.declination.value &&
+                    offset_model_allowed_locked(frame)) {
+                    held = util::rate_offset_position(
+                        {*frame.right_ascension.value, *frame.declination.value, frame.position_at},
+                        offset_rates_locked(), now);
+                }
+            }
+            offset_model_.reanchor(now, held);
+        });
+    }
+
+    // A sync (after its write-through): a running offset goes on from the synced position; otherwise no anchor.
+    void anchor_offset_model_at_sync_locked(const Proxy::State& state, double ra, double dec) {
+        const auto now = proxy_.clock().now();
+        const auto reading = state.read();
+        if (offsets_set_locked() && reading && !reading->stale && offset_model_allowed_locked(reading->value)) {
+            offset_model_.reanchor(now, util::RateOffsetAnchor{ra, dec, now});
+        } else {
+            offset_model_.drop(now);
+        }
+    }
+
+    // A command that moves the mount on its own (a GoTo, Park, FindHome, flip, MoveAxis start or stop, PulseGuide,
+    // AbortSlew), turns Tracking or syncs Alt/Az: no anchor, and only a frame read after it anchors the model again.
+    void drop_offset_model() {
+        proxy_.with_state([this](Proxy::State&) { offset_model_.drop(proxy_.clock().now()); });
+    }
+
     // A command that needs the link: NotConnected, or refused while the link is faulted (decision 0009 rule 1).
     void require_frame() const {
         (void)proxy_.with_connected([](const Proxy::State& state) { return state.served().measured_at; });
@@ -846,6 +980,17 @@ private:
     void write_setting(const char* member, RemoteParams params, Apply apply) {
         require_frame();
         run([this, member, params = std::move(params), apply = std::move(apply)](util::OperationContext& ctx) {
+            proxy_.client().put(member, params);
+            store(ctx, apply);
+        });
+    }
+
+    // A write that changes the offsets the rate-offset model runs on: the model re-anchors before the PUT goes out.
+    template <class Apply>
+    void write_offset_setting(const char* member, RemoteParams params, Apply apply) {
+        require_frame();
+        run([this, member, params = std::move(params), apply = std::move(apply)](util::OperationContext& ctx) {
+            reanchor_offset_model();
             proxy_.client().put(member, params);
             store(ctx, apply);
         });
@@ -875,7 +1020,10 @@ private:
     // relink stop) until a poll measured after it reads Slewing false, the kept cap outcome ends, and Slewing reads
     // true at once. Only the command writes Slewing true; only the poll (or the upstream after a stop) writes it false.
     void started_motion(util::OperationContext& ctx) {
-        proxy_.with_state([this](Proxy::State&) { motion_error_.clear(); });
+        proxy_.with_state([this](Proxy::State&) {
+            motion_error_.clear();
+            offset_model_.drop(proxy_.clock().now());  // #2923: a frame read after the motion anchors it again
+        });
         write_frame(ctx, [](Frame& frame) { frame.slewing = set_to(true); });
     }
 
@@ -979,6 +1127,7 @@ private:
             driver_motion_ = false;
             axis_moving_ = {false, false, false};
             motion_error_.clear();
+            offset_model_.reset();
         });
     }
 
@@ -1193,6 +1342,7 @@ private:
         const std::uint64_t seq = proxy_.with_state([this](const Proxy::State&) { return motion_seq_; });
         Frame frame;
         frame.right_ascension = answer_of([&] { return c.get_double("rightascension"); });
+        frame.position_at = proxy_.clock().now();
         frame.declination = answer_of([&] { return c.get_double("declination"); });
         frame.altitude = answer_of([&] { return c.get_double("altitude"); });
         frame.azimuth = answer_of([&] { return c.get_double("azimuth"); });
@@ -1237,6 +1387,9 @@ private:
     // Set by set_connected(false) for the length of the Disconnect: a motion body refuses its PUT (owned_motion()).
     std::atomic<bool> disconnecting_{false};
     std::string motion_error_;  // a MoveAxis cap's outcome, raised by Slewing
+    // The rate-offset model's anchor and floor (#2923): dropped by this server's motion, re-anchored before an offset
+    // write, cleared at Connect and Disconnect.
+    util::RateOffsetModel offset_model_;
     util::RelinkMotionStop relink_stop_;
     // The Connect's reads before the store, under transition_mutex_ (only the connect path touches it).
     Settings read_settings_;

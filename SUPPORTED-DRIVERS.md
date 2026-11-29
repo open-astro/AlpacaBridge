@@ -2,7 +2,7 @@
 
 <img src="docs/image/ab.png" alt="AlpacaBridge logo" width="420">
 
-## Updated 2026-11-28
+## Updated 2026-11-30
 This document lists all hardware vendors and device types that are verified to work with AlpacaBridge.
 
 ## Contents
@@ -40,7 +40,7 @@ This document lists all hardware vendors and device types that are verified to w
 
 ## Camera Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device of another Alpaca server through this one. `CameraState`, `ImageReady`, the temperatures and `CoolerPower` are the values of the last poll of the other server; `StartExposure` reads `CameraState` Exposing at once, and the image is downloaded from the other server as ImageBytes when a client reads `ImageArray` (an other server that serves `ImageArray` only as JSON is not supported). `AbortExposure` and `StopExposure` are sent even while the polls fail. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device of another Alpaca server through this one. `CameraState`, `ImageReady`, the temperatures and `CoolerPower` are the values of the last poll of the other server; `StartExposure` reads `CameraState` Exposing at once, and the image is downloaded from the other server as ImageBytes when a client reads `ImageArray` (an other server that serves `ImageArray` only as JSON is not supported). `AbortExposure` and `StopExposure` are sent even while the polls fail. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-camera-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 ### Altair
 
@@ -247,7 +247,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 
 ## CoverCalibrator Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the CoverCalibrator device of another Alpaca server through this one. `CoverState`, `CalibratorState` and `Brightness` are the values of the last poll of the other server; an open or close reads `CoverState` `Moving` at once, `CalibratorOn` and `CalibratorOff` read `CalibratorState` `NotReady` until the next poll, and `HaltCover` is sent even while the polls fail. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the CoverCalibrator device of another Alpaca server through this one. `CoverState`, `CalibratorState` and `Brightness` are the values of the last poll of the other server; an open or close reads `CoverState` `Moving` at once, `CalibratorOn` and `CalibratorOff` read `CalibratorState` `NotReady` until the next poll, and `HaltCover` is sent even while the polls fail. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-covercalibrator-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 ### Gemini
 
@@ -315,13 +315,13 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the CoverCalibrato
 
 ## Dome Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Dome device of another Alpaca server through this one. `Slewing`, `Azimuth` and `ShutterStatus` are the values of the last poll of the other server; a slew reads `Slewing` true and a shutter command Opening or Closing at once, and only a later poll says the dome has stopped. `AbortSlew` is sent even while the polls fail. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Dome device of another Alpaca server through this one. `Slewing`, `Azimuth` and `ShutterStatus` are the values of the last poll of the other server; a slew reads `Slewing` true and a shutter command Opening or Closing at once, and only a later poll says the dome has stopped. `AbortSlew` is sent even while the polls fail. ConformU 4.6.0-rc.1 ran it against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30); the simulators report `Slewing` false while their shutter moves, which ConformU flags straight against them too, and this server serves that `Slewing` unchanged, so no report is committed. A simulator is not hardware, so it has no row here yet.
 
 [↑ Back to top](#alpacabridge-supported-drivers)
 
 ## FilterWheel Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the FilterWheel device of another Alpaca server through this one. `Position` is the value of the last poll of the other server, -1 while its wheel turns, and a `Position` write reads -1 at once; the filter names and focus offsets are the other server's, read at each Connect. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the FilterWheel device of another Alpaca server through this one. `Position` is the value of the last poll of the other server, -1 while its wheel turns, and a `Position` write reads -1 at once; the filter names and focus offsets are the other server's, read at each Connect. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-filterwheel-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 ### iOptron
 
@@ -442,7 +442,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the FilterWheel de
 
 ## Focuser Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device of another Alpaca server through this one. `IsMoving` and `Position` are the values of the last poll of the other server; a `Move` reads `IsMoving` true at once, and `Halt` is sent even while the polls fail. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device of another Alpaca server through this one. `IsMoving` and `Position` are the values of the last poll of the other server; a `Move` reads `IsMoving` true at once, and `Halt` is sent even while the polls fail. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-focuser-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 ### Astroasis
 
@@ -583,7 +583,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 
 ## ObservingConditions Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome and Camera devices of another Alpaca server through this one (a SafetyMonitor reads unsafe once the link to the other one is lost; see SafetyMonitor Drivers). It has fake evidence only (unit tests against a scripted upstream, and for ObservingConditions a fake ConformU run, `AlpacaCore/conformu/Remote Alpaca/Fake/`; no ConformU run on real hardware), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome and Camera devices of another Alpaca server through this one (a SafetyMonitor reads unsafe once the link to the other one is lost; see SafetyMonitor Drivers). It has no hardware evidence: unit tests against a scripted upstream, a fake ConformU run for ObservingConditions (`AlpacaCore/conformu/Remote Alpaca/Fake/`), and ConformU 4.6.0-rc.1 runs against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, one report per device type that passed with no errors, warnings, issues or timing misses, in `AlpacaCore/conformu/Remote Alpaca/OmniSim/`). The Telescope has no report: its extended rate-offset tests read the rate 12-16 % short at the default 2 s poll and 5-7 % at 1 s, because the position is served from the poll (#2923). A simulator is not hardware, so it has no row here yet.
 
 ### WeeWX
 
@@ -605,7 +605,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingCondi
 
 ## Rotator Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device of another Alpaca server through this one. `IsMoving`, `Position` and `MechanicalPosition` are the values of the last poll of the other server; a move reads `IsMoving` true at once, and `Halt` is sent even while the polls fail. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device of another Alpaca server through this one. `IsMoving`, `Position` and `MechanicalPosition` are the values of the last poll of the other server; a move reads `IsMoving` true at once, and `Halt` is sent even while the polls fail. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-rotator-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 ### iOptron
 
@@ -660,13 +660,13 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device
 
 ## SafetyMonitor Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the SafetyMonitor device of another Alpaca server through this one. `IsSafe` reads `false` once the link is lost: at once when the other server refuses the connection, otherwise after `max(30 s, 3 x poll period)` with no answer. Before that it serves the last answer, which can be `true`, and once three polls in a row have failed it reports an error instead. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the SafetyMonitor device of another Alpaca server through this one. `IsSafe` reads `false` once the link is lost: at once when the other server refuses the connection, otherwise after `max(30 s, 3 x poll period)` with no answer. Before that it serves the last answer, which can be `true`, and once three polls in a row have failed it reports an error instead. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-safetymonitor-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 [↑ Back to top](#alpacabridge-supported-drivers)
 
 ## Switch Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Switch device of another Alpaca server through this one. The number of switches and each switch's name, range and `CanWrite` are read once at Connect; the values are those of the last poll of the other server, and a write reads back at once. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Switch device of another Alpaca server through this one. The number of switches and each switch's name, range and `CanWrite` are read once at Connect; the values are those of the last poll of the other server, and a write reads back at once. ConformU 4.6.0-rc.1 ran it against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30); it passes with no errors, warnings or issues, but notes two timing misses, `SetSwitch` and `SetSwitchValue` on the simulators' switch 0, which takes 3 s by its own settings and gives the same two straight against the simulators. The report gate refuses a timing miss, so no report is committed. A simulator is not hardware, so it has no row here yet.
 
 ### Gemini
 

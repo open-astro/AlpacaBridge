@@ -86,7 +86,7 @@ namespace alpacacore::test {
  *
  * A park in flight reads as a slew to IsSlewComplete, as TheSkyX's Park docs say to monitor it. With
  * `abort_ends_park` set, an Abort() that is not ignored also ends it (off by default: the #1838 cases let the park
- * finish after an AbortSlew).
+ * finish after an AbortSlew). An Abort() that is not ignored ends an asynchronous FindHome (#2823).
  *
  * ConformU mode (#2697, the fake ConformU row of #2078): built from a FakeMountMotionModel::Config, the same wire
  * answers the motion commands and the reads from the shared motion model instead. A SlewToRaDec moves the position
@@ -242,6 +242,7 @@ private:
                 --ignore_aborts;
             } else {
                 slewing = false;
+                homing_ = false;  // an asynchronous FindHome ends too (#2823)
                 if (abort_ends_park) parking_ = false;
             }
             return "|No error. Error = 0.OK#";

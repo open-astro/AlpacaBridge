@@ -16,7 +16,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -621,4 +623,114 @@ TEST_CASE("Player One Switch Driver - a disconnect during queued status reads is
 
     CHECK(other.load() == 0);
     CHECK(not_connected.load() == kReaders);
+}
+
+// --- #2886 ------------------------------------------------------------------
+
+// A cooled camera that fails to open, or to init once open, is listed without a heater or fan, and the one opened is
+// closed again.
+TEST_CASE("Player One thermal camera listing - a camera that fails to open or init is listed without controls",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    add_cooled_camera(sdk, 18, "Uranus-C Pro", "POA-18");
+    add_cooled_camera(sdk, 19, "Poseidon-M Pro", "POA-19");
+    std::atomic<int> opens{0};
+    sdk.before_call = [&](const std::string& call) {
+        if (call == "open_camera" && opens.fetch_add(1) == 0) throw std::runtime_error("scripted open failure");
+        if (call == "init_camera") throw std::runtime_error("scripted init failure");
+    };
+
+    const auto cameras = alpacacore::vendor::playerone::list_playerone_thermal_cameras(sdk);
+    REQUIRE(cameras.size() == 3);
+    CHECK_FALSE(cameras[1].has_thermal);
+    CHECK_FALSE(cameras[2].has_thermal);
+    CHECK(sdk.open_count() == 1);
+    CHECK(sdk.open_refs(18) == 0);
+    CHECK(sdk.open_refs(19) == 0);
+}
+
+// The listing catches the SDK's std::exception failures only: a non-standard exception reaches the caller, and a
+// switch connect it ends stays disconnected.
+TEST_CASE("Player One thermal camera listing - a non-standard SDK exception is not swallowed",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    sdk.before_call = [](const std::string& call) {
+        if (call == "open_camera") throw 42;
+    };
+
+    CHECK_THROWS_AS(alpacacore::vendor::playerone::list_playerone_thermal_cameras(sdk), int);
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    CHECK_THROWS_AS(driver->set_connected(true), int);
+    CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("Player One thermal camera listing - the production lister answers with no camera attached",
+          "[playerone][switch][unit]") {
+    std::vector<alpacacore::util::ThermalCameraCandidate> cameras;
+    REQUIRE_NOTHROW(cameras = alpacacore::vendor::playerone::list_playerone_thermal_cameras());
+    CHECK(cameras.size() == alpacacore::vendor::playerone::PlayerOneSDKWrapper::instance().enumerate_cameras().size());
+}
+
+TEST_CASE("Player One Switch Driver - destruction survives a close that throws", "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    std::atomic<bool> fail_close{false};
+    sdk.before_call = [&](const std::string& call) {
+        if (call == "close_camera" && fail_close.load()) throw std::runtime_error("scripted close failure");
+    };
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    fail_close = true;
+
+    REQUIRE_NOTHROW(driver.reset());
+    CHECK(sdk.open_refs(17) == 1);  // the close threw before the fake counted it
+}
+
+// A read-only element refuses a write with InvalidOperation; a value that is not finite or is outside the element's
+// range is InvalidValue, and none of them reaches the camera.
+TEST_CASE("Player One Switch Driver - a write is refused when read-only, not finite or out of range",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    sdk.update_caps([](FakePlayerOneSDK::ConfigCaps& caps) { caps.fan_power_writable = false; });
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    driver->set_connected(true);
+    REQUIRE(driver->get_max_switch() == 2);
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_switch_value(1, 10.0); }, &message) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    CHECK(message == "Fan is read-only");
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_switch_value(0, std::nan("")); }, &message) ==
+          alpacacore::AlpacaError::InvalidValue);
+    CHECK(message == "DewHeater value must be a finite number");
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_switch_value(0, 101.0); }, &message) ==
+          alpacacore::AlpacaError::InvalidValue);
+    CHECK(message == "DewHeater value out of range");
+    CHECK(driver->get_switch_value(0) == 0.0);
+    driver->set_connected(false);
+}
+
+// Connected, the async members are refused with NotImplemented and CanAsync is false; SetSwitchName renames the
+// element until the disconnect rebuilds the list.
+TEST_CASE("Player One Switch Driver - async members and SetSwitchName while connected",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    driver->set_connected(true);
+
+    CHECK_FALSE(driver->get_can_async(0));
+    require_alpaca_error([&] { driver->set_async(0, true); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { driver->set_async_value(1, 5.0); }, alpacacore::AlpacaError::NotImplemented);
+    driver->set_switch_name(1, "Radiator");
+    CHECK(driver->get_switch_name(1) == "Radiator");
+    CHECK(driver->get_switch_name(0) == "DewHeater");
+    driver->set_connected(false);
+    require_alpaca_error([&] { driver->set_switch_name(1, "Radiator"); }, alpacacore::AlpacaError::NotConnected);
+    driver->set_connected(true);
+    CHECK(driver->get_switch_name(1) == "Fan");
+    driver->set_connected(false);
 }

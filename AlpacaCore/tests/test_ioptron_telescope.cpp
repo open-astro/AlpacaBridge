@@ -4141,7 +4141,8 @@ TEST_CASE("iOptron Telescope Driver - gps_status reports the GPS fix from :GLS#"
 
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    CHECK(driver->get_supported_actions() == std::vector<std::string>{"gps_status", "findhomeissensorsearch"});
+    CHECK(driver->get_supported_actions() ==
+          std::vector<std::string>{"gps_status", "findhomeissensorsearch", "motionsafety"});
     CHECK(driver->can_action("gps_status"));
     CHECK(driver->can_action("GPS_Status"));  // action names are case-insensitive
     CHECK(driver->action("GPS_STATUS", "") == driver->action("gps_status", ""));
@@ -4212,7 +4213,8 @@ TEST_CASE("iOptron Telescope Driver - SupportedActions and CanAction do not wait
     REQUIRE(mount.wait_until_holding(std::chrono::seconds(5)));
 
     const auto start = std::chrono::steady_clock::now();
-    CHECK(driver->get_supported_actions() == std::vector<std::string>{"gps_status", "findhomeissensorsearch"});
+    CHECK(driver->get_supported_actions() ==
+          std::vector<std::string>{"gps_status", "findhomeissensorsearch", "motionsafety"});
     CHECK(driver->can_action("gps_status"));
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(250));
 
@@ -4982,6 +4984,63 @@ TEST_CASE("iOptron motion bound - an async Alt/Az GOTO still slewing at 300 s is
     driver->set_connected(false);
 }
 
+// #2824: a Park gets the shared slew budget (util::park_time_budget(), 300 s) on the motion bound watchdog, and the
+// watchdog's stop is verified.
+TEST_CASE("iOptron motion bound - a Park still moving at the 300 s slew budget is stopped, and the stop is verified",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+
+    mount.set_status_on_command(":Q#", 0);  // the stop ends the park motion
+    REQUIRE_NOTHROW(driver->park());
+    mount.set_system_status(2);  // the park never lands
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(299));
+    CHECK(mount.count(":Q#") == 0);
+
+    advance_polling(clock, std::chrono::seconds(2));
+    CHECK(wait_until([&] { return mount.count(":Q#") == 1; }));
+    CHECK(advance_verify_until(clock, [&] { return false; }, std::chrono::seconds(4)) == false);
+    CHECK(mount.count(":Q#") == 1);  // the stop verified: no resend
+    CHECK(contains(slewing_failure(*driver), "The park did not end within 300 s"));
+    CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
+
+// #2823: a :MH# go-to-home gets the shared home-search bound (util::kMaxHomeSearchDuration, 300 s) on the motion
+// bound watchdog, and the watchdog's stop is verified.
+TEST_CASE("iOptron motion bound - a :MH# FindHome still moving at the 300 s home-search bound is stopped and verified",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+
+    mount.set_status_on_command(":Q#", 0);  // the stop ends the home motion
+    REQUIRE_NOTHROW(driver->find_home());
+    REQUIRE(mount.count(":MH#") == 1);
+    mount.set_system_status(2);  // the home never lands
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(299));
+    CHECK(mount.count(":Q#") == 0);
+
+    advance_polling(clock, std::chrono::seconds(2));
+    CHECK(wait_until([&] { return mount.count(":Q#") == 1; }));
+    CHECK(advance_verify_until(clock, [&] { return false; }, std::chrono::seconds(4)) == false);
+    CHECK(mount.count(":Q#") == 1);  // the stop verified: no resend
+    CHECK(contains(slewing_failure(*driver), "The FindHome did not end within 300 s"));
+    CHECK_FALSE(driver->get_at_home());
+    driver->set_connected(false);
+}
+
 // Review of #2523: the dead-man's :Q# over a link that drops on it. The motion flags stay set, so the reconnect records
 // the relink stop from them and sends :Q# first to the mount plugged back in.
 TEST_CASE("iOptron motion bound - a dead-man stop that the link loss refused is sent by the next Connect",
@@ -5732,5 +5791,46 @@ TEST_CASE("iOptron CommandBool with raw=false returns the reply (#2858)",
 
     CHECK_FALSE(driver->command_bool(":GAL#", false));  // "+00", not "1"
     CHECK_FALSE(driver->command_bool(":GAL#", true));
+    driver->set_connected(false);
+}
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("iOptron motionsafety reports its v1 payload and sends nothing",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = mount.commands().size();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"ha_model\","
+        "\"driver_limits\":true}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(mount.commands().size() == sent);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("iOptron motionsafety reports no raw motion filter while raw motion commands are allowed",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_allow_raw_motion_commands(true);
+    const auto sent = mount.commands().size();
+    CHECK(driver->action("motionsafety", "") ==
+          "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":false,\"pier_side_source\":\"ha_model\","
+          "\"driver_limits\":true}");
+    CHECK(mount.commands().size() == sent);
     driver->set_connected(false);
 }

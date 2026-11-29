@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 
 namespace alpacacore::vendor::touptek {
 
@@ -64,5 +65,10 @@ std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, in
 /// while still connected. Pass an empty function to clear it; a driver that is
 /// not a ToupTek-family camera ignores it.
 void set_disconnect_gap_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
+
+/// Test seam: replaces how the PulseGuide timer's thread is spawned, so a case can
+/// refuse it (throw std::system_error, as the OS does on EAGAIN). Set before the
+/// first PulseGuide; a driver that is not a ToupTek-family camera ignores it.
+void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 
 } // namespace alpacacore::vendor::touptek

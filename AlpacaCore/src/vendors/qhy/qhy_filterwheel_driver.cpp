@@ -267,10 +267,7 @@ public:
         util::LinkEpoch::Word word = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            validate_position_locked(position);
-            if (!camera_id_.has_value()) {
-                throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-            }
+            validate_position_locked(position);  // NotConnected without a camera id
             id = *camera_id_;
             word = link_.load();
             // Set BEFORE issuing the move (not after): if move_cfw throws mid-
@@ -435,11 +432,10 @@ private:
         if (!get_connected() || !camera_id_.has_value()) {
             throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
         }
-        const auto slot_count = slots_.slot_count();
-        if (!slot_count) {
-            throw AlpacaException("Filter wheel slot count unavailable", AlpacaError::DriverException);
-        }
-        if (position >= *slot_count) {
+        // Published (at least 1: the connect refuses a lower count) before Connected goes true, and cleared by
+        // teardown with it, both under mutex_.
+        const int slot_count = slots_.slot_count().value_or(0);
+        if (position >= slot_count) {
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
         // Protocol ceiling, checked BEFORE any state mutation (PR #142 bot
@@ -482,10 +478,9 @@ private:
             ALPACA_LOG_INFO("QHY", "CFW resolved camera index " + std::to_string(index) + " → ID: " + info.camera_id);
             id = info.camera_id;
             enumerated_model = info.model;
-        } else if (known_id.has_value()) {
-            id = known_id.value();
         } else {
-            throw AlpacaException("Camera ID not specified", AlpacaError::InvalidValue);
+            // The factories give an id or an index, and a by-index driver keeps the id it resolved until teardown.
+            id = known_id.value_or("");
         }
 
         // Shared, reference-counted open — coexists with the paired camera

@@ -1829,3 +1829,43 @@ TEST_CASE("SynScan raw commands - CommandBool with raw=false returns the reply (
     CHECK(rig.fake().st->l_count.load() == l_before + 1);
     CHECK_FALSE(driver.command_bool("L", true));
 }
+
+// ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
+//
+// Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from
+// state the driver already holds, so the mount sees nothing: its command ledger is the same before and after.
+TEST_CASE("SynScan motionsafety reports its v1 payload and sends nothing", "[synscan][telescope][goto-safety]") {
+    TcpRig rig;
+    REQUIRE(rig.fake().server.ok());
+    REQUIRE(rig.connect());  // the poll is parked: only the case talks
+    auto* const driver = &rig.driver();
+    const auto actions = driver->get_supported_actions();
+    CHECK(std::find(actions.begin(), actions.end(), "motionsafety") != actions.end());
+    CHECK(driver->can_action("MotionSafety"));  // action names are case-insensitive
+    const auto sent = rig.fake().st->transactions.load();
+    const std::string expected =
+        "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"ha_model\","
+        "\"driver_limits\":false}";
+    CHECK(driver->action("motionsafety", "") == expected);
+    CHECK(driver->action("MotionSafety", "") == expected);
+    CHECK(rig.fake().st->transactions.load() == sent);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->can_action("motionsafety"));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->action("motionsafety", ""); },
+                                           alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("SynScan motionsafety reports no raw motion filter while raw motion commands are allowed",
+          "[synscan][telescope][goto-safety]") {
+    TcpRig rig;
+    REQUIRE(rig.fake().server.ok());
+    REQUIRE(rig.connect());  // the poll is parked: only the case talks
+    auto* const driver = &rig.driver();
+    driver->set_allow_raw_motion_commands(true);
+    const auto sent = rig.fake().st->transactions.load();
+    CHECK(driver->action("motionsafety", "") ==
+          "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":false,\"pier_side_source\":\"ha_model\","
+          "\"driver_limits\":false}");
+    CHECK(rig.fake().st->transactions.load() == sent);
+    driver->set_connected(false);
+}

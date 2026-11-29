@@ -1089,17 +1089,28 @@ private:
             }
             sdk_running_ = false;
         }
-        dev_.set_control_value(request.camera_id, ZWOControlType::Exposure, request.exposure_us, false);
         // #2850 (ASI120MM Mini, SDK 1.41, Pi 4): a format written at one clock and snapped at the other never delivers
         // the frame and wedges the camera until a power cycle (bin 2, and bin 1 after a frame and a size change), so
         // the format is rewritten at the exposure's own clock. A long exposure then runs the slower RAW16 pacing.
+        // #2912 (ASI120MM Mini, SDK 1.41, Pi 5 probe 2026-11-30): after a stopped long exposure (an abort, a retake),
+        // a long start with only that slow-clock write behind it hands back a frame begun before the trigger, start
+        // after start, so every long trigger first writes the format at the fast clock: fresh 6 of 6 times at 2 s,
+        // plain and after an abort, where the slow-clock write alone was early 3 of 3 times after an abort.
         const bool slow_clock = request.exposure_us > kSlowClockAboveUs;
-        if (slow_clock != format_clock_slow_.load()) {
-            const auto& f = request.frame;
+        const auto& f = request.frame;
+        const auto write_format = [&] {
             dev_.set_roi_format(request.camera_id, f.effective_width, f.effective_height, f.bin, f.image_type);
             dev_.set_start_pos(request.camera_id, f.start_x, f.start_y);
-            format_clock_slow_ = slow_clock;
+        };
+        if (slow_clock) {
+            dev_.set_control_value(request.camera_id, ZWOControlType::Exposure, kFormatWriteExposureUs, false);
+            write_format();
         }
+        dev_.set_control_value(request.camera_id, ZWOControlType::Exposure, request.exposure_us, false);
+        if (slow_clock || format_clock_slow_.load()) {
+            write_format();
+        }
+        format_clock_slow_ = slow_clock;
         c.exposure_started();
         dev_.start_exposure(request.camera_id, request.is_dark);
         sdk_running_ = true;
@@ -1756,8 +1767,9 @@ private:
     // sensor at its slowest clock, and a frame-format or USB Limit write there paces RAW16 above the USB Limit
     // (23.95 MB/s at limit 40 instead of 17.20; frames lose bytes on a Pi 4 USB2 path). The SDK reloads the last
     // exposure from ASIconfig.xml at every open, so the register is set short before the connect's and the setters'
-    // writes. Each exposure writes its own value before it triggers and rewrites the format when its clock differs
-    // (#2850, trigger_exposure()), so the fast pacing holds for exposures up to 100 ms only.
+    // writes. Each exposure writes its own value before it triggers (trigger_exposure()): one over 100 ms writes the
+    // format at the short register and then at its own (#2850, #2912) every time, one up to 100 ms rewrites it only
+    // after a slow-clock write, so the fast pacing holds for exposures up to 100 ms only.
     void shorten_exposure_register(int camera_id,
                                    const std::unordered_map<ZWOControlType, ZWOControlCaps>& control_caps) {
         long exposure_us = kFormatWriteExposureUs;

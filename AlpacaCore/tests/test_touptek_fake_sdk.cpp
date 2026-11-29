@@ -30,6 +30,7 @@
 #include <future>
 #include <limits>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -583,6 +584,32 @@ TEST_CASE("ToupTek SharedOpenRefs - first holder opens, last holder closes", "[t
     CHECK_FALSE(refs.acquire("a").has_value());
 }
 
+namespace {
+
+// A handle whose ordering throws once armed, so SharedOpenRefs::publish fails after its first map insert.
+struct ThrowingHandle {
+    int value{};
+    static inline bool throw_on_compare = false;
+    friend bool operator<(const ThrowingHandle& a, const ThrowingHandle& b) {
+        if (throw_on_compare) throw std::runtime_error("fake: handle compare");
+        return a.value < b.value;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("ToupTek SharedOpenRefs - a publish that throws leaves no half-recorded device", "[touptek][unit]") {
+    using Refs = alpacacore::vendor::touptek::SharedOpenRefs<ThrowingHandle>;
+    Refs refs;
+    refs.publish("a", ThrowingHandle{1});
+    ThrowingHandle::throw_on_compare = true;
+    CHECK_THROWS_AS(refs.publish("b", ThrowingHandle{2}), std::runtime_error);
+    ThrowingHandle::throw_on_compare = false;
+    CHECK(refs.count("b") == 0);  // the id entry is rolled back with the handle entry
+    CHECK_FALSE(refs.acquire("b").has_value());
+    CHECK(refs.count("a") == 1);
+}
+
 TEST_CASE("ToupTek SharedOpenRefs - a double close and an unknown handle are untracked", "[touptek][unit]") {
     using Refs = alpacacore::vendor::touptek::SharedOpenRefs<int>;
     Refs refs;
@@ -593,6 +620,29 @@ TEST_CASE("ToupTek SharedOpenRefs - a double close and an unknown handle are unt
     CHECK(refs.release(1) == Refs::Release::Untracked);  // never closes a recycled handle's other holder
     CHECK(refs.count("b") == 1);
     CHECK(refs.release(2) == Refs::Release::Last);
+}
+
+TEST_CASE("FakeToupTekSDK - aaf_get_fault fails one AAF read and pulse_guide records its direction",
+          "[touptek][unit][fakesdk]") {
+    namespace ToupAAF = alpacacore::vendor::touptek::ToupAAF;
+    using alpacacore::vendor::touptek::ToupGuideDirection;
+    FakeToupTekSDK fake;
+    FakeToupTekSDK::ToupFocuserInfo focuser;
+    focuser.id = "fake-aaf-0";
+    fake.focusers.push_back(focuser);
+    fake.cameras.push_back(FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+    fake.aaf_get_fault[ToupAAF::GetTemp] = [] { throw std::runtime_error("fake: no sensor"); };
+
+    const auto aaf = fake.open_focuser_by_id("fake-aaf-0");
+    CHECK_THROWS_AS(fake.aaf_get(aaf, ToupAAF::GetTemp, "GETTEMP"), std::runtime_error);
+    CHECK(fake.aaf_get(aaf, ToupAAF::GetPosition, "GETPOSITION") == 0);  // only the listed action fails
+    fake.close_focuser(aaf);
+
+    const auto camera = fake.open_camera_by_id("fake-cam-0");
+    CHECK_FALSE(fake.last_guide_direction.has_value());
+    fake.pulse_guide(camera, ToupGuideDirection::West, 10);
+    CHECK(fake.last_guide_direction == ToupGuideDirection::West);
+    fake.close_camera(camera);
 }
 
 TEST_CASE("ToupTek camera - thermal poller primes the cache at connect and is silent during an exposure",

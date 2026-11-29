@@ -81,7 +81,11 @@ public:
         caps_.exposure_max_us = 10'000'000;
     }
 
-    std::string get_sdk_version() override { return "fake-playerone-sdk"; }
+    std::string get_sdk_version() override {
+        if (before_call) before_call("get_sdk_version");
+        std::lock_guard<std::mutex> lock(mutex_);
+        return sdk_version_;
+    }
     std::vector<CameraInfo> enumerate_cameras() override {
         if (before_call) before_call("enumerate_cameras");
         std::lock_guard<std::mutex> lock(mutex_);
@@ -103,6 +107,7 @@ public:
         open_count_.fetch_add(1);
     }
     void init_camera(int camera_id) override {
+        if (before_call) before_call("init_camera");
         std::lock_guard<std::mutex> lock(mutex_);
         // The real wrapper's throw_on_error() maps POA_ERROR_ACCESS_DENIED to NotConnected.
         if (init_failure_) {
@@ -115,6 +120,7 @@ public:
         target_c_ = 0;
     }
     void close_camera(int camera_id) override {
+        if (before_call) before_call("close_camera");
         std::lock_guard<std::mutex> lock(mutex_);
         if (auto* listed = find_listed_locked(camera_id)) {
             if (listed->open_refs > 0) --listed->open_refs;
@@ -125,12 +131,14 @@ public:
         close_count_.fetch_add(1);
     }
     CameraInfo get_camera_properties_by_id(int camera_id) override {
+        if (before_call) before_call("get_camera_properties_by_id");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_camera_properties_by_id", camera_id);
         if (auto* listed = find_listed_locked(camera_id)) return listed->info;
         return camera_;
     }
     ConfigCaps probe_config_caps(int camera_id) override {
+        if (before_call) before_call("probe_config_caps");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("probe_config_caps", camera_id);
         if (auto* listed = find_listed_locked(camera_id)) return listed->caps;
@@ -138,6 +146,7 @@ public:
     }
 
     long get_config_int(int, int config_id, bool* is_auto = nullptr) override {
+        if (before_call) before_call("get_config_int");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_config_int");
         if (is_auto) *is_auto = false;
@@ -145,49 +154,58 @@ public:
         return config_id == 1 ? gain_.load() : 0;
     }
     void set_config_int(int, int config_id, long value, bool) override {
+        if (before_call) before_call("set_config_int");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_config_int");
         if (config_id == 0) exposure_us_ = value;
         if (config_id == 1) gain_ = value;
     }
     double get_config_float(int, int, bool* is_auto = nullptr) override {
+        if (before_call) before_call("get_config_float");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_config_float");
         if (is_auto) *is_auto = false;
         return 0.0;
     }
     bool get_config_bool(int, int, bool* is_auto = nullptr) override {
+        if (before_call) before_call("get_config_bool");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_config_bool");
         if (is_auto) *is_auto = false;
         return false;
     }
     void set_config_float(int, int, double, bool) override {
+        if (before_call) before_call("set_config_float");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_config_float");
     }
     void set_config_bool(int, int, bool, bool) override {
+        if (before_call) before_call("set_config_bool");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_config_bool");
     }
 
     ImageFormat get_image_format(int) override {
+        if (before_call) before_call("get_image_format");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_image_format");
         return returned_format_.value_or(format_);
     }
     void set_image_format(int, ImageFormat format) override {
+        if (before_call) before_call("set_image_format");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_image_format");
         format_ = format;
     }
     void get_image_size(int, int& width, int& height) override {
+        if (before_call) before_call("get_image_size");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_image_size");
         width = returned_width_.value_or(width_);
         height = returned_height_.value_or(height_);
     }
     void set_image_size(int, int width, int height) override {
+        if (before_call) before_call("set_image_size");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_image_size");
         width_ = width;
@@ -195,6 +213,7 @@ public:
         image_size_set_count_.fetch_add(1);
     }
     void get_image_start_pos(int, int& start_x, int& start_y) override {
+        if (before_call) before_call("get_image_start_pos");
         std::unique_lock<std::mutex> lock(mutex_);
         require_open_locked("get_image_start_pos");
         start_readback_started_.store(true);
@@ -202,21 +221,24 @@ public:
         if (hold_start_readback_) {
             start_readback_cv_.wait(lock, [this] { return !hold_start_readback_; });
         }
-        start_x = start_x_;
-        start_y = start_y_;
+        start_x = returned_start_x_.value_or(start_x_);
+        start_y = returned_start_y_.value_or(start_y_);
     }
     void set_image_start_pos(int, int start_x, int start_y) override {
+        if (before_call) before_call("set_image_start_pos");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_image_start_pos");
         start_x_ = start_x;
         start_y_ = start_y;
     }
     int get_image_bin(int) override {
+        if (before_call) before_call("get_image_bin");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_image_bin");
         return bin_;
     }
     void set_image_bin(int, int bin) override {
+        if (before_call) before_call("set_image_bin");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_image_bin");
         bin_ = bin;
@@ -227,6 +249,7 @@ public:
     }
 
     void start_exposure(int, bool) override {
+        if (before_call) before_call("start_exposure");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("start_exposure");
         stopped_ = false;
@@ -238,6 +261,7 @@ public:
         exposure_start_count_.fetch_add(1);
     }
     void stop_exposure(int) override {
+        if (before_call) before_call("stop_exposure");
         std::unique_lock<std::mutex> lock(mutex_);
         require_open_locked("stop_exposure");
         stop_count_.fetch_add(1);
@@ -266,11 +290,13 @@ public:
         }
     }
     vendor::playerone::PlayerOneCameraState get_camera_state(int) override {
+        if (before_call) before_call("get_camera_state");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_camera_state");
         return vendor::playerone::PlayerOneCameraState::Opened;
     }
     bool image_ready(int) override {
+        if (before_call) before_call("image_ready");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("image_ready");
         image_ready_polls_.fetch_add(1);
@@ -278,6 +304,7 @@ public:
         return ready_.load() && timing_.ready();
     }
     bool get_image_data(int, std::uint8_t* buffer, std::size_t buffer_size, int timeout_ms) override {
+        if (before_call) before_call("get_image_data");
         std::unique_lock<std::mutex> lock(mutex_);
         require_open_locked("get_image_data");
         image_data_started_.store(true);
@@ -315,38 +342,46 @@ public:
         return true;
     }
 
-    void pulse_guide_on(int, vendor::playerone::PlayerOneGuideDirection) override {
+    void pulse_guide_on(int, vendor::playerone::PlayerOneGuideDirection direction) override {
+        if (before_call) before_call("pulse_guide_on");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("pulse_guide_on");
+        last_pulse_direction_ = direction;
     }
     void pulse_guide_off(int, vendor::playerone::PlayerOneGuideDirection) override {
+        if (before_call) before_call("pulse_guide_off");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("pulse_guide_off");
         pulse_off_count_.fetch_add(1);
         if (pulse_off_failure_.load()) throw std::runtime_error("scripted pulse-off failure");
     }
     double get_temperature_c(int) override {
+        if (before_call) before_call("get_temperature_c");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_temperature_c");
         return -5.0;
     }
     bool get_cooler_on(int) override {
+        if (before_call) before_call("get_cooler_on");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_cooler_on");
         return cooler_on_;
     }
     void set_cooler_on(int, bool on) override {
+        if (before_call) before_call("set_cooler_on");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_cooler_on");
         cooler_on_ = on;
         ++cooler_writes_;
     }
     int get_target_temp_c(int) override {
+        if (before_call) before_call("get_target_temp_c");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_target_temp_c");
         return target_c_;
     }
     void set_target_temp_c(int, int target_c) override {
+        if (before_call) before_call("set_target_temp_c");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_target_temp_c");
         target_c_ = target_c;
@@ -362,6 +397,7 @@ public:
         return target_writes_;
     }
     int get_cooler_power_percent(int) override {
+        if (before_call) before_call("get_cooler_power_percent");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_cooler_power_percent");
         if (cooler_power_failure_) {
@@ -372,6 +408,7 @@ public:
         return 0;
     }
     double get_egain(int) override {
+        if (before_call) before_call("get_egain");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_egain");
         if (egain_failure_) {
@@ -384,6 +421,7 @@ public:
     // refuses the write (POA_ERROR_CONF_CANNOT_WRITE) and a value outside [min, max] fails POA_ERROR_OUT_OF_LIMIT; the
     // wrapper's map_poa_error() codes for each.
     int get_heater_power_percent(int camera_id) override {
+        if (before_call) before_call("get_heater_power_percent");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_heater_power_percent", camera_id);
         const auto& caps = caps_locked(camera_id);
@@ -391,6 +429,7 @@ public:
         return thermal_locked(camera_id).heater;
     }
     void set_heater_power_percent(int camera_id, int percent) override {
+        if (before_call) before_call("set_heater_power_percent");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_heater_power_percent", camera_id);
         const auto& caps = caps_locked(camera_id);
@@ -399,6 +438,7 @@ public:
         thermal_locked(camera_id).heater = percent;
     }
     int get_fan_power_percent(int camera_id) override {
+        if (before_call) before_call("get_fan_power_percent");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_fan_power_percent", camera_id);
         const auto& caps = caps_locked(camera_id);
@@ -406,6 +446,7 @@ public:
         return thermal_locked(camera_id).fan;
     }
     void set_fan_power_percent(int camera_id, int percent) override {
+        if (before_call) before_call("set_fan_power_percent");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("set_fan_power_percent", camera_id);
         const auto& caps = caps_locked(camera_id);
@@ -475,8 +516,36 @@ public:
         no_cameras_ = no_cameras;
     }
     void set_open_delay(std::chrono::milliseconds delay) { open_delay_ = delay; }
-    // Runs at the top of enumerate_cameras() and open_camera(), outside the fake's lock, so a test can hold the call.
+    // Runs at the top of every SDK call with the call's name, outside the fake's lock, so a test can hold the call or
+    // make it throw (a std or a non-std exception). Set it before the driver runs; a case that changes what it does
+    // later keeps that choice in an atomic the hook reads.
     std::function<void(const std::string&)> before_call;
+    void set_sdk_version(std::string version) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sdk_version_ = std::move(version);
+    }
+    // POACameraProperties::isColorCamera and bayerPattern of the default camera.
+    void set_color(bool is_color, vendor::playerone::PlayerOneBayerPattern bayer) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        camera_.is_color = is_color;
+        camera_.bayer = bayer;
+    }
+    // The default camera's POACameraProperties::cameraID.
+    void set_camera_id(int camera_id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        camera_.camera_id = camera_id;
+    }
+    // Edits the default camera's capabilities (what probe_config_caps() answers).
+    void update_caps(const std::function<void(ConfigCaps&)>& edit) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        edit(caps_);
+    }
+    // What get_image_start_pos() answers instead of the start last set, as set_returned_size() does for the size.
+    void set_returned_start(int start_x, int start_y) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        returned_start_x_ = start_x;
+        returned_start_y_ = start_y;
+    }
     void set_camera_name(std::string name) {
         std::lock_guard<std::mutex> lock(mutex_);
         camera_.name = std::move(name);
@@ -544,6 +613,11 @@ public:
     int open_count() const { return open_count_.load(); }
     int close_count() const { return close_count_.load(); }
     int pulse_off_count() const { return pulse_off_count_.load(); }
+    // The direction of the last pulse_guide_on(), nullopt before the first.
+    std::optional<vendor::playerone::PlayerOneGuideDirection> last_pulse_direction() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return last_pulse_direction_;
+    }
     int stop_count() const { return stop_count_.load(); }
     int exposure_start_count() const { return exposure_start_count_.load(); }
     bool image_data_started() const { return image_data_started_.load(); }
@@ -656,6 +730,10 @@ private:
     FakeTimedCompletion timing_;  // the exposure, under mutex_ (#2693)
     std::optional<int> returned_width_;
     std::optional<int> returned_height_;
+    std::optional<int> returned_start_x_;
+    std::optional<int> returned_start_y_;
+    std::string sdk_version_{"fake-playerone-sdk"};
+    std::optional<vendor::playerone::PlayerOneGuideDirection> last_pulse_direction_;
     std::vector<std::uint8_t> frame_data_ = std::vector<std::uint8_t>(16 * 8 * 2, 0);
     std::atomic<bool> ready_{true};
     std::atomic<bool> ready_on_start_{true};

@@ -1,0 +1,64 @@
+01:38:36.001 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Tue 27 October 2026 03:09:42          
+01:38:36.001                                              
+01:38:36.002 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+01:38:36.002                                              
+01:38:36.002 Alpaca device:  (localhost:6900 SafetyMonitor/0)          
+01:38:36.002                                              
+01:38:36.002 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6900, Alpaca device number: 0
+01:38:36.017 CreateDevice                        INFO     Alpaca device created OK
+01:38:36.017 CreateDevice                        INFO     Successfully created driver
+01:38:37.077 CreateDevice                        OK       Found a valid interface version: 3
+01:38:37.077 CreateDevice                        OK       Driver instance created successfully
+01:38:37.077                                              
+01:38:37.077 Pre-connect checks                           
+01:38:37.077                                              
+01:38:37.077 Connect to device                            
+01:38:37.165 Connected                           OK       Connected to device successfully using Connected = True
+01:38:37.718 Connected                           OK       Disconnected from device successfully using Connected = False
+01:38:38.221 Connect                             OK       Connected to device successfully using Connect()
+01:38:38.221                                              
+01:38:38.222 Common Driver Methods                        
+01:38:38.222 InterfaceVersion                    OK       3
+01:38:38.223 Connected                           OK       True
+01:38:38.226 Description                         OK       ASCOM SafetyMonitor Simulator Driver
+01:38:38.227 DriverInfo                          OK       AlpacaCore Remote Alpaca SafetyMonitor Driver
+01:38:38.228 DriverVersion                       OK       5.0.2
+01:38:38.228 Name                                OK       Remote Alpaca Alpaca Safety Monitor Simulator
+01:38:38.228                                              
+01:38:38.231 SupportedActions                    OK       Driver returned an empty action list
+01:38:38.231 Action                              INFO     Conform cannot test the Action method
+01:38:38.231                                              
+01:38:38.235 DeviceState                         OK       Received 2 operational state properties.
+01:38:38.235 DeviceState                         OK         IsSafe = False
+01:38:38.235 DeviceState                         OK         TimeStamp = 29/11/2026 12:38:38
+01:38:38.238 DeviceState                         OK       Found all expected operational properties
+01:38:38.238                                              
+01:38:38.238 Properties                                   
+01:38:38.239 IsSafe                              OK       False
+01:38:38.239                                              
+01:38:38.239 Disconnect from device                       
+01:38:38.743 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+01:38:38.743                                              
+01:38:38.743 Conformance test has finished                
+01:38:38.743                                              
+01:38:38.743 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+01:38:38.743                                     
+01:38:38.743 Timing Summary                               See Help for further information.
+01:38:38.743 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+01:38:38.743 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+01:38:38.743 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+01:38:38.748 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+01:38:38.748                                              
+01:38:38.748 Connect                                      At 01:38:37.719 Connect                  0.001 seconds. ✓ (STANDARD)
+01:38:38.748 InterfaceVersion                             At 01:38:38.222 InterfaceVersion         0.000 seconds. ✓ (FAST)
+01:38:38.748 Connected                                    At 01:38:38.223 Connected                0.000 seconds. ✓ (FAST)
+01:38:38.748 Description                                  At 01:38:38.226 Description              0.003 seconds. ✓ (FAST)
+01:38:38.748 DriverInfo                                   At 01:38:38.227 DriverInfo               0.001 seconds. ✓ (FAST)
+01:38:38.748 DriverVersion                                At 01:38:38.228 DriverVersion            0.000 seconds. ✓ (FAST)
+01:38:38.748 Name                                         At 01:38:38.228 Name                     0.000 seconds. ✓ (FAST)
+01:38:38.748 SupportedActions                             At 01:38:38.231 SupportedActions         0.002 seconds. ✓ (FAST)
+01:38:38.748 DeviceState                                  At 01:38:38.235 DeviceState              0.004 seconds. ✓ (FAST)
+01:38:38.748 IsSafe                                       At 01:38:38.239 IsSafe                   0.001 seconds. ✓ (FAST)
+01:38:38.748 Disconnect                                   At 01:38:38.240 Disconnect               0.001 seconds. ✓ (STANDARD)
+01:38:38.748                                              
+01:38:38.748 Congratulations, all members returned within their target response times!!          

@@ -27,6 +27,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -114,8 +115,10 @@ inline std::string unique_test_model(const std::string& base) {
  *    EMPTY choice list cannot be modelled: it reads as absent.
  *  - `close_camera` and `get_gphoto_version` are the methods `throw_from`
  *    cannot target. Deliberate: `close_camera` mirrors the real
- *    close_session_locked, which never throws, so a throwing close would test a
- *    path the driver can never see. `get_gphoto_version` mirrors the real
+ *    close_session_locked, which raises no libgphoto2 error. Only the real
+ *    close's std::lock_guard can throw (std::system_error); the one-shot
+ *    `close_throws` knob models that, for the driver's two catches that guard
+ *    a close (the destructor's set_connected(false), mark_device_gone_locked). `get_gphoto_version` mirrors the real
  *    gp_library_version() read, which takes no lock and cannot fail; it skips
  *    the call log, `throw_from`, `fail_from` and `before_call` so that
  *    LockedGPhotoSDK can forward it under its own mutex (open-astro#2148). A
@@ -193,6 +196,9 @@ public:
     // [taskclock] cases set it to drive the exposure and bulb loops.
     // Ownership (as fake_qhy_sdk.h): set before the driver exists, never changed while a connect is in flight.
     std::function<void(const std::string&)> before_call;
+    // One-shot: the next close_camera throws std::system_error before it closes, as the real close's
+    // std::lock_guard can. Atomic because the exposure body closes a camera that left the bus on its own thread.
+    std::atomic<bool> close_throws{false};
     // The widget name of the has_widget / get_choices / set_choice_value call now running, set before before_call
     // fires, so a hook can key a fault on the widget instead of counting calls (a call count shifts when a priming
     // capture or another connect step adds calls). Other calls leave it unchanged, so a hook checks the call name
@@ -263,9 +269,14 @@ public:
     }
 
     void close_camera(int handle) override {
-        // Never throws (matches the contract: safe on an unknown handle). before_call may hold it, never throw from it.
+        // Safe on an unknown handle, and throws only when close_throws is set. before_call may hold it, never throw
+        // from it.
         call_log.push_back("close_camera");
         if (before_call) before_call("close_camera");
+        if (close_throws.exchange(false)) {
+            throw std::system_error(std::make_error_code(std::errc::resource_deadlock_would_occur),
+                                    "FakeGPhotoSDK: injected close failure");
+        }
         auto it = open_balance_.find(handle);
         if (it != open_balance_.end() && it->second) {
             it->second = false;
