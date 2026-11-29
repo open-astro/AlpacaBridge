@@ -3032,8 +3032,27 @@ public:
             restarted = tracking_;
         }
         const uint64_t abort_generation = motion_generation_;
+        // A board that brakes on ":L" still reports its axes running here: Slewing reads true until the stop check
+        // sees them at rest, so a client never reads a stopped mount that is still moving. A failed read leaves it
+        // to the stop check.
+        const AbortAxes rest = abort_axes_at_rest_locked();
+        std::array<std::optional<uint32_t>, 2> at_abort{};
+        try {
+            bool braking = false;
+            for (const int channel : {kAxisRa, kAxisDec}) {
+                if (rest.at_rest(channel) && protocol.inquire_status(channel).running) {
+                    braking = true;
+                    at_abort[channel == kAxisRa ? 0 : 1] = protocol.inquire_position(channel);
+                }
+            }
+            if (braking) {
+                abort_braking_generation_ = abort_generation;
+            }
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN("SkyWatcher", std::string("AbortSlew: status read after the stop failed: ") + e.what());
+        }
         lock.unlock();
-        start_abort_verify(abort_generation);
+        start_abort_verify(abort_generation, at_abort);
         // As in set_tracking(): the restore's RA stop-wait releases mutex_
         // while tracking_ reads false, and a limit guard polling in that window
         // exits, so start it (and the duty worker) again for the restored
@@ -5724,11 +5743,13 @@ private:
         // locked step -- ConformU polls Slewing for park completion, and a
         // fast (localhost) poller caught the gap between the slew ending and
         // parked_ being set, declaring the park failed.
-        if (parking_ || homing_ || goto_in_progress_ || restoring_tracking_) {
+        if (parking_ || homing_ || goto_in_progress_ || restoring_tracking_ || abort_braking_locked()) {
             return true;
         }
         return served_hardware_slewing_locked();
     }
+
+    bool abort_braking_locked() const { return abort_braking_generation_ == motion_generation_; }
 
     // The client-facing form of get_hardware_slewing_locked(true): answered
     // from the polled frame, never from the board (decision 0010). Motion the
@@ -6375,10 +6396,30 @@ private:
     static constexpr auto kAbortVerifyBudget = std::chrono::seconds(3);
     static constexpr int kAbortStopRounds = 3;
 
-    void start_abort_verify(uint64_t abort_generation) {
+    // The axes AbortSlew leaves at rest: RA unless it restored tracking, Dec unless that restore restarted a
+    // DeclinationRate offset.
+    struct AbortAxes {
+        bool ra = true;
+        bool dec = true;
+        bool at_rest(int channel) const { return channel == kAxisRa ? ra : dec; }
+    };
+    AbortAxes abort_axes_at_rest_locked() const {
+        return AbortAxes{!tracking_, !(tracking_ && dec_rate_arcsec_per_sec_ != 0.0)};
+    }
+
+    // Signed distance between two 24-bit position registers, wrap-safe.
+    static int64_t count_delta(uint32_t from, uint32_t to) {
+        int64_t d = static_cast<int64_t>(to & 0xFFFFFF) - static_cast<int64_t>(from & 0xFFFFFF);
+        if (d > 0x7FFFFF) d -= 0x1000000;
+        if (d < -0x800000) d += 0x1000000;
+        return d;
+    }
+
+    void start_abort_verify(uint64_t abort_generation, std::array<std::optional<uint32_t>, 2> at_abort = {}) {
         try {
-            abort_verify_.start(
-                [this, abort_generation](util::OperationContext& ctx) { run_abort_verify(ctx, abort_generation); });
+            abort_verify_.start([this, abort_generation, at_abort](util::OperationContext& ctx) {
+                run_abort_verify(ctx, abort_generation, at_abort);
+            });
         } catch (const std::exception& e) {
             StateLock lock(lock_gate_, StateLock::Mode::State);
             relink_stop_pending_ = true;  // unverified: the next connect still owes a stop
@@ -6394,20 +6435,40 @@ private:
         }
     }
 
-    void run_abort_verify(util::OperationContext& ctx, uint64_t abort_generation) {
+    // A running axis that covered less ground this poll than the last is braking (rig, MC 3.47: ":L" ramps down
+    // over ~0.6 s from 1 deg/s and longer from goto speed): that is the stop taking effect, so it sends no new stop
+    // and uses no stop round. Only an axis that did not slow, or one with no earlier distance to compare, does.
+    void run_abort_verify(util::OperationContext& ctx, uint64_t abort_generation,
+                          std::array<std::optional<uint32_t>, 2> last_position) {
         const Wire protocol = wire();
         const auto deadline = clock_.now() + kAbortVerifyBudget;
         int stops_sent = 1;
+        std::array<std::optional<int64_t>, 2> last_distance{};
         for (;;) {
             if (!ctx.wait_for(kAbortVerifyPoll)) {
                 return;
             }
             bool read_ok = true;
-            bool ra_running = false;
-            bool dec_running = false;
+            std::array<bool, 2> running{};
+            std::array<bool, 2> braking{};
             try {
-                ra_running = protocol.inquire_status(kAxisRa).running;
-                dec_running = protocol.inquire_status(kAxisDec).running;
+                for (int i = 0; i < 2; ++i) {
+                    const int channel = i == 0 ? kAxisRa : kAxisDec;
+                    running[i] = protocol.inquire_status(channel).running;
+                    if (!running[i]) {
+                        last_position[i].reset();
+                        last_distance[i].reset();
+                        continue;
+                    }
+                    const uint32_t position = protocol.inquire_position(channel);
+                    if (const std::optional<uint32_t> previous = last_position[i]; previous.has_value()) {
+                        const int64_t distance = std::abs(count_delta(*previous, position));
+                        const std::optional<int64_t> previous_distance = last_distance[i];
+                        braking[i] = previous_distance.has_value() && distance < *previous_distance;
+                        last_distance[i] = distance;
+                    }
+                    last_position[i] = position;
+                }
             } catch (...) {
                 read_ok = false;  // not verified; the next poll reads again
             }
@@ -6415,13 +6476,21 @@ private:
             if (!connected_ || ctx.stop_reason() != util::StopReason::None || motion_generation_ != abort_generation) {
                 return;
             }
-            const bool ra_at_rest = !tracking_;
-            const bool dec_at_rest = !(tracking_ && dec_rate_arcsec_per_sec_ != 0.0);
-            const bool moving = (ra_at_rest && ra_running) || (dec_at_rest && dec_running);
+            const AbortAxes rest = abort_axes_at_rest_locked();
+            const bool ra_at_rest = rest.ra;
+            const bool dec_at_rest = rest.dec;
+            const bool moving = (ra_at_rest && running[0]) || (dec_at_rest && running[1]);
             if (read_ok && !moving) {
+                abort_braking_generation_.reset();
                 return;  // verified
             }
+            const bool all_braking =
+                read_ok && (!ra_at_rest || !running[0] || braking[0]) && (!dec_at_rest || !running[1] || braking[1]);
+            if (all_braking && clock_.now() < deadline) {
+                continue;  // the stop is taking effect
+            }
             if (stops_sent >= kAbortStopRounds || clock_.now() >= deadline) {
+                abort_braking_generation_.reset();
                 last_slew_error_ =
                     read_ok ? "AbortSlew: the mount still reports motion after " + std::to_string(stops_sent) + " stops"
                             : "AbortSlew: the stop could not be confirmed (status reads failed)";
@@ -7060,6 +7129,10 @@ private:
     // board), so the next connect stops any axis it finds running. Survives reset_runtime_state_locked() on
     // purpose; adopt_surviving_motion_locked() consumes it.
     bool relink_stop_pending_ = false;
+    // An AbortSlew whose axes were still braking when it returned (":L" ramps down like ":K" on MC 3.47, rig
+    // 2026-11-29): its motion generation, so Slewing reads true until the stop check sees them at rest. A newer
+    // motion command or a reconnect moves motion_generation_ on and ends it. Under mutex_.
+    std::optional<uint64_t> abort_braking_generation_;
     // open-astro#2407: a Sync of this session reached the board; later ones are bounded. Under mutex_.
     bool sync_reference_set_ = false;
     // True from goto dispatch until the landing refinement finishes: Slewing
