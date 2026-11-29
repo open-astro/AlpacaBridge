@@ -6475,3 +6475,22 @@ TEST_CASE("SkyWatcher async - AbortSlew that three stops do not stop raises thro
     CHECK(mount.stop_count(2) - stops_before == 3);
     driver->set_connected(false);
 }
+
+// The rig board's ramps (FakeMountProfile::rig_mc347, measured 2026-11-29): every goto accelerates and brakes at
+// 47,100 counts/s^2 and ":f" reads running ~75 ms past the last count, so a slew lands only after its braking ramp.
+TEST_CASE("SkyWatcher - a slew on the rig board's ramps lands on target and Slewing holds until it does",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::rig_mc347(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+
+    const double lst = driver->get_sidereal_time();
+    driver->slew_to_coordinates_async(std::fmod(lst - 2.0 + 24.0, 24.0), 40.0);
+    CHECK(driver->get_slewing());
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::seconds(120)));
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(std::abs(driver->get_declination() - 40.0) < 0.05);
+    driver->set_connected(false);
+}
