@@ -17,10 +17,12 @@
 #include <alpacacore/util/task_clock.h>
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace alpacacore::vendor::weewx {
 
@@ -78,5 +80,10 @@ std::unique_ptr<ObservingConditionsDriver> create_weewx_observingconditions(int 
                                                                             const WeeWxHttpConfig& config,
                                                                             std::shared_ptr<util::HttpClient> http,
                                                                             util::TaskClock& clock);
+
+/// Test seam: replaces the thread factory of the driver's poll slot, so a case can make the poll's start at the end
+/// of a Connect fail. Call only while no Connect is in flight. A driver not from the factories above is ignored.
+void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
+                                std::function<std::thread(std::function<void()>)> spawn);
 
 } // namespace alpacacore::vendor::weewx
