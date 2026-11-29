@@ -1151,7 +1151,8 @@ private:
     // Exposing, the session's cancel without a join, and the body sends the SDK stop (stop_left_running) on its own
     // thread. ASIStopExposure blocks for the rest of a short exposure plus ~0.4 s, up to 3.18 s measured on an
     // ASI120MM Mini (#2721), so the client call returns within one status poll step instead. A failed SDK stop is
-    // logged by the body; the next StartExposure waits for that body (CaptureSession::kStartTimeout) or is refused.
+    // logged by the body. The next StartExposure, and a BinX/BinY, NumX/NumY or StartX/StartY write, waits for that
+    // body (kStopWait, 5 s) and is refused only if the stop outlasts it (#2831).
     void stop_exposure_impl(bool abort) {
         ensure_connected();
         {
@@ -1269,6 +1270,9 @@ private:
         return kEarlyFrameTolerance + exposure / kEarlyFrameToleranceDivisor;
     }
     static constexpr std::chrono::seconds kWatchdogGrace{15};
+    // How long StartExposure and the geometry setters wait for an aborted body's ASIStopExposure: up to 3.18 s
+    // measured on an ASI120MM Mini (#2721), so the session's 2 s default refused abort-then-start there (#2831).
+    static constexpr std::chrono::milliseconds kStopWait{5000};
     // A leaf of the exposure path, never held with mutex_: orders the body's trigger with the driver's SDK stop, so an
     // exposure the driver stopped is never triggered after it, and a stopped one is not stopped twice. Lock order:
     // exposure_sdk_mutex_ -> session mutex -> SDK-wrapper mutex.
@@ -1506,10 +1510,11 @@ private:
     };
     mutable OpenCalls dev_;
     // Declared after every member the exposure body touches: destroyed first, so the body is joined before they die.
-    util::CaptureSession session_{"ZWO", clock_, kWatchdogGrace};
+    util::CaptureSession session_{"ZWO", clock_, kWatchdogGrace, kStopWait};
 
     // Decision 0020 rule 8: geometry is refused while an exposure starts, exposes or downloads, and while a cancelled
-    // or failed body is still returning (it may still be in the SDK); a Ready frame is dropped by the write
+    // or failed body is still returning (it may still be in the SDK) after the setter's kStopWait wait
+    // (session_.wait_until_idle(), taken before mutex_); a Ready frame is dropped by the write
     // (session_.discard_image(), which keeps LastExposure*). Caller holds mutex_.
     void ensure_frame_geometry_mutable_locked() const {
         const CameraState state = session_.camera_state();
@@ -1926,6 +1931,7 @@ private:
         if (bin_x != bin_y) {
             throw AlpacaException("Asymmetric binning not supported", AlpacaError::InvalidValue);
         }
+        (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
         if (!camera_id_.has_value()) {
             throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
@@ -1964,6 +1970,7 @@ private:
     // pre-lock get_num_x()/get_num_y() snapshot (lost-update TOCTOU).
     void set_roi_size_locked(std::optional<int> width_opt, std::optional<int> height_opt) {
         ensure_connected();
+        (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
         if (!camera_id_.has_value()) {
             throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
@@ -1995,6 +2002,7 @@ private:
 
     void set_start_pos_locked(std::optional<int> start_x_opt, std::optional<int> start_y_opt) {
         ensure_connected();
+        (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
         if (!camera_id_.has_value()) {
             throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
