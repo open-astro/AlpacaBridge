@@ -146,15 +146,14 @@ hid_device* hid_open_path(const char* path) {
 }
 
 void hid_close(hid_device* dev) {
-    StubHandle* handle = live_handle(dev);
-    if (handle == nullptr) return;
+    std::unique_ptr<StubHandle> handle(live_handle(dev));  // freed even if the transport's close throws
+    if (!handle) return;
     {
         auto& st = stub();
         std::lock_guard<std::mutex> lock(st.m);
-        st.handles.erase(handle);
+        st.handles.erase(handle.get());
     }
     handle->transport.close();
-    delete handle;
 }
 
 int hid_write(hid_device* dev, const unsigned char* data, size_t length) {

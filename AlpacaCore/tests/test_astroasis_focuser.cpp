@@ -668,8 +668,8 @@ TEST_CASE("Astroasis FakeHid Locked decorator - concurrent write and read never 
 
 // Falsified by: astroasis_protocol_wrapper.cpp:136: HidapiTransport::open() returns true without a hidapi open.
 TEST_CASE("Astroasis Focuser Driver - by-path factory builds the hidapi transport", "[astroasis][focuser][unit]") {
-    // The sentinel is not a hidraw node, so only a real hidapi open fails on it with this message; a fake or
-    // mute transport would connect or fail later, in the handshake.
+    // The sentinel is not on the hidapi stub's bus, so only the hidapi transport's open fails on it with this
+    // message; a fake or mute transport would connect or fail later, in the handshake.
     auto driver = alpacacore::vendor::astroasis::create_astroasis_focuser(0, "/dev/hidraw-alpacabridge-absent");
     REQUIRE_FALSE(driver->get_connected());
     try {
