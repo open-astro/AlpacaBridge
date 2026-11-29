@@ -1938,10 +1938,8 @@ public:
             // (Site.command.cpp), so UTC = local + offset (#1626).
             utc_offset_.set(local_time + offset, clock_.now());
             mount_clock_unreadable_.reset();
-        } catch (const std::exception& ex) {
+        } catch (const std::exception& ex) {  // the wire and the calendar throw std::exception types only
             mount_clock_unreadable_ = ex.what();
-        } catch (...) {
-            mount_clock_unreadable_ = "unknown error";
         }
     }
 
@@ -1981,7 +1979,7 @@ public:
         refresh_status_locked();  // a control-path read, written through (decision 0010)
         if (const MountStatus status = frame_status_locked(); status.is_at_home || status.is_homing) {
             motion_error_.reset();  // a new command: an earlier failure is not this call's
-            return;  // there, or on its way
+            return;                 // there, or on its way
         }
         read_home_geometry_locked();
         start_park_or_home_locked(lock, "FindHome", true);
@@ -1995,7 +1993,7 @@ public:
         refresh_status_locked();  // a control-path read, written through (decision 0010)
         if (const MountStatus status = frame_status_locked(); status.is_parked || status.is_parking) {
             motion_error_.reset();  // a new command: an earlier failure is not this call's
-            return;  // ASCOM: Park() on an already-parked mount is a no-op; one already parking too.
+            return;                 // ASCOM: Park() on an already-parked mount is a no-op; one already parking too.
         }
         start_park_or_home_locked(lock, "Park", false);
     }
@@ -2321,11 +2319,11 @@ public:
     // them together, and mutex_ is free while they are on the wire (decision 0016, #1449). Returns the
     // first error, empty when every stop went out; `on_failure`, when set, also sees each failure with the
     // command it was.
-    std::string send_stops_locked(
-        bool abort_goto, std::initializer_list<int> directions,
-        const std::function<void(const char*, const std::string&)>& on_failure = nullptr) const {
+    // The wrapper throws std::exception types only, so a failure is always one with a what().
+    std::string send_stops_locked(bool abort_goto, std::initializer_list<int> directions,
+                                  const std::function<void(const char*, const std::string&)>& on_failure = nullptr,
+                                  std::string stop_error = {}) const {
         const Wire protocol = wire();
-        std::string stop_error;
         const auto try_stop = [&](const char* what, const std::function<void()>& stop) {
             std::string error;
             try {
@@ -2333,8 +2331,6 @@ public:
                 return;
             } catch (const std::exception& ex) {
                 error = ex.what();
-            } catch (...) {
-                error = "unknown exception";
             }
             if (stop_error.empty()) {
                 stop_error = error;
@@ -2478,13 +2474,11 @@ public:
                     tracking_before_slew_ = false;
                 }
                 finish_slew_tracking_from_frame_locked();
-            } catch (const AlpacaException& ex) {
+            } catch (const std::exception& ex) {
                 tracking_before_slew_ = false;  // status unknown: never restart blind
-                if (ex.error_code() == AlpacaError::NotConnected) {
+                if (is_link_lost(ex)) {
                     throw;  // the link is gone: reported, not swallowed (#1783)
                 }
-            } catch (...) {
-                tracking_before_slew_ = false;
             }
         }
         // The stops went out, but a silent mount may not have heard them
@@ -2985,53 +2979,56 @@ private:
     // is the whole mount's, so it reads as stopped while the other axis jogs, and the position is the axis's own
     // coordinate (azimuth and altitude on an alt-az mount, RA and Dec otherwise) with the other field pinned.
     util::StopVerifyHooks move_axis_cap_hooks(int axis, util::OperationContext& ctx) {
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, &ctx] {
-            StateLock lock(lock_gate_);
-            // A stop that a newer command or a disconnect cancelled sends nothing: the initiator cancels the slot
-            // while it holds this lock (decision 0006 rule 6), so the check inside the lock is the order on the wire.
-            if (!move_axis_cap_owns_locked(axis, ctx)) {
-                return;
-            }
-            const std::string stop_error = stop_axis_locked(axis);
-            if (!stop_error.empty()) {
-                throw AlpacaException(stop_error, AlpacaError::DriverException);
-            }
-        };
-        hooks.read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
-            StateLock lock(lock_gate_);
-            if (!connected_) return std::nullopt;
-            if (manual_axis_slewing_[1 - axis]) {
-                return util::MotionStatusReading{false,
-                                                 clock_.now()};  // the other axis's jog is not this axis's motion
-            }
-            const MountStatus status = wire().get_status();
-            return util::MotionStatusReading{status.is_guide_active || status.is_slewing, clock_.now()};
-        };
-        hooks.read_position = [this, axis]() -> std::optional<util::PositionReading> {
-            StateLock lock(lock_gate_);
-            if (!connected_) return std::nullopt;
-            const bool alt_az =
-                mount_type_seen_ && (*mount_type_seen_ == MountType::AltAz || *mount_type_seen_ == MountType::AltAlt);
-            const Wire protocol = wire();
-            // The axis's coordinate: axis 0 reports it as hours (the field axis_miss_arcsec scales back by 15).
-            double first = 0.0;
-            double second = 0.0;
-            if (alt_az) {
-                // TODO: near the zenith the azimuth of a tracking alt-az mount moves faster than StillnessCheck's
-                // tolerance, so an axis-0 cap stop can read as not verified; the check needs a tracking-rate allowance.
-                const AltAz altaz = protocol.get_alt_az();
-                first = util::wrap_degrees(altaz.azimuth_degrees) / 15.0;
-                second = altaz.altitude_degrees;
-            } else {
-                const Position position = protocol.get_position();
-                first = position.ra_hours;
-                second = position.dec_degrees;
-            }
-            const util::MountPosition position{axis == 0 ? first : 0.0, axis == 0 ? 0.0 : second};
-            return util::PositionReading{position, clock_.now()};
-        };
-        return hooks;
+        // One aggregate in the return statement: no named local to clean up if building a member throws.
+        return util::StopVerifyHooks{
+            .send_stop =
+                [this, axis, &ctx] {
+                    StateLock lock(lock_gate_);
+                    // A stop that a newer command or a disconnect cancelled sends nothing: the initiator cancels the
+                    // slot while it holds this lock (decision 0006 rule 6), so the check inside the lock is the order
+                    // on the wire.
+                    if (!move_axis_cap_owns_locked(axis, ctx)) {
+                        return;
+                    }
+                    const std::string stop_error = stop_axis_locked(axis);
+                    if (!stop_error.empty()) {
+                        throw AlpacaException(stop_error, AlpacaError::DriverException);
+                    }
+                },
+            .read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
+                StateLock lock(lock_gate_);
+                if (!connected_) return std::nullopt;
+                if (manual_axis_slewing_[1 - axis]) {
+                    return util::MotionStatusReading{false,
+                                                     clock_.now()};  // the other axis's jog is not this axis's motion
+                }
+                const MountStatus status = wire().get_status();
+                return util::MotionStatusReading{status.is_guide_active || status.is_slewing, clock_.now()};
+            },
+            .read_position = [this, axis]() -> std::optional<util::PositionReading> {
+                StateLock lock(lock_gate_);
+                if (!connected_) return std::nullopt;
+                const bool alt_az = mount_type_seen_ &&
+                                    (*mount_type_seen_ == MountType::AltAz || *mount_type_seen_ == MountType::AltAlt);
+                const Wire protocol = wire();
+                // The axis's coordinate: axis 0 reports it as hours (the field axis_miss_arcsec scales back by 15).
+                double first = 0.0;
+                double second = 0.0;
+                if (alt_az) {
+                    // TODO: near the zenith the azimuth of a tracking alt-az mount moves faster than StillnessCheck's
+                    // tolerance, so an axis-0 cap stop can read as not verified; the check needs a tracking-rate
+                    // allowance.
+                    const AltAz altaz = protocol.get_alt_az();
+                    first = util::wrap_degrees(altaz.azimuth_degrees) / 15.0;
+                    second = altaz.altitude_degrees;
+                } else {
+                    const Position position = protocol.get_position();
+                    first = position.ra_hours;
+                    second = position.dec_degrees;
+                }
+                const util::MountPosition position{axis == 0 ? first : 0.0, axis == 0 ? 0.0 : second};
+                return util::PositionReading{position, clock_.now()};
+            }};
     }
 
     // What the cap kept, only while the body still owns its move: the stop verified, so the axis stands still and

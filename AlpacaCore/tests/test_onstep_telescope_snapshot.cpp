@@ -122,14 +122,15 @@ struct SnapshotMount {
     std::atomic<int> alt_seconds{0};           // :GA# answers +45*00:<alt_seconds>
     std::mutex mutex;
     // The pier-side settings (#2179), under `mutex`. An empty reply is answered like an unknown command ("0#").
-    std::string version = "10.23a";   // :GVN#
-    std::string gx96;                 // :GX96# preferred side, E/W/B/A; empty: not answered
-    std::string gx94 = "2";           // :GX94# flips switch, "<n>" on, "<n> N" off
-    std::string gxe9 = "60";          // :GXE9# east meridian limit, minutes
-    std::string gxea = "60";          // :GXEA# west meridian limit, minutes
-    std::string gxee_min = "-180";    // :GXEe# RA-axis minimum, degrees
-    std::string gxee_max = "180";     // :GXEw# RA-axis maximum, degrees
-    std::string ms_reply = "0";       // :MS#
+    std::string version = "10.23a";  // :GVN#
+    std::string gxee = "1";          // :GXEE# coordinate mode, a bare digit
+    std::string gx96;                // :GX96# preferred side, E/W/B/A; empty: not answered
+    std::string gx94 = "2";          // :GX94# flips switch, "<n>" on, "<n> N" off
+    std::string gxe9 = "60";         // :GXE9# east meridian limit, minutes
+    std::string gxea = "60";         // :GXEA# west meridian limit, minutes
+    std::string gxee_min = "-180";   // :GXEe# RA-axis minimum, degrees
+    std::string gxee_max = "180";    // :GXEw# RA-axis maximum, degrees
+    std::string ms_reply = "0";      // :MS#
     // The rate commands (#2214), under `mutex`. An empty reply is answered like an unknown command ("0#").
     std::string gt;                   // :GT# tracking rate in Hz ("0" when not tracking)
     std::string gxtr;                 // :GXTR# RA rate offset; :SXTR,n# stores its value here
@@ -255,7 +256,10 @@ struct SnapshotMount {
             std::lock_guard<std::mutex> lock(mutex);
             return version + "#";
         }
-        if (chunk.rfind(":GXEE", 0) == 0) return "1";
+        if (chunk.rfind(":GXEE", 0) == 0) {
+            std::lock_guard<std::mutex> lock(mutex);
+            return gxee;
+        }
         if (chunk.rfind(":GXEF", 0) == 0 || chunk.rfind(":GXEG", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
             return chunk.rfind(":GXEF", 0) == 0 ? gxef : gxeg;  // bare, no '#'
@@ -3301,6 +3305,22 @@ TEST_CASE("OnStep limit stop - a GOTO the mount stops at a limit fails Slewing a
         CHECK(contains(message, "meridian limit"));
         CHECK(rig.mount->count(":Te#") == 0);
     }
+    SECTION("each other stop code names its limit (#2885)") {
+        const std::vector<std::pair<char, const char*>> codes = {{'1', "motor or driver fault"},
+                                                                 {'3', "limit switch"},
+                                                                 {'4', "Dec axis limit"},
+                                                                 {'5', "azimuth axis limit"},
+                                                                 {'6', "RA axis limit"}};
+        for (const auto& [digit, reason] : codes) {
+            CAPTURE(reason);
+            Rig each;
+            goto_started(each);
+            show(each, (std::string("nNpEW18") + digit + "#").c_str());
+            const auto [code, message] = thrown_by([&] { (void)each.driver->get_slewing(); });
+            CHECK(code == alpacacore::AlpacaError::DriverException);
+            CHECK(contains(message, reason));
+        }
+    }
     SECTION("OnStep 4.x: stopped short with a stop code") {
         goto_started(rig, "4.24s");
         show(rig, "nNpEW182#");
@@ -4200,4 +4220,175 @@ TEST_CASE("OnStep PolledState - getters answer during a slow tick, three failed 
     CHECK_FALSE(rig.driver().get_connected());
     CHECK(error_code_of([&] { (void)rig.driver().get_right_ascension(); }) == alpacacore::AlpacaError::NotConnected);
     CHECK(rig.driver().get_link_fault().find("lost") != std::string::npos);
+}
+
+// ── #2885: the rest of the pier-side settings, the connect reads that fail and the client's own values ────────────
+
+// The model's other two preferences: West and Auto start from their own side, not the current one as Best does.
+TEST_CASE("OnStep pier side - West and Auto preferences start from their own side", "[onstep][telescope][pierside]") {
+    Rig rig(false);
+    SECTION("West preferred takes West for a target east of the meridian, where Best stays East") {
+        set_pier(rig, "W");
+        connect_paused(rig);
+        place(rig, 0.5, kEastStatus);
+        CHECK(rig.driver->get_destination_side_of_pier(ra_for(rig, -kThirdOfAnHour), 30.0) == 1);
+    }
+    SECTION("Auto within 6 h of the meridian takes East, where Best stays West") {
+        set_pier(rig, "A");
+        connect_paused(rig);
+        place(rig, -0.5, kWestStatus);
+        CHECK(rig.driver->get_destination_side_of_pier(ra_for(rig, kThirdOfAnHour), 30.0) == 0);
+    }
+}
+
+// The tenth-tick refresh compares the six settings it read with the ones held: the same ones are not logged again,
+// and a change in the last of them (the RA-axis maximum) is.
+TEST_CASE("OnStep pier side - an unchanged refresh is not logged again and a changed one is",
+          "[onstep][telescope][pierside]") {
+    Rig rig(false);
+    set_pier(rig, "B");
+    connect_paused(rig);
+    LevelCounter logged("Pier-side settings: ");
+    const auto reads = rig.mount->count(":GXEw");
+    REQUIRE(onstep::poll_status_tick_for_testing(*rig.driver, 10));
+    CHECK(rig.mount->count(":GXEw") == reads + 1);  // all six were read again
+    CHECK(logged.info() == 0);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gxee_max = "170";
+    }
+    REQUIRE(onstep::poll_status_tick_for_testing(*rig.driver, 20));
+    CHECK(logged.info() == 1);
+}
+
+// A flips switch or an RA-axis limit that does not parse leaves the settings unknown, and the connect says which.
+TEST_CASE("OnStep pier side - a flips switch or an axis limit that does not parse leaves the settings unknown",
+          "[onstep][telescope][pierside]") {
+    Rig rig(false);
+    SECTION(":GX94#") {
+        set_pier(rig, "B", "x");
+        LevelCounter logged(":GX94# did not answer");
+        connect_paused(rig);
+        CHECK(logged.info() == 1);
+    }
+    SECTION(":GXEe#") {
+        set_pier(rig, "B");
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gxee_min = "west";
+        }
+        LevelCounter logged(":GXEe#/:GXEw# did not answer");
+        connect_paused(rig);
+        CHECK(logged.info() == 1);
+    }
+    CHECK_FALSE(rig.driver->get_can_set_pier_side());
+}
+
+// A connect read that fails leaves its setting at its default and the connect goes on: the product description
+// (the name), the coordinate mode (DoesRefraction keeps the local flag) and the pier-side settings.
+TEST_CASE("OnStep Telescope Driver - a connect read that fails keeps its default", "[onstep][telescope][unit]") {
+    Rig rig(false);
+    SECTION(":GVC# gets no reply: the name stays") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->version = "10.24a";
+        }
+        auto* mount = rig.mount.get();
+        rig.mount->set_on_command([mount](const std::string& c) { mount->mute = c == ":GVC#"; });
+        connect_paused(rig);
+        CHECK(rig.mount->count(":GVC#") == 1);
+        CHECK(rig.driver->get_name() == "OnStep Telescope");
+    }
+    SECTION(":GXEE# answers too much: DoesRefraction is the local flag") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gxee = std::string(2000, '1');
+        }
+        connect_paused(rig);
+        CHECK_FALSE(rig.driver->get_does_refraction());
+        rig.driver->set_does_refraction(true);  // settable: the firmware did not say
+        CHECK(rig.driver->get_does_refraction());
+    }
+    SECTION(":GX96# answers too much: the settings are unknown, with a warning") {
+        set_pier(rig, std::string(2000, 'B'));
+        LevelCounter logged("Pier-side settings unknown: OnStep response too long");
+        connect_paused(rig);
+        CHECK(logged.warn() == 1);
+        CHECK_FALSE(rig.driver->get_can_set_pier_side());
+    }
+    CHECK(rig.driver->get_connected());
+}
+
+// The client's own values once connected: SlewSettleTime reads back, a SiteLongitude write goes to the mount and
+// reads back, and the axis rates answer for the two axes and refuse any other.
+TEST_CASE(
+    "OnStep Telescope Driver - SlewSettleTime and SiteLongitude read back and the axis rates answer once connected",
+    "[onstep][telescope][unit]") {
+    Rig rig;
+    connect_paused(rig);
+    rig.driver->set_slew_settle_time(3);
+    CHECK(rig.driver->get_slew_settle_time() == 3);
+    rig.driver->set_site_longitude(10.5);
+    CHECK(rig.driver->get_site_longitude() == Approx(10.5));
+    CHECK(rig.mount->count(":Sg-010*30#") == 1);  // west-positive on the wire
+    const auto ranges = rig.driver->get_axis_rate_ranges(0);
+    REQUIRE(ranges.size() == 1);
+    CHECK(ranges[0].first == 0.0);
+    CHECK(ranges[0].second == rig.driver->get_axis_rate_range(1).second);
+    CHECK(error_code_of([&] { (void)rig.driver->get_axis_rate_range(3); }) == alpacacore::AlpacaError::InvalidValue);
+    CHECK(error_code_of([&] { (void)rig.driver->get_axis_rate_ranges(3); }) == alpacacore::AlpacaError::InvalidValue);
+}
+
+// The rate offsets read back after a write: a read that times out keeps what the driver wrote, after a rate-offset
+// write and after a TrackingRate write, and neither write fails for it.
+TEST_CASE("OnStepX rates - an offset read-back that times out keeps the written values", "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig);
+    auto* mount = rig.mount.get();
+    rig.mount->set_on_command([mount](const std::string& c) { mount->mute = c == ":GXTR#"; });
+    LevelCounter logged("Rate offset");  // "Rate offset read-back failed ..." and "Rate offsets not read ..."
+    SECTION("RightAscensionRate") {
+        REQUIRE_NOTHROW(rig.driver->set_right_ascension_rate(0.01));
+        CHECK(rig.driver->get_right_ascension_rate() == Approx(0.01));
+    }
+    SECTION("TrackingRate") {
+        REQUIRE_NOTHROW(rig.driver->set_tracking_rate(1));
+        CHECK(rig.driver->get_tracking_rate() == 1);
+    }
+    CHECK(logged.info() == 1);
+    CHECK(rig.mount->count(":GXTR#") >= 2);  // the connect's read and the one after the write
+    rig.mount->set_on_command({});
+}
+
+// The rate state the poll reads again when the frame changes (#2214): a read that fails for any reason but a lost link
+// is logged and keeps what was known, and the tick goes on.
+TEST_CASE("OnStepX rates - a poll rate read that fails keeps the rate state", "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig);
+    LevelCounter logged(" not read: OnStep response too long");
+    SECTION("the pulse-guide rate, on a new pulse-guide digit") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gx90 = std::string(2000, '1');
+        }
+        show(rig, "NpEW280#");
+    }
+    SECTION("the tracking rate, while compensation hides its letter") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gt = std::string(2000, '6');
+        }
+        show(rig, kCompensatedStatus, /*full=*/true);
+        CHECK(rig.driver->get_tracking_rate() == 0);  // the last known one
+    }
+    SECTION("the rate offsets, on a changed tracking flag") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gxtr = std::string(2000, '1');
+        }
+        show(rig, kNotTrackingStatus);
+        CHECK(rig.driver->get_right_ascension_rate() == 0.0);
+    }
+    CHECK(logged.info() == 1);
+    CHECK(rig.driver->get_connected());
 }
