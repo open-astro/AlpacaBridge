@@ -818,6 +818,66 @@ TEST_CASE("SVBONY Camera Driver - a StartExposure that raced a disconnect raises
     sdk.before_call = nullptr;
 }
 
+// svbony.instructions.md: an unconfirmed capture stop refuses StartExposure until a later stop works. A StartExposure
+// made during an AbortExposure's join waits for the aborted body, whose own stop then fails, so the new body refuses
+// its capture start. That body started no capture, so its refusal must not clear the stop the aborted body could not
+// confirm.
+TEST_CASE("SVBONY Camera Driver - a body refused at its capture start keeps the aborted body's unconfirmed stop",
+          "[svbony][camera][unit][fake-sdk][capture-session]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSVBSDK sdk;
+    auto camera = svbony_camera_on_clock(sdk, clock);
+    ReleaseReadOnExit release{sdk};
+    sdk.block_video_data();
+    camera->start_exposure(0.001, true);
+    REQUIRE(sdk.wait_for_video_data(2s));
+
+    // The AbortExposure's stop works; every stop after it (the aborted body's own) waits for the next StartExposure
+    // to wait in the session, then fails.
+    std::atomic<int> stops{0};
+    std::atomic<bool> start_waiting{false};
+    std::atomic<bool> fail_stops{true};
+    sdk.before_call = [&](const std::string& call) {
+        if (call != "stop_video_capture" || ++stops == 1 || !fail_stops.load()) return;
+        alpacacore::test::hold_until(start_waiting);
+        throw alpacacore::AlpacaException("scripted SVBONY stop failure", alpacacore::AlpacaError::DriverException);
+    };
+    std::thread aborter([&] { camera->abort_exposure(); });
+    std::atomic<int> start_code{-1};
+    std::thread starter;
+    // Destroyed before the atomics the hook reads: releases and joins, then drops the hook.
+    struct JoinOnExit {
+        alpacacore::test::FakeSVBSDK& sdk;
+        std::atomic<bool>& release;
+        std::thread& aborter;
+        std::thread& starter;
+        ~JoinOnExit() {
+            release = true;
+            if (aborter.joinable()) aborter.join();
+            if (starter.joinable()) starter.join();
+            sdk.before_call = nullptr;
+        }
+    } join_on_exit{sdk, start_waiting, aborter, starter};
+    REQUIRE(wait_until([&] { return camera->get_camera_state() == alpacacore::CameraState::Idle; }));
+    starter = std::thread([&] { start_code = error_of([&] { camera->start_exposure(0.001, true); }).first; });
+    REQUIRE(clock.wait_for_waiters(1, 2s));  // the start waits in the session for the aborted body
+    start_waiting = true;
+    aborter.join();
+    starter.join();
+    REQUIRE(start_code.load() == 0);
+
+    const auto [code, text] = wait_for_raise(*camera);
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(text == "SVBONY capture stop was not confirmed; retry AbortExposure or disconnect and reconnect");
+    CHECK(sdk.call_count("start_video_capture") == 1);  // the second body started no capture
+    require_alpaca_error([&] { camera->start_exposure(0.001, true); }, alpacacore::AlpacaError::DriverException);
+
+    fail_stops = false;
+    camera->abort_exposure();  // retries the stop the camera could not confirm
+    camera->start_exposure(0.001, true);
+    wait_ready(*camera);
+}
+
 // --- Decision 0009: a removal code from the SDK is a lost link (issue #1986) ---------------------------------
 
 // Rule 1 and rule 2: a removal from a control read drops Connected, members answer NotConnected with the SDK
