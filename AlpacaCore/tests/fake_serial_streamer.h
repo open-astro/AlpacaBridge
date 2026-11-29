@@ -26,6 +26,10 @@
 // that end at the given rate and stop there, as the cover's motor does; a newer
 // command replaces the target. The cover has no halt command, so nothing else stops
 // a move. Off by default: the frame never changes.
+// WandererBox mode (opt-in, box_outputs): each output command the box takes rewrites that output's field of the
+// frame (<model>A<fw>A...: USB groups 11-15, DC3-4 16, PWM DC5-7 17-19, DC8-9 20, DC10-11 21, DC3-4 setpoint x10 22),
+// applied under the lock that records the command, so received() true means the frame has changed. A command the box
+// refuses (an unknown code, a PWM above 255, a setpoint outside 5.0-13.2 V) changes nothing. Off by default.
 // Failure modes for the issue #237 link-health tests:
 //   - set_muted(true): the stream stops, the fd stays healthy (hung MCU);
 //   - sever_link(): the pty master closes, so the driver's writes fail with
@@ -60,13 +64,15 @@ public:
     /// constructor: a setter called afterwards races the first frames. Used by the contract sweep.
     /// @p sfw_travel > 0 turns on the SFW wheel mode (file header); a constructor argument for the same reason.
     /// @p cover_deg_per_s > 0 turns on the WandererCover mode (file header), for the same reason.
+    /// @p box_outputs turns on the WandererBox mode (file header), for the same reason.
     FakeSerialStreamer(std::string frame, std::chrono::milliseconds interval,
                        std::chrono::milliseconds first_frame_hold = std::chrono::milliseconds(0),
                        std::chrono::milliseconds sfw_travel = std::chrono::milliseconds(0),
-                       double cover_deg_per_s = 0.0)
+                       double cover_deg_per_s = 0.0, bool box_outputs = false)
         : pty_("FakeSerialStreamer"),
           sfw_travel_ms_(static_cast<int>(sfw_travel.count())),
           cover_deg_per_s_(cover_deg_per_s),
+          box_outputs_(box_outputs),
           first_frame_hold_ms_(static_cast<int>(first_frame_hold.count())),
           interval_ms_(static_cast<int>(interval.count())),
           frame_(std::move(frame)) {
@@ -90,6 +96,11 @@ public:
     void set_frame(std::string frame) {
         std::lock_guard<std::mutex> lock(mutex_);
         frame_ = std::move(frame);
+    }
+    /// The frame streamed from now on.
+    std::string frame() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return frame_;
     }
     void set_muted(bool muted) { muted_.store(muted); }
     /// Frames written to the pty so far.
@@ -145,6 +156,7 @@ private:
                         if (!pending.empty()) {
                             std::lock_guard<std::mutex> lock(mutex_);
                             commands_.push_back(pending);
+                            apply_box_command(pending);
                         }
                         note_move_command(pending);
                         note_cover_command(pending);
@@ -231,6 +243,23 @@ private:
         set_field(4, text);
     }
 
+    // Worker thread, caller holds mutex_. A box output command rewrites its frame field (file header).
+    void apply_box_command(const std::string& command) {
+        if (!box_outputs_ || command.find_first_not_of("0123456789") != std::string::npos) return;
+        if (command.size() == 3) {  // 10x DC3-4, 11x-15x USB groups, 20x DC8-9, 21x DC10-11; x is 0 or 1
+            const int family = std::stoi(command.substr(0, 2));
+            const bool usb = family >= 11 && family <= 15;
+            if (command[2] > '1' || (family != 10 && !usb && family != 20 && family != 21)) return;
+            set_field(family == 10 ? 16 : family, command.substr(2));
+        } else if (command.size() == 4 && command[0] >= '5' && command[0] <= '7') {  // <ch><%03d> PWM 0-255
+            const int value = std::stoi(command.substr(1));
+            if (value <= 255) set_field(17 + (command[0] - '5'), std::to_string(value));
+        } else if (command.size() == 5 && command.compare(0, 2, "20") == 0) {  // 20<%03d> setpoint, volts x10
+            const int value = std::stoi(command.substr(2));
+            if (value >= 50 && value <= 132) set_field(22, std::to_string(value));
+        }
+    }
+
     // Caller holds mutex_. The bounds of the 'A'-terminated field @p index of frame_ (0 = the model token); false when
     // the frame has no such field.
     bool field_bounds(int index, std::size_t& begin, std::size_t& end) const {
@@ -266,6 +295,7 @@ private:
     int move_slot_ = 0;                               // worker thread only; 0 = no move under way
     std::chrono::steady_clock::time_point move_due_;  // worker thread only
     const double cover_deg_per_s_;
+    const bool box_outputs_;
     bool cover_moving_ = false;                         // worker thread only
     double cover_target_ = 0.0;                         // worker thread only
     double cover_angle_ = 0.0;                          // worker thread only
