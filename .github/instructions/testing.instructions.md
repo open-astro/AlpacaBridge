@@ -27,6 +27,29 @@ Related failure: [Release builds disabled HTTP assertions](../../docs/failures/0
 
 A test case that has never failed pins nothing. Every case a PR adds or renames is listed in the PR body in a `## Falsified by` section after `## What Changed`, one line each: `- "<case name>": <path>:<line> <change>`, where `<path>:<line>` is production code (under `AlpacaCore/src`, `AlpacaCore/include`, `AlpacaHTTP/src`, `AlpacaHTTP/include` or `AlpacaHTTP/web`) and `<change>` (at least three words) is the one edit that makes the case fail. A test-helper path is accepted only when the case is about the helper (`Fake*`, `PtyPair`, `StressCallGuard`, `[stress-guard]`, `[driver_rig]`). New means a Catch2 registration macro, a `test('...')` in `AlpacaHTTP/tests/web/`, or a top-level `main()` block in an AlpacaHTTP hand-rolled test that opens with `// case: <name>`, whose name is absent from that file at the merge-base, unless the base declared it in a file that no longer does (a moved case); a renamed case is new. A hand-rolled file whose `main()` is flat (no scoped `    {` blocks) never produces a new case. A merge-down PR (head `merge-down/X.Y-to-<main|X.Z>` against that base, adding no commit that is not already on `stable/X.Y`; `scripts/merge_down.py`, `docs/beta-channel.md`) is exempt: its cases were listed on the fix PRs that landed them on `stable/X.Y`. `scripts/check_falsified_by.py` checks the shape only (`--self-test` covers the parser); the review chain applies the mutation and confirms the case fails. A PR that adds or renames no case writes one `- None` bullet under the heading (optionally `- None: <reason>`); the checker reads it as no cases, and refuses it beside a case line.
 
+### Measure line coverage before pushing
+
+`scripts/coverage.sh` builds a coverage tree the way CI's coverage job does (`--coverage -O0 -g`,
+`-fprofile-update=atomic` through compiler wrappers, CI's gcovr excludes and filters) and writes the per-file table
+to `<build-dir>/coverage.txt` and the gcovr JSON to `<build-dir>/coverage.json`. It needs `gcovr` (apt). Use a new
+build directory, or one the script made: CMake caches the flags of the first configure. A second run there rebuilds
+incrementally and clears the old counters. For one vendor:
+
+```sh
+scripts/coverage.sh --filter 'AlpacaCore/src/vendors/astroasis/' \
+    --test 'AlpacaCore/tests/alpacacore_tests "[astroasis]"' AlpacaHTTP/build-cov-astroasis \
+    -- -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_ASTROASIS=ON
+```
+
+To see what CI's coverage ratchet will report, compare the JSON with a `main` push run's `coverage` artifact:
+`gh run download <run id> --repo open-astro/AlpacaBridge -n coverage -D /tmp/main-cov`, then
+`python3 scripts/coverage_ratchet.py --base /tmp/main-cov/combined-raw.json --pr <build-dir>/coverage.json --only '<the files the run is about>'`.
+A run of part of the suite reaches less shared code than CI's run of all of it, hence `--only`, and a gcc other than
+the runner's can count a line more or fewer in a file (the Astroasis focuser driver: 176 lines under Debian trixie's
+gcc 14, 175 in CI), so compare a local run with another local run (the base commit, then your branch) when exact counts matter. The PR's CI report
+(all vendors, three shards merged) is the record; the [CI gates rules](ci-gates.instructions.md) say what the ratchet
+enforces.
+
 ### Required Test Cases for Every New Vendor Device Driver
 
 Every new driver **must** ship with at least the following 8 unit test cases, plus the config round-trip test (case 9). Use the existing tests (e.g. `test_svbony_camera.cpp`, `test_gemini_focuser.cpp`) as reference.

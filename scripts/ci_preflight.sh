@@ -644,6 +644,7 @@ if python3 scripts/check_docs_drift.py --self-test && python3 scripts/check_docs
    && python3 scripts/release_tag.py --self-test \
    && python3 scripts/release_prune.py --self-test \
    && python3 scripts/merge_down.py --self-test \
+   && python3 scripts/coverage_ratchet.py --self-test \
    && python3 scripts/dependency_snapshot.py --self-test \
    && python3 scripts/dependency_snapshot.py --check \
    && python3 scripts/dependency_updates.py --self-test; then
