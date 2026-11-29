@@ -305,10 +305,14 @@ public:
             // The handshake and the first sample run under transition_mutex_ alone: every exchange takes the
             // wrapper's per-link lock, and no getter waits behind the wire (decision 0016).
             lock.unlock();
-            if (!protocol.connect(connection_info_)) {
-                throw AlpacaException("Failed to connect to TheSkyX at " +
-                                      connection_info_.host + ":" +
-                                      std::to_string(connection_info_.tcp_port));
+            if (!protocol.connect(connection_info_, connect_cancel())) {
+                if (const std::string cancelled = connect_cancel_message("Bisque mount"); !cancelled.empty()) {
+                    throw AlpacaException(cancelled);
+                }
+                const std::string reason = protocol.last_connect_error();
+                throw AlpacaException(!reason.empty() ? reason
+                                                      : "Failed to connect to TheSkyX at " + connection_info_.host +
+                                                            ":" + std::to_string(connection_info_.tcp_port));
             }
             // A handshake that throws (timeout, send failure, closed socket) must
             // release the shared wrapper too, or every later connect is refused.

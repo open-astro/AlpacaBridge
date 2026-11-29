@@ -15,6 +15,7 @@
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -273,7 +274,11 @@ void CelestronCgxProtocol::connect_serial(const std::string& port_path, AuxLinkS
     healthy_.store(true);
 }
 
-void CelestronCgxProtocol::connect_tcp(const std::string& host, int port, std::chrono::milliseconds timeout) {
+void CelestronCgxProtocol::connect_tcp(const std::string& host, int port, std::chrono::milliseconds timeout,
+                                       const std::atomic<bool>* cancel) {
+    if (host.empty()) {
+        throw AlpacaException("Celestron CGX TCP: no adapter host is set", AlpacaError::InvalidValue);
+    }
     if (port < 1 || port > 65535) {
         throw AlpacaException("Celestron CGX TCP: the port must be between 1 and 65535", AlpacaError::InvalidValue);
     }
@@ -281,27 +286,22 @@ void CelestronCgxProtocol::connect_tcp(const std::string& host, int port, std::c
         throw AlpacaException("Celestron CGX TCP: the connect timeout must be between 1 and 5000 ms",
                               AlpacaError::InvalidValue);
     }
-    sockaddr_storage address{};
-    socklen_t address_size = 0;
-    auto* ipv4 = reinterpret_cast<sockaddr_in*>(&address);
-    auto* ipv6 = reinterpret_cast<sockaddr_in6*>(&address);
-    if (::inet_pton(AF_INET, host.c_str(), &ipv4->sin_addr) == 1) {
-        ipv4->sin_family = AF_INET;
-        ipv4->sin_port = htons(static_cast<std::uint16_t>(port));
-        address_size = sizeof(sockaddr_in);
-    } else if (::inet_pton(AF_INET6, host.c_str(), &ipv6->sin6_addr) == 1) {
-        ipv6->sin6_family = AF_INET6;
-        ipv6->sin6_port = htons(static_cast<std::uint16_t>(port));
-        address_size = sizeof(sockaddr_in6);
-    } else {
-        throw AlpacaException("Celestron CGX TCP: the host must be a numeric IPv4 or IPv6 address",
-                              AlpacaError::InvalidValue);
-    }
     const std::string endpoint = "the adapter at " + host + " port " + std::to_string(port);
-    // The claim key is the address as parsed, so two spellings of one IPv6 address are one endpoint.
+    // One deadline for the lookup and the connect (#2712). The lookup runs before the I/O lock is taken.
+    const auto deadline = util::TcpDeadline::in(static_cast<int>(timeout.count()));
+    const util::TcpLookup lookup = util::lookup_tcp_host(host, port, AF_UNSPEC, deadline, cancel);
+    if (!lookup.error.empty()) {
+        throw_link_error(true, "cannot connect to " + endpoint + ": " + lookup.error);
+    }
+    // shortcut: the first address only (the claim is keyed on one), upgrade if an adapter name resolves to several.
+    const util::TcpAddress& address = lookup.addresses.front();
+    // The claim key is the address as looked up, so two spellings of one IPv6 address are one endpoint.
     std::array<char, INET6_ADDRSTRLEN> text{};
-    ::inet_ntop(address.ss_family,
-                address.ss_family == AF_INET ? static_cast<const void*>(&ipv4->sin_addr) : &ipv6->sin6_addr,
+    const auto& storage = address.storage;
+    ::inet_ntop(storage.ss_family,
+                storage.ss_family == AF_INET
+                    ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in*>(&storage)->sin_addr)
+                    : static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(&storage)->sin6_addr),
                 text.data(), text.size());
     const std::string key = std::string(text.data()) + ":" + std::to_string(port);
 
@@ -326,34 +326,16 @@ void CelestronCgxProtocol::connect_tcp(const std::string& host, int port, std::c
     tcp_endpoint_ = key;
     tcp_.store(true);
     try {
-        const int fd = ::socket(address.ss_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-        if (fd < 0) {
-            throw_link_error(true, "cannot open a socket: " + util::errno_string(errno));
+        // Bounded: this runs under the I/O lock, and a blocking connect to a host that is gone would hold it for the
+        // kernel's ~127 s.
+        const util::TcpConnectResult connected = util::connect_tcp_address(address, deadline, cancel);
+        if (connected.fd < 0) {
+            throw_link_error(true, "cannot connect to " + endpoint + ": " + connected.error);
         }
-        serial_fd_ = fd;
-        // Non-blocking and bounded: this runs under the I/O lock, and a blocking connect to a host that is gone
-        // would hold it for the kernel's ~127 s.
-        if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), address_size) != 0) {
-            if (errno != EINPROGRESS) {
-                throw_link_error(true, "cannot connect to " + endpoint + ": " + util::errno_string(errno));
-            }
-            const auto deadline = std::chrono::steady_clock::now() + timeout;
-            pollfd descriptor{};
-            descriptor.fd = fd;
-            descriptor.events = POLLOUT;
-            int ready = 0;
-            do {
-                ready = ::poll(&descriptor, 1, poll_timeout_ms(deadline));
-            } while (ready < 0 && errno == EINTR);
-            if (ready == 0) {
-                throw_link_error(true, "connecting to " + endpoint + " timed out");
-            }
-            int error = 0;
-            socklen_t error_size = sizeof(error);
-            if (ready < 0 || ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &error_size) != 0 || error != 0) {
-                throw_link_error(
-                    true, "cannot connect to " + endpoint + ": " + util::errno_string(error != 0 ? error : errno));
-            }
+        serial_fd_ = connected.fd;
+        // Every read and write below waits with poll(), on a non-blocking socket as before.
+        if (!util::set_nonblocking(serial_fd_)) {
+            throw_link_error(true, "cannot make the socket non-blocking: " + util::errno_string(errno));
         }
         drain_backlog_locked();
     } catch (...) {

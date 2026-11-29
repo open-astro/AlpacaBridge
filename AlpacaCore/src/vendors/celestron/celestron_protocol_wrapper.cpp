@@ -18,6 +18,7 @@
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/vendor/celestron/celestron_protocol_wrapper.h>
 #include <arpa/inet.h>
 #include <errno.h>
@@ -279,7 +280,7 @@ public:
         disconnect();
     }
 
-    bool connect(const ConnectionInfo& info) {
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
         if (info.type == ConnectionType::Serial && info.port_path.empty()) {
             ALPACA_LOG_ERROR("Celestron", "Serial connection requested but port_path is empty");
             return false;
@@ -312,7 +313,7 @@ public:
         if (info.type == ConnectionType::Serial) {
             success = connect_serial(info.port_path, info.baud_rate);
         } else {
-            success = connect_network(info.host, info.tcp_port);
+            success = connect_network(info.host, info.tcp_port, cancel);
         }
 
         connected_ = success;
@@ -1431,64 +1432,18 @@ private:
         return true;
     }
 
-    bool connect_network(const std::string& host, int port) {
+    // One deadline for the lookup and the connect, and @p cancel (#2711, #2712): this runs under the wrapper lock,
+    // and a bare blocking connect() to an unreachable host would hold it for the kernel's ~127 s.
+    bool connect_network(const std::string& host, int port, const std::atomic<bool>* cancel) {
         constexpr int kConnectTimeoutMs = 7000;
-        socket_fd_ = socket(AF_INET, SOCK_STREAM, 0);
-        if (socket_fd_ < 0) {
+        const util::TcpConnectResult connected = util::connect_tcp(host, port, kConnectTimeoutMs, cancel);
+        if (connected.fd < 0) {
+            last_connect_error_ = "could not connect to " + host + ":" + std::to_string(port) + ": " + connected.error;
+            // Client-triggerable, so below WARNING (decision 0007 rule 9); the client gets the reason.
+            ALPACA_LOG_INFO("Celestron", "Network connect failed: " + last_connect_error_);
             return false;
         }
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<unsigned short>(port));
-        if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) <= 0) {
-            // getaddrinfo is the reentrant replacement for gethostbyname.
-            addrinfo hints{};
-            hints.ai_family = AF_INET;
-            hints.ai_socktype = SOCK_STREAM;
-            addrinfo* result = nullptr;
-            if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 || !result) {
-                close(socket_fd_);
-                socket_fd_ = -1;
-                return false;
-            }
-            addr.sin_addr = reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr;
-            freeaddrinfo(result);
-        }
-        // Non-blocking connect with a bounded poll timeout: this runs under the
-        // driver mutex, and a bare blocking connect() to an unreachable host
-        // would stall every GET (and disconnect) for the full OS TCP timeout
-        // (~127 s). Same pattern as the iOptron network prober.
-        if (!util::set_nonblocking(socket_fd_)) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-        int rc = ::connect(socket_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-        if (rc < 0 && errno != EINPROGRESS) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-        if (rc < 0) {
-            struct pollfd pfd {};
-            pfd.fd = socket_fd_;
-            pfd.events = POLLOUT;
-            int poll_rc = poll(&pfd, 1, kConnectTimeoutMs);
-            int sock_err = 0;
-            socklen_t len = sizeof(sock_err);
-            if (poll_rc <= 0 || getsockopt(socket_fd_, SOL_SOCKET, SO_ERROR, &sock_err, &len) != 0 || sock_err != 0) {
-                close(socket_fd_);
-                socket_fd_ = -1;
-                return false;
-            }
-        }
-        // Restore blocking mode for the synchronous request/response I/O below;
-        // a stuck-non-blocking fd would make every recv spin with EAGAIN.
-        if (!util::clear_nonblocking(socket_fd_)) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
+        socket_fd_ = connected.fd;
         configure_network_timeouts();
         return true;
     }
@@ -1685,8 +1640,8 @@ CelestronProtocolWrapper& CelestronProtocolWrapper::instance() {
     return wrapper;
 }
 
-bool CelestronProtocolWrapper::connect(const ConnectionInfo& info) {
-    return pimpl_->connect(info);
+bool CelestronProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
+    return pimpl_->connect(info, cancel);
 }
 
 std::string CelestronProtocolWrapper::last_connect_error() const { return pimpl_->last_connect_error(); }

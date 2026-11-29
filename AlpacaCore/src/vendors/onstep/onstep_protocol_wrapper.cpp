@@ -584,7 +584,7 @@ public:
 
     ~Impl() { disconnect(); }
 
-    bool connect(const ConnectionInfo& info) {
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
         std::lock_guard<std::mutex> lock(mutex_);
 
         // A lost link whose fd could not be closed when the loss was found
@@ -615,7 +615,7 @@ public:
         if (info.type == ConnectionType::Serial) {
             success = connect_serial(info.port_path, info.baud_rate);
         } else {
-            success = connect_network(info);
+            success = connect_network(info, cancel);
         }
 
         connected_ = success;
@@ -1603,11 +1603,11 @@ private:
     // the response timeout (0 or less: kDefaultResponseTimeoutMs) through util::connect_tcp (#2711), so an unreachable
     // controller fails Connect within it; a refusal fails it at once. Either way last_connect_error_ names the host,
     // the port and why.
-    bool connect_network(const ConnectionInfo& info) {
+    bool connect_network(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
         const std::string endpoint = info.host + ":" + std::to_string(info.tcp_port);
         const int timeout_ms = info.response_timeout_ms > 0 ? info.response_timeout_ms : kDefaultResponseTimeoutMs;
         const util::TcpConnectResult connected =
-            util::connect_tcp(info.host, info.tcp_port, timeout_ms, nullptr, {}, AF_INET);
+            util::connect_tcp(info.host, info.tcp_port, timeout_ms, cancel, {}, AF_INET);
         if (connected.fd < 0) {
             last_connect_error_ = "could not connect to " + endpoint + ": " + connected.error;
             // Client-triggerable, so below WARNING (decision 0007 rule 9); the client gets the reason.
@@ -1914,7 +1914,8 @@ private:
 OnStepProtocolWrapper::OnStepProtocolWrapper() : pimpl_(std::make_unique<Impl>()) {}
 OnStepProtocolWrapper::~OnStepProtocolWrapper() = default;
 
-std::shared_ptr<OnStepProtocolWrapper> OnStepProtocolWrapper::acquire(const ConnectionInfo& info, std::string* error) {
+std::shared_ptr<OnStepProtocolWrapper> OnStepProtocolWrapper::acquire(const ConnectionInfo& info, std::string* error,
+                                                                      const std::atomic<bool>* cancel) {
     const std::string key = link_key(info);
     std::lock_guard<std::mutex> lock(link_registry_mutex());
     auto& registry = link_registry();
@@ -1937,7 +1938,7 @@ std::shared_ptr<OnStepProtocolWrapper> OnStepProtocolWrapper::acquire(const Conn
         it = it->second.expired() ? registry.erase(it) : std::next(it);
     }
     auto link = std::make_shared<OnStepProtocolWrapper>();
-    if (!link->connect(info)) {
+    if (!link->connect(info, cancel)) {
         if (error != nullptr) {
             *error = link->last_connect_error();
         }
@@ -2009,7 +2010,9 @@ bool OnStepProtocolWrapper::set_aux_feature_value(int slot, long value) {
     return pimpl_->set_aux_feature_value(slot, value);
 }
 
-bool OnStepProtocolWrapper::connect(const ConnectionInfo& info) { return pimpl_->connect(info); }
+bool OnStepProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
+    return pimpl_->connect(info, cancel);
+}
 
 void OnStepProtocolWrapper::disconnect() { pimpl_->disconnect(); }
 

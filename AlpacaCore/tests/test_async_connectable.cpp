@@ -105,8 +105,13 @@ public:
     // This double is not an AlpacaDriver, so there is no virtual to forward
     // to -- it reads the protected accessor directly. A real driver uses
     // ALPACA_EXPOSE_CONNECT_ERROR().
+    using alpacacore::AsyncConnectable::connect_cancel;
+    using alpacacore::AsyncConnectable::connect_cancel_message;
     using alpacacore::AsyncConnectable::connecting_error;
     using alpacacore::AsyncConnectable::last_connect_error;
+    // This double holds mutex_ across its whole connect, so a sync set_connected(false) would wait for it; a case
+    // calls the base's sync gate directly, as a real driver's set_connected(false) does under its own lock.
+    using alpacacore::AsyncConnectable::record_disconnect_if_connect_in_flight;
 
     void connect() { start_connection_task(true); }
     void disconnect() { start_connection_task(false); }
@@ -451,4 +456,85 @@ TEST_CASE("AsyncConnectable - a connect failure superseded by a disconnect is no
     CHECK_FALSE(d.get_connected());
     CHECK(d.connecting_error().empty());
     CHECK(d.last_connect_error() == "site latitude and longitude must be set before connecting");
+}
+
+// Falsified by: async_connectable.h start_connection_task() not setting connect_cancel_ when it records a Disconnect
+// against the connect in flight (a wrapper's pending TCP connect waits out its timeout)
+TEST_CASE("AsyncConnectable - a Disconnect during a connect sets the connect cancel flag (#2712)",
+          "[async_connectable][unit][issue2712]") {
+    TestConnectable d;
+    ConnectHoldGate gate;
+    d.connect();
+    REQUIRE(gate.wait_entered(2000ms));
+    CHECK_FALSE(d.connect_cancel()->load());
+    CHECK(d.connect_cancel_message("Test mount").empty());
+    d.disconnect();
+    CHECK(d.connect_cancel()->load());
+    CHECK(d.connect_cancel_message("Test mount") == "Test mount connection cancelled by Disconnect");
+    gate.release();
+    wait_until_idle(d);
+    CHECK_FALSE(d.get_connected());
+    CHECK_FALSE(d.connect_cancel()->load());  // cleared once the task ends
+}
+
+// Falsified by: async_connectable.h record_disconnect_if_connect_in_flight() not setting connect_cancel_ (a
+// synchronous Connected=false during a connect leaves the pending TCP connect running)
+TEST_CASE("AsyncConnectable - a synchronous disconnect during a connect sets the connect cancel flag (#2712)",
+          "[async_connectable][unit][issue2712]") {
+    TestConnectable d;
+    ConnectHoldGate gate;
+    d.connect();
+    REQUIRE(gate.wait_entered(2000ms));
+    CHECK(d.record_disconnect_if_connect_in_flight(false));  // recorded: nothing to tear down yet
+    CHECK(d.connect_cancel()->load());
+    gate.release();
+    wait_until_idle(d);
+    CHECK_FALSE(d.get_connected());
+}
+
+// Falsified by: async_connectable.h start_connection_task() not clearing connect_cancel_ when a connect task starts
+// (the next connect would be cancelled at once by the last one's Disconnect)
+TEST_CASE("AsyncConnectable - the connect cancel flag is clear on the next connect (#2712)",
+          "[async_connectable][unit][issue2712]") {
+    TestConnectable d;
+    {
+        ConnectHoldGate gate;
+        d.connect();
+        REQUIRE(gate.wait_entered(2000ms));
+        d.disconnect();
+        REQUIRE(d.connect_cancel()->load());
+        gate.release();
+        wait_until_idle(d);
+    }
+    ConnectHoldGate gate;
+    d.connect();
+    REQUIRE(gate.wait_entered(2000ms));
+    CHECK_FALSE(d.connect_cancel()->load());
+    gate.release();
+    wait_until_idle(d);
+    CHECK(d.get_connected());
+}
+
+// Falsified by: async_connectable.h setting connect_cancel_ for a Disconnect that runs on its own (no connect in
+// flight), or for one that arrives during a disconnect
+TEST_CASE("AsyncConnectable - a Disconnect with no connect in flight never sets the connect cancel flag (#2712)",
+          "[async_connectable][unit][issue2712]") {
+    TestConnectable d;
+    d.op_delay_ = 0ms;
+    d.connect();
+    wait_until_idle(d);
+    REQUIRE(d.get_connected());
+    d.op_delay_ = 50ms;
+    ConnectHoldGate gate;
+    d.disconnect();
+    REQUIRE(gate.wait_entered(2000ms));  // the disconnect task is in its teardown
+    CHECK_FALSE(d.connect_cancel()->load());
+    d.disconnect();                                                // a second Disconnect during the disconnect
+    CHECK_FALSE(d.record_disconnect_if_connect_in_flight(false));  // the sync gate: no connect in flight
+    CHECK_FALSE(d.connect_cancel()->load());
+    gate.release();
+    wait_until_idle(d);
+    CHECK_FALSE(d.get_connected());
+    d.set_connected(false);  // and one with nothing in flight at all
+    CHECK_FALSE(d.connect_cancel()->load());
 }

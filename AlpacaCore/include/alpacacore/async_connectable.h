@@ -184,6 +184,7 @@ protected:
                 pending_connect_ = false;
                 if (inflight == kConnConnect) {
                     pending_disconnect_ = true;
+                    connect_cancel_.store(true);
                     ALPACA_LOG_TRACE(log_tag_, "start_connection_task: disconnect recorded against in-flight connect");
                 }
             } else if (inflight == kConnDisconnect && !pending_disconnect_) {
@@ -203,6 +204,7 @@ protected:
             connection_thread_.join();  // finished task; reap before reuse
         }
         const std::uint64_t request = begin_request();
+        if (connect) connect_cancel_.store(false);
         conn_task_.store(connect ? kConnConnect : kConnDisconnect);
         try {
             connection_thread_ = std::thread(&AsyncConnectable::run_connection_task, this, connect, request);
@@ -269,6 +271,7 @@ protected:
         // and stays down; the tail then sees no flag and no deferred
         // disconnect runs (no double-teardown).
         pending_disconnect_ = true;
+        connect_cancel_.store(true);
         // Skip-hardware only when there is nothing to tear down.
         return !connected_now;
     }
@@ -308,6 +311,19 @@ protected:
             return true;
         }
         return false;
+    }
+
+    /// The cancel flag of the connect in flight (#2712): cleared when a connect task starts, set when a Disconnect is
+    /// recorded against it (start_connection_task() or record_disconnect_if_connect_in_flight()), cleared again when
+    /// the task ends. The driver hands it to its wrapper's connect, which passes it to util::connect_tcp(): the host
+    /// name lookup and the TCP connect stop within 50 ms. A flag, not a callback or a virtual (decision 0013 rule 5);
+    /// handshake reads keep their own timeouts.
+    const std::atomic<bool>* connect_cancel() const { return &connect_cancel_; }
+
+    /// "<device> connection cancelled by Disconnect" while connect_cancel() is set, else "". A connect whose wrapper
+    /// failed throws this text when it is not empty, so the client reads one message for every mount.
+    std::string connect_cancel_message(const std::string& device) const {
+        return connect_cancel_.load() ? device + " connection cancelled by Disconnect" : std::string();
     }
 
 private:
@@ -416,6 +432,8 @@ private:
                     // usual asymmetry (issue #136).
                     need_connect = !connected_now && !(last_failed && !last_was_connect);
                 }
+                // The connect this flag was for has ended; a deferred connect starts with it clear.
+                connect_cancel_.store(false);
                 conn_task_.store(need_disconnect ? kConnDisconnect : need_connect ? kConnConnect : kConnIdle);
             }
             ALPACA_LOG_TRACE(log_tag_, std::string("run_connection_task: tail connected_now=") +
@@ -492,6 +510,7 @@ private:
     std::mutex pending_mutex_;     // leaf lock for pending_disconnect_ only
     bool pending_disconnect_ = false;
     bool pending_connect_ = false;  // under pending_mutex_, mirror of the above
+    std::atomic<bool> connect_cancel_{false};  // see connect_cancel()
     bool shutting_down_ = false;    // under connection_mutex_
     // Leaf lock, taken by nothing else and never held across a driver call.
     // mutable so the accessor can stay const.

@@ -137,7 +137,9 @@ public:
     ZWOMountProtocolWrapper(const ZWOMountProtocolWrapper&) = delete;
     ZWOMountProtocolWrapper& operator=(const ZWOMountProtocolWrapper&) = delete;
 
-    bool connect(const ConnectionInfo& info);
+    /// @p cancel (the driver's AsyncConnectable::connect_cancel(), #2712) stops a network connect's lookup, endpoint
+    /// claim wait and TCP connect within 50 ms; without it cancel_pending_io() does.
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel = nullptr);
     void disconnect();
     bool is_connected() const;
     bool link_lost() const;

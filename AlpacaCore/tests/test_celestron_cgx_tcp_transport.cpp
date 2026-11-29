@@ -80,10 +80,10 @@ TEST_CASE("Celestron CGX AUX TCP - exchanges from source 0x20 on the wire", "[ce
     CHECK(frames[1].source == 0x20);
 }
 
-TEST_CASE("Celestron CGX AUX TCP - refuses a host name or a bad port and reports a refused connect",
+// A host name is looked up since #2712 (util::connect_tcp), so it is no longer refused here.
+TEST_CASE("Celestron CGX AUX TCP - refuses an empty host or a bad port and reports a refused connect",
           "[celestron][cgx][protocol][tcp]") {
     CelestronCgxProtocol protocol;
-    require_alpaca_error([&] { protocol.connect_tcp("localhost", 2000); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { protocol.connect_tcp("", 2000); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { protocol.connect_tcp("127.0.0.1", 0); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { protocol.connect_tcp("127.0.0.1", 65536); }, AlpacaError::InvalidValue);
