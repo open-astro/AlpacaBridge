@@ -448,6 +448,7 @@ public:
 
     // Issue #2766: the catalog factory's copy of the device's "Accept a low altitude limit" setting.
     void set_accept_low_altitude_limit(bool accept) { accept_low_altitude_limit_.store(accept); }
+    bool accept_low_altitude_limit() const { return accept_low_altitude_limit_.load(); }
 
     std::string get_driver_info() const override {
         return "AlpacaCore iOptron Driver v1.0";
@@ -4066,7 +4067,7 @@ private:
             altitude_limit_warning_ = *altitude_limit_deg_;
             ALPACA_LOG_ERROR("iOptron", low_altitude_limit_text(*altitude_limit_deg_) +
                                             (accept_low_altitude_limit_.load() ? " (accepted by the device setting)"
-                                                                               : "; equatorial GOTOs are refused"));
+                                                                               : "; GOTOs are refused"));
         }
         try {
             meridian_treatment_ = protocol.send_command(":GMT");
@@ -4081,14 +4082,18 @@ private:
         return "the mount's altitude limit is " + std::to_string(limit_deg) + "°; set it in the hand controller";
     }
 
-    // Issue #2766: an equatorial GOTO with a low or unread altitude limit is refused before anything is sent, unless
-    // the device's "Accept a low altitude limit" setting is on. Logged at INFO: a client started it (decision 0007
-    // rule 9).
+    // Issue #2766: a GOTO (equatorial or Alt/Az, the same :MS1#) with a low or unread altitude limit is refused before
+    // anything is sent, unless the device's "Accept a low altitude limit" setting is on. A low limit is
+    // InvalidOperation (the user can change it in the hand controller); an unread one is DriverException, a value only
+    // the device supplies that it did not answer (decision 0010 rule 8). Logged at INFO: a client started it (decision
+    // 0007 rule 9).
     void refuse_goto_on_altitude_limit_locked(const char* label) const {
         if (accept_low_altitude_limit_.load()) return;
         std::string reason;
+        auto code = AlpacaError::InvalidOperation;
         if (!altitude_limit_deg_) {
             reason = "the mount's altitude limit (:GAL#) could not be read at connect, so the GOTO is not verified";
+            code = AlpacaError::DriverException;
         } else if (*altitude_limit_deg_ <= kLowAltitudeLimitDeg) {
             reason = low_altitude_limit_text(*altitude_limit_deg_);
         } else {
@@ -4096,15 +4101,19 @@ private:
         }
         const std::string message = std::string(label) + " refused: " + reason;
         ALPACA_LOG_INFO("iOptron", message);
-        throw AlpacaException(message, AlpacaError::InvalidOperation);
+        throw AlpacaException(message, code);
     }
 
     // Issue #2770, fail closed: a jog runs only while its altitude can be checked against the :GAL# limit, so a
-    // MoveAxis with no limit read or no site known is refused before anything is sent. The override does not lift it.
+    // MoveAxis with no limit read (DriverException, decision 0010 rule 8) or no site known (InvalidOperation: the
+    // client can set it) is refused before anything is sent. The override does not lift it. The site read here is a
+    // command's exchange under the operation lock, so the gate result above still holds (decision 0016 rule 6).
     void refuse_unchecked_jog_locked() const {
         std::string reason;
+        auto code = AlpacaError::InvalidOperation;
         if (!altitude_limit_deg_) {
             reason = "the mount's altitude limit (:GAL#) could not be read at connect";
+            code = AlpacaError::DriverException;
         } else {
             try {
                 ensure_site_info_cached_locked();
@@ -4116,7 +4125,7 @@ private:
         if (reason.empty()) return;
         const std::string message = "MoveAxis refused: " + reason + ", so the altitude of the move cannot be checked";
         ALPACA_LOG_INFO("iOptron", message);
-        throw AlpacaException(message, AlpacaError::InvalidOperation);
+        throw AlpacaException(message, code);
     }
 
     // Issue #2770: the altitude of a polled position at the cached site, at the frame's own sample time, or empty when
@@ -5264,6 +5273,11 @@ void set_accept_low_altitude_limit(TelescopeDriver& driver, bool accept) {
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_accept_low_altitude_limit(accept);
     }
+}
+
+bool accept_low_altitude_limit(const TelescopeDriver& driver) {
+    const auto* ioptron = dynamic_cast<const iOptronTelescopeDriver*>(&driver);
+    return ioptron != nullptr && ioptron->accept_low_altitude_limit();
 }
 
 void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,

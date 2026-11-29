@@ -5939,10 +5939,11 @@ TEST_CASE("iOptron altitude limit - a malformed :GAL# reply is not verified and 
     CHECK(contains(driver->get_description(), "altitude limit could not be read; MoveAxis is refused"));
     io::set_accept_low_altitude_limit(*driver, false);
 
+    // A value only the mount supplies and it did not answer: DriverException (decision 0010 rule 8).
     require_alpaca_error([&] { driver->slew_to_coordinates_async(5.5, 20.0); },
-                         alpacacore::AlpacaError::InvalidOperation);
+                         alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&] { driver->move_axis(0, driver->get_axis_rate_range(0).second); },
-                         alpacacore::AlpacaError::InvalidOperation);
+                         alpacacore::AlpacaError::DriverException);
     poll_ticks(clock, 2);
 
     CHECK(mount.count(":MS1#") == 0);
@@ -6099,7 +6100,9 @@ int sync_slew_code(FakeTaskClock& clock, const std::function<void()>& slew) {
 
 TEST_CASE("iOptron altitude limit - SlewToAltAz is refused for a -89 degree or an unread :GAL# limit",
           "[ioptron][telescope][unit][fake][goto-safety]") {
-    for (const std::string reply : {"-89#", "0#"}) {
+    // A low limit the user can change is InvalidOperation; an unread one is DriverException (decision 0010 rule 8).
+    for (const auto& [reply, code] : {std::pair<std::string, int>{"-89#", alpacacore::AlpacaError::InvalidOperation},
+                                      {"0#", alpacacore::AlpacaError::DriverException}}) {
         CAPTURE(reply);
         FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
         REQUIRE(mount.ok());
@@ -6109,10 +6112,8 @@ TEST_CASE("iOptron altitude limit - SlewToAltAz is refused for a -89 degree or a
         auto driver = hold_driver(mount, clock);
         driver->set_tracking(false);  // an Alt/Az slew needs Tracking off
 
-        CHECK(alpacacore::test::error_code_of([&] { driver->slew_to_alt_az_async(-60.0, 180.0); }) ==
-              static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
-        CHECK(sync_slew_code(clock, [&] { driver->slew_to_alt_az(-60.0, 180.0); }) ==
-              static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
+        CHECK(alpacacore::test::error_code_of([&] { driver->slew_to_alt_az_async(-60.0, 180.0); }) == code);
+        CHECK(sync_slew_code(clock, [&] { driver->slew_to_alt_az(-60.0, 180.0); }) == code);
         poll_ticks(clock, 2);
         CHECK(mount.count(":MS1#") == 0);
         CHECK(mount.ra_hours() == Catch::Approx(2.0).margin(1e-6));
