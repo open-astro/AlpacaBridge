@@ -27,10 +27,6 @@ namespace {
 } // namespace
 
 bool Request::parse(std::string_view raw_request) {
-    if (raw_request.empty()) {
-        return false;
-    }
-
     std::istringstream iss{std::string(raw_request)};
     std::string line;
 

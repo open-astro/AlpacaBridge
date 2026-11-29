@@ -1683,6 +1683,25 @@ int main() {
     EXPECT(request.get_query_param("declination") == "-20.3");
     EXPECT(!request.has_query_param("nonexistent"));
 
+    {
+        // case: a request combines repeated Accept fields in arrival order
+        alpacahttp::Request accepts;
+        EXPECT(
+            accepts.parse("GET /image HTTP/1.1\r\nAccept: application/json\r\n"
+                          "aCcEpT: application/imagebytes\r\n\r\n"));
+        EXPECT(accepts.get_header("ACCEPT") == "application/json, application/imagebytes");
+    }
+
+    {
+        // case: a request may have an empty query and refuses an empty message
+        alpacahttp::Request empty_query;
+        EXPECT(empty_query.parse("GET /status? HTTP/1.1\r\n\r\n"));
+        EXPECT(empty_query.path() == "/status");
+        EXPECT(empty_query.query_params().empty());
+        EXPECT(alpacahttp::Request{}.parse("GET /status HTTP/1.1\r\n\r\n"));
+        EXPECT(!alpacahttp::Request{}.parse(""));
+    }
+
     // Framing (#1692): a body shorter than Content-Length, a header name with
     // whitespace before the colon (RFC 7230 section 3.2.4) or a header line
     // that starts with whitespace (obs-fold, section 3.2.6) is refused so the
@@ -7441,31 +7460,33 @@ int main() {
     // M1). An absurd or malformed value must fail parsing rather than drive a
     // multi-gigabyte body_.resize().
     {
-        alpacahttp::Request bad_request;
-
+        // case: request body length must be a whole in-range number
         // Hostile size (about 4 GB) — over the kMaxBodyBytes cap.
         std::string oversize =
             "POST /management/v1/configuredevice HTTP/1.1\r\n"
             "Content-Length: 4294967295\r\n\r\n{}";
-        EXPECT(!bad_request.parse(oversize));
+        EXPECT(!alpacahttp::Request{}.parse(oversize));
 
         // Just over the cap.
         std::string over_cap =
             "POST /management/v1/configuredevice HTTP/1.1\r\n"
             "Content-Length: " +
             std::to_string(alpacahttp::Request::kMaxBodyBytes + 1) + "\r\n\r\n{}";
-        EXPECT(!bad_request.parse(over_cap));
+        EXPECT(!alpacahttp::Request{}.parse(over_cap));
 
         // Non-numeric and overflowing values must be rejected, not ignored.
         std::string non_numeric =
             "POST /management/v1/configuredevice HTTP/1.1\r\n"
             "Content-Length: banana\r\n\r\n{}";
-        EXPECT(!bad_request.parse(non_numeric));
+        EXPECT(!alpacahttp::Request{}.parse(non_numeric));
 
         std::string overflow =
             "POST /management/v1/configuredevice HTTP/1.1\r\n"
             "Content-Length: 99999999999999999999999999\r\n\r\n{}";
-        EXPECT(!bad_request.parse(overflow));
+        EXPECT(!alpacahttp::Request{}.parse(overflow));
+
+        EXPECT(!alpacahttp::Request{}.parse(
+            "POST /management/v1/configuredevice HTTP/1.1\r\nContent-Length: 2x\r\n\r\n{}"));
 
         // A well-formed request within the cap still parses.
         alpacahttp::Request good_request;
