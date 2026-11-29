@@ -10,11 +10,16 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/catalog/builtin_catalog.h>
+#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/astroasis/astroasis_focuser_driver.h>
 #include <alpacacore/vendor/astroasis/astroasis_hid_transport.h>
+#include <alpacacore/vendor/astroasis/astroasis_protocol_wrapper.h>
 #include <alpacacore/version.h>
+#include <hidapi/hidapi.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -27,6 +32,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <variant>
@@ -813,4 +819,332 @@ TEST_CASE("Astroasis Focuser Driver - FakeHidTransport travel mode: a Halt stops
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     rig.tick();
     CHECK(rig.driver().get_position() == stopped);
+}
+
+// ---- #2879: the lines no case ran, through the fake's knobs and the hidapi stubs ----
+
+namespace {
+
+using alpacacore::test::error_code_of;
+using alpacacore::test::HidapiStubBus;
+using alpacacore::test::HidapiStubDevice;
+using alpacacore::vendor::astroasis::AstroasisProtocolWrapper;
+
+// One request/reply exchange straight on a FakeHidTransport: [0][cmd][len][payload] out, the reply back.
+struct FakeExchange {
+    int bytes = 0;
+    std::array<std::uint8_t, 64> in{};
+};
+
+FakeExchange exchange(FakeHidTransport& transport, std::uint8_t cmd, std::vector<std::uint8_t> payload = {}) {
+    std::array<std::uint8_t, 65> out{};
+    out[1] = cmd;
+    out[2] = static_cast<std::uint8_t>(payload.size());
+    std::copy(payload.begin(), payload.end(), out.begin() + 3);
+    transport.write(out.data(), out.size());
+    FakeExchange reply;
+    reply.bytes = transport.read(reply.in.data(), reply.in.size(), 100);
+    return reply;
+}
+
+// A connected protocol wrapper over a FakeHidTransport on `state`.
+std::unique_ptr<AstroasisProtocolWrapper> connected_wrapper(const std::shared_ptr<FakeHidState>& state) {
+    auto wrapper = std::make_unique<AstroasisProtocolWrapper>(std::make_unique<FakeHidTransport>(state));
+    wrapper->connect("/dev/hidraw-fake");
+    return wrapper;
+}
+
+double internal_temperature_at(std::int32_t adc) {
+    auto state = std::make_shared<FakeHidState>();
+    state->internal_adc = adc;
+    return connected_wrapper(state)->get_status().temperature_internal;
+}
+
+}  // namespace
+
+// Falsified by: fake_astroasis_hid.h write() case 0x32 sends the fixed 2048 / 0x80000000 / 0 status bytes again
+// instead of internal_adc, external_raw and external_detected.
+TEST_CASE("Astroasis FakeHid knobs - status bytes, the Move target, short and mis-echoed replies, a throwing close",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    FakeHidTransport transport(state);
+    state->internal_adc = 0x0ABC;
+    state->external_raw = 0x00000190;
+    state->external_detected = 1;
+    auto status = exchange(transport, 0x32);
+    REQUIRE(status.bytes == 64);
+    CHECK(status.in[0] == 0x32);
+    CHECK(status.in[1] == 14);
+    CHECK(std::vector<std::uint8_t>(status.in.begin() + 2, status.in.begin() + 11) ==
+          std::vector<std::uint8_t>{0x00, 0x00, 0x0A, 0xBC, 0x00, 0x00, 0x01, 0x90, 0x01});
+
+    (void)exchange(transport, 0x36, {0x00, 0x00, 0x13, 0x88});
+    CHECK(state->move_target == 5000);
+    (void)exchange(transport, 0x36, {0xFF, 0xFF, 0xFF, 0xFB});
+    CHECK(state->move_target == -5);
+
+    (void)exchange(transport, 0x3a);
+    CHECK(state->config_reads == 1);  // counted, and left unanswered: the length byte is not 40
+    state->reply_bytes = 2;
+    CHECK(exchange(transport, 0x37).bytes == 2);
+    state->reply_bytes = 0;
+    state->wrong_echo = true;
+    CHECK(exchange(transport, 0x37).in[0] == (0x37 ^ 0xFF));
+
+    state->close_throws = true;
+    CHECK_THROWS_AS(transport.close(), std::runtime_error);
+    CHECK_NOTHROW(transport.close());  // one shot
+    CHECK(state->closes == 2);
+}
+
+// Falsified by: astroasis_hidapi_stubs.cpp hid_free_enumeration() leaves the list in `enumerations` (the live count
+// stays 1).
+TEST_CASE("Astroasis FakeHid hidapi stub - lists the asked VID:PID, opens only a listed path, answers the protocol",
+          "[astroasis][focuser][unit]") {
+    auto oasis = std::make_shared<FakeHidState>();
+    {
+        HidapiStubBus bus(
+            {{"/stub/oasis-a", oasis}, {""}, {"/stub/other", std::make_shared<FakeHidState>(), 0x1234, 0x5678}});
+        REQUIRE(hid_init() == 0);
+        hid_device_info* devs = hid_enumerate(0x338F, 0xA0F0);
+        std::vector<std::string> paths;
+        for (hid_device_info* cur = devs; cur != nullptr; cur = cur->next) {
+            paths.emplace_back(cur->path != nullptr ? cur->path : "(null)");
+        }
+        CHECK(paths == std::vector<std::string>{"/stub/oasis-a", "(null)"});
+        CHECK(alpacacore::test::hidapi_stub_live_enumerations() == 1);
+        hid_free_enumeration(devs);
+        CHECK(alpacacore::test::hidapi_stub_live_enumerations() == 0);
+
+        CHECK(hid_open_path("/stub/absent") == nullptr);
+        hid_device* dev = hid_open_path("/stub/oasis-a");
+        REQUIRE(dev != nullptr);
+        CHECK(alpacacore::test::hidapi_stub_open_handles() == 1);
+        std::array<unsigned char, 65> out{};
+        out[1] = 0x32;
+        CHECK(hid_write(dev, out.data(), out.size()) == 65);
+        std::array<unsigned char, 64> in{};
+        CHECK(hid_read_timeout(dev, in.data(), in.size(), 100) == 64);
+        CHECK(in[0] == 0x32);
+        CHECK(in[1] == 14);
+        hid_close(dev);
+        CHECK(alpacacore::test::hidapi_stub_open_handles() == 0);
+        CHECK(hid_write(dev, out.data(), out.size()) == -1);  // a closed handle is refused, not a crash
+        CHECK(oasis->opens == 1);
+        CHECK(oasis->closes == 1);
+    }
+    HidapiStubBus failing({{"/stub/oasis-a"}}, true);
+    CHECK(hid_init() != 0);
+    CHECK(hid_open_path("/stub/oasis-a") == nullptr);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:101-105 delete the clamp of the raw ADC count to 1..0xFFE.
+TEST_CASE("Astroasis protocol wrapper - the board sensor's ADC count clamps to 1..0xFFE",
+          "[astroasis][focuser][unit]") {
+    const double coldest = internal_temperature_at(1);
+    const double hottest = internal_temperature_at(0xFFE);
+    CHECK(coldest < hottest);
+    CHECK(internal_temperature_at(0) == coldest);
+    CHECK(internal_temperature_at(-7) == coldest);
+    CHECK(internal_temperature_at(0xFFF) == hottest);
+    CHECK(internal_temperature_at(0x7FFFFFFF) == hottest);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:118 raw_digital_to_centidegrees() scales by 0.125 instead of 0.0625.
+TEST_CASE("Astroasis protocol wrapper - a detected external probe reads in 1/16 degC, an undetected one is not valid",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    auto wrapper = connected_wrapper(state);
+    state->external_raw = 0x00000190;  // 400 counts
+    state->external_detected = 1;
+    auto status = wrapper->get_status();
+    CHECK(status.temperature_external_valid);
+    CHECK(status.temperature_external == 25.0);
+    state->external_raw = 0x0000FFF0;  // the low 16 bits are signed: -16 counts
+    status = wrapper->get_status();
+    CHECK(status.temperature_external == -1.0);
+    state->external_detected = 0;
+    CHECK_FALSE(wrapper->get_status().temperature_external_valid);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:180 the already-connected check reads `if (false)` (a second
+// connect opens the device again).
+TEST_CASE("Astroasis protocol wrapper - a second connect is refused and keeps the open handle",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    auto wrapper = connected_wrapper(state);
+    require_alpaca_error([&] { wrapper->connect("/dev/hidraw-fake"); }, alpacacore::AlpacaError::DriverException);
+    CHECK(wrapper->is_connected());
+    CHECK(state->opens == 1);
+    CHECK(state->closes == 0);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:363 delete the truncated-reply check (a 2-byte reply passes the
+// handshake).
+TEST_CASE("Astroasis protocol wrapper - a short reply refuses the handshake and closes the handle",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    state->reply_bytes = 2;
+    AstroasisProtocolWrapper wrapper(std::make_unique<FakeHidTransport>(state));
+    std::string message;
+    CHECK(error_code_of([&] { wrapper.connect("/dev/hidraw-fake"); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("truncated") != std::string::npos);
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK(state->closes == 1);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:366 delete the echoed-command check.
+TEST_CASE("Astroasis protocol wrapper - a reply echoing another command refuses the handshake and closes the handle",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    state->wrong_echo = true;
+    AstroasisProtocolWrapper wrapper(std::make_unique<FakeHidTransport>(state));
+    std::string message;
+    CHECK(error_code_of([&] { wrapper.connect("/dev/hidraw-fake"); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("command mismatch") != std::string::npos);
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK(state->closes == 1);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:272 the rethrow test reads `== AlpacaError::InvalidValue` (an I/O error
+// retries with the 0x3a layout).
+TEST_CASE("Astroasis protocol wrapper - a config read lost to an I/O error is not retried with the newer layout",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    auto wrapper = connected_wrapper(state);
+    state->dead = true;  // reads time out
+    require_alpaca_error([&] { (void)wrapper->get_max_step(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(state->config_reads == 1);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:133 HidapiTransport::open() skips the hid_init() check (the refusal
+// becomes "Failed to open").
+TEST_CASE("Astroasis Focuser Driver - a failed hidapi init refuses the connect with its own message",
+          "[astroasis][focuser][unit]") {
+    HidapiStubBus bus({{"/stub/oasis"}}, true);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::astroasis::create_astroasis_focuser(0, "/stub/oasis", nullptr, clock);
+    std::string message;
+    CHECK(error_code_of([&] { driver->set_connected(true); }, &message) == alpacacore::AlpacaError::NotConnected);
+    CHECK(message.find("hidapi initialization failed") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:145 HidapiTransport::close() skips hid_close(device_).
+TEST_CASE("Astroasis Focuser Driver - the hidapi transport connects, serves and closes a focuser on the bus",
+          "[astroasis][focuser][snapshot][unit]") {
+    auto oasis = std::make_shared<FakeHidState>();
+    HidapiStubBus bus({{"/stub/oasis", oasis}});
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::astroasis::create_astroasis_focuser(0, "/stub/oasis", nullptr, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    CHECK(driver->get_position() == 1234);
+    CHECK(driver->get_max_step() == 50000);
+    CHECK(alpacacore::test::hidapi_stub_open_handles() == 1);
+    driver->set_connected(false);
+    CHECK(alpacacore::test::hidapi_stub_open_handles() == 0);
+    CHECK(oasis->opens == 1);
+    CHECK(oasis->closes == 1);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:423 delete hid_free_enumeration(devs).
+TEST_CASE("Astroasis enumeration - lists every Oasis with a path in bus order and frees the list",
+          "[astroasis][focuser][unit]") {
+    HidapiStubBus bus(
+        {{"/stub/a"}, {""}, {"/stub/other", std::make_shared<FakeHidState>(), 0x1234, 0x5678}, {"/stub/b"}});
+    const auto ports = alpacacore::vendor::astroasis::enumerate_astroasis_focusers();
+    REQUIRE(ports.size() == 2);
+    CHECK(ports[0].hid_path == "/stub/a");
+    CHECK(ports[1].hid_path == "/stub/b");
+    CHECK(alpacacore::test::hidapi_stub_live_enumerations() == 0);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:410 delete the hid_init() check in enumerate_astroasis_focusers().
+TEST_CASE("Astroasis enumeration - a failed hidapi init lists nothing", "[astroasis][focuser][unit]") {
+    HidapiStubBus bus({{"/stub/a"}}, true);
+    CHECK(alpacacore::vendor::astroasis::enumerate_astroasis_focusers().empty());
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:401 resolve_astroasis_focuser_by_index() returns ports[0] whatever the
+// index.
+TEST_CASE("Astroasis focuser auto-detect - picks the focuser at its index, refuses an index past the bus",
+          "[astroasis][focuser][unit]") {
+    HidapiStubBus bus({{"/stub/a"}, {"/stub/b"}});
+    CHECK(alpacacore::vendor::astroasis::resolve_astroasis_focuser_by_index(0) == "/stub/a");
+    CHECK(alpacacore::vendor::astroasis::resolve_astroasis_focuser_by_index(1) == "/stub/b");
+    require_alpaca_error([] { (void)alpacacore::vendor::astroasis::resolve_astroasis_focuser_by_index(2); },
+                         alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([] { (void)alpacacore::vendor::astroasis::resolve_astroasis_focuser_by_index(-1); },
+                         alpacacore::AlpacaError::InvalidValue);
+}
+
+// Falsified by: astroasis_catalog.cpp:47 delete the found.push_back() in the HID lister.
+TEST_CASE("Astroasis catalog - the HID lister names each focuser on the bus", "[astroasis][focuser][catalog][unit]") {
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_builtin_factories(catalog);
+    const alpacacore::catalog::DeviceKey key{"astroasis", alpacacore::DeviceType::Focuser};
+    const alpacacore::catalog::DeviceCatalog::HidLister* lister = nullptr;
+    for (const auto& [k, l] : catalog.hid_listers()) {
+        if (k == key) lister = &l;
+    }
+    REQUIRE(lister != nullptr);
+    HidapiStubBus bus({{"/stub/a"}});
+    const auto found = (*lister)();
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].path == "/stub/a");
+    CHECK(found[0].name == "Astroasis Oasis Focuser");
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:144 delete the `throw;` after the stale-node check (the handshake error
+// is swallowed and the connect fails later with NotConnected).
+TEST_CASE("Astroasis Focuser Driver - a failed handshake on a present HID node fails with the device's error",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    state->dead = true;
+    alpacacore::test::FakeTaskClock clock;
+    // /dev/null exists, so the node is not missing and the error is not a stale endpoint.
+    auto driver = alpacacore::vendor::astroasis::create_astroasis_focuser(
+        0, "/dev/null", std::make_unique<FakeHidTransport>(state), clock);
+    std::string message;
+    CHECK(error_code_of([&] { driver->set_connected(true); }, &message) == alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("timed out") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:230 get_temp_comp_available() returns true.
+TEST_CASE("Astroasis Focuser Driver - TempCompAvailable and TempComp read false while connected",
+          "[astroasis][focuser][unit]") {
+    AstroasisRig rig;
+    REQUIRE(rig.connect());
+    CHECK_FALSE(rig.driver().get_temp_comp_available());
+    CHECK_FALSE(rig.driver().get_temp_comp());
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:271 delete `position = 0;` (a Move below 0 goes to the wire as is).
+TEST_CASE("Astroasis Focuser Driver - a Move below 0 sends 0", "[astroasis][focuser][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());
+    rig.driver().move(-5);
+    std::lock_guard<std::mutex> lock(state->mutex);
+    CHECK(state->move_target == 0);
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:71-75 delete the try/catch around set_connected(false) in the destructor
+// (the close's throw leaves a destructor and ends the run).
+TEST_CASE("Astroasis Focuser Driver - destroying a connected driver whose close throws does not throw",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::astroasis::create_astroasis_focuser(
+        0, "/dev/hidraw-fake", std::make_unique<FakeHidTransport>(state), clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->close_throws = true;
+    }
+    driver.reset();
+    CHECK(state->closes == 2);  // the throwing close, then the wrapper's own close at destruction
 }
