@@ -7515,6 +7515,14 @@ int main() {
     }
 
     {
+        // case: a request rejects a repeated Content-Length field
+        const char* raw =
+            "POST /message HTTP/1.1\r\nContent-Length: 2\r\n"
+            "content-length: 2\r\n\r\nOK";
+        EXPECT(!alpacahttp::Request{}.parse(raw));
+    }
+
+    {
         // case: Telescope DeviceState UTCDate matches the UTCDate endpoint
         auto& registry = alpacacore::management::DeviceRegistry::instance();
         auto scope = std::make_shared<TelescopeClockStubDriver>(9802);

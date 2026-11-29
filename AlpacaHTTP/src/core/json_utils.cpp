@@ -35,13 +35,12 @@ AlpacaResponse from_json(const nlohmann::json& j) {
     if (!j.is_object()) {
         return {};
     }
-    return {
-        .client_transaction_id = j.value("ClientTransactionID", std::uint32_t{0}),
-        .server_transaction_id = j.value("ServerTransactionID", std::uint32_t{0}),
-        .error_number = j.value("ErrorNumber", std::int32_t{0}),
-        .error_message = j.value("ErrorMessage", std::string{}),
-        .value = j.contains("Value") ? std::optional{j.at("Value")} : std::nullopt,
-    };
+    const auto client_transaction_id = j.value("ClientTransactionID", std::uint32_t{0});
+    const auto server_transaction_id = j.value("ServerTransactionID", std::uint32_t{0});
+    const auto error_number = j.value("ErrorNumber", std::int32_t{0});
+    auto error_message = j.value("ErrorMessage", std::string{});
+    auto value = j.contains("Value") ? std::optional{j.at("Value")} : std::nullopt;
+    return {client_transaction_id, server_transaction_id, error_number, std::move(error_message), std::move(value)};
 }
 
 std::optional<nlohmann::json> parse_json(std::string_view json_str) {
