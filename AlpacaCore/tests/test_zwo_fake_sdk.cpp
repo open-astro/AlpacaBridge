@@ -25,6 +25,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -101,8 +102,9 @@ TEST_CASE("ZWO USB Limit defaults clamp and only real connects write", "[zwo][ca
 // to its slowest (Fclk 24), and a frame-format or USB Limit write at that clock paces RAW16 at 23.95 MB/s instead of
 // the 17.20 MB/s USB Limit 40 allows; written under 100 ms the clock recovers (Fclk 41) and the pacing stays safe
 // when the exposure later goes long. The SDK reloads the last exposure from ASIconfig.xml at every open, and a
-// Bin or ROI change follows a long exposure, so every format write must see a short register.
-TEST_CASE("ZWO frame-format and USB Limit writes run with a sub-100 ms exposure register",
+// Bin or ROI change follows a long exposure, so the connect's and the setters' format writes must see a short
+// register. The exposure body's format rewrite follows its own exposure instead (#2850).
+TEST_CASE("ZWO connect and setter frame-format writes and the USB Limit write run with a sub-100 ms exposure register",
           "[zwo][camera][unit][usb-bandwidth]") {
     FakeZWOSDK sdk;
     constexpr long kSavedExposureUs = 1'000'000;  // what ASIconfig.xml held after a guiding session
@@ -139,6 +141,104 @@ TEST_CASE("ZWO frame-format and USB Limit writes run with a sub-100 ms exposure 
     REQUIRE_FALSE(at_bandwidth.empty());
     for (const long us : at_bandwidth) {
         CHECK(us < kSlowClockAboveUs);
+    }
+}
+
+// Issue #2850 (ASI120MM Mini, SDK 1.41 debug log, Raspberry Pi 4): a format written at the fast clock (the short
+// register of #2417) followed by a 2 s exposure, which drops the clock to 24 before the snap, never delivers the
+// frame (EXP_FAILED, then every frame fails until a power cycle): at bin 2, and at bin 1 after a frame and a frame
+// size change. 5.0.2 wrote the format at the long exposure's own clock and worked.
+TEST_CASE("ZWO frame format is written in the clock regime of the exposure it serves",
+          "[zwo][camera][unit][usb-bandwidth]") {
+    FakeZWOSDK sdk;
+    alpacacore::test::FakeTaskClock clock;
+    clock.advance(std::chrono::seconds(1));
+    sdk.exposure_clock = &clock;
+    constexpr long kSlowClockAboveUs = 100'000;
+    std::mutex hook_mutex;
+    long register_at_format = -1;
+    std::vector<std::pair<long, long>> format_and_trigger;  // register at the last format write, at the trigger
+    const auto exposure_register = [&] {
+        long value = -1;
+        bool is_auto = false;
+        sdk.raw_get_control_value(sdk.camera.camera_id, FakeZWOSDK::ControlType::Exposure, value, is_auto);
+        return value;
+    };
+    sdk.before_call = [&](const std::string& name) {
+        std::lock_guard lock(hook_mutex);
+        if (name == "set_roi_format") register_at_format = exposure_register();
+        if (name == "start_exposure") format_and_trigger.emplace_back(register_at_format, exposure_register());
+    };
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    connect_camera(*camera);
+    const auto expose = [&](double seconds) {
+        camera->start_exposure(seconds, true);
+        REQUIRE(alpacacore::test::step_until_exposure_end(*camera, clock).has_value());
+        REQUIRE(camera->get_image_ready());
+    };
+    SECTION("bin 2: long, short, long") {
+        camera->set_bin_x(2);
+        expose(2.0);
+        expose(0.05);
+        expose(2.0);
+        std::lock_guard lock(hook_mutex);
+        REQUIRE(format_and_trigger.size() == 3);
+        for (const auto& [at_format, at_trigger] : format_and_trigger) {
+            CHECK(at_format >= 0);
+            CHECK((at_format > kSlowClockAboveUs) == (at_trigger > kSlowClockAboveUs));
+        }
+    }
+    SECTION("bin 2: a format write between two long exposures") {
+        camera->set_bin_x(2);
+        expose(2.0);
+        camera->set_num_x(8);  // the full binned width; the setter writes the format at the fast clock again
+        expose(2.0);
+        std::lock_guard lock(hook_mutex);
+        REQUIRE(format_and_trigger.size() == 2);
+        for (const auto& [at_format, at_trigger] : format_and_trigger) {
+            CHECK(at_format > kSlowClockAboveUs);
+            CHECK(at_trigger > kSlowClockAboveUs);
+        }
+    }
+    SECTION("bin 1: the rewrite keeps an offset sub-frame's geometry") {
+        camera->set_num_x(8);
+        camera->set_num_y(4);
+        camera->set_start_x(8);  // the SDK would centre this sub-frame at (4, 2)
+        camera->set_start_y(4);
+        const auto set_format = sdk.raw_get_roi_format(sdk.camera.camera_id);
+        std::optional<FakeZWOSDK::ROIDescription> format_at_trigger;
+        std::optional<alpacacore::vendor::zwo::ZWOStartPos> start_at_trigger;
+        sdk.before_call = [&, previous = sdk.before_call](const std::string& name) {
+            previous(name);
+            if (name != "start_exposure") return;
+            std::lock_guard lock(hook_mutex);
+            format_at_trigger = sdk.raw_get_roi_format(sdk.camera.camera_id);
+            start_at_trigger = sdk.raw_get_start_pos(sdk.camera.camera_id);
+        };
+        expose(2.0);
+        std::lock_guard lock(hook_mutex);
+        REQUIRE(format_and_trigger.size() == 1);
+        CHECK(format_and_trigger[0].first > kSlowClockAboveUs);  // the body rewrote the format
+        REQUIRE(format_at_trigger.has_value());
+        REQUIRE(start_at_trigger.has_value());
+        CHECK(format_at_trigger->width == 8);
+        CHECK(format_at_trigger->height == 4);
+        CHECK(format_at_trigger->bin == 1);
+        CHECK(format_at_trigger->image_type == set_format.image_type);
+        CHECK(start_at_trigger->start_x == 8);
+        CHECK(start_at_trigger->start_y == 4);
+    }
+    SECTION("bin 1: a frame, a size change, then long and short exposures") {
+        expose(2.0);
+        camera->set_num_x(8);  // the setter writes the format at the fast clock again
+        expose(2.0);
+        expose(0.05);
+        std::lock_guard lock(hook_mutex);
+        REQUIRE(format_and_trigger.size() == 3);
+        for (const auto& [at_format, at_trigger] : format_and_trigger) {
+            CHECK(at_format >= 0);
+            CHECK((at_format > kSlowClockAboveUs) == (at_trigger > kSlowClockAboveUs));
+        }
     }
 }
 
