@@ -153,5 +153,8 @@ void set_connect_before_state_lock_hook_for_testing(TelescopeDriver& driver, std
 /// transition lock, which it still holds (#2419): a case lands a host clock change there, from another thread. Pass an
 /// empty function to clear it.
 void set_connected_before_transition_unlock_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// Test seam (#2885): one :GU# exchange from the calling thread without the operation lock, which the driver's
+/// exchange gate refuses. Returns the refusal's message, or empty when the exchange went out.
+std::string exchange_without_operation_lock_for_testing(TelescopeDriver& driver);
 
 }  // namespace alpacacore::vendor::onstep

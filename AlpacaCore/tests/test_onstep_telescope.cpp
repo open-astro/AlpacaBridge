@@ -849,6 +849,8 @@ struct MoveAxisFake {
     // #2885: :GA# answers something that does not parse; :GU# gets no reply.
     std::shared_ptr<std::atomic<bool>> garble_altitude = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> silent_status = std::make_shared<std::atomic<bool>>(false);
+    // #2885: the :GU# mount-type letter (none by default; "A" an alt-az mount). Set before the connect.
+    std::shared_ptr<std::string> type_letter = std::make_shared<std::string>();
     // Every driver timer runs on this (decision 0005): the re-send interval,
     // the poll tick. Declared before `server` and the driver, so it
     // outlives both.
@@ -857,7 +859,8 @@ struct MoveAxisFake {
 
     explicit MoveAxisFake(bool firmware_sends_g)
         : server([m = mutex, sent = sent, g = guide_active, pg = pulse_guide, alt = altitude_tenths, hz = horizon,
-                  oh = overhead, ga = garble_altitude, gu = silent_status, firmware_sends_g](const std::string& chunk) {
+                  oh = overhead, ga = garble_altitude, gu = silent_status, type = type_letter,
+                  firmware_sends_g](const std::string& chunk) {
               {
                   std::lock_guard<std::mutex> lock(*m);
                   *sent += chunk;
@@ -897,7 +900,7 @@ struct MoveAxisFake {
                   if (pg->load()) {
                       return std::string("nNpG#");  // OnStepX drops 'g' while a pulse guide runs
                   }
-                  return std::string(firmware_sends_g && g->load() ? "nNpg#" : "nNp#");
+                  return std::string(firmware_sends_g && g->load() ? "nNpg" : "nNp") + *type + "#";
               }
               // Blind move and stop commands draw no reply.
               if (chunk.rfind(":M", 0) == 0 || chunk.rfind(":Q", 0) == 0 || chunk.rfind(":R", 0) == 0) {
@@ -5881,4 +5884,52 @@ TEST_CASE("OnStep Telescope Driver - a destructor whose disconnect throws still 
         *driver, [] { throw std::runtime_error("disconnect seam"); });
     REQUIRE_NOTHROW(driver.reset());
     CHECK_FALSE(alpacacore::vendor::onstep::detail::registered_link_for_testing(ctl.info()));
+}
+
+// Every exchange goes through the driver's gate, which refuses a caller without the operation lock (decision 0016):
+// a defect, so DriverException instead of reaching the wire.
+TEST_CASE("OnStep Telescope Driver - an exchange without the operation lock is refused before the wire",
+          "[onstep][telescope][unit]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    Controller ctl;
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, ctl.info(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the poll is parked: only the case talks
+    const auto sent = ctl.state->commands().size();
+    CHECK(alpacacore::vendor::onstep::exchange_without_operation_lock_for_testing(*driver).find(
+              "without the operation lock") != std::string::npos);
+    CHECK(ctl.state->commands().size() == sent);
+    driver->set_connected(false);
+}
+
+// The cap verifies its own axis: on an alt-az mount it reads that axis's coordinate from :GA#/:GZ#, and while the
+// other axis jogs it reads :GU# as stopped for this one (the other's motion is not this axis's).
+TEST_CASE("OnStep Telescope Driver - the MoveAxis cap verifies its own axis",
+          "[onstep][telescope][unit][goto-safety]") {
+    MoveAxisFake fake(false);
+    REQUIRE(fake.server.ok());
+    SECTION("an alt-az mount") { *fake.type_letter = "A"; }
+    SECTION("the other axis still jogs") {}
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    const bool alt_az = !fake.type_letter->empty();
+    fake.start_move(*driver, 0, 1.0);
+    fake.advance(std::chrono::seconds(7));  // the re-send body ends at its first tick: no 'g'
+    if (!alt_az) {
+        fake.start_move(*driver, 1, 1.0);  // axis 1 jogs on past axis 0's cap (its own is 7 s later)
+    }
+    const auto azimuth_reads = fake.count(":GZ#");
+    const auto status_reads = fake.count(":GU#");
+    fake.advance(std::chrono::seconds(53));  // 60 s from the start: axis 0's cap
+    CHECK(fake.count(":Qe#") == 1);
+    for (int i = 0; i < 6; ++i) {
+        fake.advance(std::chrono::milliseconds(500));  // the verify's reads
+    }
+    if (alt_az) {
+        CHECK(fake.count(":GZ#") > azimuth_reads);  // the axis's own coordinate, azimuth
+    } else {
+        CHECK(fake.count(":GU#") == status_reads);  // no status read while axis 1 jogs
+        CHECK(fake.count(":Qn#") == 0);             // axis 1 keeps going
+    }
+    driver->set_connected(false);
 }

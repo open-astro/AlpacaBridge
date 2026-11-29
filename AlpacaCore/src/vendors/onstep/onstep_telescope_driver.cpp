@@ -822,11 +822,9 @@ public:
     // PolledState's on_lost, on the poll thread with no driver lock held: a fault, or a frame no probe refreshed,
     // standing for util::kLinkStalenessBound. The wrapper records the loss and closes the port, as for a pulled adapter
     // (#1241), so the #521 relink stops time the outage; a sibling device on the link reads it too (#2223).
+    // The link is held: the poll is joined before every release_link(), and the relink calls it before its own.
     void declare_poll_loss() const {
         const auto link = link_.load();
-        if (!link) {
-            return;
-        }
         const std::string bound =
             std::to_string(std::chrono::duration_cast<std::chrono::seconds>(util::kLinkStalenessBound).count()) + " s";
         const std::string fault = polled_.fault();
@@ -1598,9 +1596,8 @@ public:
         const Position position = wire().get_position();
         ensure_site_info_cached_locked();
         throw_if_site_unknown_locked(who);
-        if (!pier_settings_) {
-            throw AlpacaException("Pier side is not settable", AlpacaError::PropertyNotImplemented);
-        }
+        // Still read: can_set_pier_side_locked() above needed it, and only a poll tick or a connect or disconnect
+        // writes it, each under the operation lock this call holds across its reads (decision 0016 rule 6).
         const PierSettings settings = *pier_settings_;
         const double lst = util::local_sidereal_hours(current_utc_time_locked(), site_longitude_cached_);
         const double hour_angle = util::shortest_ra_delta_hours(lst, position.ra_hours);
@@ -2595,6 +2592,15 @@ public:
         clock_resync_before_lock_hook_ = std::move(hook);
     }
 
+    std::string exchange_without_operation_lock_for_testing() const {
+        try {
+            (void)wire().get_status();
+        } catch (const AlpacaException& ex) {
+            return ex.what();
+        }
+        return {};
+    }
+
     void set_connected_before_transition_unlock_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
         connected_before_transition_unlock_hook_ = std::move(hook);
@@ -3564,10 +3570,8 @@ private:
 
     // Ends the watch with a kept failure: "<who> failed: <why>". `stop_code` is the :GU# general error that stopped
     // it, 0 for none.
+    // Callers hold a watch (each checks watched_motion_ first).
     void fail_watched_motion_locked(const std::string& why, int stop_code = 0) const {
-        if (!watched_motion_) {
-            return;
-        }
         const std::string message = std::string(watched_motion_->who) + " failed: " + why;
         if (judging_abort_) {
             // Inside AbortSlew the client stopped the slew itself, and a 4.x latched code cannot tell its stop from a
@@ -3724,10 +3728,8 @@ private:
     // every write that starts or replaces a watch (watch_motion_locked(), the target writes after a GOTO dispatch and a
     // flip, the relink, AbortSlew, a disconnect), and the only write a getter makes, expire_watched_motion_locked(),
     // ends a park or home watch, never a slew's. So after the read the watch is the one before it, or none.
+    // The caller, note_motion_end_locked(), holds a slew's watch.
     std::optional<bool> watched_goto_landed_locked(const MountStatus& status, std::optional<Position> position) const {
-        if (!watched_motion_) {
-            return std::nullopt;
-        }
         const int target_side = watched_motion_->target_side;
         const std::optional<std::pair<double, double>> target = watched_motion_->target;
         const bool fixed_hour_angle = watched_motion_->fixed_hour_angle;
@@ -5371,10 +5373,8 @@ private:
                 throw;  // the link is lost: reported, and the state is left alone
             }
             note_site_read_failed_locked(ex.what());
-        } catch (const std::exception& ex) {
+        } catch (const std::exception& ex) {  // the wire throws std::exception types only
             note_site_read_failed_locked(ex.what());
-        } catch (...) {
-            note_site_read_failed_locked("unknown error");
         }
     }
 
@@ -6013,6 +6013,11 @@ void set_connected_before_transition_unlock_hook_for_testing(TelescopeDriver& dr
     if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
         onstep->set_connected_before_transition_unlock_hook_for_testing(std::move(hook));
     }
+}
+
+std::string exchange_without_operation_lock_for_testing(TelescopeDriver& driver) {
+    auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver);
+    return onstep != nullptr ? onstep->exchange_without_operation_lock_for_testing() : std::string();
 }
 
 bool clock_resync_running_for_testing(const TelescopeDriver& driver) {

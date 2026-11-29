@@ -124,6 +124,7 @@ struct SnapshotMount {
     // The pier-side settings (#2179), under `mutex`. An empty reply is answered like an unknown command ("0#").
     std::string version = "10.23a";  // :GVN#
     std::string gxee = "1";          // :GXEE# coordinate mode, a bare digit
+    std::string sg_reply = "1";      // :Sg# site longitude write, a bare digit
     std::string gx96;                // :GX96# preferred side, E/W/B/A; empty: not answered
     std::string gx94 = "2";          // :GX94# flips switch, "<n>" on, "<n> N" off
     std::string gxe9 = "60";         // :GXE9# east meridian limit, minutes
@@ -363,6 +364,10 @@ struct SnapshotMount {
         }
         if (chunk.rfind(":Q", 0) == 0 || chunk.rfind(":M", 0) == 0 || chunk.rfind(":R", 0) == 0) return "";
         if (chunk.rfind(":hC", 0) == 0) return "";
+        if (chunk.rfind(":Sg", 0) == 0) {
+            std::lock_guard<std::mutex> lock(mutex);
+            return sg_reply;
+        }
         if (chunk.rfind(":S", 0) == 0 || chunk.rfind(":h", 0) == 0) return "1";
         return "0#";
     }
@@ -3779,8 +3784,8 @@ TEST_CASE("OnStep limit stop - the next motion command or a reconnect clears a k
 
 namespace {
 
-// Counts the OnStep WARN and INFO lines that contain `needle`, at an Info log level; restores the sink and the level
-// when it goes (the level filters lines before the sink sees them).
+// Counts the OnStep WARN, INFO and ERROR lines that contain `needle`, at an Info log level; restores the sink and the
+// level when it goes (the level filters lines before the sink sees them).
 class LevelCounter {
 public:
     explicit LevelCounter(std::string needle) : needle_(std::move(needle)) {
@@ -3790,6 +3795,7 @@ public:
                 if (component != "OnStep" || message.find(needle_) == std::string_view::npos) return;
                 if (level == alpacacore::logging::LogLevel::Warn) ++warn_;
                 if (level == alpacacore::logging::LogLevel::Info) ++info_;
+                if (level == alpacacore::logging::LogLevel::Error) ++error_;
             });
     }
     ~LevelCounter() {
@@ -3801,6 +3807,7 @@ public:
 
     int warn() const { return warn_.load(); }
     int info() const { return info_.load(); }
+    int error() const { return error_.load(); }
 
 private:
     alpacacore::logging::LogSink previous_sink_ = alpacacore::logging::get_log_sink();
@@ -3808,6 +3815,7 @@ private:
     std::string needle_;
     std::atomic<int> warn_{0};
     std::atomic<int> info_{0};
+    std::atomic<int> error_{0};
 };
 
 // The mount tracks again (a client's Tracking write) and the driver starts another GOTO to 2 h +20, past its grace.
@@ -4391,4 +4399,121 @@ TEST_CASE("OnStepX rates - a poll rate read that fails keeps the rate state", "[
     }
     CHECK(logged.info() == 1);
     CHECK(rig.driver->get_connected());
+}
+
+// The connect's other steps that may fail: an identity read with no reply leaves the firmware unknown and goes on, a
+// longitude the mount refuses leaves the mount's own, and a link lost at the slew-rate preset fails the connect.
+TEST_CASE("OnStep Telescope Driver - the connect's identity, longitude and slew-rate steps that fail",
+          "[onstep][telescope][unit]") {
+    SECTION(":GVP# gets no reply: no firmware, and the connect goes on") {
+        Rig rig;
+        auto* mount = rig.mount.get();
+        rig.mount->set_on_command([mount](const std::string& c) { mount->mute = c == ":GVP#"; });
+        connect_paused(rig);
+        CHECK_FALSE(rig.driver->get_device_firmware().has_value());
+        CHECK(rig.mount->count(":GVN#") == 0);  // the read ended at :GVP#
+    }
+    SECTION("the configured longitude is refused: the mount's own stands") {
+        Rig rig;
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->sg_reply = "0";
+        }
+        LevelCounter logged("Site longitude from the device config not written");
+        connect_paused(rig);
+        CHECK(logged.warn() == 1);
+        CHECK(rig.driver->get_site_longitude() == Approx(-74.0));  // :Gg# +074*00, west-positive on the wire
+    }
+    SECTION("the link drops at the slew-rate preset: the connect fails") {
+        Rig rig;
+        REQUIRE(rig.server.ok());
+        rig.server.hang_up_on(":RS#");
+        CHECK(error_code_of([&] { rig.driver->set_connected(true); }) != 0);
+        CHECK_FALSE(rig.driver->get_connected());
+        CHECK(rig.mount->count(":RS#") == 1);
+    }
+}
+
+// #2406: every stop the driver sends on its own is tried even when the link drops under it, and each failure is
+// logged at ERROR with what it was: after an unanswered :MS#, at the 120 s GOTO bound, in an AbortSlew re-send round
+// and in the relink after a link loss.
+TEST_CASE("OnStep goto-safety - a stop the driver sends that fails is logged at ERROR",
+          "[onstep][telescope][snapshot][goto-safety]") {
+    Rig rig;
+    SECTION("after an unanswered :MS#") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        auto* mount = rig.mount.get();
+        rig.mount->set_on_command([mount](const std::string& c) { mount->mute = c == ":MS#"; });
+        rig.server.hang_up_on(":Q#");
+        LevelCounter logged("stop after an unanswered :MS# failed");
+        CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(2.0, 20.0); }) != 0);
+        CHECK(logged.error() == 1);
+        rig.mount->set_on_command({});
+    }
+    SECTION("at the GOTO bound") {
+        goto_started(rig);
+        show(rig, kGotoStatus);  // the mount runs the GOTO
+        rig.server.hang_up_on(":Q#");
+        LevelCounter logged("Stop of a GOTO failed");
+        rig.clock.advance(seconds(120));
+        (void)rig.tick();
+        CHECK(logged.error() >= 1);
+    }
+    SECTION("in an AbortSlew re-send round") {
+        goto_started(rig);
+        show(rig, kGotoStatus);
+        rig.driver->abort_slew();  // the mount brakes and still shows the GOTO
+        rig.server.hang_up_on(":Q#");
+        LevelCounter logged("AbortSlew re-send failed");
+        rig.clock.advance(milliseconds(2100));
+        (void)rig.tick();
+        CHECK(logged.error() >= 1);
+    }
+    SECTION("in the relink after a link loss") {
+        connect_paused(rig);
+        REQUIRE(rig.server.drop_connections());
+        REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }));
+        rig.server.hang_up_on(":Q#");
+        LevelCounter logged("Stop after a link loss failed");
+        (void)error_code_of([&] { rig.driver->set_connected(true); });
+        CHECK(logged.error() >= 1);
+    }
+}
+
+// A tangent-arm flag that does not read (#2296) leaves the home geometry unknown: the home is watched as before, the
+// FindHome goes out, and the next FindHome reads the flags again.
+TEST_CASE("OnStep home watch - a tangent-arm read that fails leaves the home watched",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gxef = std::string(2000, '1');
+    }
+    connect_paused(rig);
+    LevelCounter logged("Tangent-arm and sector-gear flags not read");
+    REQUIRE_NOTHROW(rig.driver->find_home());
+    CHECK(logged.info() == 1);
+    CHECK(rig.mount->count(":hC#") == 1);
+    CHECK(rig.mount->count(":GXEG#") == 0);  // the read ended at :GXEF#
+}
+
+// A connect whose status reads all failed leaves a frame with no status (#1895): a slew then reads :GU# itself, goes
+// out once that read answers, and reports a link lost on that read as NotConnected.
+TEST_CASE("OnStep Telescope Driver - a slew after a connect that read no status reads :GU# first",
+          "[onstep][telescope][unit]") {
+    Rig rig;
+    rig.mount->handshake_only = true;
+    connect_paused(rig);
+    rig.mount->handshake_only = false;
+    SECTION("the read answers: the GOTO goes out") {
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(2.0, 20.0));
+        CHECK(rig.mount->count(":MS#") == 1);
+    }
+    SECTION("the link drops on the read: NotConnected, nothing sent") {
+        rig.server.hang_up_on(":GU#");
+        CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(2.0, 20.0); }) ==
+              alpacacore::AlpacaError::NotConnected);
+        CHECK(rig.mount->count(":MS#") == 0);
+    }
 }

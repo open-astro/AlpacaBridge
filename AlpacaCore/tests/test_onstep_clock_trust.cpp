@@ -62,6 +62,8 @@ struct ClockMount {
     std::mutex mutex;
     std::vector<std::string> log;
     std::atomic<bool> goto_running{false};
+    std::atomic<bool> refuse_time{false};  // :SL# answers 0 (#2885)
+    std::atomic<bool> silent{false};       // nothing is answered (#2885)
 
     std::size_t count(const std::string& prefix) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -70,6 +72,8 @@ struct ClockMount {
     }
 
     std::string answer(const std::string& chunk) {
+        if (silent.load()) return "";
+        if (refuse_time.load() && chunk.rfind(":SL", 0) == 0) return "0";
         if (chunk.rfind(":GVP", 0) == 0) return "OnStep#";
         if (chunk.rfind(":GVN", 0) == 0) return "10.23a#";
         if (chunk.rfind(":GXEE", 0) == 0) return "1";
@@ -428,4 +432,34 @@ TEST_CASE("OnStep host clock - a re-sync gives up after the shared motion bound"
     CHECK(
         log.contains("Host clock stepped by 24507000 ms; the mount kept moving, so its clock is left alone: the next "
                      "host clock change or a client UTCDate write sets the mount clock"));
+}
+
+// A re-sync that finds the mount faulted leaves its clock alone, and one whose time write the mount refuses keeps the
+// mount's clock; both say so (#2885).
+TEST_CASE("OnStep host clock - a re-sync against a faulted mount or a refused time write leaves the mount clock",
+          "[onstep][clock]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    OnStepLog log;
+    Rig rig;
+    rig.connect();
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    SECTION("faulted") {
+        rig.mount->silent = true;
+        for (int i = 0; i < 3; ++i) {
+            (void)onstep::poll_status_now_for_testing(*rig.driver);  // three failed probes latch the fault
+        }
+        REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+        rig.driver->on_host_clock_changed(kStepped);
+        REQUIRE(rig.resync_done());
+        CHECK(log.contains("the mount is not answering, so its clock is left alone"));
+        CHECK(rig.time_writes() == 0);
+        rig.mount->silent = false;
+    }
+    SECTION("the time write is refused") {
+        rig.mount->refuse_time = true;
+        rig.driver->on_host_clock_changed(kStepped);
+        REQUIRE(rig.resync_done());
+        CHECK(log.contains("the mount clock re-sync failed, the mount keeps its own clock"));
+        CHECK(rig.driver->get_utc_date() == mount_power_up());
+    }
 }
