@@ -17,6 +17,7 @@
 #include <alpacacore/vendor/qhy/qhy_qfocuser_protocol_wrapper.h>
 #include <alpacacore/version.h>
 #include <fcntl.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -32,6 +33,7 @@
 
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
+#include "connect_hold_gate.h"
 #include "driver_rig.h"
 #include "fake_qhy_qfocuser.h"
 #include "stalled_outq_probe.h"
@@ -571,6 +573,31 @@ TEST_CASE("QHY Q-Focuser Driver - the probe skips a port that is not taking data
     CHECK(stalled_info.firmware == 0);
 }
 
+TEST_CASE("FakeQhyQFocuser - quiescent() holds only once every byte written is handled, kicks included",
+          "[qhy][focuser][unit][fake]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    const int fd = ::open(fake.slave_path().c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    REQUIRE(fd >= 0);
+    struct termios tty {};
+    REQUIRE(::tcgetattr(fd, &tty) == 0);
+    ::cfmakeraw(&tty);  // no echo of the fake's reply back to it
+    REQUIRE(::tcsetattr(fd, TCSANOW, &tty) == 0);
+    REQUIRE(alpacacore::test::wait_until([&] { return fake.quiescent(); }));
+    alpacacore::test::ConnectHoldGate gate;
+    fake.hold_next_reply(std::chrono::seconds(1));  // the next command is held inside its batch until release()
+
+    const std::string bytes = "{\"cmd_id\":5}\n";
+    REQUIRE(::write(fd, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size()));
+    REQUIRE(gate.wait_entered(std::chrono::seconds(5)));
+    CHECK_FALSE(fake.quiescent());  // the command is in hand and its kick not yet counted
+    CHECK(fake.kicks() == 0);
+    gate.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return fake.quiescent(); }));
+    CHECK(fake.kicks() == 1);
+    CHECK(fake.count("\"cmd_id\":5}") == 1);
+    ::close(fd);
+}
+
 TEST_CASE("FakeQhyQFocuser - set_reply answers a command with the given text, or leaves it unanswered",
           "[qhy][focuser][unit][fake]") {
     alpacacore::test::FakeQhyQFocuser fake;
@@ -686,6 +713,9 @@ TEST_CASE("QHY Q-Focuser wrapper - a reply read that fails is a lost link at onc
     (void)wrapper.connect(wrapper_config(fake));
     const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
     REQUIRE(fd >= 0);
+    // The connect's reply goes out before the fake counts the kick that followed its command: count only once the
+    // fake has handled every byte the connect wrote.
+    REQUIRE(alpacacore::test::wait_until([&] { return fake.quiescent(); }));
     const int kicks_before = fake.kicks();
     // Writes still reach the fake; the reply read meets EBADF.
     REQUIRE(alpacacore::test::replace_fd_on_tty(fd, fake.slave_path(), O_WRONLY));

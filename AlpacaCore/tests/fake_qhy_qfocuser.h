@@ -29,6 +29,7 @@
 // test can watch IsMoving flip without real time passing.
 
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -134,6 +135,15 @@ public:
     void set_garbage(bool on) { garbage_.store(on); }
     int kicks() const { return kicks_.load(); }
 
+    /// True once the fake has read and acted on every byte the driver wrote: nothing unread on the master and no
+    /// batch still being handled. A command's reply goes out from inside its batch, before the newline kick that
+    /// follows it is counted, so kicks() and count() are complete only once this holds.
+    bool quiescent() const {
+        int unread = 0;
+        if (ioctl(pty_.master_fd(), FIONREAD, &unread) != 0) return false;
+        return unread == 0 && !handling_.load();
+    }
+
     /// Stay silent: every command is recorded and none is answered, the shape
     /// of a hung MCU behind a healthy port. The link stays alive, so the driver
     /// sees timeouts, never a vanished node. Each unanswered exchange costs the
@@ -162,8 +172,14 @@ private:
             pfd.fd = pty_.master_fd();
             pfd.events = POLLIN;
             if (poll(&pfd, 1, 20) <= 0) continue;
+            // Raised before the read so quiescent() never sees the bytes neither unread nor in hand; lowered once
+            // the whole batch is handled.
+            handling_.store(true);
             const ssize_t n = read(pty_.master_fd(), buf, sizeof(buf));
-            if (n <= 0) continue;
+            if (n <= 0) {
+                handling_.store(false);
+                continue;
+            }
             for (ssize_t i = 0; i < n; ++i) {
                 if (pending.empty() && buf[i] != '{') {
                     if (buf[i] == '\n') {
@@ -189,6 +205,7 @@ private:
                     pending.clear();
                 }
             }
+            handling_.store(false);
         }
     }
 
@@ -312,6 +329,7 @@ private:
     std::atomic<bool> muted_{false};
     std::atomic<bool> state_muted_{false};
     std::atomic<int> kicks_{0};
+    std::atomic<bool> handling_{false};
 };
 
 }  // namespace alpacacore::test
