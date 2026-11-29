@@ -4067,7 +4067,8 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the iOptron devi
     CHECK(keys_of(find_view(views, kIoptronTelescopeKey)) ==
           std::vector<std::string>{"connectionType", "mountIndex", "portPath", "baudRate", "host", "tcpPort",
                                    "responseTimeoutMs", "siteLatitude", "siteLongitude", "siteElevation",
-                                   "syncTimeOnConnect", "apertureDiameter", "focalLength", "allowRawMotionCommands"});
+                                   "syncTimeOnConnect", "apertureDiameter", "focalLength", "allowRawMotionCommands",
+                                   "acceptLowAltitudeLimit"});
     CHECK(keys_of(find_view(views, kIoptronSwitchKey)) ==
           std::vector<std::string>{"gpioChip", "pwmFrequencyHz", "ports", "powerOnState"});
     CHECK(keys_of(find_view(views, kIoptronFocuserKey)) ==

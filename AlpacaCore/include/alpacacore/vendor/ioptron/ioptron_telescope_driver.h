@@ -97,6 +97,11 @@ std::unique_ptr<TelescopeDriver> create_ioptron_telescope_auto_network(
     std::optional<double> site_longitude_deg = std::nullopt, std::optional<double> site_elevation_m = std::nullopt,
     std::optional<bool> sync_time_on_connect = std::nullopt, util::TaskClock& clock = util::default_task_clock());
 
+/// Issue #2766: the device's "Accept a low altitude limit" setting (config key acceptLowAltitudeLimit, default false).
+/// On, an equatorial GOTO is no longer refused for a :GAL# altitude limit at or below -30 degrees or one that could not
+/// be read. Set it before connecting. A driver not from the factories above is ignored.
+void set_accept_low_altitude_limit(TelescopeDriver& driver, bool accept);
+
 /// Test seam: replaces the thread factory of the driver's slew slot, so a case
 /// can make a body's start fail. Call only while no start is in flight.
 /// `driver` must come from the factories above; anything else is ignored.

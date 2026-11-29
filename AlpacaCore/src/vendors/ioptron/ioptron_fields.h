@@ -68,6 +68,8 @@ inline const Field<double> kIoptronApertureDiameter{.key = "apertureDiameter", .
 inline const Field<double> kIoptronFocalLength{.key = "focalLength", .default_value = 0.0};
 // #2818: off refuses every Command* string off the read list; the web UI is the only way to set it.
 inline const Field<bool> kIoptronAllowRawMotionCommands{.key = "allowRawMotionCommands", .default_value = false};
+// #2766: on, an equatorial GOTO is not refused for a :GAL# altitude limit at or below -30 degrees (or one not read).
+inline const Field<bool> kIoptronAcceptLowAltitudeLimit{.key = "acceptLowAltitudeLimit", .default_value = false};
 
 inline const std::vector<FieldRef>& ioptron_telescope_fields() {
     static const std::vector<FieldRef> fields{kIoptronConnectionType.ref(),
@@ -83,7 +85,8 @@ inline const std::vector<FieldRef>& ioptron_telescope_fields() {
                                               kIoptronSyncTimeOnConnect.ref(),
                                               kIoptronApertureDiameter.ref(),
                                               kIoptronFocalLength.ref(),
-                                              kIoptronAllowRawMotionCommands.ref()};
+                                              kIoptronAllowRawMotionCommands.ref(),
+                                              kIoptronAcceptLowAltitudeLimit.ref()};
     return fields;
 }
 

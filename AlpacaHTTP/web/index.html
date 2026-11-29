@@ -202,6 +202,13 @@
                           </label>
                           <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
                       </div>
+                      <div class="form-group">
+                          <label for="ioptron-accept-low-altitude-limit">
+                              <input type="checkbox" id="ioptron-accept-low-altitude-limit" name="ioptronAcceptLowAltitudeLimit" data-config-key="acceptLowAltitudeLimit">
+                              Accept a low altitude limit
+                          </label>
+                          <small>The driver reads the mount's altitude limit at connect. Off (the default), GOTOs are refused when that limit is -30&deg; or lower, or could not be read. Set the limit in the hand controller instead of turning this on.</small>
+                      </div>
                   </div>
 
                   <!-- iMate PowerBox (switch) configuration -->

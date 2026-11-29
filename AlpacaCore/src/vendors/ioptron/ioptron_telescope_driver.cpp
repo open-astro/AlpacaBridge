@@ -100,6 +100,14 @@ static_assert(kSnapshotMaxAge < util::kLinkStalenessBound, "freshness must under
 // After a :GAC# that timed out, Alt/Az is read on every this-many-th tick until it answers again (the status and the
 // position are read on every tick), so a mount that never answers it adds one reply timeout per four probes.
 constexpr int kAltAzBackoffTicks = 4;
+// Issue #2766: a :GAL# altitude limit at or below this lets the firmware GOTO the tube into the ground or the tripod
+// (builds before 5.0.0-beta.1 wrote -89 on a refused GOTO), so equatorial GOTOs are refused until the hand controller
+// raises it or the device's "Accept a low altitude limit" setting is on.
+constexpr int kLowAltitudeLimitDeg = -30;
+// Issue #2770: how often the MoveAxis cap body checks the jog's altitude against the :GAL# limit, the poll period.
+constexpr auto kJogFloorCheckInterval = kStatePollPeriod;
+// Issue #2770: the smallest altitude change the jog floor counts as motion, 1 arcsec.
+constexpr double kJogFloorStepDeg = 1.0 / 3600.0;
 
 // One polled frame (decision 0010). Raw, as the mount said it: the Sync offsets, the pulse holds and the read-back
 // windows of a client's write stay driver state and are applied when a getter serves it. Small and copyable.
@@ -290,6 +298,9 @@ private:
         std::pair<double, double> get_guide_rates() const {
             return call([](auto& p) { return p.get_guide_rates(); });
         }
+        int get_altitude_limit() const {
+            return call([](auto& p) { return p.get_altitude_limit(); });
+        }
         void set_guide_rates(double ra_rate, double dec_rate) const {
             call([&](auto& p) { p.set_guide_rates(ra_rate, dec_rate); });
         }
@@ -423,9 +434,19 @@ public:
     }
 
     std::string get_description() const override {
-        return "iOptron CEM120,70,40,26, GEM, HEM, HAE, HAZ series and SkyHunter Mount Driver";
+        std::string description = "iOptron CEM120,70,40,26, GEM, HEM, HAE, HAZ series and SkyHunter Mount Driver";
+        // Issue #2766: the connect's limit warning, until the next connect or disconnect.
+        if (const int warning = altitude_limit_warning_.load(); warning == kLimitNotRead) {
+            description += " (warning: the mount's altitude limit could not be read; GOTOs and MoveAxis are refused)";
+        } else if (warning != kNoLimitWarning) {
+            description += " (warning: " + low_altitude_limit_text(warning) + ")";
+        }
+        return description;
     }
-    
+
+    // Issue #2766: the catalog factory's copy of the device's "Accept a low altitude limit" setting.
+    void set_accept_low_altitude_limit(bool accept) { accept_low_altitude_limit_.store(accept); }
+
     std::string get_driver_info() const override {
         return "AlpacaCore iOptron Driver v1.0";
     }
@@ -620,6 +641,9 @@ public:
             }
             site_info_valid_ = false;
             guide_rate_valid_ = false;
+            altitude_limit_deg_.reset();
+            meridian_treatment_.clear();
+            altitude_limit_warning_ = kNoLimitWarning;
             utc_offset_.clear();
             clock_sync_connect_pass_done_ = false;
             client_disagreement_warned_ = false;
@@ -685,6 +709,7 @@ public:
             // answers NotConnected at once (check_connected_before_lock()) instead of waiting behind them.
             prefetch_site_locked(gut_reply ? &*gut_reply : nullptr);
             read_guide_rate_locked();
+            read_mount_limits_locked();
             try {
                 mount_info_ = protocol.get_mount_info();
             } catch (const std::exception& e) {
@@ -761,6 +786,9 @@ public:
         connected_ = false;
         site_info_valid_ = false;
         guide_rate_valid_ = false;
+        altitude_limit_deg_.reset();
+        meridian_treatment_.clear();
+        altitude_limit_warning_ = kNoLimitWarning;
         utc_offset_.clear();
         polled_.reset();  // the poll was joined above
         altaz_skip_ticks_ = 0;
@@ -1435,6 +1463,7 @@ public:
 
         StateLock lock(lock_gate_);
         util::check_move_axis_state(kCommandLimits, abs_rate == 0.0, GateChecks{*this, "MoveAxis"});
+        if (abs_rate > 0.0) refuse_unchecked_jog_locked();  // #2770: a stop is never refused
 
         const bool was_any_axis_active = axis_move_active_primary_ || axis_move_active_secondary_;
         const Wire protocol = wire();
@@ -2183,6 +2212,7 @@ public:
             double phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
             double phys_dec = dec - sync_offset_dec_degrees_;
             util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinates"});
+            refuse_goto_on_altitude_limit_locked("SlewToCoordinates");
             prepare_slew_state_locked(ra, dec, phys_ra, phys_dec, "SlewToCoordinates");
             equatorial_slew_ = true;
             dispatch_slew_command_locked(phys_ra, phys_dec, nullptr, "SlewToCoordinates");
@@ -2205,6 +2235,7 @@ public:
             phys_dec = dec - sync_offset_dec_degrees_;
             previous_slew_error = last_slew_error_;
             util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinatesAsync"});
+            refuse_goto_on_altitude_limit_locked("SlewToCoordinatesAsync");
             prepare_slew_state_locked(ra, dec, phys_ra, phys_dec, "SlewToCoordinatesAsync");
             equatorial_slew_ = true;
             claim = slew_claim_;
@@ -3745,13 +3776,57 @@ private:
         return "MoveAxis ran for " + std::to_string(util::kMaxMoveAxisDuration.count()) + " s with no new MoveAxis";
     }
 
+    // Issue #2770: the body also checks the jog's altitude every kJogFloorCheckInterval. The firmware's :GAL# limit
+    // does not apply to arrow motion (RS-232 v3.10), so a jog whose altitude falls below it gets the same verified stop
+    // as the 60 s cap. A jog that raises the altitude from below the limit runs on, so the tube can be brought back up.
     void run_move_axis_cap(int axis, util::HoldWindow window, util::OperationContext& ctx) {
-        const std::string expired = move_axis_cap_prefix() + "; the mount was stopped";
+        std::string stopped = move_axis_cap_prefix() + "; the mount was stopped";
+        std::string failure_prefix = move_axis_cap_prefix();
         try {
-            util::run_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(axis, ctx), expired);
+            const auto started = clock_.now();
+            std::optional<double> last_altitude;
+            for (auto now = started; window.active(now); now = clock_.now()) {
+                if (!ctx.wait_for(std::min<std::chrono::nanoseconds>(window.until() - now, kJogFloorCheckInterval))) {
+                    return;
+                }
+                const std::optional<std::string> floor = jog_floor_crossed(last_altitude, started);
+                if (!floor) continue;
+                stopped = *floor;
+                failure_prefix = *floor;
+                if (!util::run_verified_stop(ctx, clock_, move_axis_cap_hooks(axis, ctx))) return;
+                throw AlpacaException(stopped, AlpacaError::DriverException);
+            }
+            static_cast<void>(
+                util::enforce_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(axis, ctx), stopped));
         } catch (const AlpacaException& ex) {
-            keep_move_axis_cap_outcome(axis, ctx, expired, ex);
+            keep_move_axis_cap_outcome(axis, ctx, stopped, failure_prefix, ex);
         }
+    }
+
+    // The stop text when the jog must stop: its altitude fell below the :GAL# limit since the last check, or it can no
+    // longer be checked (fail closed). Empty while the jog may run on. `last` is the body's previous altitude; only a
+    // frame the poll sampled after the body `started` counts, so motion from before the jog (a GOTO's landing the poll
+    // has not read yet) is not taken for the jog's.
+    std::optional<std::string> jog_floor_crossed(std::optional<double>& last,
+                                                 std::chrono::steady_clock::time_point started) const {
+        StateLock lock(lock_gate_, StateLock::Mode::State);
+        if (!connected_ || link_lost()) return std::nullopt;  // a disconnect or the relink stop owns the axis
+        if (held_frame_locked().status_sampled_at <= started) return std::nullopt;
+        const std::optional<double> altitude = jog_altitude_locked();
+        if (!altitude_limit_deg_ || !altitude) {
+            return std::string(
+                "MoveAxis stopped: the altitude of the move can no longer be checked against the mount's altitude "
+                "limit");
+        }
+        // A change under kJogFloorStepDeg is rounding, not motion (the position and LST come in whole 0.01 arcsec);
+        // `last` stays until a real step, so a slow jog still adds up to one.
+        if (last && std::abs(*altitude - *last) < kJogFloorStepDeg) return std::nullopt;
+        const bool falling = last && *altitude < *last;
+        last = altitude;
+        if (falling && *altitude < *altitude_limit_deg_) {
+            return "MoveAxis stopped at the mount's altitude limit " + std::to_string(*altitude_limit_deg_) + "°";
+        }
+        return std::nullopt;
     }
 
     bool axis_move_active_locked(int axis) const {
@@ -3801,14 +3876,14 @@ private:
     // Only while the body is current and its axis still jogs: a stop, a renewal or a disconnect owns the axis
     // meanwhile. A lost link leaves the flags for the relink stop.
     void keep_move_axis_cap_outcome(int axis, util::OperationContext& ctx, const std::string& expired,
-                                    const AlpacaException& ex) {
+                                    const std::string& failure_prefix, const AlpacaException& ex) {
         StateLock lock(lock_gate_);
         if (!connected_ || link_lost() || ctx.stop_reason() != util::StopReason::None ||
             !axis_move_active_locked(axis)) {
             return;
         }
         if (ex.what() != expired) {
-            last_slew_error_ = move_axis_cap_prefix() + "; the mount did not stop: " + ex.what();
+            last_slew_error_ = failure_prefix + "; the mount did not stop: " + ex.what();
             ALPACA_LOG_WARN("iOptron", last_slew_error_);
             return;
         }
@@ -3964,6 +4039,90 @@ private:
             guide_rate_valid_ = false;
             ALPACA_LOG_WARN("iOptron", std::string("Guide rate unavailable on connect: ") + e.what());
         }
+    }
+
+    // Issue #2766: the mount's altitude limit and meridian treatment, read once at connect and kept; the driver never
+    // writes them (:SAL, :SMT). A failed :GAL# leaves the limit "not verified": GOTOs and MoveAxis then fail closed.
+    void read_mount_limits_locked() {
+        const Wire protocol = wire();
+        try {
+            altitude_limit_deg_ = protocol.get_altitude_limit();
+        } catch (const std::exception& e) {
+            altitude_limit_deg_.reset();
+            altitude_limit_warning_ = kLimitNotRead;
+            ALPACA_LOG_WARN("iOptron", std::string("Altitude limit (:GAL#) unavailable on connect; GOTOs and MoveAxis "
+                                                   "are refused until it reads: ") +
+                                           e.what());
+        }
+        if (altitude_limit_deg_ && *altitude_limit_deg_ <= kLowAltitudeLimitDeg) {
+            altitude_limit_warning_ = *altitude_limit_deg_;
+            ALPACA_LOG_ERROR("iOptron", low_altitude_limit_text(*altitude_limit_deg_) +
+                                            (accept_low_altitude_limit_.load() ? " (accepted by the device setting)"
+                                                                               : "; equatorial GOTOs are refused"));
+        }
+        try {
+            meridian_treatment_ = protocol.send_command(":GMT");
+            ALPACA_LOG_INFO("iOptron", "Mount meridian treatment (:GMT#): " + meridian_treatment_);
+        } catch (const std::exception& e) {
+            meridian_treatment_.clear();
+            ALPACA_LOG_WARN("iOptron", std::string("Meridian treatment (:GMT#) unavailable on connect: ") + e.what());
+        }
+    }
+
+    static std::string low_altitude_limit_text(int limit_deg) {
+        return "the mount's altitude limit is " + std::to_string(limit_deg) + "°; set it in the hand controller";
+    }
+
+    // Issue #2766: an equatorial GOTO with a low or unread altitude limit is refused before anything is sent, unless
+    // the device's "Accept a low altitude limit" setting is on. Logged at INFO: a client started it (decision 0007
+    // rule 9).
+    void refuse_goto_on_altitude_limit_locked(const char* label) const {
+        if (accept_low_altitude_limit_.load()) return;
+        std::string reason;
+        if (!altitude_limit_deg_) {
+            reason = "the mount's altitude limit (:GAL#) could not be read at connect, so the GOTO is not verified";
+        } else if (*altitude_limit_deg_ <= kLowAltitudeLimitDeg) {
+            reason = low_altitude_limit_text(*altitude_limit_deg_);
+        } else {
+            return;
+        }
+        const std::string message = std::string(label) + " refused: " + reason;
+        ALPACA_LOG_INFO("iOptron", message);
+        throw AlpacaException(message, AlpacaError::InvalidOperation);
+    }
+
+    // Issue #2770, fail closed: a jog runs only while its altitude can be checked against the :GAL# limit, so a
+    // MoveAxis with no limit read or no site known is refused before anything is sent. The override does not lift it.
+    void refuse_unchecked_jog_locked() const {
+        std::string reason;
+        if (!altitude_limit_deg_) {
+            reason = "the mount's altitude limit (:GAL#) could not be read at connect";
+        } else {
+            try {
+                ensure_site_info_cached_locked();
+            } catch (const std::exception&) {
+                throw_if_link_lost();
+            }
+            if (!site_info_valid_) reason = "the site is not known";
+        }
+        if (reason.empty()) return;
+        const std::string message = "MoveAxis refused: " + reason + ", so the altitude of the move cannot be checked";
+        ALPACA_LOG_INFO("iOptron", message);
+        throw AlpacaException(message, AlpacaError::InvalidOperation);
+    }
+
+    // Issue #2770: the altitude of the polled position at the cached site, or empty when either is unknown. The frame
+    // holds the mount's own position (no Sync offset), the one the firmware's limit applies to.
+    std::optional<double> jog_altitude_locked() const {
+        const PolledFrame frame = held_frame_locked();
+        if (!frame.position_known || !site_info_valid_) return std::nullopt;
+        constexpr double kDegToRad = std::numbers::pi / 180.0;
+        const double lst = util::local_sidereal_hours(current_utc_time_locked(), site_longitude_cached_);
+        const double hour_angle = util::shortest_ra_delta_hours(lst, frame.ra_hours) * 15.0 * kDegToRad;
+        const double lat = site_latitude_cached_ * kDegToRad;
+        const double dec = frame.dec_degrees * kDegToRad;
+        const double sin_alt = std::sin(lat) * std::sin(dec) + std::cos(lat) * std::cos(dec) * std::cos(hour_angle);
+        return std::asin(std::clamp(sin_alt, -1.0, 1.0)) / kDegToRad;
     }
 
     // Empty when the position read failed. `cur_ra` and `cur_dec` are the position it read (a direct read: the
@@ -4688,6 +4847,19 @@ private:
     mutable GuideRate cached_guide_rate_{};
     mutable bool guide_rate_valid_;
 
+    // Issue #2766, under mutex_: the mount's own limits, read once at connect (:GAL#, :GMT#) and never written. Empty
+    // when the read failed: "not verified", never "limit OK".
+    std::optional<int> altitude_limit_deg_;
+    std::string meridian_treatment_;
+    // Issue #2766: the Description's warning, lock-free (get_description() takes no driver lock): kNoLimitWarning,
+    // kLimitNotRead, or the low limit in degrees.
+    static constexpr int kNoLimitWarning = 1000;
+    static constexpr int kLimitNotRead = 999;
+    std::atomic<int> altitude_limit_warning_{kNoLimitWarning};
+    // Issue #2766: the device's "Accept a low altitude limit" setting (config acceptLowAltitudeLimit), set once by the
+    // catalog factory.
+    std::atomic<bool> accept_low_altitude_limit_{false};
+
     mutable bool dec_guide_calibration_attempted_ = false;
     mutable bool dec_guide_calibrated_ = false;
     mutable bool dec_guide_inverted_ = true;
@@ -5066,6 +5238,12 @@ void set_motion_bound_watchdog_spawn_for_testing(TelescopeDriver& driver,
                                                  std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_motion_bound_watchdog_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_accept_low_altitude_limit(TelescopeDriver& driver, bool accept) {
+    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
+        ioptron->set_accept_low_altitude_limit(accept);
     }
 }
 

@@ -2069,6 +2069,21 @@ std::pair<double, double> iOptronProtocolWrapper::get_guide_rates() {
     #endif
 }
 
+int iOptronProtocolWrapper::get_altitude_limit() {
+    // "snn" once the '#' is stripped (RS-232 v3.10 :GAL#). Anything else is no limit at all, never 0 (issue #2766).
+    const std::string response = send_command(":GAL");
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    if (response.size() != 3 || (response[0] != '+' && response[0] != '-') || !digit(response[1]) ||
+        !digit(response[2])) {
+        throw AlpacaException("Invalid altitude limit response");
+    }
+    const int magnitude = (response[1] - '0') * 10 + (response[2] - '0');
+    if (magnitude > 89) {
+        throw AlpacaException("Invalid altitude limit response");
+    }
+    return response[0] == '-' ? -magnitude : magnitude;
+}
+
 void iOptronProtocolWrapper::set_guide_rates(double ra_rate, double dec_rate) {
     if (ra_rate < 0.01 || ra_rate > 0.90) {
         throw AlpacaException("RA guide rate must be 0.01 to 0.90");

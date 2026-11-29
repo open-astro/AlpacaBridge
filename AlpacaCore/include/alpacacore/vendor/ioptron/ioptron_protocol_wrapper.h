@@ -527,7 +527,18 @@ public:
      * @return Pair of (RA_rate, Dec_rate) as fractions of sidereal
      */
     std::pair<double, double> get_guide_rates();
-    
+
+    /**
+     * @brief Get the mount's altitude limit (issue #2766).
+     *
+     * Sends :GAL#. The reply is "snn#": a sign and two digits, -89 to +89 degrees. The driver only reads the limit;
+     * it never writes it (:SAL).
+     *
+     * @return The altitude limit in whole degrees
+     * @throws AlpacaException on no reply or a reply that is not exactly that shape
+     */
+    int get_altitude_limit();
+
     /**
      * @brief Set guiding rates.
      *
