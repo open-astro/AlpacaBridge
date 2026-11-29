@@ -108,7 +108,7 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
 
 - A refusal is an error: a slew, MoveAxis or Park the mount refuses is reported to the client, never re-sent or re-aimed at another target (#2395, #2510).
 - The driver never writes the mount's limits (altitude, meridian, horizon).
-- A missing or unknown reply is not acceptance: a motion command the driver sends from its own members (a slew, MoveAxis, Park, FindHome, a stop) with no reply, or a reply the driver cannot parse, is a failure. The raw `Command*` pass-through is not covered: `CommandBool` with `raw=false` still sends blind and returns true on iOptron, OnStep, NexStar and SynScan (#2858).
+- A missing or unknown reply is not acceptance: a motion command the driver sends from its own members (a slew, MoveAxis, Park, FindHome, a stop) with no reply, or a reply the driver cannot parse, is a failure. On the raw `Command*` pass-through every read is answered on its own exchange, whatever `raw` says: `CommandBool` reads its reply and returns true only for `1`, and `CommandBlind` sends an allowed read as an exchange and drops the reply, so a reply later than a blind drain cannot answer the next command (iOptron, ZWO AM, OnStep, NexStar and SynScan; Sky-Watcher direct always exchanges; #2103, #2858). A read with no reply fails with the reply timeout.
 - AbortSlew sends its stop before any check that can fail.
 - Raw pass-through never carries motion, limit, site or time commands by default (#2818, below).
 - A client treats a raised `Slewing` as a failed move.
@@ -118,7 +118,7 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
 | Protocol | What passes |
 | --- | --- |
 | iOptron | 17 whole commands from the v3.10 command language (`:GLS#`, `:GEP#`, `:GAC#`, `:AG#`, `:QAP#`, `:FW1#`, `:FW2#`, `:MountInfo#`, ...); the leading `:` is required, a missing `#` is added |
-| ZWO AM | 40 whole bodies from protocol v2.1, its extension and the undocumented list, case-sensitive (`:Gh#` homed and `:GH#` DST differ); `:` and `#` are added. A `CommandBlind` read goes out as an exchange with its reply discarded, so a late reply cannot reach the telemetry poll (#2103) |
+| ZWO AM | 40 whole bodies from protocol v2.1, its extension and the undocumented list, case-sensitive (`:Gh#` homed and `:GH#` DST differ); `:` and `#` are added. A late reply cannot reach the telemetry poll (#2103) |
 | OnStep | every `:G...#` get except `:GX09#` and `:GX0E#` (they move the alignment-upload star index), and 13 other whole reads (`:h?#`, `:%BD#`, `:VH#`, ...); focuser `:F*` and rotator `:r*` are refused through the telescope |
 | Sky-Watcher direct | `:` + one inquiry letter (`a b c d e f g h i j n s`) + channel `1` or `2`, no data, or `:q1`/`:q2` with `010000` or `000000` |
 | NexStar | one of `E e Z z t w h V m J L p` alone, `K` + one byte, or an 8-byte `P` pass-through read (no data, 1-4 reply bytes, the command byte on the list for its device) |

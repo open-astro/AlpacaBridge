@@ -852,37 +852,31 @@ public:
     // connection check and before any I/O, whatever `raw` says, unless the device's "Allow raw motion commands"
     // setting is on; it sends the string the policy returns, never the client's original.
     std::string command_blind(std::string_view command, bool raw) override {
+        (void)raw;
         StateLock lock(lock_gate_);
         check_connected();
         const std::string checked = util::checked_raw_command(
             util::RawCommandProtocol::Ioptron, util::kCommandBlindMember, command, allow_raw_motion_commands());
 
         const Wire protocol = wire();
-        if (raw) {
-            protocol.send_command_blind(checked);
+        if (util::allowed_raw_read(util::RawCommandProtocol::Ioptron, checked)) {
+            // A read has a reply. Sent blind, a reply later than the drain would answer the next exchange (#2858),
+            // so it goes out as an exchange and the reply is dropped.
+            (void)protocol.send_command(checked);
         } else {
-            // Parse and execute standard Alpaca commands
-            // For now, pass through to protocol wrapper
             protocol.send_command_blind(checked);
         }
         return "";
     }
-    
+
+    // CommandBool reads its reply whatever `raw` says (#2858).
     bool command_bool(std::string_view command, bool raw) override {
+        (void)raw;
         StateLock lock(lock_gate_);
         check_connected();
         const std::string checked = util::checked_raw_command(
             util::RawCommandProtocol::Ioptron, util::kCommandBoolMember, command, allow_raw_motion_commands());
-
-        const Wire protocol = wire();
-        if (raw) {
-            std::string response = protocol.send_command(checked);
-            return (response == "1");
-        } else {
-            // Parse standard Alpaca commands
-            protocol.send_command_blind(checked);
-            return true;
-        }
+        return wire().send_command(checked) == "1";
     }
     
     std::string command_string(std::string_view command, bool raw) override {
