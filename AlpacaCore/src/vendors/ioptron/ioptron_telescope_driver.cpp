@@ -4507,6 +4507,7 @@ public:
         clock_sync_before_utc_exchange_hook_ = std::move(hook);
     }
     void set_connected_exit_hook_for_testing(std::function<void()> hook) { set_connected_exit_hook_ = std::move(hook); }
+    bool clock_sync_running_for_testing() const { return clock_sync_.running(); }
     std::optional<std::string> clock_sync_failure_for_testing() const { return clock_sync_.last_failure(); }
 
 private:
@@ -5148,6 +5149,13 @@ void set_clock_sync_before_utc_exchange_hook_for_testing(TelescopeDriver& driver
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_clock_sync_before_utc_exchange_hook_for_testing(std::move(hook));
     }
+}
+
+bool clock_sync_running_for_testing(TelescopeDriver& driver) {
+    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
+        return ioptron->clock_sync_running_for_testing();
+    }
+    return false;
 }
 
 std::optional<std::string> clock_sync_failure_for_testing(const TelescopeDriver& driver) {
