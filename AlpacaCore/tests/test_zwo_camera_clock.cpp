@@ -693,3 +693,90 @@ TEST_CASE("ZWO camera clock - an AbortExposure during a StartExposure still in f
     CHECK(sdk.call_count("start_exposure") == triggers);
     camera->set_connected(false);
 }
+
+namespace {
+
+// Issue #2850 (ASI120MM Mini, SDK 1.41 debug log, Raspberry Pi 4): the bin 2 format was written while the exposure
+// register was 10 ms (clock 41), then a 2 s exposure dropped the clock to 24 before the snap; the frame never came
+// (EXP_FAILED) and every later frame failed until a power cycle. The fake models it for USB 2.0 cameras.
+constexpr long kFastRegisterUs = 10'000;
+constexpr long kSlowRegisterUs = 2'000'000;
+
+FakeZWOSDK::ExposureStatus trigger(FakeZWOSDK& sdk, FakeTaskClock& clock, long register_us) {
+    const int id = sdk.camera.camera_id;
+    sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, register_us, false);
+    sdk.raw_start_exposure(id, false);
+    clock.advance(std::chrono::microseconds(register_us));
+    return sdk.raw_get_exposure_status(id);
+}
+
+}  // namespace
+
+TEST_CASE("FakeZWOSDK - a USB 2.0 binned format written at the other sensor clock fails the snap and wedges the camera",
+          "[zwo][camera][unit][clock][fake-sdk]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    sdk.exposure_clock = &clock;
+    sdk.camera.is_usb3 = false;
+    const int id = sdk.camera.camera_id;
+    const auto opened = sdk.open_camera_link(id);
+    using Status = FakeZWOSDK::ExposureStatus;
+
+    SECTION("bin 2 format at the fast clock, long snap: fails, then every bin fails until a replug") {
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, kFastRegisterUs, false);
+        sdk.raw_set_roi_format(id, 8, 4, 2, FakeZWOSDK::ImageType::Raw16);
+        CHECK(trigger(sdk, clock, kSlowRegisterUs) == Status::Failed);
+        sdk.raw_set_roi_format(id, 16, 8, 1, FakeZWOSDK::ImageType::Raw16);
+        CHECK(trigger(sdk, clock, kFastRegisterUs) == Status::Failed);
+        CHECK(trigger(sdk, clock, kSlowRegisterUs) == Status::Failed);
+        sdk.close_camera_link(id, opened.link);
+        const auto reopened = sdk.open_camera_link(id);  // a close and reopen does not clear it (#2850)
+        CHECK(trigger(sdk, clock, kFastRegisterUs) == Status::Failed);
+        sdk.close_camera_link(id, reopened.link);
+        sdk.replug({{id, sdk.serial}});  // the power cycle
+        static_cast<void>(sdk.open_camera_link(id));
+        CHECK(trigger(sdk, clock, kFastRegisterUs) == Status::Success);
+    }
+    SECTION("bin 2 format at the slow clock, short snap: fails") {
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, kSlowRegisterUs, false);
+        sdk.raw_set_roi_format(id, 8, 4, 2, FakeZWOSDK::ImageType::Raw16);
+        CHECK(trigger(sdk, clock, kFastRegisterUs) == Status::Failed);
+    }
+    SECTION("bin 2 format at the snap's own clock: succeeds") {
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, kSlowRegisterUs, false);
+        sdk.raw_set_roi_format(id, 8, 4, 2, FakeZWOSDK::ImageType::Raw16);
+        CHECK(trigger(sdk, clock, kSlowRegisterUs) == Status::Success);
+    }
+    SECTION("bin 1 format at the fast clock, long snap: succeeds (#2417)") {
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, kFastRegisterUs, false);
+        sdk.raw_set_roi_format(id, 16, 8, 1, FakeZWOSDK::ImageType::Raw16);
+        CHECK(trigger(sdk, clock, kSlowRegisterUs) == Status::Success);
+    }
+    SECTION("a USB 3.0 camera keeps the plain behaviour") {
+        sdk.camera.is_usb3 = true;
+        sdk.raw_set_control_value(id, FakeZWOSDK::ControlType::Exposure, kFastRegisterUs, false);
+        sdk.raw_set_roi_format(id, 8, 4, 2, FakeZWOSDK::ImageType::Raw16);
+        CHECK(trigger(sdk, clock, kSlowRegisterUs) == Status::Success);
+    }
+}
+
+TEST_CASE("ZWO camera clock - a USB 2.0 bin 2 exposure across the slow-clock threshold delivers its frame",
+          "[zwo][camera][unit][clock]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    clock.advance(std::chrono::seconds(1));
+    sdk.exposure_clock = &clock;
+    sdk.camera.is_usb3 = false;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    REQUIRE(camera->get_connected());
+    camera->set_bin_x(2);
+    // Long, short, long: each exposure crosses the 100 ms register threshold from the one before it.
+    for (const double seconds : {2.0, 0.05, 2.0}) {
+        CAPTURE(seconds);
+        camera->start_exposure(seconds, true);
+        REQUIRE(alpacacore::test::step_until_exposure_end(*camera, clock).has_value());
+        CHECK(error_code_of([&] { CHECK(camera->get_image_ready()); }) == 0);
+    }
+    camera->set_connected(false);
+}
