@@ -321,7 +321,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Dome device of
 
 ## FilterWheel Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the FilterWheel device of another Alpaca server through this one. `Position` is the value of the last poll of the other server, -1 while its wheel turns, and a `Position` write reads -1 at once; the filter names and focus offsets are the other server's, read at each Connect. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the FilterWheel device of another Alpaca server through this one. `Position` is the value of the last poll of the other server, -1 while its wheel turns, and a `Position` write reads -1 at once; the filter names and focus offsets are the other server's, read at each Connect. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-filterwheel-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 ### iOptron
 
@@ -583,7 +583,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 
 ## ObservingConditions Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome and Camera devices of another Alpaca server through this one (a SafetyMonitor reads unsafe once the link to the other one is lost; see SafetyMonitor Drivers). It has fake evidence only (unit tests against a scripted upstream, and for ObservingConditions a fake ConformU run, `AlpacaCore/conformu/Remote Alpaca/Fake/`; no ConformU run on real hardware), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome and Camera devices of another Alpaca server through this one (a SafetyMonitor reads unsafe once the link to the other one is lost; see SafetyMonitor Drivers). It has no hardware evidence: unit tests against a scripted upstream, a fake ConformU run for ObservingConditions (`AlpacaCore/conformu/Remote Alpaca/Fake/`), and ConformU 4.6.0-rc.1 runs against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, one report per device type that passed with no errors, warnings, issues or timing misses, in `AlpacaCore/conformu/Remote Alpaca/OmniSim/`). A simulator is not hardware, so it has no row here yet.
 
 ### WeeWX
 
@@ -660,7 +660,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device
 
 ## SafetyMonitor Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the SafetyMonitor device of another Alpaca server through this one. `IsSafe` reads `false` once the link is lost: at once when the other server refuses the connection, otherwise after `max(30 s, 3 x poll period)` with no answer. Before that it serves the last answer, which can be `true`, and once three polls in a row have failed it reports an error instead. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the SafetyMonitor device of another Alpaca server through this one. `IsSafe` reads `false` once the link is lost: at once when the other server refuses the connection, otherwise after `max(30 s, 3 x poll period)` with no answer. Before that it serves the last answer, which can be `true`, and once three polls in a row have failed it reports an error instead. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-safetymonitor-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 [↑ Back to top](#alpacabridge-supported-drivers)
 
