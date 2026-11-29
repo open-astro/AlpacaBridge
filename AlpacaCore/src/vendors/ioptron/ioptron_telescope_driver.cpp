@@ -1349,17 +1349,17 @@ public:
         StateLock lock(lock_gate_);
         check_connected();
         const MountStatus status = refuse_site_write_while_moving_locked("SiteLatitude");
-        // Issue #2765: a hemisphere flip or a change over 1 degree moves the limits far, so only a parked or homed
-        // mount takes it. An unknown old latitude counts as such a change.
+        // Issue #2765: a hemisphere flip turns the mount's frame over (:SHE), so only a parked or homed mount takes it.
+        // An unknown old latitude counts as a flip. A change within the hemisphere is accepted: ConformU writes one
+        // 10 degrees away on a tracking mount.
         const bool known = site_info_valid_;
         const double old_latitude = site_latitude_cached_;
-        if (!known || (old_latitude >= 0.0) != (latitude >= 0.0) || std::abs(latitude - old_latitude) > 1.0) {
+        if (!known || (old_latitude >= 0.0) != (latitude >= 0.0)) {
             const bool parked = status.is_parked && park_override_until_ <= clock_.now();
             const bool home = status.is_at_home && !home_search_unconfirmed_;
             if (!parked && !home) {
                 throw AlpacaException(
-                    "SiteLatitude: a hemisphere change or a change over 1 degree is allowed only "
-                    "while the mount is parked or at Home",
+                    "SiteLatitude: a hemisphere change is allowed only while the mount is parked or at Home",
                     AlpacaError::InvalidOperation);
             }
         }

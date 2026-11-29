@@ -140,7 +140,7 @@ TEST_CASE("iOptron goto-safety - a site write while the mount moves is refused a
     }
 }
 
-TEST_CASE("iOptron goto-safety - a hemisphere flip or a latitude change over 1 degree needs Park or Home",
+TEST_CASE("iOptron goto-safety - a site latitude hemisphere flip needs Park or Home",
           "[ioptron][telescope][goto-safety]") {
     alpacacore::test::FakeIoptronMount mount("0036", 0.0);
     REQUIRE(mount.ok());
@@ -153,9 +153,9 @@ TEST_CASE("iOptron goto-safety - a hemisphere flip or a latitude change over 1 d
     REQUIRE(driver->get_site_latitude() == Catch::Approx(40.0));
     const int sla = mount.count(":SLA");
 
-    // Tracking (status 1): a flip and a 1.5 degree change are refused, a 0.5 degree change is accepted and logged.
+    // Tracking (status 1): a flip is refused, a change in the same hemisphere is accepted and logged.
     require_alpaca_error([&] { driver->set_site_latitude(-40.0); }, AlpacaError::InvalidOperation);
-    require_alpaca_error([&] { driver->set_site_latitude(41.5); }, AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->set_site_latitude(-0.5); }, AlpacaError::InvalidOperation);
     CHECK(mount.count(":SLA") == sla);
     CHECK(mount.count(":SHE") == 0);
     CHECK(driver->get_site_latitude() == Catch::Approx(40.0));
@@ -183,5 +183,31 @@ TEST_CASE("iOptron goto-safety - a hemisphere flip or a latitude change over 1 d
 
     CHECK(mount.ra_hours() == Catch::Approx(1.0));
     CHECK(mount.dec_degrees() == Catch::Approx(10.0));
+    driver->set_connected(false);
+}
+
+// The ConformU run of the fake (#2614): ConformU turns Tracking on, which takes the model off Home, then writes the
+// current latitude and a test value 10 degrees away in the same hemisphere. A tracking mount takes both.
+TEST_CASE("iOptron goto-safety - a 10 degree latitude change in one hemisphere is accepted while tracking",
+          "[ioptron][telescope][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0012", alpacacore::test::FakeIoptronMount::conformu_motion_config());
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = site_driver(mount, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::test::wait_for_ioptron_connect_parked(clock);
+    driver->set_tracking(true);
+    advance_polling(clock, 1s);
+    REQUIRE_FALSE(driver->get_at_home());
+    REQUIRE_FALSE(driver->get_at_park());
+    const double latitude = driver->get_site_latitude();
+    REQUIRE(latitude < -11.0);
+    const int sla = mount.count(":SLA");
+
+    REQUIRE_NOTHROW(driver->set_site_latitude(latitude + 10.0));
+    REQUIRE_NOTHROW(driver->set_site_latitude(latitude));
+    CHECK(mount.count(":SLA") == sla + 2);
+    CHECK(driver->get_site_latitude() == Catch::Approx(latitude).margin(1e-4));
+    CHECK(mount.motion()->tracking());
     driver->set_connected(false);
 }
