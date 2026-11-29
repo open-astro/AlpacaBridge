@@ -5325,7 +5325,7 @@ struct LateReadController {
 }  // namespace
 
 TEST_CASE("OnStep raw commands - CommandBlind of a read waits for its reply (#2858)",
-          "[onstep][telescope][goto-safety]") {
+          "[onstep][telescope][unit][fake][goto-safety]") {
     LateReadController ctl;
     ctl.late_ms = 400;
     CHECK(ctl.driver->command_blind(":GXA1#", true).empty());
@@ -5333,7 +5333,7 @@ TEST_CASE("OnStep raw commands - CommandBlind of a read waits for its reply (#28
 }
 
 TEST_CASE("OnStep raw commands - CommandBool with raw=false returns the reply (#2858)",
-          "[onstep][telescope][goto-safety]") {
+          "[onstep][telescope][unit][fake][goto-safety]") {
     LateReadController ctl;
     CHECK_FALSE(ctl.driver->command_bool(":GXA3#", false));  // "0#"
     CHECK_FALSE(ctl.driver->command_bool(":GXA3#", true));
