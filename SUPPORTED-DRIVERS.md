@@ -315,7 +315,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the CoverCalibrato
 
 ## Dome Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Dome device of another Alpaca server through this one. `Slewing`, `Azimuth` and `ShutterStatus` are the values of the last poll of the other server; a slew reads `Slewing` true and a shutter command Opening or Closing at once, and only a later poll says the dome has stopped. `AbortSlew` is sent even while the polls fail. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Dome device of another Alpaca server through this one. `Slewing`, `Azimuth` and `ShutterStatus` are the values of the last poll of the other server; a slew reads `Slewing` true and a shutter command Opening or Closing at once, and only a later poll says the dome has stopped. `AbortSlew` is sent even while the polls fail. ConformU 4.6.0-rc.1 ran it against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30); the simulators report `Slewing` false while their shutter moves, which ConformU flags straight against them too, and this server serves that `Slewing` unchanged, so no report is committed. A simulator is not hardware, so it has no row here yet.
 
 [↑ Back to top](#alpacabridge-supported-drivers)
 
@@ -583,7 +583,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 
 ## ObservingConditions Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome and Camera devices of another Alpaca server through this one (a SafetyMonitor reads unsafe once the link to the other one is lost; see SafetyMonitor Drivers). It has no hardware evidence: unit tests against a scripted upstream, a fake ConformU run for ObservingConditions (`AlpacaCore/conformu/Remote Alpaca/Fake/`), and ConformU 4.6.0-rc.1 runs against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, one report per device type that passed with no errors, warnings, issues or timing misses, in `AlpacaCore/conformu/Remote Alpaca/OmniSim/`). A simulator is not hardware, so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome and Camera devices of another Alpaca server through this one (a SafetyMonitor reads unsafe once the link to the other one is lost; see SafetyMonitor Drivers). It has no hardware evidence: unit tests against a scripted upstream, a fake ConformU run for ObservingConditions (`AlpacaCore/conformu/Remote Alpaca/Fake/`), and ConformU 4.6.0-rc.1 runs against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, one report per device type that passed with no errors, warnings, issues or timing misses, in `AlpacaCore/conformu/Remote Alpaca/OmniSim/`). The Telescope has no report: its extended rate-offset tests read the rate 12-16 % short at the default 2 s poll and 5-7 % at 1 s, because the position is served from the poll (#2923). A simulator is not hardware, so it has no row here yet.
 
 ### WeeWX
 
@@ -666,7 +666,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the SafetyMonitor 
 
 ## Switch Drivers
 
-The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Switch device of another Alpaca server through this one. The number of switches and each switch's name, range and `CanWrite` are read once at Connect; the values are those of the last poll of the other server, and a write reads back at once. It has fake evidence only (unit tests against a scripted upstream, no ConformU run), so it has no row here yet.
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Switch device of another Alpaca server through this one. The number of switches and each switch's name, range and `CanWrite` are read once at Connect; the values are those of the last poll of the other server, and a write reads back at once. ConformU 4.6.0-rc.1 ran it against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30); it passes with no errors, warnings or issues, but notes two timing misses, `SetSwitch` and `SetSwitchValue` on the simulators' switch 0, which takes 3 s by its own settings and gives the same two straight against the simulators. The report gate refuses a timing miss, so no report is committed. A simulator is not hardware, so it has no row here yet.
 
 ### Gemini
 
