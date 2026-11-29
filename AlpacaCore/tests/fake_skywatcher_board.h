@@ -69,6 +69,14 @@ struct FakeMountProfile {
     // instead of the stored preset. Off for every board that has been seen
     // to read its preset back.
     bool step_period_readback_all_ones = false;
+    // Axis acceleration in counts/s^2. 0 (every capture but the rig's) keeps the instant model: a goto runs at
+    // kGotoDegPerSec from its first count, a speed start jumps to its rate, ":L" stops at once and ":K" runs on for
+    // set_stop_ramp_ms(). Non-zero, every start, goto landing and stop ramps at this rate instead (see Axis::advance).
+    double accel_counts_per_s2 = 0.0;
+    // With acceleration: ":L" ramps down like ":K" instead of stopping at once.
+    bool instant_stop_ramps = false;
+    // With acceleration: ":f" keeps reading running this long after the axis has come to rest.
+    int settle_ms = 0;
 
     // Wave 100i, MC firmware 3.58, mount code 0x44 (.github/instructions/skywatcher.instructions.md capture).
     static FakeMountProfile wave_100i() { return FakeMountProfile{}; }
@@ -111,6 +119,25 @@ struct FakeMountProfile {
     // ":i1"/":i2" -> =FFFFFF on every read, whatever ":I" wrote, while ":j"
     // showed the axis running at the written rate (same mount on MC 3.48,
     // TRACE log 2026-09-26, open-astro#686).
+    // The hardware rig's board (open-astro AlpacaBridge Raspberry Pi 5 rig, EQMOD cable at 115200), read and moved
+    // directly with the service stopped on 2026-11-29:
+    //   :e -> =032F32 (MC 3.47, mount code 0x32)   :a -> 9216000   :b -> 16000000   :g -> 01
+    //   :s -> 68266   :D -> 149590   :q 0x000001 -> 0x6000   :i -> 000000 before any ":I"
+    //   unknown command ":Z1" -> !0; ":j3" answers axis 1's count; every reply in 1-2 ms.
+    // Motion, both axes alike: a 2 degree fast goto is a triangle at 47,100 counts/s^2 (positions follow
+    // 0.5 a t^2 to within one poll; peak 48,900 counts/s at the midpoint, landing exact, ":f" running for ~80 ms
+    // after the last count); a 1 deg/s speed start ramps at the same rate; ":K" and ":L" alike coast 6,991 counts
+    // (v^2 / 2a) and clear running after ~615 ms. The top goto speed was not reached by a 2 degree goto, so the fake
+    // keeps kGotoDegPerSec as the cap.
+    static FakeMountProfile rig_mc347() {
+        FakeMountProfile p = eqm35_pro();
+        p.version_reply = "032F32";
+        p.features = 0x6000;
+        p.accel_counts_per_s2 = 47100.0;
+        p.instant_stop_ramps = true;
+        p.settle_ms = 75;
+        return p;
+    }
     static FakeMountProfile eq_al55i() {
         FakeMountProfile p;
         p.cpr = 4032000;
@@ -147,6 +174,10 @@ public:
           clock_(clock) {
         axes_[0].cpr = kCpr;
         axes_[1].cpr = kCprDec;
+        for (Axis& a : axes_) {
+            a.accel = profile_.accel_counts_per_s2;
+            a.settle = std::chrono::milliseconds(profile_.settle_ms);
+        }
         axes_[0].last = now();
         axes_[1].last = now();
     }
@@ -505,6 +536,12 @@ protected:
         int64_t counts = kHome;
         double rate_counts = 0.0;  // signed counts/sec while running
         double count_frac = 0.0;   // sub-count remainder carried between advance() calls
+        double accel = 0.0;        // counts/s^2 from the profile; 0 = the instant model
+        std::chrono::milliseconds settle{0};
+        double vel = 0.0;                                                   // signed counts/s (acceleration model)
+        double exact = 0.0;                                                 // sub-count position (acceleration model)
+        bool braking = false;                                               // a stop ramping down (acceleration model)
+        std::optional<std::chrono::steady_clock::time_point> settle_until;  // at rest, ":f" still running
         bool running = false;
         bool hide_running = false;  // ':f' reports at rest regardless (test knob)
         bool hold_running = false;  // ':f' reports running regardless (test knob)
@@ -551,6 +588,10 @@ protected:
         std::chrono::steady_clock::time_point last{};
 
         void advance(std::chrono::steady_clock::time_point t) {
+            if (accel > 0.0) {
+                advance_accelerated(t);
+                return;
+            }
             double dt = std::chrono::duration<double>(t - last).count();
             last = t;
             if (stopping && t >= stop_at) {
@@ -618,6 +659,60 @@ protected:
             }
             latch_indexer(before);
             follow_shaft();
+        }
+
+        // The acceleration model: velocity ramps at `accel` toward the goto cruise (braking in time to land on the
+        // target), the speed-mode rate, or 0 for a stop; steady stretches are stepped in one go, ramps in 1 ms steps.
+        void advance_accelerated(std::chrono::steady_clock::time_point t) {
+            double remaining_dt = std::chrono::duration<double>(t - last).count();
+            last = t;
+            if (settle_until.has_value() && t >= *settle_until) {
+                settle_until.reset();
+                running = false;
+            }
+            if (!running || settle_until.has_value() || remaining_dt <= 0.0) return;
+            constexpr double kStep = 0.001;
+            const double goto_cruise = goto_cps > 0.0 ? goto_cps : kGotoDegPerSec * cpr / 360.0;
+            while (remaining_dt > 0.0) {
+                const int64_t before = counts;
+                double target_vel = rate_counts;
+                double to_go = 0.0;
+                if (braking) {
+                    target_vel = 0.0;
+                } else if (in_goto) {
+                    to_go = static_cast<double>(goto_target) - exact;
+                    const double brake_distance = vel * vel / (2.0 * accel);
+                    target_vel = std::abs(to_go) <= brake_distance ? 0.0 : std::copysign(goto_cruise, to_go);
+                }
+                double h = std::min(remaining_dt, kStep);
+                const bool steady = vel == target_vel && !(in_goto && !braking);
+                if (steady) h = remaining_dt;  // constant rate: one step
+                const double dv = std::clamp(target_vel - vel, -accel * h, accel * h);
+                exact += (vel + dv / 2.0) * h;
+                vel += dv;
+                remaining_dt -= h;
+                const bool landed =
+                    in_goto && !braking && (vel == 0.0 || (static_cast<double>(goto_target) - exact) * to_go <= 0.0);
+                if (landed) exact = static_cast<double>(goto_target);
+                counts = static_cast<int64_t>(std::llround(exact));
+                latch_indexer(before);
+                follow_shaft();
+                if (landed || (braking && vel == 0.0)) {
+                    vel = 0.0;
+                    braking = false;
+                    in_goto = false;
+                    // At rest `remaining_dt` before t, so the settle runs from then, not from this read.
+                    settle_until = t -
+                                   std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                       std::chrono::duration<double>(remaining_dt)) +
+                                   settle;
+                    if (*settle_until <= t) {
+                        settle_until.reset();
+                        running = false;
+                    }
+                    return;
+                }
+            }
         }
 
         // The play rule: the shaft moves only when the motor pushes it, so it
@@ -689,6 +784,7 @@ public:
         char cmd = frame[1];
         int axis = frame[2] - '0';
         std::string data = frame.substr(3);
+        if (axis == 3 && cmd == 'j') axis = 1;  // the rig board (MC 3.47) answers ":j3" with axis 1's count
         if (axis != 1 && axis != 2) {
             return "!0";
         }
@@ -798,6 +894,12 @@ public:
                     a.count_frac = 0.0;
                 }
                 a.coasting = false;  // a fresh command supersedes any coast
+                if (!was_running_on_start) {
+                    a.exact = static_cast<double>(a.counts);
+                    a.vel = 0.0;
+                }
+                a.settle_until.reset();
+                a.braking = false;
                 a.running = true;
                 a.stopping = false;
                 if (a.in_goto) {
@@ -825,7 +927,9 @@ public:
                 }
                 ++a.stop_count;
                 a.coasting = false;  // an explicit stop ends the landing coast
-                if (a.running && stop_ramp_ms_ > 0) {
+                if (a.accel > 0.0) {
+                    a.braking = a.running && !a.settle_until.has_value();
+                } else if (a.running && stop_ramp_ms_ > 0) {
                     // A second ":K" on an axis already braking leaves the brake
                     // running: the ramp ends where the first stop put it.
                     if (!a.stopping) {
@@ -848,9 +952,15 @@ public:
                     return "=";  // acked, and the axis runs on
                 }
                 a.coasting = false;  // an explicit stop ends the landing coast
+                if (a.accel > 0.0 && profile_.instant_stop_ramps) {
+                    a.braking = a.running && !a.settle_until.has_value();
+                    return "=";
+                }
                 a.running = false;
                 a.stopping = false;
                 a.in_goto = false;
+                a.vel = 0.0;
+                a.settle_until.reset();
                 return "=";
             case 'q': {
                 uint32_t inquiry = parse_u24(data);

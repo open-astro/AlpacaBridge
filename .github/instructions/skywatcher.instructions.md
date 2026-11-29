@@ -406,6 +406,13 @@ datagrams before each send so replies cannot get off-by-one.
     should be at rest (RA unless the abort restored tracking, Dec unless it restarted a DeclinationRate) and
     still runs gets `:L` again, three stops in all within 3 s. Not verified by then, Slewing raises "the mount
     still reports motion after 3 stops" and the next connect owes a stop. A newer motion command ends the check.
+    An axis that covered less ground than in the previous poll is braking, not ignoring the stop: it gets no new
+    `:L` and uses no round (the rig's MC 3.47 board ramps down on `:L` exactly as on `:K`, over ~0.6 s from
+    1 deg/s and longer from goto speed; measured 2026-11-29, `FakeMountProfile::rig_mc347()`). AbortSlew reads
+    both statuses right after its stops: an axis that should be at rest and still runs sets
+    `abort_braking_generation_`, and Slewing reads true until the check sees the axes at rest, so a client never
+    reads a stopped mount that is still moving. A board that stops at once reads stopped there, and Slewing is
+    false as AbortSlew returns, as before.
   - Tests: the `[goto-safety]` cases in `test_skywatcher_async.cpp`, `test_skywatcher_async_slew_failure.cpp`
     and `test_skywatcher_serial.cpp` (fake knobs `ignore_instant_stops()` and `reject_ramped_stops()`; the
     owed-stop cases pause the status poll where its Slewing frame would also mark a driver motion).
