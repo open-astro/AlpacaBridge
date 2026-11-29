@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 
 namespace alpacacore::vendor::qhy {
 
@@ -58,8 +59,10 @@ std::unique_ptr<FilterWheelDriver> create_qhy_cfw3_filterwheel(int device_number
 std::unique_ptr<FilterWheelDriver> create_qhy_cfw3_filterwheel_deferred(
     int device_number, util::ConnectionResolver<Cfw3ConnectionConfig> resolver);
 
-/// The serial scan behind create_qhy_cfw3_filterwheel_by_index(); throws when nothing answers.
-Cfw3ConnectionConfig resolve_qhy_cfw3_filterwheel_by_index(int wheel_index, const Cfw3Settings& settings);
+/// The serial scan behind create_qhy_cfw3_filterwheel_by_index(); throws when nothing answers. @p roots is the
+/// scan's (enumerate_cfw3_ports()).
+Cfw3ConnectionConfig resolve_qhy_cfw3_filterwheel_by_index(int wheel_index, const Cfw3Settings& settings,
+                                                           const catalog::AttachedDeviceRoots& roots = {});
 
 /**
  * @brief Create a QHYCFW3 driver by auto-detecting its serial port.
@@ -69,13 +72,18 @@ Cfw3ConnectionConfig resolve_qhy_cfw3_filterwheel_by_index(int wheel_index, cons
  * detected wheel to use (0-based, in candidate order).
  *
  * The scan runs at connect time, so construction succeeds while the wheel is
- * absent (#659).
+ * absent (#659). @p roots is the scan's (enumerate_cfw3_ports()).
  */
 std::unique_ptr<FilterWheelDriver> create_qhy_cfw3_filterwheel_by_index(int device_number, int wheel_index = 0,
-                                                                        const Cfw3Settings& settings = {});
+                                                                        const Cfw3Settings& settings = {},
+                                                                        const catalog::AttachedDeviceRoots& roots = {});
 
 /// Test seam: runs hook inside get_position(), after its connection check and before it takes the state lock.
 void set_position_read_gap_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook);
+
+/// Test seam: replaces how the move slot starts its body thread (util::AsyncOperation::set_spawn_for_testing()), so a
+/// case can refuse the thread. Call before the first Position PUT.
+void set_move_spawn_for_testing(FilterWheelDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 
 /// Test seam: reads and clears the loss stamp (decision 0009 point 3); nullopt when no loss was stamped.
 std::optional<std::chrono::steady_clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver);

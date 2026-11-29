@@ -536,3 +536,18 @@ TEST_CASE("QHY Q-Focuser Snapshot - a unit not taking data is refused inside the
     // The pty delivered the command bytes before the (faked) queue depth was read, so the fake saw the move; on
     // hardware the deadline's TCOFLUSH discards the queued command, which no pty can show.
 }
+
+TEST_CASE("QHY Q-Focuser Snapshot - Temperature before the first telemetry reading is a DriverException",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    // A connect within about 10 s of a move (#2041): the settings read and the first poll get no telemetry, and
+    // the poll holds off before it asks again. Position is served; Temperature has no reading to serve.
+    QhyRig rig;
+    rig.fake().set_telemetry_muted(true);
+    REQUIRE(rig.connect());
+
+    CHECK(rig.driver().get_position() == 1000);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&]() { (void)rig.driver().get_temperature(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("has not answered a telemetry request since the connect") != std::string::npos);
+}

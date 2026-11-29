@@ -45,14 +45,11 @@ namespace {
 // Map Alpaca pulse guide direction to QHY guide direction.
 // Alpaca: 0=North, 1=South, 2=East, 3=West
 // QHY:    0=EAST,  1=NORTH, 2=SOUTH, 3=WEST
+// The caller has checked the direction (0-3, PulseGuide's InvalidValue).
 uint32_t alpaca_to_qhy_guide_direction(int alpaca_direction) {
-    switch (alpaca_direction) {
-    case 0: return guide_direction::NORTH;
-    case 1: return guide_direction::SOUTH;
-    case 2: return guide_direction::EAST;
-    case 3: return guide_direction::WEST;
-    default: return guide_direction::NORTH;
-    }
+    static constexpr uint32_t kQhyDirection[] = {guide_direction::NORTH, guide_direction::SOUTH, guide_direction::EAST,
+                                                 guide_direction::WEST};
+    return kQhyDirection[alpaca_direction];
 }
 
 // Return true if the bin value is supported (1-4 checked via CAM_BINnXn).
@@ -128,20 +125,32 @@ class QHYCameraDriver : public CameraDriver, protected alpacacore::AsyncConnecta
         CachedInt value, min, max;
     };
 
-    ControlCache read_control(const std::string& id, int control, const char* name) {
-        ControlCache result;
-        result.value = cache_read([&] { return param_to_int(sdk_.get_param(id, control), name); });
+    struct RangeCache {
+        CachedInt min, max;
+    };
+
+    // Either bound failing fails both, with the same error (a cached value never outranks an error, CachedInt::get).
+    RangeCache read_range(const std::string& id, int control, const char* name) {
         try {
             const auto range = sdk_.get_param_range(id, control);
             if (!range.available) {
                 throw AlpacaException(std::string(name) + " range not available", AlpacaError::PropertyNotImplemented);
             }
-            result.min.value = param_to_int(range.min, name);
-            result.max.value = param_to_int(range.max, name);
+            return {{param_to_int(range.min, name), {}}, {param_to_int(range.max, name), {}}};
         } catch (...) {
-            result.min.error = result.max.error = std::current_exception();
+            return {{{}, std::current_exception()}, {{}, std::current_exception()}};
         }
-        return result;
+    }
+
+    // Built from its parts with no local: a returned local left a closing line that only its exception cleanup
+    // ran (#2887).
+    static ControlCache make_control(const CachedInt& value, const RangeCache& range) {
+        return {value, range.min, range.max};
+    }
+
+    ControlCache read_control(const std::string& id, int control, const char* name) {
+        return make_control(cache_read([&] { return param_to_int(sdk_.get_param(id, control), name); }),
+                            read_range(id, control, name));
     }
 
 public:
@@ -406,6 +415,11 @@ private:
         exposure_range_valid_ = false;
         lock.unlock();
 
+        // Set by the publish below, read after it with no lock held.
+        uint64_t generation = 0;
+        bool has_cooler = false;
+        bool cooler_on = false;
+        uint64_t cooler_on_request = 0;
         sdk_.open_camera(id);
         // Roll back the ref-counted open if any init step throws: open_camera()
         // now shares one handle per camera_id with the CFW driver via an
@@ -456,7 +470,9 @@ private:
                     ALPACA_LOG_DEBUG("QHY", "Connect-time CURTEMP seed failed: " + std::string(e.what()));
                 }
             }
-            lock.lock();
+            // One hold of mutex_ publishes the state and flips Connected, as before. Its own guard releases mutex_
+            // when a step in it throws, so the rollback below never runs the SDK close under the state lock.
+            std::lock_guard<std::mutex> publish(mutex_);
             camera_id_ = id;
             camera_info_ = std::move(info);
             camera_info_valid_ = info_valid;
@@ -480,10 +496,12 @@ private:
             telemetry_ccd_temp_c_ = temperature;
             telemetry_temp_valid_ = temp_valid;
             telemetry_temp_unsupported_ = false;
+            connected_.store(true);
+            generation = ++connection_generation_;
+            has_cooler = camera_info_.has_cooler;
+            cooler_on = cooler_on_;
+            cooler_on_request = cooler_on_requests_;
         } catch (...) {
-            if (lock.owns_lock()) {
-                lock.unlock();
-            }
             try {
                 sdk_.close_camera(id);
             } catch (const std::exception& e) {
@@ -491,12 +509,6 @@ private:
             }
             throw;
         }
-        connected_.store(true);
-        const auto generation = ++connection_generation_;
-        const bool has_cooler = camera_info_.has_cooler;
-        const bool cooler_on = cooler_on_;
-        const uint64_t cooler_on_request = cooler_on_requests_;
-        lock.unlock();
         io_lock.unlock();
         transition_lock.unlock();
 
@@ -891,11 +903,8 @@ public:
         ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
-        int depth = (bits_ > 0) ? bits_ : static_cast<int>(camera_info_.bpp);
-        if (depth <= 0) {
-            return 65535;
-        }
-        return static_cast<int>((1ULL << depth) - 1ULL);
+        // bits_ is the depth the connect set: 8 or 16.
+        return static_cast<int>((1ULL << bits_) - 1ULL);
     }
 
     int get_max_bin_x() const override {
@@ -997,14 +1006,17 @@ public:
     }
 
     void set_readout_mode(int mode) override {
+        std::function<void()> io_wait_hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
             if (mode < 0 || mode >= static_cast<int>(readout_modes_.size())) {
                 throw AlpacaException("Invalid readout mode index", AlpacaError::InvalidValue);
             }
+            io_wait_hook = readout_mode_io_wait_hook_;
         }
         check_configuration_write();
+        if (io_wait_hook) io_wait_hook();  // test seam: the window the check under io_mutex_ below guards
         std::lock_guard<std::mutex> io_lock(io_mutex_);
         std::unique_lock<std::mutex> lock(mutex_);
         ensure_connected();
@@ -1114,10 +1126,7 @@ public:
         ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
-        if (readout_modes_.empty()) {
-            return {"Normal"};
-        }
-        return readout_modes_;
+        return readout_modes_;  // never empty while connected: load_readout_modes() falls back to "Normal"
     }
 
     std::string get_sensor_name() const override {
@@ -1388,6 +1397,18 @@ public:
         disconnect_stop_hook_ = std::move(hook);
     }
 
+    // Test seams (#2887): see set_pulse_spawn_for_testing() and set_telemetry_spawn_for_testing() in the header.
+    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        pulse_slot_.set_spawn_for_testing(std::move(spawn));
+    }
+    void set_telemetry_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        telemetry_slot_.set_spawn_for_testing(std::move(spawn));
+    }
+    void set_readout_mode_io_wait_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        readout_mode_io_wait_hook_ = std::move(hook);
+    }
+
 private:
     // What one exposure body needs, snapshotted by start_exposure under mutex_ with the reservation: the body reads
     // no driver geometry, and the settings are locked until it returns.
@@ -1599,17 +1620,15 @@ private:
         if ((bpp != 8 && bpp != 16) || (channels != 1 && channels != 3) || (channels == 3 && bpp != 8)) {
             return "Camera returned invalid image data: unsupported frame format";
         }
-        if (static_cast<std::size_t>(w) > std::numeric_limits<std::size_t>::max() / h) {
+        // Each dimension must fit the int the image is built with (frame_image()). Two such dimensions, times at
+        // most 3 samples of 2 bytes, cannot overflow a 64-bit size_t (arm64 only).
+        constexpr auto kMaxDimension = static_cast<uint32_t>(std::numeric_limits<int>::max());
+        static_assert(sizeof(std::size_t) >= 8);
+        if (w > kMaxDimension || h > kMaxDimension) {
             return "Camera returned invalid image data: frame dimensions overflow the buffer size";
         }
-        const std::size_t pixels = static_cast<std::size_t>(w) * h;
-        const std::size_t samples_per_pixel = static_cast<std::size_t>(channels);
-        const std::size_t bytes_per_sample = bpp / 8;
-        constexpr auto kMaxSize = std::numeric_limits<std::size_t>::max();
-        if (pixels > kMaxSize / samples_per_pixel || pixels * samples_per_pixel > kMaxSize / bytes_per_sample) {
-            return "Camera returned invalid image data: frame dimensions overflow the buffer size";
-        }
-        if (pixels * samples_per_pixel * bytes_per_sample > buffer_size) {
+        const std::size_t samples = static_cast<std::size_t>(w) * h * channels;
+        if (samples * (bpp / 8) > buffer_size) {
             return "Camera returned invalid image data: frame exceeds reported buffer capacity";
         }
         return {};
@@ -1735,6 +1754,8 @@ private:
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
     uint64_t connection_generation_{0};  // state lock; rejects obsolete worker-start tails
+    // Guarded by mutex_. Test seam (set_readout_mode_io_wait_hook_for_testing); empty in production.
+    std::function<void()> readout_mode_io_wait_hook_;
     bool disconnecting_{false};
 
     QHYControlRange exposure_range_{};  // Refreshed outside acquisitions; validation must not queue behind download.
@@ -1877,10 +1898,7 @@ private:
     std::string camera_id_value() const {
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
-        if (!camera_id_.has_value()) {
-            throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-        }
-        return camera_id_.value();
+        return camera_id_.value_or("");  // a connect sets it before Connected goes true
     }
 
     QHYCameraInfo resolve_camera() {
@@ -1901,17 +1919,16 @@ private:
                             " → ID: " + info.camera_id);
             return info;
         }
-        if (!camera_id_.has_value()) {
-            throw AlpacaException("Camera ID not specified", AlpacaError::InvalidValue);
-        }
+        // The factories give an id or an index, and a by-index driver keeps the id it resolved.
         QHYCameraInfo info{};
         info.camera_id = camera_id_.value();
         info.model = camera_info_.model;
         return info;
     }
 
-    std::vector<std::string> load_readout_modes(const std::string& id) {
-        std::vector<std::string> modes;
+    // Fills its own parameter: a local built and returned here left a closing line that only its exception cleanup
+    // ran (#2887).
+    std::vector<std::string> load_readout_modes(const std::string& id, std::vector<std::string> modes = {}) {
         try {
             uint32_t num = sdk_.get_num_readout_modes(id);
             for (uint32_t i = 0; i < num; ++i) {
@@ -2209,10 +2226,8 @@ private:
     void set_bin_locked(int bin_x, int bin_y) {
         util::check_bin(bin_x, kRequestTexts);
         util::check_bin(bin_y, kRequestTexts);
-        // QHY has no bin list: it asks the SDK per bin (below), so check_bin_supported() does not apply.
-        if (bin_x != bin_y) {
-            throw AlpacaException("Asymmetric binning not supported", AlpacaError::InvalidValue);
-        }
+        // QHY has no bin list: it asks the SDK per bin (below), so check_bin_supported() does not apply. BinX and
+        // BinY each set both axes, so bin_x == bin_y.
         ensure_connected();
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -2297,17 +2312,13 @@ private:
 
     // The ImageArray of one downloaded frame (the body builds it before it publishes). The SDK buffer is the frame's
     // own width x height; a window larger than it reads 0 past the edge.
+    // The frame is checked before this runs: invalid_frame_reason() refuses a zero dimension, an unsupported depth or
+    // channel count and a frame larger than its buffer, and validate_image_shape() a window of zero.
     static ImageArray frame_image(const QhyFrame& frame) {
-        if (frame.image_width <= 0 || frame.image_height <= 0 || frame.buffer.empty()) {
-            alpacacore::util::throw_invalid_camera_image("invalid QHY dimensions or empty frame buffer");
-        }
-        const int eff_w = frame.width > 0 ? static_cast<int>(frame.width) : frame.image_width;
-        const int eff_h = frame.height > 0 ? static_cast<int>(frame.height) : frame.image_height;
+        const int eff_w = static_cast<int>(frame.width);
+        const int eff_h = static_cast<int>(frame.height);
         const uint32_t bpp = frame.bpp;
         const uint32_t ch = frame.channels;
-        if (eff_w <= 0 || eff_h <= 0 || (bpp != 8 && bpp != 16) || (ch != 1 && ch != 3) || (ch == 3 && bpp != 8)) {
-            alpacacore::util::throw_invalid_camera_image("unsupported QHY frame layout");
-        }
         // QHY RGB24 frames are BGR (SDK API manual, "Image data structure"); Alpaca planes are RGB.
         const auto format =
             ch == 3 ? alpacacore::util::FrameFormat::Bgr24
@@ -2367,6 +2378,24 @@ std::unique_ptr<CameraDriver> create_qhy_camera(int device_number, const std::st
 void set_disconnect_stop_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
     if (auto* qhy = dynamic_cast<QHYCameraDriver*>(&driver)) {
         qhy->set_disconnect_stop_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* qhy = dynamic_cast<QHYCameraDriver*>(&driver)) {
+        qhy->set_pulse_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_telemetry_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* qhy = dynamic_cast<QHYCameraDriver*>(&driver)) {
+        qhy->set_telemetry_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_readout_mode_io_wait_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
+    if (auto* qhy = dynamic_cast<QHYCameraDriver*>(&driver)) {
+        qhy->set_readout_mode_io_wait_hook_for_testing(std::move(hook));
     }
 }
 

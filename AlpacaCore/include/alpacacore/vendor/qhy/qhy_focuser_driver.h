@@ -62,8 +62,10 @@ std::unique_ptr<FocuserDriver> create_qhy_focuser_deferred(int device_number,
                                                            util::ConnectionResolver<QFocuserConnectionConfig> resolver,
                                                            const QFocuserSettings& settings = {});
 
-/// The serial scan behind create_qhy_focuser_by_index(); throws when nothing answers.
-QFocuserConnectionConfig resolve_qhy_focuser_by_index(int focuser_index);
+/// The serial scan behind create_qhy_focuser_by_index(); throws when nothing answers. @p roots is the scan's
+/// (enumerate_qfocuser_ports()).
+QFocuserConnectionConfig resolve_qhy_focuser_by_index(int focuser_index,
+                                                      const catalog::AttachedDeviceRoots& roots = {});
 
 /**
  * @brief Create a QHY Q-Focuser driver by auto-detecting its serial port.
@@ -73,9 +75,11 @@ QFocuserConnectionConfig resolve_qhy_focuser_by_index(int focuser_index);
  * use (0-based).
  *
  * Auto-detect by enumeration index. The scan runs at connect time, so
- * construction succeeds while the focuser is absent (#659).
+ * construction succeeds while the focuser is absent (#659). @p roots is the
+ * scan's (enumerate_qfocuser_ports()).
  */
 std::unique_ptr<FocuserDriver> create_qhy_focuser_by_index(int device_number, int focuser_index = 0,
-                                                           const QFocuserSettings& settings = {});
+                                                           const QFocuserSettings& settings = {},
+                                                           const catalog::AttachedDeviceRoots& roots = {});
 
 }  // namespace alpacacore::vendor::qhy

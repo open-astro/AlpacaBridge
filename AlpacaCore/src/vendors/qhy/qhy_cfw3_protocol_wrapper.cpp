@@ -69,13 +69,13 @@ constexpr int kMaxSlot = 15;  // 'F'
 // is "not this device" to the probe and a failed exchange naming the replug on the link.
 constexpr int kDrainTimeoutMs = 500;
 
-std::string printable(const std::string& raw) {
-    std::string out;
-    out.reserve(raw.size());
-    for (unsigned char ch : raw) {
-        out += std::isprint(ch) ? static_cast<char>(ch) : '.';
+// Edits its own copy in place: a local built and returned here left a closing line that only its exception
+// cleanup runs (#2887).
+std::string printable(std::string raw) {
+    for (char& ch : raw) {
+        if (!std::isprint(static_cast<unsigned char>(ch))) ch = '.';
     }
-    return out;
+    return raw;
 }
 
 // 9600 8N1 raw. HUPCL is left as the port has it: the wheel resets on the
@@ -171,9 +171,7 @@ static bool probe_port(const std::string& port_path, int boot_timeout_ms, Cfw3De
     tcflush(fd, TCIOFLUSH);
     bool link_dead = false;
     const auto boot = wait_for_boot_byte(link, boot_timeout_ms, link_dead);
-    if (link_dead) {
-        return false;
-    }
+    // A link that died in the boot wait (or in any ask) sends nothing more; the probe then fails on the empty replies.
     auto ask = [&](const char* cmd, std::size_t max_len) -> std::string {
         tcflush(fd, TCIFLUSH);
         if (!link.write_all(cmd, std::char_traits<char>::length(cmd))) return {};
@@ -182,7 +180,7 @@ static bool probe_port(const std::string& port_path, int boot_timeout_ms, Cfw3De
         if (!util::tty_drain_bounded(fd, kDrainTimeoutMs)) return {};
         return read_reply(link, 3000, max_len, link_dead);
     };
-    const std::string vrs = ask("VRS", kFirmwareReplyLen);
+    const std::string vrs = link_dead ? std::string() : ask("VRS", kFirmwareReplyLen);
     const std::string mxp = link_dead ? std::string() : ask("MXP", 1);
     const std::string now = link_dead ? std::string() : ask("NOW", 1);
     link.close();
@@ -201,14 +199,14 @@ namespace {
 // The raw /dev/ttyUSBn fallback has no by-id name to filter on; restrict it
 // to the Silicon Labs CP210x class the wheel ships with so the scan never
 // DTR-resets an unrelated adapter (a CH340 mount cable, an FTDI focuser).
-bool raw_port_looks_like_cfw3_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_cfw3_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, cfw3_usb_tokens());
 }
 }  // namespace
 
-std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms) {
+std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms, const catalog::AttachedDeviceRoots& roots) {
     std::vector<Cfw3PortInfo> results;
 
     std::set<std::string> probed;
@@ -240,9 +238,8 @@ std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms) {
         }
     };
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+    if (alpacacore::util::path_exists(roots.serial_by_id)) {
+        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
             const std::string& name = sym.name;
             // udev name seen on hardware:
             // usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
@@ -263,13 +260,13 @@ std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms) {
     // (absent) serial number collide on their by-id name and only one gets a
     // symlink. Descriptor-filtered and deduped against the by-id pass.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        const std::filesystem::path port = roots.dev / ("ttyUSB" + std::to_string(i));
         if (!alpacacore::util::path_exists(port)) continue;
         std::error_code canon_ec;
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_cfw3_candidate(resolved)) continue;
+        if (!raw_port_looks_like_cfw3_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         add_candidate(resolved, "");
     }
