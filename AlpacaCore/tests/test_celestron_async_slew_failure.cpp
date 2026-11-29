@@ -1672,12 +1672,16 @@ TEST_CASE("Celestron MoveAxis - a FindHome over a jog reads not slewing once hom
 
     REQUIRE_NOTHROW(driver->move_axis(axis, 1.0));
     step_virtual(clock, std::chrono::seconds(5));
+    // A step taken before the status poll parks is lost to it, so on a loaded host three 1 s steps could pass with no
+    // home check. The case pauses the poll and runs one tick itself instead.
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
     REQUIRE_NOTHROW(driver->find_home());
     st->no_motion.store(true);  // the mount that took the home reports no GOTO on L
     const int stops_before = axis_stop_count(*st, axis);
-    step_virtual(clock, std::chrono::seconds(3));  // the status poll sees MC_LEVEL_DONE
+    REQUIRE(alpacacore::vendor::celestron::poll_status_now_for_testing(*driver));  // MC_LEVEL_DONE answers done
     REQUIRE(driver->get_at_home());
     CHECK(read_slewing(*driver) == SlewingRead::False);
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, false);
     step_virtual(clock, std::chrono::seconds(60));  // past the jog's 60 s
     CHECK(read_slewing(*driver) == SlewingRead::False);
     CHECK(axis_stop_count(*st, axis) == stops_before);
