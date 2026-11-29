@@ -68,7 +68,8 @@
       {"key": "siteElevation", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -300.0, "max": 10000.0}},
       {"key": "syncTimeOnConnect", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"},
       {"key": "apertureDiameter", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0}},
-      {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0}}
+      {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0}},
+      {"key": "allowRawMotionCommands", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain", "appliesWhen": {"key": "protocol", "value": "nexstar"}}
     ]
   },
   {
@@ -235,7 +236,8 @@
       {"key": "siteElevation", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
       {"key": "syncTimeOnConnect", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"},
       {"key": "apertureDiameter", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
-      {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"}
+      {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
+      {"key": "allowRawMotionCommands", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"}
     ]
   },
   {
@@ -306,7 +308,8 @@
       {"key": "siteElevation", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
       {"key": "syncTimeOnConnect", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"},
       {"key": "apertureDiameter", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
-      {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"}
+      {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
+      {"key": "allowRawMotionCommands", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"}
     ]
   },
   {
@@ -556,7 +559,8 @@
       {"key": "backlashStepsRA", "type": "int", "default": 0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0, "max": 100000}},
       {"key": "backlashEnabledRA", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"},
       {"key": "backlashStepsDec", "type": "int", "default": 0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0, "max": 100000}},
-      {"key": "backlashEnabledDec", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"}
+      {"key": "backlashEnabledDec", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"},
+      {"key": "allowRawMotionCommands", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"}
     ]
   },
   {
@@ -591,7 +595,8 @@
       {"key": "siteElevation", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
       {"key": "syncTimeOnConnect", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"},
       {"key": "apertureDiameter", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
-      {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"}
+      {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
+      {"key": "allowRawMotionCommands", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"}
     ]
   },
   {
@@ -800,7 +805,8 @@
       {"key": "siteElevation", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
       {"key": "syncTimeOnConnect", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"},
       {"key": "apertureDiameter", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
-      {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"}
+      {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
+      {"key": "allowRawMotionCommands", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"}
     ]
   },
   {

@@ -94,6 +94,10 @@ inline const Field<std::int64_t> kSkyWatcherBacklashStepsDec{
     .key = "backlashStepsDec", .default_value = 0, .min = 0, .max = kSkyWatcherBacklashStepsMax};
 inline const Field<bool> kSkyWatcherBacklashEnabledRa{.key = "backlashEnabledRA", .default_value = false};
 inline const Field<bool> kSkyWatcherBacklashEnabledDec{.key = "backlashEnabledDec", .default_value = false};
+// #2818: lets CommandBlind/CommandBool/CommandString send commands off the read-only inquiry allow-list (motion,
+// position writes); with it on they also skip the #436 motion limits, as raw commands always did. Off by default; set
+// only in the web UI, never through Alpaca.
+inline const Field<bool> kSkyWatcherAllowRawMotionCommands{.key = "allowRawMotionCommands", .default_value = false};
 
 inline const std::vector<FieldRef>& skywatcher_telescope_fields() {
     static const std::vector<FieldRef> fields{kSkyWatcherConnectionType.ref(),
@@ -114,7 +118,8 @@ inline const std::vector<FieldRef>& skywatcher_telescope_fields() {
                                               kSkyWatcherBacklashStepsRa.ref(),
                                               kSkyWatcherBacklashEnabledRa.ref(),
                                               kSkyWatcherBacklashStepsDec.ref(),
-                                              kSkyWatcherBacklashEnabledDec.ref()};
+                                              kSkyWatcherBacklashEnabledDec.ref(),
+                                              kSkyWatcherAllowRawMotionCommands.ref()};
     return fields;
 }
 

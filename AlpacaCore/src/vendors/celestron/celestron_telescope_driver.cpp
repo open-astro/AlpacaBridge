@@ -30,6 +30,7 @@
 #include <alpacacore/util/park_slew.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
+#include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/utc_offset.h>
@@ -449,35 +450,37 @@ public:
         return connected_ && !link_lost() && has_gps_ && util::is_gps_status_action(action_name);
     }
 
+    // The raw pass-through commands send only a read on the NexStar allow-list, or any string while the device's
+    // "Allow raw motion commands" setting is on (#2818); the policy check comes after the connection check and
+    // before any I/O, whatever `raw` says.
     std::string command_blind(std::string_view command, bool raw) override {
+        (void)raw;
         check_connected();
-        auto& protocol = CelestronProtocolWrapper::instance();
-        if (raw) {
-            protocol.send_command_blind(std::string(command));
-        } else {
-            protocol.send_command_blind(std::string(command));
-        }
+        const std::string wire = util::checked_raw_command(util::RawCommandProtocol::NexStar, util::kCommandBlindMember,
+                                                           command, allow_raw_motion_commands());
+        CelestronProtocolWrapper::instance().send_command_blind(wire);
         return "";
     }
 
     bool command_bool(std::string_view command, bool raw) override {
         check_connected();
+        const std::string wire = util::checked_raw_command(util::RawCommandProtocol::NexStar, util::kCommandBoolMember,
+                                                           command, allow_raw_motion_commands());
         auto& protocol = CelestronProtocolWrapper::instance();
         if (raw) {
-            std::string response = protocol.send_command(std::string(command));
+            std::string response = protocol.send_command(wire);
             return response == "1";
         }
-        protocol.send_command_blind(std::string(command));
+        protocol.send_command_blind(wire);
         return true;
     }
 
     std::string command_string(std::string_view command, bool raw) override {
+        (void)raw;
         check_connected();
-        auto& protocol = CelestronProtocolWrapper::instance();
-        if (raw) {
-            return protocol.send_command(std::string(command));
-        }
-        return protocol.send_command(std::string(command));
+        const std::string wire = util::checked_raw_command(
+            util::RawCommandProtocol::NexStar, util::kCommandStringMember, command, allow_raw_motion_commands());
+        return CelestronProtocolWrapper::instance().send_command(wire);
     }
 
     AlignmentMode get_alignment_mode() const override {

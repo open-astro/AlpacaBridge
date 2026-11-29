@@ -70,6 +70,7 @@ set(TEST_SOURCES
     test_async_operation.cpp
     test_motion_owner.cpp
     test_motion_guards.cpp
+    test_raw_command_policy.cpp
     test_move_axis_lease.cpp
     test_lock_gate.cpp
     test_capture_session.cpp

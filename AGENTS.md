@@ -72,6 +72,9 @@ Each line is a summary; the linked topic file holds the rule and its history.
 - `InvalidValue` precedes the connection check; every other member throws
   `NotConnected` while disconnected (a SafetyMonitor's `IsSafe` reads `false` on a lost link)
   ([ascom-contract](.github/instructions/ascom-contract.instructions.md#ascom-exception-vocabulary-pick-the-right-one--conformu-checks-it)).
+- Telescope motion fails closed: a raw `Command*` string passes only its protocol's read list
+  (`util/raw_command_policy.h`) unless the device's web-UI override is on
+  ([ascom-contract](.github/instructions/ascom-contract.instructions.md#motion-fails-closed-all-telescope-drivers)).
 - `get_name()` is brand + model only; paths and driver state go in `get_description()`
   ([ascom-contract](.github/instructions/ascom-contract.instructions.md#name-is-brand-and-model-all-drivers)).
 - Declare every persisted config field in the vendor's catalog schema; prefix every

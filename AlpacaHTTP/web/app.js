@@ -4610,6 +4610,8 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (!applyOpticsMm(formData, deviceData, 'apertureDiameter', 'focalLength')) {
             return;
         }
+        // #2818: a checkbox is absent from FormData when unticked, so an unticked box saves false.
+        deviceData.allowRawMotionCommands = formData.has('ioptronAllowRawMotionCommands');
     } else if (deviceData.vendor === 'synscan') {
         deviceData.connectionType = formData.get('synscanConnectionType') || 'auto';
         deviceData.synscanVersion = formData.get('synscanVersion') || 'auto';
@@ -4626,6 +4628,8 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (!applyOpticsMm(formData, deviceData, 'synscanApertureDiameter', 'synscanFocalLength')) {
             return;
         }
+        // #2818: a checkbox is absent from FormData when unticked, so an unticked box saves false.
+        deviceData.allowRawMotionCommands = formData.has('synscanAllowRawMotionCommands');
     } else if (deviceData.vendor === 'skywatcher') {
         deviceData.connectionType = formData.get('skywatcherConnectionType') || 'auto';
         if (deviceData.connectionType === 'serial') {
@@ -4680,6 +4684,8 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (skywatcherLearnSite) {
             deviceData.learnSiteFromClient = skywatcherLearnSite.checked;  // open-astro#444
         }
+        // #2818: a checkbox is absent from FormData when unticked, so an unticked box saves false.
+        deviceData.allowRawMotionCommands = formData.has('skywatcherAllowRawMotionCommands');
     } else if (deviceData.vendor === 'onstep' && normalizeDeviceType(deviceData.deviceType) === 'switch') {
         // The switch's own prefixed names (the FormData collision rule), the telescope's connection fields (#2222).
         deviceData.connectionType = formData.get('onstepSwitchConnectionType') || 'auto';
@@ -4726,6 +4732,8 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (!applyOpticsMm(formData, deviceData, 'onstepApertureDiameter', 'onstepFocalLength')) {
             return;
         }
+        // #2818: a checkbox is absent from FormData when unticked, so an unticked box saves false.
+        deviceData.allowRawMotionCommands = formData.has('onstepAllowRawMotionCommands');
     } else if (deviceData.vendor === 'celestron' && normalizeDeviceType(deviceData.deviceType) === 'focuser') {
         // Focus motor's own USB port: fixed 9600 baud, explicit port only (issue #896).
         deviceData.portPath = (formData.get('celestronFocuserPortPath') || '').trim();
@@ -4766,6 +4774,8 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (!applyOpticsMm(formData, deviceData, 'celestronApertureDiameter', 'celestronFocalLength')) {
             return;
         }
+        // #2818: NexStar only; the CGX backend refuses every Command* string.
+        deviceData.allowRawMotionCommands = deviceData.protocol !== 'cgx-aux' && formData.has('celestronAllowRawMotionCommands');
     } else if (deviceData.vendor === 'bisque') {
         deviceData.host = formData.get('bisqueHost') || 'localhost';
         deviceData.tcpPort = parseInt(formData.get('bisqueTcpPort')) || 3040;
@@ -4804,6 +4814,8 @@ document.getElementById('device-form').addEventListener('submit', async function
                 deviceData.siteElevation = siteElevation;
             }
 
+            // #2818: a checkbox is absent from FormData when unticked, so an unticked box saves false.
+            deviceData.allowRawMotionCommands = formData.has('zwoMountAllowRawMotionCommands');
             const zwoMountSyncTimeCheckbox = document.getElementById('zwo-mount-sync-time-on-connect');
             if (zwoMountSyncTimeCheckbox) {
                 deviceData.syncTimeOnConnect = zwoMountSyncTimeCheckbox.checked;

@@ -34,6 +34,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -1193,5 +1194,79 @@ TEST_CASE("SkyWatcher sync - each Connect exempts its first Sync again", "[skywa
     const int writes_before = mount.frames_seen('E');
     CHECK(sync_refused_invalid_value(*driver, ra, 10.0));
     CHECK(mount.frames_seen('E') == writes_before);
+    driver->set_connected(false);
+}
+
+// #2818: CommandBlind/CommandBool/CommandString send only an inquiry on the Sky-Watcher allow-list unless the
+// device's "Allow raw motion commands" setting is on; a motion or position command is InvalidOperation with nothing
+// sent, which also closes the raw path past the #436 motion limits.
+namespace {
+
+// The three Command* members, each sending @p command.
+std::vector<std::function<void()>> raw_command_members(alpacacore::TelescopeDriver& driver,
+                                                       const std::string& command) {
+    return {[&driver, command] { (void)driver.command_blind(command, true); },
+            [&driver, command] { (void)driver.command_bool(command, true); },
+            [&driver, command] { (void)driver.command_string(command, true); }};
+}
+
+}  // namespace
+
+TEST_CASE("SkyWatcher raw commands - a motion start or a position write is refused with nothing sent (#2818)",
+          "[skywatcher][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    for (const std::string command : {":J1", ":E1000080"}) {
+        for (const auto& member : raw_command_members(*driver, command)) {
+            CAPTURE(command);
+            CHECK(alpacacore::test::error_code_of(member) == alpacacore::AlpacaError::InvalidOperation);
+        }
+    }
+    CHECK(mount.frames_seen('J') == 0);
+    CHECK(mount.frames_seen('E') == 0);
+    CHECK(mount.start_count(1) == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher raw commands - an inquiry with a second frame behind it never reaches the board (#2818)",
+          "[skywatcher][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    // The status poll is parked on the task clock, which this case never moves: every frame after this is ours.
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
+    const int frames_before = mount.frames_seen();
+    // A second ':' restarts the frame on the board, so this one would run :J1.
+    for (const auto& member : raw_command_members(*driver, ":j1:J1")) {
+        CHECK(alpacacore::test::error_code_of(member) == alpacacore::AlpacaError::InvalidOperation);
+    }
+    CHECK(mount.frames_seen() == frames_before);
+    CHECK(mount.start_count(1) == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher raw commands - an inquiry is still sent and answered (#2818)", "[skywatcher][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    const int inquiries_before = mount.frames_seen('e');
+    CHECK(driver->command_string(":e1", false) == "=" + mount.profile().version_reply);
+    CHECK(mount.frames_seen('e') == inquiries_before + 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher raw commands - with Allow raw motion commands on, a motion start reaches the board (#2818)",
+          "[skywatcher][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_allow_raw_motion_commands(true);
+    REQUIRE_NOTHROW(driver->command_blind(":J1", true));
+    CHECK(mount.frames_seen('J') == 1);
     driver->set_connected(false);
 }

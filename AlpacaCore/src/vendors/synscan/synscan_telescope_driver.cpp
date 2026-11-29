@@ -28,6 +28,7 @@
 #include <alpacacore/util/park_slew.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
+#include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/state_snapshot.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
@@ -519,29 +520,37 @@ public:
     }
 
     // The raw pass-through commands check the connection under mutex_ and send with it released (the wrapper
-    // serialises the wire).
+    // serialises the wire). They send only a read on the SynScan allow-list, or any string while the device's
+    // "Allow raw motion commands" setting is on (#2818); the policy check comes after the connection check and
+    // before any I/O, whatever `raw` says.
     std::string command_blind(std::string_view command, bool raw) override {
         (void)raw;
         require_connected();
-        SynScanProtocolWrapper::instance().send_command_blind(std::string(command));
+        const std::string wire = util::checked_raw_command(util::RawCommandProtocol::SynScan, util::kCommandBlindMember,
+                                                           command, allow_raw_motion_commands());
+        SynScanProtocolWrapper::instance().send_command_blind(wire);
         return "";
     }
 
     bool command_bool(std::string_view command, bool raw) override {
         require_connected();
+        const std::string wire = util::checked_raw_command(util::RawCommandProtocol::SynScan, util::kCommandBoolMember,
+                                                           command, allow_raw_motion_commands());
         auto& protocol = SynScanProtocolWrapper::instance();
         if (raw) {
-            std::string response = protocol.send_command(std::string(command));
+            std::string response = protocol.send_command(wire);
             return response == "1";
         }
-        protocol.send_command_blind(std::string(command));
+        protocol.send_command_blind(wire);
         return true;
     }
 
     std::string command_string(std::string_view command, bool raw) override {
         (void)raw;
         require_connected();
-        return SynScanProtocolWrapper::instance().send_command(std::string(command));
+        const std::string wire = util::checked_raw_command(
+            util::RawCommandProtocol::SynScan, util::kCommandStringMember, command, allow_raw_motion_commands());
+        return SynScanProtocolWrapper::instance().send_command(wire);
     }
 
     AlignmentMode get_alignment_mode() const override {
