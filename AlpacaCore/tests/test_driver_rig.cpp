@@ -111,12 +111,14 @@ TEST_CASE("driver_rig - wait_until returns at once when the predicate already ho
 // Falsified by: wait_until() checking the predicate only once, or only at the deadline.
 TEST_CASE("driver_rig - wait_until returns true once another thread makes the predicate hold", "[driver_rig]") {
     std::atomic<bool> flag{false};
+    // The clock starts before the setter: started after it, the setter's 50 ms can begin first and spent reads 49.7 ms.
+    const auto started = std::chrono::steady_clock::now();
     std::thread setter([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         flag = true;
     });
-    bool held = false;
-    const auto spent = timed([&] { held = wait_until([&] { return flag.load(); }, std::chrono::seconds(10)); });
+    const bool held = wait_until([&] { return flag.load(); }, std::chrono::seconds(10));
+    const auto spent = std::chrono::steady_clock::now() - started;
     setter.join();
     CHECK(held);
     CHECK(spent >= std::chrono::milliseconds(50));
