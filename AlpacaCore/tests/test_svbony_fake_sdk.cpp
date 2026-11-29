@@ -21,6 +21,7 @@
 #include <future>
 #include <iterator>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -208,6 +209,36 @@ TEST_CASE("FakeSVBSDK - the sensor temperature its caps list reads", "[svbony][u
     REQUIRE(sdk.get_control_value(17, alpacacore::vendor::svbony::SVBControlType::CurrentTemperature, value, is_auto));
     CHECK(value == 250);
     CHECK_FALSE(is_auto);
+    sdk.close_camera(17);
+}
+
+// #2890: the knobs the driver coverage cases script, each at the fake's own seam.
+TEST_CASE("FakeSVBSDK - edited camera and caps, a refused value read, raw throws and the SDK version",
+          "[svbony][unit][fake-sdk]") {
+    using alpacacore::vendor::svbony::SVBBayerPattern;
+    using alpacacore::vendor::svbony::SVBControlType;
+    alpacacore::test::FakeSVBSDK sdk;
+    sdk.edit_camera([](auto& camera) { camera.bayer_pattern = SVBBayerPattern::GB; });
+    sdk.edit_controls([](auto& caps) { caps.pop_back(); });  // drops CurrentTemperature
+    REQUIRE(sdk.enumerate_cameras().front().bayer_pattern == SVBBayerPattern::GB);
+    sdk.open_camera(17);
+    CHECK(sdk.get_control_caps(17).size() == 4);
+
+    long value = 0;
+    bool is_auto = false;
+    sdk.refuse_next_value_read();
+    CHECK_FALSE(sdk.get_control_value(17, SVBControlType::Gain, value, is_auto));
+    CHECK(sdk.get_control_value(17, SVBControlType::Gain, value, is_auto));  // one-shot
+    CHECK(value == 10);
+
+    sdk.throw_next("get_serial_number", [] { throw std::runtime_error("not an AlpacaException"); });
+    sdk.throw_next("get_serial_number", [] { throw 7; });
+    CHECK_THROWS_AS(sdk.get_serial_number(17), std::runtime_error);
+    CHECK_THROWS_AS(sdk.get_serial_number(17), int);
+    CHECK(sdk.get_serial_number(17) == "fake-17");  // both one-shot
+
+    sdk.set_sdk_version("");
+    CHECK(sdk.get_sdk_version().empty());
     sdk.close_camera(17);
 }
 
@@ -1449,4 +1480,25 @@ TEST_CASE("SVBONY Camera - the watchdog deadline ends the readout loop with no g
     // local frame timeout.
     CHECK(reads == 13);
     wait_for_driver_exception(*camera, "did not complete before its deadline");
+}
+
+// #2890: required_frame_storage() refuses what no SVBONY frame can be, before any buffer is sized.
+TEST_CASE("SVBONY Camera - frame storage refuses non-positive sizes and unsupported formats",
+          "[svbony][camera][unit]") {
+    using alpacacore::vendor::svbony::required_frame_storage;
+    using alpacacore::vendor::svbony::SVBImageType;
+
+    CHECK(required_frame_storage(16, 8, SVBImageType::Rgb24) == 384);
+    for (const auto& [width, height] : {std::pair{0, 8}, std::pair{16, 0}, std::pair{-8, 8}}) {
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { (void)required_frame_storage(width, height, SVBImageType::Raw8); },
+                                              &message) == alpacacore::AlpacaError::DriverException);
+        CHECK(message == "Camera returned invalid image data: SVBONY SDK frame has invalid dimensions");
+    }
+    for (const auto type : {SVBImageType::Rgb32, SVBImageType::Unknown}) {
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { (void)required_frame_storage(16, 8, type); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(message == "Camera returned invalid image data: SVBONY SDK returned an unsupported image format");
+    }
 }
