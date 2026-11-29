@@ -1272,6 +1272,136 @@ int main() {
     }
 
     {
+        // case: WifiManager reports Wi-Fi unavailable without the bus, NetworkManager or a Wi-Fi device
+        auto& nm = fresh_nm();
+        {
+            WifiManager manager("unused");
+            nm.script("sd_bus_default_system", {-ECONNREFUSED, -ECONNREFUSED});
+            EXPECT(!manager.available());
+            EXPECT(wifi_error([&] { manager.status(); }).find("cannot connect to system bus: ") == 0);
+            EXPECT(nm.live_buses() == 0);
+            nm.add_device("eth0", "", 0, 1);  // a wired device only
+            EXPECT(!manager.available());
+            EXPECT((manager.status() == nlohmann::json{{"Available", false}}));
+            nm.add_device("wlan0");
+            nm.script("GetDevices", {-EIO});
+            EXPECT(!manager.available());  // NetworkManager not answering lists no device
+            EXPECT(manager.available());
+            EXPECT(nm.live_buses() == 1);  // one bus, opened once and kept
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager status reports the client device, its association and a hotspot on another interface
+        TemporaryDirectory dir;
+        write_text(dir.path() + "/wifi_country", "US\n");
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0", "AA:AA:AA:AA:AA:01", kCaps2And5AndAp).path;
+        const std::string ap0 = nm.add_device("ap0", "AA:AA:AA:AA:AA:01").path;
+        nm.add_device("eth0", "", 0, 1);
+        const std::string home = nm.add_connection(nm_profile("Home", "uuid-home", "Home"));
+        const std::string hotspot = nm.add_connection(nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap", "ap0"));
+        nm.activate_on(home, wlan0);
+        nm.activate_on(hotspot, ap0);
+        nm.device(wlan0)->active_access_point = nm.add_access_point(wlan0, "Home", 2437, 70);
+        nm.add_access_point(wlan0, "Cabin", 5180, 30);
+        nm.set_ip4(wlan0, {{"192.168.1.20", 24}, {"192.168.1.21", 24}});
+        nlohmann::json status;
+        {
+            WifiManager manager(dir.path());
+            status = manager.status();
+        }
+        const nlohmann::json expected = {{"Available", true},
+                                         {"Device", "wlan0"},
+                                         {"ApDevice", "ap0"},
+                                         {"DeviceCount", 2},
+                                         {"Adapters",
+                                          {{{"Interface", "wlan0"}, {"Mac", "aa:aa:aa:aa:aa:01"}, {"IsAp", false}},
+                                           {{"Interface", "ap0"}, {"Mac", "aa:aa:aa:aa:aa:01"}, {"IsAp", true}}}},
+                                         {"PreferredMac", ""},
+                                         {"WirelessEnabled", true},
+                                         {"Capabilities", {{"Freq2GHz", true}, {"Freq5GHz", true}, {"Ap", true}}},
+                                         {"State", "connected"},
+                                         {"ConnectionId", "Home"},
+                                         {"ConnectionUuid", "uuid-home"},
+                                         {"ApActive", true},
+                                         {"Ssid", "Home"},
+                                         {"SsidHex", "486f6d65"},
+                                         {"FrequencyMhz", 2437},
+                                         {"SignalPercent", 70},
+                                         {"Ip4Address", "192.168.1.20"},
+                                         {"ScanSees5GHz", true},
+                                         {"Country", "US"}};
+        EXPECT(status == expected);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager status names each device state and leaves out what the device does not have
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        nm.wireless_enabled = false;
+        {
+            WifiManager manager("unused");
+            for (const auto& [state, label] :
+                 std::vector<std::pair<std::uint32_t, std::string>>{{20, "unavailable"},
+                                                                    {30, "disconnected"},
+                                                                    {50, "connecting"},
+                                                                    {100, "connected"},
+                                                                    {110, "deactivating"}}) {
+                nm.device(wlan0)->state = state;
+                EXPECT(manager.status().value("State", "") == label);
+            }
+            const auto status = manager.status();
+            EXPECT(!status.contains("ConnectionId") && !status.contains("Ssid") && !status.contains("FrequencyMhz"));
+            EXPECT(status["Ip4Address"] == "" && status["ScanSees5GHz"] == false && status["Country"] == "");
+            EXPECT(status["WirelessEnabled"] == false && status["ApActive"] == false && status["ApDevice"] == "wlan0");
+            EXPECT(status["Adapters"][0]["Mac"] == "" && status["Adapters"][0]["IsAp"] == false);
+            EXPECT((status["Capabilities"] == nlohmann::json{{"Freq2GHz", false}, {"Freq5GHz", false}, {"Ap", false}}));
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager status falls back to empty values when NetworkManager cannot answer a property
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0", "aa:aa:aa:aa:aa:01", kCaps2And5AndAp).path;
+        nm.activate_on(nm.add_connection(nm_profile("Home", "uuid-home", "Home")), wlan0);
+        nm.device(wlan0)->active_access_point = nm.add_access_point(wlan0, "Home", 5180, 70);
+        nm.set_ip4(wlan0, {{"192.168.1.20", 24}});
+        nm.script("Get.Id", {-EIO});
+        nm.script("Get.WirelessCapabilities", {-EIO});
+        nm.script("Get.Ssid", {-EIO});
+        nm.script("Get.AddressData", {-EIO});
+        nm.script("GetAllAccessPoints", {-EIO});
+        nlohmann::json status;
+        {
+            WifiManager manager("unused");
+            status = manager.status();
+        }
+        EXPECT(status["ConnectionId"] == "" && status["ConnectionUuid"] == "uuid-home");
+        EXPECT((status["Capabilities"] == nlohmann::json{{"Freq2GHz", false}, {"Freq5GHz", false}, {"Ap", false}}));
+        EXPECT(status["Ssid"] == "" && status["FrequencyMhz"] == 5180 && status["Ip4Address"] == "");
+        EXPECT(status["ScanSees5GHz"] == false);
+        // The same reads unscripted: the access point list sees 5 GHz.
+        {
+            WifiManager manager("unused");
+            status = manager.status();
+        }
+        EXPECT(status["ConnectionId"] == "Home" && status["Ssid"] == "Home" && status["ScanSees5GHz"] == true);
+        EXPECT(status["Ip4Address"] == "192.168.1.20" && status["Capabilities"]["Freq5GHz"] == true);
+        // An object-path property NetworkManager cannot answer reads as no object.
+        nm.script("Get.ActiveAccessPoint", {-EIO});
+        {
+            WifiManager manager("unused");
+            status = manager.status();
+        }
+        EXPECT(!status.contains("Ssid") && !status.contains("FrequencyMhz") && status["ConnectionId"] == "Home");
+        EXPECT(quiet(nm));
+    }
+
+    {
         // case: WifiManager finds the hotspot interface by its nl80211 type when no profile names it
         auto& nm = fresh_nm();
         nm.add_device("wlan0", "aa:aa:aa:aa:aa:01");
@@ -1321,6 +1451,526 @@ int main() {
     }
 
     {
+        // case: WifiManager picks the hotspot interface by its pinned profile, then by where the hotspot runs
+        auto& nm = fresh_nm();
+        const std::string uap0 = nm.add_device("uap0").path;
+        nm.add_device("wlan0");
+        const std::string hotspot = nm.add_connection(nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap"));
+        nm.activate_on(hotspot, uap0);
+        const auto roles = [&] {
+            WifiManager manager("unused");
+            const auto status = manager.status();
+            return status.value("Device", "") + "/" + status.value("ApDevice", "");
+        };
+        EXPECT(roles() == "wlan0/uap0");  // where the hotspot runs
+        add_setting(nm.connection(hotspot)->settings, "connection", "interface-name", DBusValue::s("wlan0"));
+        EXPECT(roles() == "uap0/wlan0");  // the pin wins
+        nm.connection(hotspot)->settings[0].second.back().second = DBusValue::s("wlan5");
+        EXPECT(roles() == "wlan0/uap0");  // a pin to a missing interface does not
+        // One radio carries both roles, even while it hosts the hotspot.
+        nm.devices.erase(nm.devices.begin() + 1);
+        EXPECT(roles() == "uap0/uap0");
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager scan waits on its clock after the scan request, then lists the access points
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        nm.add_access_point(wlan0, "Home", 2437, 40, 0, 0x100);
+        nm.add_access_point(wlan0, "Home", 5180, 80, 0, 0x100);  // the stronger BSS of the same SSID
+        nm.add_access_point(wlan0, "Home", 2462, 60, 0, 0x100);
+        nm.add_access_point(wlan0, "", 2412, 99);  // hidden
+        nm.add_access_point(wlan0, "Cafe", 2412, 20);
+        nm.add_access_point(wlan0, "Old", 2412, 30, 0x100, 0);
+        nm.add_access_point(wlan0, "Sae", 5200, 50, 0, 0x400);
+        nm.add_access_point(wlan0, "Mixed", 5220, 70, 0, 0x500);
+        alpacacore::test::FakeTaskClock clock;
+        nlohmann::json result;
+        {
+            WifiManager manager("unused", clock);
+            std::thread worker([&] { result = manager.scan(); });
+            const bool parked = clock.wait_for_waiters(1, std::chrono::milliseconds(2000));
+            // Parked on the clock (a hand-off under the clock's mutex): the request went out, no AP was read yet.
+            const bool waiting = nm.count("RequestScan") == 1 && nm.count("GetAllAccessPoints") == 0;
+            clock.advance(std::chrono::milliseconds(1500));
+            worker.join();
+            EXPECT(parked && waiting);
+        }
+        EXPECT(nm.device(wlan0)->scan_requests == 1);
+        const auto bss = [](const char* ssid, std::uint32_t mhz, std::uint32_t signal, const char* security) {
+            return nlohmann::json{{"Ssid", ssid},
+                                  {"SsidHex", alpacahttp::util::ssid_to_hex(ssid)},
+                                  {"FrequencyMhz", mhz},
+                                  {"SignalPercent", signal},
+                                  {"Security", security}};
+        };
+        EXPECT((result == nlohmann::json::array({bss("Home", 5180, 80, "WPA2"), bss("Mixed", 5220, 70, "WPA2/WPA3"),
+                                                 bss("Sae", 5200, 50, "WPA3"), bss("Old", 2412, 30, "WPA"),
+                                                 bss("Cafe", 2412, 20, "Open")})));
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager scan skips the wait and lists cached access points when NetworkManager refuses the scan
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        nm.add_access_point(wlan0, "Cafe", 2412, 20);
+        nm.activate_on(nm.add_connection(nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap")), wlan0);
+        alpacacore::test::FakeTaskClock clock;
+        nlohmann::json result;
+        {
+            WifiManager manager("unused", clock);
+            std::thread worker([&] { result = manager.scan(); });
+            // Asserts a wait that must not happen, so it passes its own short bound.
+            const bool waited = clock.wait_for_waiters(1, std::chrono::milliseconds(200));
+            if (waited) clock.advance(std::chrono::milliseconds(1500));
+            worker.join();
+            EXPECT(!waited);
+        }
+        EXPECT(nm.count("RequestScan") == 1 && nm.device(wlan0)->scan_requests == 0);  // refused: AP mode
+        EXPECT(result.size() == 1 && result[0]["Ssid"] == "Cafe");
+        nm.devices.clear();
+        nm.active.clear();
+        {
+            WifiManager manager("unused", clock);
+            EXPECT(wifi_error([&] { manager.scan(); }) == "no wifi device");
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager switches the radio through NetworkManager's WirelessEnabled and reports a refusal
+        auto& nm = fresh_nm();
+        {
+            WifiManager manager("unused");
+            manager.set_wireless_enabled(false);
+            const auto* set = nm.last("WirelessEnabled");
+            EXPECT(!nm.wireless_enabled && set && set->op == "Set" && set->path == kNmRoot);
+            EXPECT(set->args.size() == 1 && set->args[0].sig == "b" && set->args[0].number == 0);
+            manager.set_wireless_enabled(true);
+            EXPECT(nm.wireless_enabled);
+            nm.script("Set.WirelessEnabled", {-EACCES});
+            EXPECT(wifi_error([&] { manager.set_wireless_enabled(false); }) ==
+                   "set WirelessEnabled failed: scripted failure: Set.WirelessEnabled");
+            EXPECT(nm.wireless_enabled);
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager lists saved Wi-Fi profiles with their mode, priority and whether each is active
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        NmSettings home = nm_profile("Home", "uuid-home", "Home");
+        add_setting(home, "connection", "autoconnect", DBusValue::b(false));
+        add_setting(home, "connection", "autoconnect-priority", DBusValue::i(-3));
+        const std::string home_path = nm.add_connection(home);
+        nm.add_connection(nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap"));
+        nm.add_connection({{"connection",
+                            {{"id", DBusValue::s("Wired")},
+                             {"uuid", DBusValue::s("uuid-wired")},
+                             {"type", DBusValue::s("802-3-ethernet")}}}});
+        const std::string locked = nm.add_connection(nm_profile("Locked", "uuid-locked", "Locked"));
+        nm.add_connection({{"connection",
+                            {{"id", DBusValue::s("Bare")},
+                             {"uuid", DBusValue::s("uuid-bare")},
+                             {"type", DBusValue::s("802-11-wireless")}}}});  // no 802-11-wireless section
+        nm.activate_on(home_path, wlan0);
+        nm.script("GetSettings@" + locked, {-EACCES});  // one NetworkManager will not show: skipped
+        nlohmann::json list;
+        {
+            WifiManager manager("unused");
+            list = manager.profiles();
+        }
+        const auto profile = [](const char* id, const char* uuid, const char* ssid, const char* mode, bool autoconnect,
+                                int priority, bool active) {
+            return nlohmann::json{{"Id", id},
+                                  {"Uuid", uuid},
+                                  {"Ssid", ssid},
+                                  {"SsidHex", alpacahttp::util::ssid_to_hex(ssid)},
+                                  {"Mode", mode},
+                                  {"Autoconnect", autoconnect},
+                                  {"Priority", priority},
+                                  {"Active", active}};
+        };
+        EXPECT((list == nlohmann::json::array({profile("Home", "uuid-home", "Home", "infrastructure", false, -3, true),
+                                               profile("OpenAstro-AP", "uuid-ap", "Rig", "ap", true, 0, false),
+                                               profile("Bare", "uuid-bare", "", "infrastructure", true, 0, false)})));
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager adds a new profile over the bus with the fields NetworkManager needs
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0");
+        nm.add_device("wlan1");  // two radios: the profile is pinned to the client one
+        {
+            WifiManager manager("unused");
+            EXPECT(manager.save_profile("Cabin", "password1", false, 4)["Id"] == "Cabin");
+        }
+        EXPECT(nm.connections.size() == 1);
+        const NmSettings& stored = nm.connections[0].settings;
+        EXPECT(text_of(stored, "connection", "id") == "Cabin" &&
+               text_of(stored, "connection", "type") == "802-11-wireless");
+        EXPECT(text_of(stored, "connection", "interface-name") == "wlan0");
+        EXPECT(find_setting(stored, "connection", "autoconnect")->sig == "b" &&
+               find_setting(stored, "connection", "autoconnect")->number == 0);
+        EXPECT(find_setting(stored, "connection", "autoconnect-priority")->sig == "i" &&
+               find_setting(stored, "connection", "autoconnect-priority")->number == 4);
+        EXPECT(find_setting(stored, "802-11-wireless", "ssid")->sig == "ay" &&
+               text_of(stored, "802-11-wireless", "ssid") == "Cabin");
+        EXPECT(text_of(stored, "802-11-wireless", "mode") == "infrastructure");
+        EXPECT(text_of(stored, "802-11-wireless-security", "key-mgmt") == "wpa-psk" &&
+               text_of(stored, "802-11-wireless-security", "psk") == "password1");
+        EXPECT(find_setting(stored, "ipv4", "method") == nullptr);  // a client profile is not pinned to the AP subnet
+        {
+            WifiManager manager("unused");
+            nm.script("AddConnection", {-EACCES});
+            EXPECT(wifi_error([&] { manager.save_profile("Lodge", "", true, 0); }) ==
+                   "AddConnection failed: scripted failure: AddConnection");
+            nm.script("sd_bus_message_new_method_call", {-ENOMEM});
+            EXPECT(wifi_error([&] {
+                       manager.save_profile("Lodge", "", true, 0);
+                   }).find("AddConnection new_method_call: ") == 0);
+        }
+        EXPECT(nm.connections.size() == 1);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager edits a saved profile in place over the bus and keeps every setting it does not set
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0");
+        nm.add_device("wlan1");
+        NmSettings real = nm_profile("Real Net", "uuid-real", "RealNet");
+        add_setting(real, "connection", "autoconnect", DBusValue::b(true));
+        add_setting(real, "802-11-wireless", "bssid", DBusValue::bytes(std::string("\x00\x11\x22\x33\x44\x55", 6)));
+        add_setting(real, "802-11-wireless", "channel", DBusValue::u(6));
+        add_setting(real, "802-11-wireless", "seen-bssids", DBusValue::bytes(""));
+        add_setting(real, "802-11-wireless-security", "key-mgmt", DBusValue::s("sae"));
+        add_setting(real, "802-11-wireless-security", "psk", DBusValue::s("stored-secret"));
+        add_setting(real, "ipv4", "method", DBusValue::s("manual"));
+        add_setting(
+            real, "ipv4", "address-data",
+            DBusValue::array(
+                "a{sv}",
+                {DBusValue::array(
+                    "{sv}", {DBusValue::entry(DBusValue::s("address"), DBusValue::variant(DBusValue::s("192.0.2.10"))),
+                             DBusValue::entry(DBusValue::s("prefix"), DBusValue::variant(DBusValue::u(24)))})}));
+        add_setting(real, "ipv4", "dns", DBusValue::array("u", {DBusValue::u(0x01020304)}));
+        add_setting(real, "802-1x", "identity", DBusValue::s("observer"));
+        const std::string path = nm.add_connection(real);
+        const std::string open_path = nm.add_connection(nm_profile("Open Net", "uuid-open", "OpenNet"));
+        {
+            WifiManager manager("unused");
+            EXPECT(manager.save_profile("RealNet", "", false, 7)["Id"] == "Real Net");
+            manager.save_profile("OpenNet", "newpassword1", true, 0);
+        }
+        EXPECT(nm.count("AddConnection") == 0 && nm.count("Update") == 2);
+        const NmSettings& kept = nm.connection(path)->settings;
+        EXPECT(text_of(kept, "802-11-wireless-security", "psk") == "stored-secret");  // NetworkManager kept it
+        EXPECT(text_of(kept, "802-11-wireless-security", "key-mgmt") == "sae");
+        EXPECT(text_of(kept, "ipv4", "method") == "manual");
+        const DBusValue* addresses = find_setting(kept, "ipv4", "address-data");
+        EXPECT(addresses && addresses->sig == "aa{sv}" && addresses->items.size() == 1 &&
+               addresses->items[0].items.size() == 2 &&
+               addresses->items[0].items[0].items[1].items[0].text == "192.0.2.10");
+        EXPECT(find_setting(kept, "ipv4", "dns")->items.at(0).number == 0x01020304);
+        EXPECT(text_of(kept, "802-11-wireless", "bssid") == std::string("\x00\x11\x22\x33\x44\x55", 6));
+        EXPECT(find_setting(kept, "802-11-wireless", "channel")->number == 6);
+        EXPECT(find_setting(kept, "802-11-wireless", "seen-bssids") != nullptr);
+        EXPECT(text_of(kept, "802-1x", "identity") == "observer");
+        EXPECT(find_setting(kept, "connection", "autoconnect")->number == 0);
+        EXPECT(find_setting(kept, "connection", "autoconnect-priority")->number == 7);
+        EXPECT(text_of(kept, "connection", "interface-name") == "wlan0");
+        EXPECT(text_of(kept, "connection", "uuid") == "uuid-real" && text_of(kept, "connection", "id") == "Real Net");
+        // The open profile gains the security section it did not have.
+        const NmSettings& secured = nm.connection(open_path)->settings;
+        EXPECT(text_of(secured, "802-11-wireless-security", "key-mgmt") == "wpa-psk" &&
+               text_of(secured, "802-11-wireless-security", "psk") == "newpassword1");
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager reports each bus failure of an in-place profile edit and releases what it read
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0");
+        const std::string path = nm.add_connection(nm_profile("Home", "uuid-home", "Home"));
+        {
+            WifiManager manager("unused");
+            // Listed, then read again for the device roles: the edit's own read is the third.
+            nm.script("GetSettings@" + path, {FakeNmBus::kPass, FakeNmBus::kPass, -EACCES});
+            EXPECT(wifi_error([&] { manager.save_profile("Home", "", true, 0); }) ==
+                   "GetSettings failed: scripted failure: GetSettings@" + path);
+            nm.script("sd_bus_message_new_method_call", {-ENOMEM});
+            EXPECT(wifi_error([&] { manager.save_profile("Home", "", true, 0); }).find("Update new_method_call: ") ==
+                   0);
+            nm.script("Update", {-EACCES});
+            EXPECT(wifi_error([&] { manager.save_profile("Home", "", true, 0); }) ==
+                   "Update (patch) failed: scripted failure: Update");
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager deletes a client profile over the bus and refuses the hotspot and an unknown profile
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0");
+        nm.add_connection(nm_profile("Home", "uuid-home", "Home"));
+        nm.add_connection(nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap"));
+        const std::string cabin = nm.add_connection(nm_profile("Cabin", "uuid-cabin", "Cabin"));
+        {
+            WifiManager manager("unused");
+            manager.delete_profile("uuid-home");
+            EXPECT(nm.connections.size() == 2 && nm.count("Delete") == 1);
+            EXPECT(wifi_error([&] { manager.delete_profile("uuid-ap"); }) ==
+                   "refusing to delete a hotspot profile; use the AP settings");
+            EXPECT(wifi_error([&] { manager.delete_profile("uuid-none"); }) == "no profile with that Uuid");
+            nm.script("Delete", {-EACCES});
+            EXPECT(wifi_error([&] { manager.delete_profile("uuid-cabin"); }) ==
+                   "Delete failed: scripted failure: Delete");
+        }
+        EXPECT(nm.count("Delete") == 2 && nm.connection(cabin) != nullptr);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager activates a profile on its role's device and pins a stale client profile first
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        const std::string ap0 = nm.add_device("ap0").path;
+        const std::string home = nm.add_connection(nm_profile("Home", "uuid-home", "Home", "infrastructure", "wlan9"));
+        nm.add_connection(nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap", "ap0"));
+        {
+            WifiManager manager("unused");
+            manager.connect_profile("uuid-home");  // NetworkManager refuses a profile pinned to another interface
+            EXPECT(text_of(nm.connection(home)->settings, "connection", "interface-name") == "wlan0");
+            const auto* call = nm.last("ActivateConnection");
+            EXPECT(call && call->args[0].text == home && call->args[1].text == wlan0 && call->args[2].text == "/");
+            EXPECT(nm.device(wlan0)->state == 40);
+            manager.connect_profile("uuid-ap");
+            EXPECT(nm.last("ActivateConnection")->args[1].text == ap0 && nm.device(ap0)->active_connection != "/");
+            EXPECT(wifi_error([&] { manager.connect_profile("uuid-none"); }) == "no profile with that Uuid");
+            nm.script("ActivateConnection", {-EACCES});
+            EXPECT(wifi_error([&] { manager.connect_profile("uuid-home"); }) ==
+                   "ActivateConnection failed: scripted failure: ActivateConnection");
+            nm.devices.clear();
+            nm.active.clear();
+            EXPECT(wifi_error([&] { manager.connect_profile("uuid-home"); }) == "no wifi device");
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager reads the hotspot profile, preferring the well-known id over another AP profile
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        {
+            WifiManager manager("unused");
+            EXPECT((manager.get_ap() == nlohmann::json{{"Configured", false}}));
+        }
+        nm.add_connection(nm_profile("Renamed AP", "uuid-renamed", "Old", "ap"));
+        nm.add_connection(nm_profile("Home", "uuid-home", "Home"));
+        NmSettings hotspot = nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap");
+        add_setting(hotspot, "802-11-wireless", "band", DBusValue::s("a"));
+        add_setting(hotspot, "802-11-wireless", "channel", DBusValue::u(36));
+        add_setting(hotspot, "connection", "autoconnect", DBusValue::b(false));
+        nm.activate_on(nm.add_connection(hotspot), wlan0);
+        {
+            WifiManager manager("unused");
+            EXPECT((manager.get_ap() == nlohmann::json{{"Configured", true},
+                                                       {"Ssid", "Rig"},
+                                                       {"SsidHex", "526967"},
+                                                       {"Band", "a"},
+                                                       {"Channel", 36},
+                                                       {"Autoconnect", false},
+                                                       {"Active", true},
+                                                       {"Ip4Address", "172.24.1.1"}}));
+            // Without the well-known profile, the first AP profile is the hotspot.
+            nm.active.clear();
+            nm.device(wlan0)->active_connection = "/";
+            nm.connections.pop_back();
+            const auto fallback = manager.get_ap();
+            EXPECT(fallback["Ssid"] == "Old" && fallback["Active"] == false && fallback["Band"] == "");
+            EXPECT(fallback["Channel"] == 0 && fallback["Autoconnect"] == true);
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager creates the hotspot profile on the shared subnet and starts it on the AP interface
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        nlohmann::json result;
+        {
+            WifiManager manager("unused");
+            result = manager.set_ap("Rig", "password1", "bg", 6, true);
+        }
+        EXPECT(
+            (result == nlohmann::json{
+                           {"Ssid", "Rig"}, {"SsidHex", "526967"}, {"Band", "bg"}, {"Channel", 6}, {"Enabled", true}}));
+        const NmSettings sent = sent_settings(nm, "AddConnection");
+        EXPECT(text_of(sent, "connection", "id") == "OpenAstro-AP" &&
+               text_of(sent, "connection", "type") == "802-11-wireless");
+        EXPECT(find_setting(sent, "connection", "autoconnect")->number == 1);
+        EXPECT(find_setting(sent, "connection", "interface-name") == nullptr &&
+               find_setting(sent, "connection", "uuid") == nullptr);
+        EXPECT(text_of(sent, "802-11-wireless", "mode") == "ap" && text_of(sent, "802-11-wireless", "band") == "bg");
+        EXPECT(find_setting(sent, "802-11-wireless", "channel")->sig == "u" &&
+               find_setting(sent, "802-11-wireless", "channel")->number == 6);
+        EXPECT(text_of(sent, "802-11-wireless", "ssid") == "Rig");
+        EXPECT(text_of(sent, "802-11-wireless-security", "key-mgmt") == "wpa-psk" &&
+               text_of(sent, "802-11-wireless-security", "psk") == "password1");
+        EXPECT(text_of(sent, "ipv4", "method") == "shared");
+        const DBusValue* address = find_setting(sent, "ipv4", "address-data");
+        EXPECT(address && address->sig == "aa{sv}" && address->items.size() == 1 &&
+               address->items[0].items.size() == 2);
+        const auto& pairs = address->items[0].items;
+        EXPECT(pairs[0].items[0].text == "address" && pairs[0].items[1].items[0].text == "172.24.1.1");
+        EXPECT(pairs[1].items[0].text == "prefix" && pairs[1].items[1].items[0].sig == "u" &&
+               pairs[1].items[1].items[0].number == 24);
+        const auto* activate = nm.last("ActivateConnection");
+        EXPECT(activate && activate->args[0].text == nm.connections[0].path && activate->args[1].text == wlan0);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager updates the hotspot profile, keeps its stored passphrase and stops only the hotspot
+        TemporaryDirectory dir;
+        write_text(dir.path() + "/wifi_country", "US\n");
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        const std::string ap0 = nm.add_device("ap0").path;
+        NmSettings hotspot = nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap", "ap0");
+        add_setting(hotspot, "802-11-wireless-security", "key-mgmt", DBusValue::s("wpa-psk"));
+        add_setting(hotspot, "802-11-wireless-security", "psk", DBusValue::s("stored-secret"));
+        const std::string path = nm.add_connection(hotspot);
+        const std::string home = nm.add_connection(nm_profile("Home", "uuid-home", "Home"));
+        nm.activate_on(home, wlan0);
+        nm.activate_on(path, ap0);
+        {
+            WifiManager manager(dir.path());
+            manager.set_ap("Rig5", "", "a", 0, false);
+        }
+        const NmSettings sent = sent_settings(nm, "Update");
+        EXPECT(text_of(sent, "connection", "uuid") == "uuid-ap" &&
+               text_of(sent, "connection", "interface-name") == "ap0");
+        EXPECT(find_setting(sent, "connection", "autoconnect")->number == 0);
+        EXPECT(text_of(sent, "802-11-wireless", "band") == "a" &&
+               find_setting(sent, "802-11-wireless", "channel") == nullptr);
+        EXPECT(text_of(sent, "802-11-wireless-security", "key-mgmt") == "wpa-psk" &&
+               text_of(sent, "802-11-wireless-security", "psk") == "<absent>");
+        EXPECT(text_of(nm.connection(path)->settings, "802-11-wireless-security", "psk") == "stored-secret");
+        EXPECT(text_of(nm.connection(path)->settings, "802-11-wireless", "ssid") == "Rig5");
+        EXPECT(nm.count("DeactivateConnection") == 1 && nm.device(ap0)->active_connection == "/");
+        EXPECT(nm.device(wlan0)->active_connection != "/");
+        {
+            WifiManager manager(dir.path());
+            manager.set_ap("Rig5", "", "a", 0, false);  // already down: nothing to stop
+            EXPECT(nm.count("DeactivateConnection") == 1);
+            nm.activate_on(path, ap0);
+            nm.script("DeactivateConnection", {-EACCES});
+            EXPECT(wifi_error([&] {
+                       manager.set_ap("Rig5", "", "a", 0, false);
+                   }).empty());  // a refused stop is not an error
+            EXPECT(nm.count("DeactivateConnection") == 2);
+            nm.activate_on(home, ap0);  // another profile on the AP interface is not the hotspot: it stays up
+            manager.set_ap("Rig5", "", "a", 0, false);
+            EXPECT(nm.count("DeactivateConnection") == 2);
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager refuses a hotspot without a Wi-Fi device and reports NetworkManager's refusals
+        auto& nm = fresh_nm();
+        {
+            WifiManager manager("unused");
+            const auto set = [&] { manager.set_ap("Rig", "password1", "bg", 0, true); };
+            for (const std::string& bad : {std::string("short"), std::string(64, 'p')}) {
+                EXPECT(wifi_error([&] { manager.set_ap("Rig", bad, "bg", 0, true); }) ==
+                       "Passphrase must be 8-63 characters");
+            }
+            EXPECT(nm.calls.empty());  // refused before NetworkManager is asked
+            EXPECT(wifi_error(set) == "no wifi device");
+            nm.add_device("wlan0");
+            nm.script("AddConnection", {-EACCES});
+            EXPECT(wifi_error(set) == "AddConnection failed: scripted failure: AddConnection");
+            nm.script("ActivateConnection", {-EACCES});
+            EXPECT(wifi_error(set) == "ActivateConnection failed: scripted failure: ActivateConnection");
+            nm.script("Update", {-EACCES});
+            EXPECT(wifi_error(set) == "Update failed: scripted failure: Update");
+            nm.script("sd_bus_message_new_method_call", {-ENOMEM});
+            EXPECT(wifi_error(set).find("Update new_method_call: ") == 0);
+        }
+        EXPECT(nm.connections.size() == 1);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager sets the client adapter over the bus and reports a store it cannot write
+        auto& nm = fresh_nm();
+        nm.add_device("wlan0", "aa:aa:aa:aa:aa:01");
+        nm.add_device("wlan1", "BB:BB:BB:BB:BB:02");
+        const std::string home = nm.add_connection(nm_profile("Home", "uuid-home", "Home", "infrastructure", "wlan0"));
+        TemporaryDirectory dir;
+        {
+            WifiManager manager(dir.path());
+            EXPECT((manager.set_client_adapter("bb:bb:bb:bb:bb:02") ==
+                    nlohmann::json{{"PreferredMac", "bb:bb:bb:bb:bb:02"}, {"Device", "wlan1"}}));
+            EXPECT(text_of(nm.connection(home)->settings, "connection", "interface-name") == "wlan1");
+            const auto status = manager.status();
+            EXPECT(status["Device"] == "wlan1" && status["PreferredMac"] == "bb:bb:bb:bb:bb:02");
+        }
+        write_text(dir.path() + "/blocker", "");
+        {
+            WifiManager manager(dir.path() + "/blocker");  // the state directory is a file
+            EXPECT(wifi_error([&] {
+                       manager.set_client_adapter("aa:aa:aa:aa:aa:01");
+                   }).find("could not store the client adapter in " + dir.path() + "/blocker/wifi_client_adapter: ") ==
+                   0);
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager sets the regulatory country through nl80211 and persists it
+        TemporaryDirectory dir;
+        auto& nm = fresh_nm();
+        nm.nl.cap_net_admin = true;
+        {
+            WifiManager manager(dir.path());
+            EXPECT((manager.get_country() == nlohmann::json{{"Alpha2", ""}}));
+            for (const char* bad : {"us", "USA", "U1", ""}) {
+                EXPECT(wifi_error([&] { manager.set_country(bad); }) ==
+                       "Alpha2 must be a two-letter uppercase ISO country code");
+            }
+            EXPECT(nm.nl.requests.empty());
+            manager.set_country("DE");
+            EXPECT((manager.get_country() == nlohmann::json{{"Alpha2", "DE"}}));
+        }
+        EXPECT(nm.nl.regdom == "DE" && nm.nl.requests.size() == 2);
+        EXPECT(nm.nl.requests[0].type == GENL_ID_CTRL && nm.nl.requests[0].cmd == CTRL_CMD_GETFAMILY &&
+               nm.nl.requests[0].text == "nl80211");
+        EXPECT(nm.nl.requests[1].type == nm.nl.family_id && nm.nl.requests[1].cmd == NL80211_CMD_REQ_SET_REG &&
+               nm.nl.requests[1].text == "DE" && (nm.nl.requests[1].flags & NLM_F_ACK) != 0);
+        std::ifstream stored(dir.path() + "/wifi_country");
+        std::string line;
+        EXPECT(std::getline(stored, line) && line == "DE");
+        // Applied, but the state directory is a file: the persist failure is reported.
+        write_text(dir.path() + "/blocker", "");
+        {
+            WifiManager manager(dir.path() + "/blocker");
+            EXPECT(wifi_error([&] {
+                       manager.set_country("FR");
+                   }).find("country applied but could not persist to " + dir.path() + "/blocker/wifi_country: ") == 0);
+        }
+        EXPECT(nm.nl.regdom == "FR");
+        EXPECT(quiet(nm));
+    }
+
+    {
         // case: WifiManager reports a regulatory change the kernel refused and does not persist it
         TemporaryDirectory dir;
         auto& nm = fresh_nm();  // cap_net_admin false: the kernel answers EPERM
@@ -1331,6 +1981,60 @@ int main() {
             EXPECT((manager.get_country() == nlohmann::json{{"Alpha2", ""}}));
         }
         EXPECT(nm.nl.regdom == "00" && !std::filesystem::exists(dir.path() + "/wifi_country"));
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager reports each netlink failure of a regulatory change and persists nothing
+        TemporaryDirectory dir;
+        auto& nm = fresh_nm();
+        nm.nl.cap_net_admin = true;
+        struct Failure {
+            void (*arrange)(FakeNmBus&);
+            const char* prefix;
+        };
+        const Failure failures[] = {
+            {[](FakeNmBus& f) { f.script("socket", {-EMFILE}); }, "netlink socket: "},
+            {[](FakeNmBus& f) { f.script("send", {-ENOBUFS}); }, "netlink send: "},
+            {[](FakeNmBus& f) { f.nl.withhold_next = true; }, "netlink recv: "},
+            {[](FakeNmBus& f) { f.nl.oversize_next = true; }, "netlink reply truncated ("},
+            {[](FakeNmBus& f) { f.nl.family_present = false; }, "nl80211 family lookup: "},
+            {[](FakeNmBus& f) {
+                 f.nl.family_present = true;
+                 f.nl.family_reply_has_id = false;
+             },
+             "nl80211 family not found (no wireless stack?)"},
+        };
+        {
+            WifiManager manager(dir.path());
+            for (const auto& failure : failures) {
+                failure.arrange(nm);
+                const std::string error = wifi_error([&] { manager.set_country("DE"); });
+                EXPECT(error.find(failure.prefix) == 0);
+                EXPECT(nm.nl.open_sockets() == 0);
+            }
+        }
+        EXPECT(nm.nl.regdom == "00" && !std::filesystem::exists(dir.path() + "/wifi_country"));
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager re-applies the persisted country at startup and never throws
+        TemporaryDirectory dir;
+        auto& nm = fresh_nm();
+        {
+            WifiManager manager(dir.path());
+            manager.apply_persisted_country();  // nothing stored
+            write_text(dir.path() + "/wifi_country", "USA\n");
+            manager.apply_persisted_country();  // not two letters
+            EXPECT(nm.nl.requests.empty());
+            write_text(dir.path() + "/wifi_country", "US\n");
+            manager.apply_persisted_country();  // refused without CAP_NET_ADMIN: reported, not thrown
+            EXPECT(nm.nl.regdom == "00" && nm.nl.requests.size() == 2);
+            nm.nl.cap_net_admin = true;
+            manager.apply_persisted_country();
+            EXPECT(nm.nl.regdom == "US");
+        }
         EXPECT(quiet(nm));
     }
 
