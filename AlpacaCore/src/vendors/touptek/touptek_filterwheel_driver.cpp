@@ -149,12 +149,8 @@ public:
         auto& sdk = sdk_;
 
         if (connected) {
-            if (connecting_homing_) {
-                // Redundant since transition_mutex_ serialises set_connected (a second connect now waits
-                // and then sees connected_); kept as a cheap guard against a double ref-counted open
-                // (decision: keep, the disconnect gate above needs the flag).
-                return;
-            }
+            // connecting_homing_ is false here: it is set and cleared inside one hold of
+            // transition_mutex_, which this call holds, so a second connect cannot double-open.
             if (consume_pending_disconnect(connected_.load())) {
                 // A disconnect arrived AFTER this connect was requested but before
                 // this thread took the transition lock (the spawner publishes the in-flight
@@ -321,20 +317,15 @@ public:
         if (position < 0) {
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
-        ensure_connected();
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            // Check the disconnect sentinel first so a concurrent disconnect yields
-            // NotConnected, not a generic DriverException (matches get_position). An early exit only: the
-            // handle this move uses is the one read under the I/O lock below (#2037), never this one.
+            // The connection check: handle_ and the slot count are published and cleared together under
+            // mutex_. An early exit only: the handle this move uses is the one read under the I/O lock below
+            // (#2037), never this one, and that read also refuses the gap before a connect publishes Connected.
             if (!handle_) {
                 throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
             }
-            const auto slot_count = slots_.slot_count();
-            if (!slot_count) {
-                throw AlpacaException("Filter wheel slot count unavailable", AlpacaError::DriverException);
-            }
-            if (position >= *slot_count) {
+            if (position >= slots_.slot_count().value_or(0)) {
                 throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
             }
         }

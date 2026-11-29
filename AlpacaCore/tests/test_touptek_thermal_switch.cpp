@@ -15,7 +15,10 @@
 #include <alpacacore/vendor/touptek/touptek_thermal_switch_driver.h>
 #include <alpacacore/version.h>
 
+#include <cmath>
+#include <cstddef>
 #include <functional>
+#include <limits>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -299,4 +302,58 @@ TEST_CASE("ToupTek Thermal Switch Driver - a latched link fault is the get_link_
     (void)driver->get_switch_value(0);
     CHECK(driver->get_link_fault().empty());
     driver->set_connected(false);
+}
+
+// --- Line coverage (#2892): each case reaches its lines through FakeToupTekSDK ---
+
+TEST_CASE("ToupTek Thermal Switch Driver - the destructor of a connected switch whose close throws does not throw",
+          "[touptek][switch][unit][coverage]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    fake.fail_from("close_camera");
+    driver.reset();  // a throw out of the destructor would terminate the run
+    CHECK(fake.call_count("close_camera") == 1);
+}
+
+TEST_CASE("ToupTek Thermal Switch Driver - fan off goes ahead when the camera cannot report its cooler",
+          "[touptek][switch][unit][coverage]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+    fake.throw_from.insert("get_tec_enable");
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_switch_name(1) == "Fan");
+    driver->set_switch_value(1, 2.0);
+    const int reads = fake.call_count("get_tec_enable");
+    driver->set_switch_value(1, 0.0);
+    CHECK(fake.call_count("get_tec_enable") == reads + 1);
+    CHECK(driver->get_switch_value(1) == 0.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Thermal Switch Driver - a non-finite or out-of-range value is InvalidValue and writes nothing",
+          "[touptek][switch][unit][coverage]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_switch_name(0) == "DewHeater");  // 0..10
+    for (const double value : {std::nan(""), std::numeric_limits<double>::infinity(), -1.0, 11.0}) {
+        CAPTURE(value);
+        require_alpaca_error([&]() { driver->set_switch_value(0, value); }, alpacacore::AlpacaError::InvalidValue);
+    }
+    CHECK(fake.call_count("put_heat") == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Thermal Switch Driver - the production camera listing numbers what the SDK enumerates",
+          "[touptek][switch][unit][coverage]") {
+    // The real ToupTek library: a runner has no camera, a bench may have some, so only the shape is checked.
+    const auto listed = alpacacore::vendor::touptek::list_touptek_thermal_cameras();
+    for (std::size_t i = 0; i < listed.size(); ++i) {
+        CHECK(listed[i].index == static_cast<int>(i));
+    }
 }
