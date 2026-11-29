@@ -25,6 +25,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -139,6 +140,59 @@ TEST_CASE("ZWO frame-format and USB Limit writes run with a sub-100 ms exposure 
     REQUIRE_FALSE(at_bandwidth.empty());
     for (const long us : at_bandwidth) {
         CHECK(us < kSlowClockAboveUs);
+    }
+}
+
+// Issue #2850 (ASI120MM Mini, SDK 1.41 debug log, Raspberry Pi 4): a bin 2 format written at the fast clock (the short
+// register of #2417) followed by a 2 s exposure, which drops the clock to 24 before the snap, never delivers the
+// frame (EXP_FAILED, then every frame fails until a power cycle); 5.0.2 wrote that format at the long exposure's own
+// clock and worked. Bin 1 keeps the #2417 order: its format stays at the fast clock across a long exposure.
+TEST_CASE("ZWO binned frame format is written in the clock regime of the exposure it serves",
+          "[zwo][camera][unit][usb-bandwidth]") {
+    FakeZWOSDK sdk;
+    alpacacore::test::FakeTaskClock clock;
+    clock.advance(std::chrono::seconds(1));
+    sdk.exposure_clock = &clock;
+    constexpr long kSlowClockAboveUs = 100'000;
+    std::mutex hook_mutex;
+    long register_at_format = -1;
+    std::vector<std::pair<long, long>> format_and_trigger;  // register at the last format write, at the trigger
+    const auto exposure_register = [&] {
+        long value = -1;
+        bool is_auto = false;
+        sdk.raw_get_control_value(sdk.camera.camera_id, FakeZWOSDK::ControlType::Exposure, value, is_auto);
+        return value;
+    };
+    sdk.before_call = [&](const std::string& name) {
+        std::lock_guard lock(hook_mutex);
+        if (name == "set_roi_format") register_at_format = exposure_register();
+        if (name == "start_exposure") format_and_trigger.emplace_back(register_at_format, exposure_register());
+    };
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    connect_camera(*camera);
+    const auto expose = [&](double seconds) {
+        camera->start_exposure(seconds, true);
+        REQUIRE(alpacacore::test::step_until_exposure_end(*camera, clock).has_value());
+        REQUIRE(camera->get_image_ready());
+    };
+    SECTION("bin 2: long, short, long") {
+        camera->set_bin_x(2);
+        expose(2.0);
+        expose(0.05);
+        expose(2.0);
+        std::lock_guard lock(hook_mutex);
+        REQUIRE(format_and_trigger.size() == 3);
+        for (const auto& [at_format, at_trigger] : format_and_trigger) {
+            CHECK(at_format >= 0);
+            CHECK((at_format > kSlowClockAboveUs) == (at_trigger > kSlowClockAboveUs));
+        }
+    }
+    SECTION("bin 1: the format stays at the fast clock") {
+        expose(2.0);
+        std::lock_guard lock(hook_mutex);
+        REQUIRE(format_and_trigger.size() == 1);
+        CHECK(format_and_trigger[0].first >= 0);
+        CHECK(format_and_trigger[0].first < kSlowClockAboveUs);
     }
 }
 
