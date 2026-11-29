@@ -770,7 +770,8 @@ void refused_start_keeps_move_axis(const std::function<void(alpacacore::Telescop
 
 TEST_CASE("Celestron slot - a refused goto start keeps a MoveAxis in motion reported",
           "[celestron][telescope][async][slot]") {
-    refused_start_keeps_move_axis([](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(6.5, 25.0); });
+    refused_start_keeps_move_axis(
+        [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(no_flip_ra_hours(), 25.0); });
 }
 
 TEST_CASE("Celestron slot - a refused park start keeps a MoveAxis in motion reported",
@@ -804,7 +805,8 @@ TEST_CASE("Celestron slot - a refused park start keeps AtHome after FindHome", "
 
 TEST_CASE("Celestron slot - a refused goto start stops the mount when it replaced a goto",
           "[celestron][telescope][async][slot]") {
-    refused_slot_start_stops_mount([](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(6.5, 25.0); });
+    refused_slot_start_stops_mount(
+        [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(no_flip_ra_hours(), 25.0); });
 }
 
 TEST_CASE("Celestron slot - a refused park start stops the mount when it replaced a goto",
@@ -880,7 +882,7 @@ TEST_CASE("Celestron sync - a blocking slew reaps a prior async slew task",
     std::atomic<bool> sync_done{false};
     std::optional<std::string> sync_error;
     std::thread syncer([&] {
-        sync_error = thrown_by([&] { driver->slew_to_coordinates(6.0, 22.0); });
+        sync_error = thrown_by([&] { driver->slew_to_coordinates(no_flip_ra_hours(), 22.0); });
         sync_done.store(true);
     });
     // #2518: the blocking slew's own GOTO reaching the fake proves it claimed the slot. Before that, virtual time
