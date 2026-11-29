@@ -741,8 +741,9 @@ TEST_CASE("ZWO fake SDK - a camera that keeps delivering early frames fails the 
 // Issue #2912 (ASI120MM Mini, SDK 1.41, Pi 5): once a long exposure is stopped, a long start that only rewrote the
 // format at its own slow clock (#2850) hands back a frame begun before it, ready ~390 ms early, start after start,
 // so the exposure after an AbortExposure failed every time with "began before the exposure started after SDK
-// retries" (5 s aborted at 1 s, and 4 s aborted at 0.3 s, 10 of 10 on the rig). Every long trigger now writes the format at the fast clock first, which
-// the rig answered with a fresh frame; the last write before the trigger still runs at the exposure's own clock.
+// retries" (5 s aborted at 1 s, and 4 s aborted at 0.3 s, 10 of 10 on the rig). Every long trigger now writes the
+// format at the fast clock first, which the rig answered with a fresh frame; the last write before the trigger still
+// runs at the exposure's own clock.
 TEST_CASE("ZWO fake SDK - a long exposure after a stopped long exposure delivers a fresh frame",
           "[zwo][camera][unit][capture-session][stale-frame]") {
     TimedExposureRig rig;
@@ -781,7 +782,7 @@ TEST_CASE("ZWO fake SDK - a long exposure after a stopped long exposure delivers
     REQUIRE(static_cast<int>(formats_before_trigger.size()) > starts_before);
     for (const auto& writes : formats_before_trigger) {
         REQUIRE(writes.size() >= 2);
-        CHECK(writes.front() <= 100'000);  // the fast-clock write
+        CHECK(writes.front() <= 100'000);                                 // the fast-clock write
         CHECK(writes.back() == static_cast<long>(duration * 1'000'000));  // #2850: the snap's own clock last
     }
 }
