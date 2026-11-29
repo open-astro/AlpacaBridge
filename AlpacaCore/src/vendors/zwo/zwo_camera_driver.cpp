@@ -1789,8 +1789,9 @@ private:
     // ASI SDK 1.41 (rig SDK debug log, ASI120MM Mini): with the exposure register above 100 ms the SDK runs the
     // sensor at its slowest clock, and a frame-format or USB Limit write there paces RAW16 above the USB Limit
     // (23.95 MB/s at limit 40 instead of 17.20; frames lose bytes on a Pi 4 USB2 path). The SDK reloads the last
-    // exposure from ASIconfig.xml at every open, so the register is set short before those writes; the pacing then
-    // survives a long exposure, and each exposure writes its own value before it triggers.
+    // exposure from ASIconfig.xml at every open, so the register is set short before the connect's and the setters'
+    // writes; at bin 1 the pacing then survives a long exposure. Each exposure writes its own value before it
+    // triggers, and at bin 2 and up rewrites the format at that exposure's clock (#2850, trigger_exposure()).
     void shorten_exposure_register(int camera_id,
                                    const std::unordered_map<ZWOControlType, ZWOControlCaps>& control_caps) {
         long exposure_us = kFormatWriteExposureUs;
