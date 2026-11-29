@@ -853,9 +853,10 @@ std::optional<int> parse_move_axis_lease(std::string_view text) {
     return seconds;
 }
 
-// open-astro#2856: a Connect to a telescope that reads disconnected ends every MoveAxis its lease book still holds:
-// after a lost link nothing this server started runs on, and a relink stop may go out inside this Connect. The 1 s
-// timer does the same on its next tick; this covers a loss and a Connect that both fall between two ticks.
+// open-astro#2856: a Connect to a telescope that reads disconnected or connecting ends every MoveAxis its lease book
+// still holds: after a lost link nothing this server started runs on, and a relink stop may go out inside this
+// Connect. The 1 s timer does the same on its next tick; this covers a loss and a Connect that both fall between
+// two ticks.
 void end_move_axis_motion(alpacacore::AlpacaDriver& device) {
     if (auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(&device)) {
         telescope->move_axis_leases().note_motion_ended();
