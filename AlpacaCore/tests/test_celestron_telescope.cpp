@@ -1566,6 +1566,7 @@ TEST_CASE("Celestron PolledState - a sync and a slew end read back the written s
         if (!named->exchange(true)) body_thread->set_value(std::this_thread::get_id());
     });
     // The shifted position is where the GOTO comes to rest, so the landing gate (#2409) sees it arrive.
+    rig.fake().st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
     driver.slew_to_coordinates_async(1.8438, 46.4077);
     CHECK(driver.get_slewing());
     const auto bound = std::chrono::seconds(5);
@@ -1828,6 +1829,7 @@ struct SlowMountDriver {
         driver = snapshot_driver(server, clock);
         REQUIRE(driver->get_connected());
         cel::set_status_poll_paused_for_testing(*driver, true);
+        st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
     }
     ~SlowMountDriver() { driver->set_connected(false); }
 };
@@ -1976,6 +1978,7 @@ TEST_CASE("Celestron FindHome - the failure stops are skipped when a new goto to
     REQUIRE(st->m_count.load() == 0);
 
     int m_after_goto = -1;
+    st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
     cel::set_failure_stop_hook_for_testing(*driver, [&] {
         driver->slew_to_coordinates_async(1.5, 20.0);
         m_after_goto = st->m_count.load();
@@ -2275,6 +2278,7 @@ TEST_CASE("Celestron Slewing read - a read that lands after AbortSlew is not app
         }
     });
     std::atomic<bool> done{false};
+    st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
     std::thread slewer([&] {
         try {
             driver->slew_to_coordinates(1.5, 20.0);
@@ -2779,6 +2783,7 @@ TEST_CASE("Celestron Link - a cable pulled mid-slew loses the link and the slew 
     rig.connect();
     const auto idle = rig.clock.waiter_count();  // the paused poll body
     rig.mount->unplug_on(after_goto());
+    rig.st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
     driver.slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(rig.clock.wait_for_waiters(idle + 1, std::chrono::seconds(5)));  // the GOTO is out, the body waits
     rig.advance(std::chrono::milliseconds(250));  // its first completion read meets the pulled cable

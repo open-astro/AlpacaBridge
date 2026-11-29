@@ -2284,6 +2284,7 @@ public:
             flip_decision.flip = compute_flip(lock, ra, dec, ra_biased, flip_decision.ra_raw, flip_decision.dec_raw);
             check_connected();
             check_not_parked_locked("SlewToCoordinates");
+            if (flip_decision.flip) refuse_forced_flip("SlewToCoordinates");
         }
         claim_slew_locked();  // supersedes a slew, park or pulse body in flight; none is joined
         const util::MotionClaim mine = slew_claim_;
@@ -2365,6 +2366,7 @@ public:
 
             // The last read that can refuse the slew: nothing is claimed yet, so a throw leaves the mount as it was.
             do_flip = compute_flip(lock, ra, dec, ra_biased, flip_ra, flip_dec);
+            if (do_flip) refuse_forced_flip("SlewToCoordinatesAsync");
 
             {
                 char buf[256];
@@ -4641,6 +4643,15 @@ private:
         ALPACA_LOG_WARN("Celestron", std::string(buf));
     }
 
+    // #2767: the forced flip drives both motors with MC_GOTO_FAST, past the handset's own GOTO and its limits, and has
+    // no rig evidence yet. A GoTo that needs it is refused before the claim: nothing is sent and nothing is published.
+    [[noreturn]] static void refuse_forced_flip(const char* member) {
+        throw AlpacaException(std::string(member) +
+                                  " refused: the target needs a forced meridian flip through the motor pass-through, "
+                                  "which is disabled pending validation",
+                              AlpacaError::InvalidOperation);
+    }
+
     // Determines whether the mount needs a forced meridian flip to reach
     // the target.  Returns true if mc_goto_fast should be used with flipped
     // encoder coordinates; fills ra_raw/dec_raw accordingly (24-bit).
@@ -4679,7 +4690,8 @@ private:
                           "forced meridian flip: curr=%c dest=%d ha=%.2fh "
                           "ra_raw=0x%06X dec_raw=0x%06X",
                           hw_side, dest, ha, ra_raw_out, dec_raw_out);
-            ALPACA_LOG_WARN("Celestron", std::string(buf));
+            // INFO: a GoTo that needs the flip is a client-triggered refusal (#2767, decision 0007 rule 9).
+            ALPACA_LOG_INFO("Celestron", std::string(buf));
         }
         return true;
     }
