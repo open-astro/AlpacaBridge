@@ -351,6 +351,9 @@ public:
                                               ": every stop call failed, will retry.");
             return false;
         }
+        // open-astro#2856: this stop ended every MoveAxis, as an AbortSlew does, so a later slew no route started gets
+        // the configured interval.
+        move_axis_leases_.note_motion_ended();
         return true;
     }
 
@@ -359,7 +362,9 @@ public:
      *
      * The router keeps it: the `moveaxislease` Action sets and reads a client's lease, a MoveAxis the driver
      * accepted is noted against it, and AbortSlew, Park, FindHome, every slew and a disconnect end the MoveAxis
-     * entries. Its mutex is a leaf; no driver lock is ever taken under it.
+     * entries, as do the stops no route sends (open-astro#2856): the silence watchdog's own stop, a Connect (the
+     * router) and a driver's MoveAxis cap, which calls note_axis_stopped() under its state lock. Its mutex is a leaf;
+     * no driver lock is ever taken under it.
      */
     util::MoveAxisLeaseBook& move_axis_leases() noexcept { return move_axis_leases_; }
     const util::MoveAxisLeaseBook& move_axis_leases() const noexcept { return move_axis_leases_; }

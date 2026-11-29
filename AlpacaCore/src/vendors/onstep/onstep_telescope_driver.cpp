@@ -3008,6 +3008,7 @@ private:
             ALPACA_LOG_WARN("OnStep", bound_error_);
             return;
         }
+        move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         bound_error_ = expired;
         manual_axis_slewing_[axis] = false;
         ALPACA_LOG_INFO("OnStep", bound_error_);
