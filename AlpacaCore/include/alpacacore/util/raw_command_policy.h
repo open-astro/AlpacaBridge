@@ -169,6 +169,9 @@ inline constexpr std::array<std::string_view, 205> kOnStepGets = {
     "GXX7",   "GXX8",   "GXY0",   "GXY1",   "GXY2",   "GXY3",  // features: ref:722-729; C4:1077-1080, F4:61-88
     "GXY4",   "GXY5",   "GXY6",   "GXY7",   "GXY8",            // features: ref:723; C4:1080, F4:88
 };
+// The size above is written by hand: too few initializers would pad the list with empty entries, so refuse that.
+static_assert(std::none_of(kOnStepGets.begin(), kOnStepGets.end(), [](std::string_view s) { return s.empty(); }),
+              "kOnStepGets has an empty entry: its declared size is larger than its list");
 inline constexpr std::array<std::string_view, 13> kOnStepOtherReads = {
     "D",    "A?",               // Goto: distance bars, alignment status
     "h?",                       // Home: home and park status
