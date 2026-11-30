@@ -96,6 +96,18 @@ alpacahttp::Response route_request(alpacahttp::Router& router, const std::string
     return router.route(request, 1);
 }
 
+// #2897: the Value of a device request that succeeded (null for a void PUT), or a
+// "refused: ..." string naming the status and body of one that did not.
+nlohmann::json routed_value(alpacahttp::Router& router, const std::string& method, const std::string& path,
+                            const std::string& body = std::string()) {
+    const auto response = route_request(router, method, path, body);
+    const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+    if (response.status_code() != 200 || json.is_discarded() || json.value("ErrorNumber", -1) != 0) {
+        return "refused: HTTP " + std::to_string(response.status_code()) + " " + response.body();
+    }
+    return json.value("Value", nlohmann::json());
+}
+
 // Inflate a gzip body (zlib windowBits 15 + 16) for the log-archive tests.
 std::string gunzip_for_test(const std::string& gz) {
     z_stream stream{};
@@ -12972,6 +12984,26 @@ int main() {
         registry.unregister_device(alpacacore::DeviceType::Switch, 9874);
         registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9875);
         registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9876);
+    }
+
+    {
+        // case: PUT UTCDate one second before the epoch reaches the driver (#2897)
+        // timegm() answers -1 for 1969-12-31T23:59:59, a valid instant. The route took
+        // that for a failed conversion and answered 400, so the driver never saw it.
+        constexpr int kNum = 9933;
+        auto scope = std::make_shared<TelescopeClockStubDriver>(kNum);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(scope));
+        alpacahttp::Router router;
+        router.set_host_clock_hooks([] { return true; },
+                                    [](std::chrono::system_clock::time_point, std::string&) { return false; });
+        const std::string path = "/api/v1/telescope/" + std::to_string(kNum) + "/utcdate";
+        const auto value = routed_value(router, "PUT", path, R"({"UTCDate":"1969-12-31T23:59:59Z"})");
+        if (!value.is_null()) std::cerr << "  PUT utcdate 1969-12-31T23:59:59Z: " << value.dump() << "\n";
+        EXPECT(value.is_null());
+        EXPECT(scope->utc_writes == 1);
+        EXPECT(scope->get_utc_date() == std::chrono::system_clock::from_time_t(-1));
+        registry.unregister_device(alpacacore::DeviceType::Telescope, kNum);
     }
 
     std::cout << "All routing tests passed!\n";
