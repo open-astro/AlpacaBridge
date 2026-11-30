@@ -10,6 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/playerone/playerone_sdk_wrapper.h>
 
@@ -20,6 +21,7 @@
 #include <string>
 #include <utility>
 
+#include "../src/catalog/builtin_descriptors.h"
 #include "catch2_compat.h"
 #include "fake_playerone_camera_c_api.h"
 
@@ -427,4 +429,51 @@ TEST_CASE("Player One camera wrapper translates SDK error categories and keeps t
                   std::string("POAGetCameraPropertiesByID: ") + POAGetErrorString(incoming));
         }
     }
+}
+
+// attachedcameras?vendor=playerone (#2313): the lister reads POAGetCameraProperties, which needs no open, so it lists
+// a camera another holder has open and exposing without a POAOpenCamera and without disturbing it. Index is the
+// position the camera form's cameraIndex selects (the driver's cameras[cameraIndex]), so a slot the SDK cannot read
+// is skipped and the camera after it takes its place.
+TEST_CASE("Player One camera wrapper - the camera lister reports name and SN and opens none",
+          "[playerone][camera-c-api]") {
+    fake::reset();
+    add_camera();
+    add_camera();
+    auto& second = fake::state().cameras[1].properties;
+    second.cameraID = kCameraId + 1;
+    std::strcpy(second.cameraModelName, "Mars-M");
+    second.userCustomID[0] = '\0';
+    std::strcpy(second.SN, "POA002");
+    auto& wrapper = PlayerOneSDKWrapper::instance();
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_playerone_camera_lister(catalog, wrapper);
+
+    OpenCamera held(wrapper);  // a connected camera, exposing
+    wrapper.init_camera(kCameraId);
+    wrapper.start_exposure(kCameraId, true);
+    REQUIRE(fake::state().cameras[0].exposing);
+    const std::size_t opens = fake::state().count("POAOpenCamera");
+
+    auto cameras = catalog.list_cameras("playerone");
+    REQUIRE(cameras.has_value());
+    REQUIRE(cameras->size() == 2);
+    CHECK((*cameras)[0].index == 0);
+    CHECK((*cameras)[0].name == "Uranus-C PRO [Juno]");
+    CHECK((*cameras)[0].serial == "POA001");
+    CHECK((*cameras)[1].index == 1);
+    CHECK((*cameras)[1].name == "Mars-M");
+    CHECK((*cameras)[1].serial == "POA002");
+    CHECK(fake::state().count("POAOpenCamera") == opens);
+    CHECK(fake::state().cameras[0].open);
+    CHECK(fake::state().cameras[0].exposing);
+
+    fake::state().fail_next("POAGetCameraProperties", POA_ERROR_OPERATION_FAILED);  // slot 0 unreadable
+    cameras = catalog.list_cameras("playerone");
+    REQUIRE(cameras.has_value());
+    REQUIRE(cameras->size() == 1);
+    CHECK((*cameras)[0].index == 0);
+    CHECK((*cameras)[0].name == "Mars-M");
+    CHECK(fake::state().count("POAOpenCamera") == opens);
+    wrapper.stop_exposure(kCameraId);
 }
