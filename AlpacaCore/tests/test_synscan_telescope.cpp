@@ -1881,6 +1881,8 @@ TEST_CASE("SynScan Telescope Driver - a Park while a slew body runs and no posit
     rig.handset.goto_never_ends.store(true);
     d.slew_to_coordinates_async(2.0, 46.0);
     REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
+    // Report a declination distinct from the first GOTO's target.
+    rig.handset.set_position("12AB0500,20000500#");
     const int reads_before = rig.handset.command_count('e');
     REQUIRE_NOTHROW(d.park());  // the park position comes from an `e` read, not from a frame
     CHECK(rig.handset.command_count('e') > reads_before);
