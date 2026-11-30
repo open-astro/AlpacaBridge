@@ -622,7 +622,7 @@ TEST_CASE("TaskClock fake - advance cannot lose a wakeup between check and block
     }
 }
 
-TEST_CASE("TaskClock fake - the before_sleep hook runs on the sleeping thread before each sleep",
+TEST_CASE("FakeTaskClock - the before_sleep hook runs on the sleeping thread before each sleep",
           "[util][taskclock][unit]") {
     FakeTaskClock fake;
     int calls = 0;
