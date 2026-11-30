@@ -923,25 +923,21 @@ TEST_CASE("ZWO Dew Heater Switch Driver - a failed close is raised by Disconnect
     fail_close = false;
 }
 
-// A by-index connect lists the cameras first. A camera whose caps read fails there is listed without a heater, so the
-// connect is refused for that and not for the SDK error.
-TEST_CASE("ZWO Dew Heater Switch Driver - a listing whose caps read fails lists the camera without a heater",
+// A by-index connect lists the cameras first. A caps read that fails in that listing is logged and the camera listed
+// without a heater; the connect still binds the pinned index and reads the caps itself.
+TEST_CASE("ZWO Dew Heater Switch Driver - a listing caps read that fails does not fail the connect",
           "[zwo][switch][unit]") {
     FakeDewSdk sdk;
     sdk.cameras = {dew_camera(7, 0, "ZWO ASI290MM Mini")};
-    sdk.before_call = [](const std::string& call) {
-        if (call == "caps") throw std::runtime_error("sdk call failed");
+    int caps_reads = 0;
+    sdk.before_call = [&](const std::string& call) {
+        if (call == "caps" && ++caps_reads == 1) throw std::runtime_error("sdk call failed");
     };
     auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch_by_index(0, 0, sdk);
-    std::string message;
-    try {
-        driver->set_connected(true);
-    } catch (const std::exception& e) {
-        message = e.what();
-    }
-    CHECK_FALSE(driver->get_connected());
-    CHECK_FALSE(message.empty());
-    CHECK(message.find("sdk call failed") == std::string::npos);
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(caps_reads == 2);
+    driver->set_connected(false);
 }
 
 // A listing close that fails is logged; the connect goes on and binds the camera.

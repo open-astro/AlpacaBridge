@@ -1944,3 +1944,17 @@ TEST_CASE("ZWO telescope - a PulseGuide of 0 ms sends no pulse", "[zwo][telescop
     CHECK(rig.mount.count(":Mg") == 0);
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
 }
+
+// AxisRates comes from get_axis_rate_ranges(); the single-range member stays the base contract's, so read it here.
+TEST_CASE("ZWO telescope - the single axis rate range is the MoveAxis maximum on RA and Dec, none on the third axis",
+          "[zwo][telescope][unit]") {
+    Rig rig;
+    const auto primary = rig.driver->get_axis_rate_range(0);
+    const auto secondary = rig.driver->get_axis_rate_range(1);
+    const auto tertiary = rig.driver->get_axis_rate_range(2);
+    CHECK(primary.first == 0.0);
+    CHECK(primary.second > 0.0);
+    CHECK(secondary == primary);
+    CHECK(primary == rig.driver->get_axis_rate_ranges(0).front());
+    CHECK(tertiary == std::pair<double, double>{0.0, 0.0});
+}

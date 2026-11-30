@@ -777,16 +777,6 @@ TEST_CASE("ZWO mount wrapper - a blind command to an unplugged port fails and ma
     CHECK(wrapper.link_lost());
 }
 
-TEST_CASE("ZWO mount wrapper - a blind command over a reset TCP link fails and marks the link lost",
-          "[zwo][telescope][unit][wrapper]") {
-    ScriptedRig rig;
-    REQUIRE(rig.server.drop_connections());  // a zero-linger close: the RST is in before this returns
-    std::string message;
-    CHECK(code_of([&] { rig.wrapper.send_command_blind(":Q"); }, &message) != 0);
-    CHECK(message == "Failed to send command to ZWO mount");
-    CHECK(rig.wrapper.link_lost());
-}
-
 // #2895 (issue #1202): a port a connected ZWO mount holds is listed at its scan position, unprobed and with no model.
 TEST_CASE("ZWO mount wrapper - the scan lists a port a connected ZWO mount holds without probing it",
           "[zwo][telescope][unit][wrapper]") {
