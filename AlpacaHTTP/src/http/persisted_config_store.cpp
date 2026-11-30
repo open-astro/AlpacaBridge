@@ -73,12 +73,17 @@ std::string stored_unique_id(const nlohmann::json& entry) {
     return alpacacore::util::is_keepable_unique_id(value) ? value : std::string();
 }
 
-std::string choose_unique_id(const nlohmann::json& entry, const std::set<std::string>& taken) {
-    std::string value = stored_unique_id(entry);
+// `value` is the entry's stored ID, passed in by value: a local returned by
+// name would leave its exception cleanup on the closing brace (#2897).
+std::string unique_id_or_new(std::string value, const std::set<std::string>& taken) {
     while (value.empty() || taken.count(value) != 0) {
         value = alpacacore::util::generate_unique_id();
     }
     return value;
+}
+
+std::string choose_unique_id(const nlohmann::json& entry, const std::set<std::string>& taken) {
+    return unique_id_or_new(stored_unique_id(entry), taken);
 }
 
 PersistedConfigStore::PersistedConfigStore(const std::filesystem::path& directory)
@@ -90,7 +95,10 @@ bool PersistedConfigStore::matches(const nlohmann::json& entry, const std::strin
 }
 
 PersistedConfigStore::LoadResult PersistedConfigStore::load(const Sanitize& sanitize) {
-    LoadResult result;
+    return load_into(LoadResult{}, sanitize);
+}
+
+PersistedConfigStore::LoadResult PersistedConfigStore::load_into(LoadResult result, const Sanitize& sanitize) {
     bool assigned_unique_ids = false;
     bool dropped_duplicate = false;
     {

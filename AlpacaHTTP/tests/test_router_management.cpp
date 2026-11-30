@@ -1,0 +1,1144 @@
+// AlpacaHTTP
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaHTTP.
+//
+// AlpacaHTTP is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+// The router's management handlers, its common device members and its error
+// paths, each through Router::route() (issue #2897). The WiFi handler runs on the
+// fake NetworkManager bus (fake_nm_bus.cpp is linked in, so the host's system bus
+// is never reached), and the host name and zlib calls go through --wrap seams
+// below. Own working directory: a Router reads config/ relative to the cwd.
+
+#include <alpacacore/alpaca_defs.h>
+#include <alpacacore/alpacadriver.h>
+#include <alpacacore/catalog/device_catalog.h>
+#include <alpacacore/device_registry.h>
+#include <alpacacore/util/logging.h>
+#include <alpacahttp/config.h>
+#include <alpacahttp/request.h>
+#include <alpacahttp/router.h>
+#include <alpacahttp/software_update.h>
+#include <alpacahttp/util/host_timezone.h>
+#include <alpacahttp/util/logging_adapter.h>
+#include <unistd.h>
+#include <zlib.h>
+
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <nlohmann/json.hpp>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "fake_nm_bus.h"
+#include "fake_usb_serial_tree.h"
+#include "route_table_stubs.h"
+#include "test_assert.h"
+
+namespace fs = std::filesystem;
+using alpacacore::DeviceType;
+using alpacacore::logging::LogLevel;
+
+// --wrap seams (CMakeLists.txt): the router's gethostname() and zlib calls.
+namespace {
+bool g_hostname_fails = false;  // gethostname writes a truncated name and fails, as on ENAMETOOLONG
+bool g_deflate_init_fails = false;
+bool g_deflate_fails = false;
+}  // namespace
+
+extern "C" {
+int __real_gethostname(char* name, size_t len);
+int __wrap_gethostname(char* name, size_t len) {
+    if (g_hostname_fails) {
+        std::strncpy(name, "truncated", len);
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    return __real_gethostname(name, len);
+}
+int __real_deflateInit2_(z_streamp strm, int level, int method, int window_bits, int mem_level, int strategy,
+                         const char* version, int stream_size);
+int __wrap_deflateInit2_(z_streamp strm, int level, int method, int window_bits, int mem_level, int strategy,
+                         const char* version, int stream_size) {
+    if (g_deflate_init_fails) return Z_MEM_ERROR;
+    return __real_deflateInit2_(strm, level, method, window_bits, mem_level, strategy, version, stream_size);
+}
+int __real_deflate(z_streamp strm, int flush);
+int __wrap_deflate(z_streamp strm, int flush) {
+    if (g_deflate_fails) return Z_STREAM_ERROR;
+    return __real_deflate(strm, flush);
+}
+}
+
+namespace {
+
+alpacahttp::Response route(alpacahttp::Router& router, const std::string& method, const std::string& path,
+                           const std::string& body = "", const std::string& headers = "") {
+    alpacahttp::Request request;
+    std::ostringstream raw;
+    raw << method << ' ' << path << " HTTP/1.1\r\nHost: localhost\r\n" << headers;
+    if (method != "GET") raw << "Content-Length: " << body.size() << "\r\n";
+    raw << "\r\n" << body;
+    EXPECT(request.parse(raw.str()));
+    return router.route(request, 1);
+}
+
+nlohmann::json json_of(const alpacahttp::Response& response) {
+    return nlohmann::json::parse(response.body(), nullptr, false);
+}
+
+int error_number(const alpacahttp::Response& response) { return json_of(response).value("ErrorNumber", -1); }
+
+std::string error_message(const alpacahttp::Response& response) {
+    return json_of(response).value("ErrorMessage", std::string());
+}
+
+std::string read_text(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// A fresh directory under the test's own working directory, entered for the case.
+struct ScratchCwd {
+    fs::path original = fs::current_path();
+    fs::path dir;
+    explicit ScratchCwd(const std::string& name) : dir(original / "scratch" / name) {
+        std::error_code ec;
+        fs::permissions(dir / "config", fs::perms::owner_all, ec);
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir / "config");
+        fs::current_path(dir);
+    }
+    ~ScratchCwd() {
+        std::error_code ec;
+        fs::current_path(original, ec);
+        fs::permissions(dir / "config", fs::perms::owner_all, ec);
+        fs::remove_all(dir, ec);
+    }
+    ScratchCwd(const ScratchCwd&) = delete;
+    ScratchCwd& operator=(const ScratchCwd&) = delete;
+};
+
+// Captures every log line for one case and throws std::runtime_error from the
+// first line that starts with each of `throw_on`, on the thread that logs it.
+// The sink and level before it are restored.
+class CaseSink {
+public:
+    explicit CaseSink(std::vector<std::string> throw_on = {}) : throw_on_(std::move(throw_on)) {
+        alpacacore::logging::set_log_level(LogLevel::Trace);
+        alpacacore::logging::set_log_sink([this](LogLevel level, std::string_view, std::string_view message) {
+            const std::string text(message);
+            bool hit = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                lines_.emplace_back(level, text);
+                for (auto it = throw_on_.begin(); it != throw_on_.end() && !hit; ++it) {
+                    if (text.rfind(*it, 0) == 0) {
+                        hit = true;
+                        throw_on_.erase(it);  // once per prefix
+                        break;
+                    }
+                }
+            }
+            if (hit) throw std::runtime_error("test sink refused: " + text.substr(0, 40));
+        });
+    }
+    ~CaseSink() {
+        alpacacore::logging::set_log_sink(sink_);
+        alpacacore::logging::set_log_level(level_);
+    }
+    CaseSink(const CaseSink&) = delete;
+    CaseSink& operator=(const CaseSink&) = delete;
+
+    // The level of the first line that starts with `prefix`, if one was logged.
+    std::optional<LogLevel> level_of(std::string_view prefix) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& [level, text] : lines_) {
+            if (text.rfind(prefix, 0) == 0) return level;
+        }
+        return std::nullopt;
+    }
+    bool saw(std::string_view prefix) const { return level_of(prefix).has_value(); }
+
+private:
+    LogLevel level_ = alpacacore::logging::get_log_level();
+    alpacacore::logging::LogSink sink_ = alpacacore::logging::get_log_sink();
+    std::vector<std::string> throw_on_;
+    mutable std::mutex mutex_;
+    std::vector<std::pair<LogLevel, std::string>> lines_;
+};
+
+// A driver of any type with failure knobs. It is not the device class its type
+// names, so a type-specific route finds no dispatcher for it.
+class ProbeDriver : public alpacacore::AlpacaDriver {
+public:
+    ProbeDriver(DeviceType type, int number) : type_(type), number_(number) {}
+    int get_device_number() const override { return number_; }
+    std::string get_name() const override { return "Probe"; }
+    DeviceType get_device_type() const override {
+        if (type_read_fails) throw std::runtime_error("type read refused");
+        return type_;
+    }
+    std::string fallback_unique_id() const override { return "probe-" + std::to_string(number_); }
+    // The registry's capability listing reads the description before the
+    // router does, so it fails only past `description_reads_left` reads.
+    std::string get_description() const override {
+        if (description_reads_left == 0) throw std::runtime_error("description refused");
+        if (description_reads_left > 0) --description_reads_left;
+        return "probe device";
+    }
+    std::string get_driver_info() const override { return "probe driver"; }
+    std::string get_driver_version() const override { return "0.0.1"; }
+    int get_interface_version() const override { return 1; }
+    std::optional<std::string> get_device_firmware() const override {
+        if (queries_fail) throw std::runtime_error("firmware refused");
+        return std::nullopt;
+    }
+    std::optional<std::string> get_device_sdk_version() const override {
+        if (queries_fail) throw std::runtime_error("sdk refused");
+        return std::nullopt;
+    }
+    std::string get_last_connect_error() const override {
+        if (queries_fail) throw std::runtime_error("connect error refused");
+        return {};
+    }
+    bool get_connected() const override { return connected_; }
+    void set_connected(bool connected) override { connected_ = connected; }
+    void connect() override {
+        if (connect_error) std::rethrow_exception(connect_error);
+        connected_ = true;
+    }
+    bool get_connecting() const override {
+        if (on_connecting) {
+            auto hook = std::move(on_connecting);
+            on_connecting = nullptr;
+            hook();
+        }
+        return false;
+    }
+    std::vector<std::string> get_supported_actions() const override { return actions; }
+    std::string command_blind(std::string_view command, bool raw) override {
+        commands.emplace_back("blind:" + std::string(command) + (raw ? ":raw" : ""));
+        return {};
+    }
+    bool command_bool(std::string_view command, bool raw) override {
+        commands.emplace_back("bool:" + std::string(command) + (raw ? ":raw" : ""));
+        return true;
+    }
+    std::string command_string(std::string_view command, bool raw) override {
+        commands.emplace_back("string:" + std::string(command) + (raw ? ":raw" : ""));
+        return "reply";
+    }
+    void adopt_legacy_state() override {
+        if (state_moves_fail) throw std::runtime_error("legacy state refused");
+    }
+    void apply_power_on_state(bool) override {
+        if (state_moves_fail) throw std::runtime_error("power-on state refused");
+    }
+
+    bool type_read_fails = false;
+    bool queries_fail = false;           // firmware, SDK version and last connect error
+    mutable int description_reads_left = -1;  // -1: never fails
+    bool state_moves_fail = false;
+    std::exception_ptr connect_error;
+    mutable std::function<void()> on_connecting;
+    std::vector<std::string> actions;
+    std::vector<std::string> commands;
+
+private:
+    DeviceType type_;
+    int number_;
+    bool connected_ = false;
+};
+
+class ProbeTelescope : public route_table_stubs::TelescopeStub {
+public:
+    using TelescopeStub::TelescopeStub;
+    void set_aperture_diameter(double) override {
+        if (aperture_fails) throw std::runtime_error("aperture refused");
+    }
+    std::vector<std::string> get_supported_actions() const override { return actions; }
+    bool aperture_fails = false;
+    std::vector<std::string> actions;
+};
+
+struct Registered {
+    std::shared_ptr<alpacacore::AlpacaDriver> device;
+    explicit Registered(std::shared_ptr<alpacacore::AlpacaDriver> d) : device(std::move(d)) {
+        EXPECT(alpacacore::management::DeviceRegistry::instance().register_device(device));
+    }
+    ~Registered() {
+        alpacacore::management::DeviceRegistry::instance().unregister_device(device->get_device_type(),
+                                                                             device->get_device_number());
+    }
+    Registered(const Registered&) = delete;
+    Registered& operator=(const Registered&) = delete;
+};
+
+void unregister(DeviceType type, int number) {
+    alpacacore::management::DeviceRegistry::instance().unregister_device(type, number);
+}
+
+// One catalog entry ("uuu" focuser or telescope) whose factory builds a probe.
+namespace catalog = alpacacore::catalog;
+const catalog::Field<std::int64_t> kCount{.key = "count", .default_value = 1};
+const catalog::Field<std::string> kPortPath{.key = "portPath", .default_value = "", .role = catalog::Role::PortPath};
+const std::vector<catalog::FieldRef>& uuu_fields() {
+    static const std::vector<catalog::FieldRef> fields{kCount.ref(), kPortPath.ref()};
+    return fields;
+}
+catalog::Schema uuu_schema(DeviceType type) {
+    catalog::Schema schema;
+    schema.key = {"uuu", type};
+    schema.display_name = "Uuu Probe";
+    schema.build_option = "ALPACACORE_ENABLE_UUU";
+    schema.fields = uuu_fields();
+    return schema;
+}
+
+std::string today_log_name() { return alpacahttp::util::current_log_filename(); }
+
+}  // namespace
+
+int main() {
+    std::cout << "Testing router management handlers...\n";
+
+    {
+        // case: GET loglevel names the Debug and Error levels
+        const CaseSink sink;
+        alpacahttp::Router router;
+        alpacacore::logging::set_log_level(LogLevel::Debug);
+        EXPECT(json_of(route(router, "GET", "/management/v1/loglevel"))["Value"]["Level"] == "DEBUG");
+        alpacacore::logging::set_log_level(LogLevel::Error);
+        EXPECT(json_of(route(router, "GET", "/management/v1/loglevel"))["Value"]["Level"] == "ERROR");
+    }
+
+    {
+        // case: PUT loglevel refuses a body that is not JSON and one without a level
+        const ScratchCwd cwd("loglevel-refusals");
+        const CaseSink sink;
+        alpacahttp::Router router;
+        const auto not_json = route(router, "PUT", "/management/v1/loglevel", "level=DEBUG");
+        EXPECT(error_number(not_json) == 0x401 && error_message(not_json) == "Invalid JSON payload");
+        const auto no_level = route(router, "PUT", "/management/v1/loglevel", R"({"Lvl":"DEBUG"})");
+        EXPECT(error_number(no_level) == 0x402 &&
+               error_message(no_level) == "Request must include a 'level' property");
+    }
+
+    {
+        // case: PUT loglevel applies a level whose save throws and warns
+        // The save logs its own failure; a throw from that line is a save that throws.
+        const ScratchCwd cwd("loglevel-unsaved");
+        fs::remove_all("config");
+        std::ofstream("config") << "a file where the directory should be";
+        const CaseSink sink({"Failed to persist log level: "});
+        alpacahttp::Router router;
+        const auto response = route(router, "PUT", "/management/v1/loglevel", R"({"level":"WARNING"})");
+        EXPECT(error_number(response) == 0);
+        EXPECT(alpacacore::logging::get_log_level() == LogLevel::Warn);
+        EXPECT(sink.level_of("Failed to persist log level: test sink refused") == LogLevel::Warn);
+        fs::remove("config");
+    }
+
+    {
+        // case: PUT loglevel answers a failure after the level is set with the failure envelope
+        const ScratchCwd cwd("loglevel-failure");
+        const CaseSink sink({"Log level set to"});
+        alpacahttp::Router router;
+        const auto response = route(router, "PUT", "/management/v1/loglevel?ClientTransactionID=5",
+                                    R"({"level":"INFO"})");
+        EXPECT(error_number(response) == 0x500);
+        EXPECT(error_message(response).rfind("Failed to update log level: test sink refused", 0) == 0);
+        EXPECT(json_of(response).value("ClientTransactionID", 0) == 5);
+    }
+
+    {
+        // case: a description write escapes quotes, backslashes and control characters in the config file
+        const ScratchCwd cwd("description-escape");
+        std::ofstream("config.yaml") << "server:\n  name: \"x\"\n";
+        alpacahttp::Router router;
+        router.set_config_path((cwd.dir / "config.yaml").string());
+        const nlohmann::json body{{"Location", std::string("a\\b\"c\nd\re\tf\x01g")}, {"ClientTransactionID", 77}};
+        const auto response = route(router, "PUT", "/management/v1/description", body.dump());
+        EXPECT(error_number(response) == 0);
+        EXPECT(json_of(response).value("ClientTransactionID", 0) == 77);
+        EXPECT(read_text("config.yaml").find(R"(location: "a\\b\"c\nd\re\tfg")") != std::string::npos);
+        alpacahttp::Config reread;
+        EXPECT(reread.load("config.yaml"));
+        EXPECT(reread.location() == "a\\b\"c\nd\re\tfg");
+    }
+
+    {
+        // case: a description write that fails after its checks is a DriverError logged at ERROR
+        const ScratchCwd cwd("description-failure");
+        const CaseSink sink({"syncSystemClockFromClients"});
+        alpacahttp::Router router;
+        const auto response = route(router, "PUT", "/management/v1/description", R"({"SyncSystemClockFromClients":true})");
+        EXPECT(response.status_code() == 200);
+        EXPECT(error_number(response) == 0x500);
+        EXPECT(sink.level_of("Error writing description: ") == LogLevel::Error);
+    }
+
+    {
+        // case: AllowedHosts refuses an entry with no label and one longer than 253 characters
+        const ScratchCwd cwd("allowed-hosts");
+        alpacahttp::Router router;
+        // Five labels of 50 characters and four dots: 254 characters.
+        std::string long_name = std::string(50, 'a');
+        for (int label = 1; label < 5; ++label) long_name += "." + std::string(50, 'a');
+        EXPECT(long_name.size() == 254);
+        for (const std::string& entry : {std::string("."), long_name}) {
+            const nlohmann::json body{{"AllowedHosts", entry}};
+            const auto response = route(router, "PUT", "/management/v1/description", body.dump());
+            EXPECT(response.status_code() == 400);
+            EXPECT(error_number(response) == 0x401);
+        }
+        const nlohmann::json longest{{"AllowedHosts", long_name.substr(1)}};
+        EXPECT(error_number(route(router, "PUT", "/management/v1/description", longest.dump())) == 0);
+    }
+
+    {
+        // case: a host name that cannot be read whole is not trusted by the Host check
+        const ScratchCwd cwd("hostname-failure");
+        g_hostname_fails = true;
+        alpacahttp::Router router;
+        g_hostname_fails = false;
+        router.set_host_check_enabled(true);
+        EXPECT(route(router, "GET", "/management/v1/apiversions").status_code() == 200);  // localhost passes
+        alpacahttp::Request request;
+        EXPECT(request.parse("GET /management/v1/apiversions HTTP/1.1\r\nHost: truncated\r\n\r\n"));
+        EXPECT(router.route(request, 1).status_code() == 403);
+    }
+
+    {
+        // case: a moveaxislease value with surrounding spaces is read as its number
+        auto telescope = std::make_shared<route_table_stubs::TelescopeStub>(9701);
+        telescope->set_connected(true);
+        const Registered registered(telescope);
+        alpacahttp::Router router;
+        const auto read = route(router, "PUT", "/api/v1/telescope/9701/action", "Action=moveaxislease&Parameters=%20%20");
+        EXPECT(error_number(read) == 0 && json_of(read).value("Value", "") == "0");
+        const auto cleared =
+            route(router, "PUT", "/api/v1/telescope/9701/action", "Action=moveaxislease&Parameters=%200%20");
+        EXPECT(error_number(cleared) == 0 && json_of(cleared).value("Value", "") == "0");
+    }
+
+    {
+        // case: a moveaxislease past the book's 256 leases is InvalidOperation
+        auto telescope = std::make_shared<route_table_stubs::TelescopeStub>(9720);
+        telescope->set_connected(true);
+        const Registered registered(telescope);
+        auto now = std::chrono::steady_clock::now();
+        alpacahttp::Router router([](catalog::DeviceCatalog&) {}, 0, [&now] { return now; });
+        const std::string base = "/api/v1/telescope/9720/";
+        const auto lease = [&](int client) {
+            const std::string id = "&ClientID=" + std::to_string(client);
+            EXPECT(error_number(route(router, "PUT", base + "connected", "Connected=true" + id)) == 0);
+            return route(router, "PUT", base + "action", "Action=moveaxislease&Parameters=30" + id);
+        };
+        for (int client = 0; client < 256; ++client) {
+            EXPECT(error_number(lease(client)) == 0);
+        }
+        now += std::chrono::minutes(11);  // the registrations go stale; the leases stay in the book
+        const auto refused = lease(1000);
+        EXPECT(error_number(refused) == 0x40B);
+        EXPECT(error_message(refused) == "moveaxislease: 256 clients already hold a MoveAxis lease on this telescope");
+    }
+
+    {
+        // case: a device whose type names a class it is not gets NotImplemented and is skipped by the watchdog
+        const Registered registered(std::make_shared<ProbeDriver>(DeviceType::Telescope, 9702));
+        alpacahttp::Router router;
+        router.set_motion_watchdog_interval(std::chrono::seconds(1));
+        router.run_motion_watchdogs(std::chrono::steady_clock::now());
+        const auto response = route(router, "GET", "/api/v1/telescope/9702/altitude");
+        EXPECT(response.status_code() == 200 && error_number(response) == 0x400);
+        EXPECT(error_message(response) == "Method 'altitude' not yet implemented for device type Telescope");
+    }
+
+    {
+        // case: an unknown path echoes the query ClientTransactionID in its 404
+        alpacahttp::Router router;
+        const auto response = route(router, "GET", "/nothing/here?ClientTransactionID=31");
+        EXPECT(response.status_code() == 404);
+        EXPECT(json_of(response).value("ClientTransactionID", 0) == 31);
+    }
+
+    {
+        // case: a handler failure that escapes its handler is answered as an internal error
+        const CaseSink sink({"Handling setup endpoint"});
+        alpacahttp::Router router;
+        const auto response = route(router, "GET", "/setup/v1/focuser/0/setup");
+        EXPECT(response.status_code() == 200 && error_number(response) == 0x500);
+        EXPECT(error_message(response).rfind("Internal server error: test sink refused", 0) == 0);
+        EXPECT(sink.level_of("Router error: ") == LogLevel::Error);
+    }
+
+    {
+        // case: a setup page request for a device answers the stub page
+        alpacahttp::Router router;
+        const auto response = route(router, "GET", "/setup/v1/telescope/3/setup");
+        EXPECT(response.status_code() == 200);
+        EXPECT(response.get_header("Content-Type") == "text/html");
+        EXPECT(response.body().find("does not expose a custom setup page") != std::string::npos);
+    }
+
+    {
+        // case: a device method on a verb the parser does not know names it UNKNOWN in the 400
+        const Registered registered(std::make_shared<ProbeDriver>(DeviceType::Focuser, 9703));
+        alpacahttp::Router router;
+        const auto response = route(router, "PATCH", "/api/v1/focuser/9703/connected", "Connected=true");
+        EXPECT(response.status_code() == 400);
+        EXPECT(response.body() == "Method 'connected' does not accept UNKNOWN");
+    }
+
+    {
+        // case: a device failure outside the device call is a DriverError logged at ERROR
+        const CaseSink sink;
+        auto probe = std::make_shared<ProbeDriver>(DeviceType::Focuser, 9704);
+        const Registered registered(probe);
+        probe->type_read_fails = true;
+        alpacahttp::Router router;
+        const auto response = route(router, "PUT", "/api/v1/focuser/9704/connected", "Connected=true");
+        probe->type_read_fails = false;
+        EXPECT(response.status_code() == 200 && error_number(response) == 0x500);
+        EXPECT(error_message(response) == "type read refused");
+        EXPECT(sink.level_of("Device error: ") == LogLevel::Error);
+    }
+
+    {
+        // case: Connected=true and Connect refuse a device removed while they wait for it
+        auto probe = std::make_shared<ProbeDriver>(DeviceType::Focuser, 9705);
+        alpacahttp::Router router;
+        for (const std::string member : {"connected", "connect"}) {
+            const Registered registered(probe);
+            probe->on_connecting = [] { unregister(DeviceType::Focuser, 9705); };
+            const auto response = route(router, "PUT", "/api/v1/focuser/9705/" + member, "Connected=true&ClientID=3");
+            EXPECT(error_number(response) == 0x40B && error_message(response) == "Device has been removed");
+            EXPECT(!probe->get_connected());
+        }
+    }
+
+    {
+        // case: a connect that throws keeps its error and drops the caller's registration
+        auto probe = std::make_shared<ProbeDriver>(DeviceType::Focuser, 9706);
+        const Registered registered(probe);
+        alpacahttp::Router router;
+        const auto active = [&] {
+            const auto listing = json_of(route(router, "GET", "/management/v1/configureddevices"));
+            for (const auto& device : listing["Value"]) {
+                if (device.value("DeviceNumber", -1) == 9706 && device.value("DeviceType", "") == "Focuser") {
+                    return device.value("ActiveClients", -1);
+                }
+            }
+            return -1;
+        };
+        const std::string web_ui = "X-AlpacaBridge-Client: web-ui\r\n";
+        probe->connect_error = std::make_exception_ptr(
+            alpacacore::AlpacaException("busy", alpacacore::AlpacaError::InvalidOperation));
+        auto response = route(router, "PUT", "/api/v1/focuser/9706/connected", "Connected=true&ClientID=4", web_ui);
+        EXPECT(error_number(response) == 0x40B && error_message(response) == "busy");
+        EXPECT(active() == 0);
+        probe->connect_error = std::make_exception_ptr(std::runtime_error("port vanished"));
+        response = route(router, "PUT", "/api/v1/focuser/9706/connected", "Connected=true&ClientID=4", web_ui);
+        EXPECT(error_number(response) == 0x500 && error_message(response) == "port vanished");
+        EXPECT(active() == 0);
+    }
+
+    {
+        // case: SupportedActions passes the driver's actions and lists moveaxislease once
+        auto telescope = std::make_shared<ProbeTelescope>(9707);
+        telescope->set_connected(true);
+        telescope->actions = {"Park", "MoveAxisLease"};
+        const Registered registered(telescope);
+        auto probe = std::make_shared<ProbeDriver>(DeviceType::Focuser, 9707);
+        probe->actions = {"Alpha", "Beta"};
+        const Registered registered_probe(probe);
+        alpacahttp::Router router;
+        EXPECT(json_of(route(router, "GET", "/api/v1/telescope/9707/supportedactions"))["Value"] ==
+               nlohmann::json::array({"Park", "MoveAxisLease"}));
+        EXPECT(json_of(route(router, "GET", "/api/v1/focuser/9707/supportedactions"))["Value"] ==
+               nlohmann::json::array({"Alpha", "Beta"}));
+    }
+
+    {
+        // case: Action and Command members read JSON bodies, refuse wrong JSON types and read a form Raw
+        auto probe = std::make_shared<ProbeDriver>(DeviceType::Focuser, 9708);
+        const Registered registered(probe);
+        alpacahttp::Router router;
+        const std::string base = "/api/v1/focuser/9708/";
+        EXPECT(route(router, "PUT", base + "action", R"({"Action":5})").status_code() == 400);
+        for (const std::string member : {"commandblind", "commandbool", "commandstring"}) {
+            EXPECT(route(router, "PUT", base + member, R"({"Command":5})").status_code() == 400);
+            EXPECT(route(router, "PUT", base + member, R"({"Command":"x","Raw":5})").status_code() == 400);
+            EXPECT(error_number(route(router, "PUT", base + member, R"({"Command":"a","Raw":true})")) == 0);
+            EXPECT(error_number(route(router, "PUT", base + member, R"({"Command":"b","Raw":"false"})")) == 0);
+            EXPECT(error_number(route(router, "PUT", base + member, "Command=c&Raw=true")) == 0);
+        }
+        EXPECT((probe->commands == std::vector<std::string>{"blind:a:raw", "blind:b", "blind:c:raw", "bool:a:raw",
+                                                            "bool:b", "bool:c:raw", "string:a:raw", "string:b",
+                                                            "string:c:raw"}));
+    }
+
+    {
+        // case: the root and apiversions requests echo the query ClientTransactionID
+        alpacahttp::Router router;
+        EXPECT(json_of(route(router, "GET", "/api?ClientTransactionID=41")).value("ClientTransactionID", 0) == 41);
+        EXPECT(json_of(route(router, "GET", "/management/v1/apiversions?ClientTransactionID=42"))
+                   .value("ClientTransactionID", 0) == 42);
+    }
+
+    {
+        // case: apiversions answers a failure after its reply is built with the error envelope
+        const CaseSink sink({"API versions response"});
+        alpacahttp::Router router;
+        const auto response = route(router, "GET", "/management/v1/apiversions?ClientTransactionID=43");
+        EXPECT(error_number(response) == 0x500 && json_of(response).value("ClientTransactionID", 0) == 43);
+        EXPECT(sink.level_of("Error getting API versions: ") == LogLevel::Error);
+    }
+
+    {
+        // case: devicecatalog answers a descriptor it cannot describe with the error envelope
+        static const std::vector<catalog::FieldRef> bad_fields = [] {
+            catalog::FieldRef field;
+            field.key = "names";
+            field.kind = catalog::FieldRef::Kind::StringList;
+            field.default_value = std::string("not a list");
+            return std::vector<catalog::FieldRef>{field};
+        }();
+        const CaseSink sink;
+        alpacahttp::Router router([](catalog::DeviceCatalog& c) {
+            catalog::Schema schema = uuu_schema(DeviceType::Focuser);
+            schema.fields = bad_fields;
+            c.add(std::move(schema));
+        });
+        const auto response = route(router, "GET", "/management/v1/devicecatalog");
+        EXPECT(error_number(response) == 0x500);
+        EXPECT(sink.level_of("Error getting device catalog: ") == LogLevel::Error);
+        const CaseSink throwing({"Error getting device catalog"});
+        EXPECT(error_message(route(router, "GET", "/management/v1/devicecatalog"))
+                   .rfind("Internal server error: test sink refused", 0) == 0);
+    }
+
+    {
+        // case: configureddevices leaves out what a driver fails to report and still lists it
+        auto probe = std::make_shared<ProbeDriver>(DeviceType::Focuser, 9709);
+        probe->queries_fail = true;
+        const Registered registered(probe);
+        probe->description_reads_left = 1;  // the registry's read, then the router's fails
+        const CaseSink sink;
+        alpacahttp::Router router;
+        const nlohmann::json* listed = nullptr;
+        const auto devices = json_of(route(router, "GET", "/management/v1/configureddevices"))["Value"];
+        for (const auto& device : devices) {
+            if (device.value("DeviceNumber", -1) == 9709) listed = &device;
+        }
+        EXPECT(listed != nullptr && !listed->contains("Description") && !listed->contains("LastConnectError"));
+        for (const char* line : {"Firmware query failed for Probe: firmware refused",
+                                 "SDK version query failed for Probe: sdk refused",
+                                 "Description query failed for Probe: description refused",
+                                 "Connect-error query failed for Probe: connect error refused"}) {
+            EXPECT(sink.level_of(line) == LogLevel::Warn);
+        }
+    }
+
+    {
+        // case: configureddevices and faileddevices answer a listing failure with the error envelope
+        auto probe = std::make_shared<ProbeDriver>(DeviceType::Focuser, 9710);
+        probe->queries_fail = true;
+        const Registered registered(probe);
+        const ScratchCwd cwd("listing-failures");
+        std::ofstream("config/registered_devices.json")
+            << R"([{"vendor":"nope","deviceType":"focuser","deviceNumber":9711}])";
+        alpacahttp::Router router;
+        {
+            const CaseSink sink({"Firmware query failed"});
+            const auto response = route(router, "GET", "/management/v1/configureddevices?ClientTransactionID=8");
+            EXPECT(error_number(response) == 0x500 && json_of(response).value("ClientTransactionID", 0) == 8);
+            EXPECT(sink.level_of("Error getting configured devices: ") == LogLevel::Error);
+        }
+        {
+            // The listing logs nothing, so its failure comes from the error line of an earlier one.
+            const CaseSink sink({"Firmware query failed", "Error getting configured devices"});
+            const auto response = route(router, "GET", "/management/v1/configureddevices");
+            EXPECT(error_message(response).rfind("Internal server error: test sink refused", 0) == 0);
+        }
+        const auto failed = route(router, "GET", "/management/v1/faileddevices?ClientTransactionID=9");
+        EXPECT(json_of(failed).value("ClientTransactionID", 0) == 9);
+        EXPECT(json_of(failed)["Value"].size() == 1);
+        probe->description_reads_left = 0;  // the registry's capability listing fails
+        {
+            const CaseSink sink;
+            const auto refused = route(router, "GET", "/management/v1/faileddevices?ClientTransactionID=10");
+            EXPECT(error_number(refused) == 0x500 && json_of(refused).value("ClientTransactionID", 0) == 10);
+            EXPECT(sink.level_of("Error getting failed devices: description refused") == LogLevel::Error);
+        }
+        {
+            const CaseSink sink({"Error getting failed devices"});
+            EXPECT(error_message(route(router, "GET", "/management/v1/faileddevices"))
+                       .rfind("Internal server error: test sink refused", 0) == 0);
+        }
+        probe->description_reads_left = -1;
+    }
+
+    {
+        // case: attacheddevices lists a HID device and skips a configured entry the catalog cannot read
+        alpacacore::test::FakeUsbSerialTree tree;
+        const ScratchCwd cwd("attached");
+        std::ofstream("config/registered_devices.json")
+            << R"([{"vendor":"uuu","deviceType":"focuser","deviceNumber":9712,"count":"many"},)"
+            << R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9721,"portPath":"/dev/hidraw7"}])";
+        const CaseSink sink;
+        alpacahttp::Router router([](catalog::DeviceCatalog& c) {
+            c.add(uuu_schema(DeviceType::Focuser));
+            c.add_hid_lister({"uuu", DeviceType::Focuser}, [] {
+                return std::vector<catalog::AttachedHidDevice>{{"/dev/hidraw7", "Uuu Hid"}};
+            });
+        });
+        router.set_attached_device_roots(tree.roots());
+        const auto json = json_of(route(router, "GET", "/management/v1/attacheddevices"));
+        bool hid = false;
+        for (const auto& device : json["Value"]["Devices"]) {
+            hid = hid || (device.value("Kind", "") == "hid" && device.value("Port", "") == "/dev/hidraw7" &&
+                          device.value("Name", "") == "Uuu Hid" && device.value("Configured", false) &&
+                          device["ConfiguredAs"] ==
+                              nlohmann::json::array({{{"DeviceType", "Focuser"}, {"DeviceNumber", 9721}}}) &&
+                          device["Candidates"][0]["Config"]["portPath"] == "/dev/hidraw7");
+        }
+        EXPECT(hid);
+        EXPECT(sink.level_of("attacheddevices: skipping configured entry uuu focuser 9712: ") == LogLevel::Debug);
+    }
+
+    {
+        // case: attacheddevices answers a listing failure with the error envelope
+        alpacacore::test::FakeUsbSerialTree tree;
+        const ScratchCwd cwd("attached-failure");
+        const CaseSink sink({"attacheddevices: uuu HID lister failed"});
+        alpacahttp::Router router([](catalog::DeviceCatalog& c) {
+            c.add(uuu_schema(DeviceType::Focuser));
+            c.add_hid_lister({"uuu", DeviceType::Focuser}, []() -> std::vector<catalog::AttachedHidDevice> {
+                throw std::runtime_error("hid_init failed");
+            });
+        });
+        router.set_attached_device_roots(tree.roots());
+        const auto response = route(router, "GET", "/management/v1/attacheddevices?ClientTransactionID=12");
+        EXPECT(error_number(response) == 0x500 && json_of(response).value("ClientTransactionID", 0) == 12);
+        EXPECT(sink.level_of("Error listing attached devices: ") == LogLevel::Error);
+    }
+
+    {
+        // case: web files are served with their content type and never from outside the web root
+        const ScratchCwd cwd("static-files");
+        fs::create_directories("web");
+        for (const char* name : {"a.css", "a.json", "a.svg", "a.png", "a.txt", "plain.html"}) {
+            std::ofstream(fs::path("web") / name) << "body of " << name;
+        }
+        std::ofstream("secret.txt") << "outside";
+        fs::create_symlink(cwd.dir / "secret.txt", "web/escape.txt");
+        std::ofstream("web/locked.css") << "locked";
+        fs::permissions("web/locked.css", fs::perms::none);
+        alpacahttp::Router router;
+        const std::pair<const char*, const char*> types[] = {{"a.css", "text/css"},    {"a.json", "application/json"},
+                                                            {"a.svg", "image/svg+xml"}, {"a.png", "image/png"},
+                                                            {"a.txt", "text/plain"}};
+        for (const auto& [name, type] : types) {
+            const auto response = route(router, "GET", std::string("/web/") + name);
+            EXPECT(response.status_code() == 200 && response.get_header("Content-Type") == type);
+            EXPECT(response.body() == std::string("body of ") + name);
+        }
+        EXPECT(route(router, "GET", "/web/escape.txt").status_code() == 404);
+        EXPECT(route(router, "GET", "/web/locked.css").status_code() == 404);
+        EXPECT(route(router, "GET", "/web/" + std::string(300, 'n') + ".css").status_code() == 404);
+        fs::permissions("web/locked.css", fs::perms::owner_all);
+    }
+
+    {
+        // case: configuredevice answers a refusal with no text with its own message
+        const ScratchCwd cwd("configure-empty-refusal");
+        alpacahttp::Router router([](catalog::DeviceCatalog& c) {
+            catalog::Schema schema = uuu_schema(DeviceType::Focuser);
+            schema.normalize = [](const catalog::DeviceConfig& config, catalog::Source source) {
+                catalog::NormalizeResult result{config, {}, std::nullopt};
+                if (source == catalog::Source::Api) result.rejection = std::string();
+                return result;
+            };
+            c.add(std::move(schema));
+        });
+        const auto response = route(router, "POST", "/management/v1/configuredevice",
+                                    R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9713})");
+        EXPECT(error_number(response) == 0x401);
+        EXPECT(error_message(response) == "Failed to register device. Please verify the configuration.");
+    }
+
+    {
+        // case: configuredevice refuses a config without a device number
+        const ScratchCwd cwd("configure-no-number");
+        alpacahttp::Router router;
+        const auto response =
+            route(router, "POST", "/management/v1/configuredevice", R"({"vendor":"uuu","deviceType":"focuser"})");
+        EXPECT(error_number(response) == 0x401);
+        EXPECT(error_message(response) == "Missing required fields: deviceType, vendor, and deviceNumber");
+    }
+
+    {
+        // case: configuredevice answers a factory failure as a DriverError logged at ERROR
+        const ScratchCwd cwd("configure-factory-failure");
+        const CaseSink sink;
+        alpacahttp::Router router([](catalog::DeviceCatalog& c) {
+            c.add(uuu_schema(DeviceType::Focuser));
+            c.add(catalog::Factory{{"uuu", DeviceType::Focuser},
+                                   [](const catalog::DeviceConfig&, int) -> std::unique_ptr<alpacacore::AlpacaDriver> {
+                                       throw std::runtime_error("factory refused");
+                                   }});
+        });
+        const auto response = route(router, "POST", "/management/v1/configuredevice",
+                                    R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9714})");
+        EXPECT(error_number(response) == 0x500 && error_message(response) == "factory refused");
+        EXPECT(sink.level_of("Error configuring device: factory refused") == LogLevel::Error);
+        const CaseSink throwing({"Error configuring device"});
+        EXPECT(error_message(route(router, "POST", "/management/v1/configuredevice",
+                                   R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9714})"))
+                   .rfind("Internal server error: test sink refused", 0) == 0);
+    }
+
+    {
+        // case: configuredevice registers past a stored peer it cannot read and says why it skipped it
+        const ScratchCwd cwd("configure-peer");
+        std::ofstream("config/registered_devices.json")
+            << R"([{"vendor":"uuu","deviceType":"focuser","deviceNumber":9715,"count":"many"}])";
+        const CaseSink sink({"register_device_from_config: ignoring field"});
+        alpacahttp::Router router([](catalog::DeviceCatalog& c) {
+            c.add(uuu_schema(DeviceType::Focuser));
+            catalog::Factory factory;
+            factory.key = {"uuu", DeviceType::Focuser};
+            factory.bind = [](const catalog::DeviceConfig&, int n, const catalog::BindContext&) {
+                catalog::BindResult result;
+                result.driver = std::make_unique<ProbeDriver>(DeviceType::Focuser, n);
+                return result;
+            };
+            c.add(std::move(factory));
+        });
+        const auto response = route(router, "POST", "/management/v1/configuredevice",
+                                    R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9716})");
+        EXPECT(error_number(response) == 0);
+        EXPECT(sink.level_of("register_device_from_config: ignoring a stored Persisted uuu focuser 9715 as a peer") ==
+               LogLevel::Debug);
+        unregister(DeviceType::Focuser, 9716);
+    }
+
+    {
+        // case: removedevice refuses an unknown device type and answers a failure after the removal
+        const ScratchCwd cwd("remove");
+        alpacahttp::Router router;
+        const auto unknown =
+            route(router, "POST", "/management/v1/removedevice", R"({"deviceType":"gizmo","deviceNumber":1})");
+        EXPECT(error_number(unknown) == 0x401 && error_message(unknown) == "Invalid device type: gizmo");
+        const Registered registered(std::make_shared<ProbeDriver>(DeviceType::Focuser, 9717));
+        const CaseSink sink({"Removed device"});
+        const auto failed =
+            route(router, "POST", "/management/v1/removedevice", R"({"deviceType":"focuser","deviceNumber":9717})");
+        EXPECT(error_number(failed) == 0x500);
+        EXPECT(sink.level_of("Error removing device: ") == LogLevel::Error);
+        const Registered again(std::make_shared<ProbeDriver>(DeviceType::Focuser, 9717));
+        const CaseSink throwing({"Removed device", "Error removing device"});
+        EXPECT(error_message(route(router, "POST", "/management/v1/removedevice",
+                                   R"({"deviceType":"focuser","deviceNumber":9717})"))
+                   .rfind("Internal server error: test sink refused", 0) == 0);
+    }
+
+    {
+        // case: updatedevice refuses a missing device type, answers a driver failure and warns when it cannot save
+        const ScratchCwd cwd("update");
+        std::ofstream("config/registered_devices.json")
+            << R"([{"vendor":"uuu","deviceType":"telescope","deviceNumber":9718}])";
+        std::shared_ptr<ProbeTelescope> made;
+        alpacahttp::Router router([&made](catalog::DeviceCatalog& c) {
+            c.add(uuu_schema(DeviceType::Telescope));
+            c.add(catalog::Factory{{"uuu", DeviceType::Telescope}, [&made](const catalog::DeviceConfig&, int n) {
+                                       auto telescope = std::make_unique<ProbeTelescope>(n);
+                                       made = std::shared_ptr<ProbeTelescope>(telescope.get(), [](auto*) {});
+                                       return std::unique_ptr<alpacacore::AlpacaDriver>(std::move(telescope));
+                                   }});
+        });
+        EXPECT(made != nullptr);
+        const CaseSink sink;
+        const auto missing = route(router, "POST", "/management/v1/updatedevice?ClientTransactionID=21",
+                                   R"({"deviceNumber":9718,"focalLength":1.0})");
+        EXPECT(error_number(missing) == 0x401 && json_of(missing).value("ClientTransactionID", 0) == 21);
+        made->aperture_fails = true;
+        const auto failed = route(router, "POST", "/management/v1/updatedevice",
+                                  R"({"deviceType":"telescope","deviceNumber":9718,"apertureDiameter":0.2})");
+        made->aperture_fails = false;
+        EXPECT(error_number(failed) == 0x500 && error_message(failed) == "aperture refused");
+        EXPECT(sink.level_of("Error updating device: aperture refused") == LogLevel::Error);
+        fs::permissions("config", fs::perms::owner_read | fs::perms::owner_exec);
+        const auto unsaved = route(router, "POST", "/management/v1/updatedevice",
+                                   R"({"deviceType":"telescope","deviceNumber":9718,"focalLength":0.5})");
+        EXPECT(error_number(unsaved) == 0);
+        EXPECT(sink.level_of("Telescope 9718 optics are in use for this session but") == LogLevel::Warn);
+        made->set_connected(true);
+        const auto site = route(router, "PUT", "/api/v1/telescope/9718/sitelatitude", "SiteLatitude=12.5");
+        EXPECT(error_number(site) == 0);
+        EXPECT(sink.level_of("Telescope 9718 (uuu): client siteLatitude = 12.500000 is in use for this session but") ==
+               LogLevel::Warn);
+        fs::permissions("config", fs::perms::owner_all);
+        unregister(DeviceType::Telescope, 9718);
+    }
+
+    {
+        // case: a start logs and goes on when a device cannot move its saved state or apply its power-on state
+        const ScratchCwd cwd("start-state");
+        std::ofstream("config/registered_devices.json")
+            << R"([{"vendor":"uuu","deviceType":"focuser","deviceNumber":9719}])";
+        const CaseSink sink;
+        {
+            alpacahttp::Router router([](catalog::DeviceCatalog& c) {
+                c.add(uuu_schema(DeviceType::Focuser));
+                c.add(catalog::Factory{{"uuu", DeviceType::Focuser}, [](const catalog::DeviceConfig&, int n) {
+                                           auto probe = std::make_unique<ProbeDriver>(DeviceType::Focuser, n);
+                                           probe->state_moves_fail = true;
+                                           return std::unique_ptr<alpacacore::AlpacaDriver>(std::move(probe));
+                                       }});
+            });
+            EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Focuser, 9719) !=
+                   nullptr);
+        }
+        EXPECT(sink.level_of("Could not move the saved state of ") == LogLevel::Warn);
+        EXPECT(sink.level_of("Could not apply the power-on state of ") == LogLevel::Warn);
+        unregister(DeviceType::Focuser, 9719);
+    }
+
+    {
+        // case: a second shutdown while the first callback still runs keeps both delayed threads
+        alpacahttp::Router router;
+        std::mutex mutex;
+        std::condition_variable cv;
+        int entered = 0;
+        bool release = false;
+        router.set_shutdown_callback([&] {
+            std::unique_lock<std::mutex> lock(mutex);
+            ++entered;
+            cv.notify_all();
+            cv.wait_for(lock, std::chrono::seconds(10), [&] { return release; });
+        });
+        EXPECT(route(router, "POST", "/management/v1/shutdown", "{}").status_code() == 200);
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            EXPECT(cv.wait_for(lock, std::chrono::seconds(10), [&] { return entered == 1; }));
+        }
+        EXPECT(route(router, "POST", "/management/v1/shutdown", "{}").status_code() == 200);
+        EXPECT(router.delayed_thread_count_for_test() == 2);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            release = true;
+        }
+        cv.notify_all();
+        router.cancel_delayed_callback();
+    }
+
+    {
+        // case: synctime sets the clock from a Value field
+        alpacahttp::Router router;
+        std::int64_t set_to = 0;
+        router.set_host_clock_hooks([] { return false; },
+                                    [&set_to](std::chrono::system_clock::time_point t, std::string&) {
+                                        set_to = std::chrono::duration_cast<std::chrono::seconds>(t.time_since_epoch())
+                                                     .count();
+                                        return true;
+                                    });
+        const auto response = route(router, "POST", "/management/v1/synctime", R"({"Value":1790467200})");
+        EXPECT(error_number(response) == 0);
+        EXPECT(set_to == 1790467200);
+    }
+
+    {
+        // case: logs serves today's file as text with its download name and reports a file it cannot read
+        const ScratchCwd cwd("logs");
+        fs::create_directories("logdir");
+        const CaseSink sink;
+        EXPECT(alpacahttp::util::configure_log_directory((cwd.dir / "logdir").string(), true) ==
+               (cwd.dir / "logdir").string());
+        alpacacore::logging::set_log_sink([](LogLevel, std::string_view, std::string_view) {});
+        const std::string today = today_log_name();
+        std::ofstream(cwd.dir / "logdir" / today) << "line one\n";
+        alpacahttp::Router router;
+        const auto text = route(router, "GET", "/management/v1/logs?format=TEXT&download=1");
+        EXPECT(text.get_header("Content-Type") == "text/plain" && text.body() == "line one\n");
+        EXPECT(text.get_header("Content-Disposition") == "attachment; filename=\"" + today + "\"");
+        fs::permissions(cwd.dir / "logdir" / today, fs::perms::none);
+        const auto locked = route(router, "GET", "/management/v1/logs");
+        EXPECT(error_number(locked) == 0x500);
+        EXPECT(error_message(locked).rfind("Failed to read log file: ", 0) == 0);
+        fs::permissions(cwd.dir / "logdir" / today, fs::perms::owner_all);
+        alpacahttp::util::configure_log_directory("", false);
+    }
+
+    {
+        // case: logfiles lists, reads, downloads and deletes log files and reports what fails
+        const ScratchCwd cwd("logfiles");
+        const fs::path logdir = cwd.dir / "logdir";
+        fs::create_directories(logdir);
+        const CaseSink sink;
+        EXPECT(alpacahttp::util::configure_log_directory(logdir.string(), true) == logdir.string());
+        alpacacore::logging::set_log_sink([](LogLevel, std::string_view, std::string_view) {});
+        std::ofstream(logdir / "alpacabridge-2020-01-01.log") << "no newline";
+        std::ofstream(logdir / "alpacabridge-2020-01-02.log") << "second\n";
+        alpacahttp::Router router;
+
+        // configure_log_directory() opened today's file too.
+        const auto list = json_of(route(router, "GET", "/management/v1/logfiles"));
+        EXPECT(list["Value"]["Files"].size() == 3);
+        const auto item = route(router, "GET", "/management/v1/logfiles/alpacabridge-2020-01-02.log?download=1");
+        EXPECT(item.body() == "second\n" &&
+               item.get_header("Content-Disposition") == "attachment; filename=\"alpacabridge-2020-01-02.log\"");
+        const auto missing = route(router, "GET", "/management/v1/logfiles/alpacabridge-2020-01-09.log");
+        EXPECT(error_message(missing) == "Failed to read log file: Log file not found");
+
+        fs::permissions(logdir / "alpacabridge-2020-01-02.log", fs::perms::none);
+        const auto archive = route(router, "GET", "/management/v1/logfiles?download=1");
+        fs::permissions(logdir / "alpacabridge-2020-01-02.log", fs::perms::owner_all);
+        EXPECT(archive.get_header("Content-Type") == "application/gzip");
+        std::string text(4096, '\0');
+        {
+            z_stream stream{};
+            EXPECT(inflateInit2(&stream, 15 + 16) == Z_OK);
+            stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(archive.body().data()));
+            stream.avail_in = static_cast<uInt>(archive.body().size());
+            stream.next_out = reinterpret_cast<Bytef*>(text.data());
+            stream.avail_out = static_cast<uInt>(text.size());
+            EXPECT(inflate(&stream, Z_FINISH) == Z_STREAM_END);
+            text.resize(stream.total_out);
+            inflateEnd(&stream);
+        }
+        EXPECT(text.find("===== alpacabridge-2020-01-01.log =====\nno newline\n\n") != std::string::npos);
+        EXPECT(text.find("===== alpacabridge-2020-01-02.log =====\n[unable to read: ") != std::string::npos);
+
+        for (bool* knob : {&g_deflate_init_fails, &g_deflate_fails}) {
+            *knob = true;
+            const auto failed = route(router, "GET", "/management/v1/logfiles?download=1&ClientTransactionID=6");
+            *knob = false;
+            EXPECT(error_number(failed) == 0x500 && json_of(failed).value("ClientTransactionID", 0) == 6);
+            EXPECT(error_message(failed).rfind("Failed to build log archive: ", 0) == 0);
+        }
+
+        fs::permissions(logdir, fs::perms::owner_read | fs::perms::owner_exec);
+        const auto refused = route(router, "DELETE", "/management/v1/logfiles");
+        const auto refused_item = route(router, "DELETE", "/management/v1/logfiles/alpacabridge-2020-01-01.log");
+        fs::permissions(logdir, fs::perms::owner_all);
+        EXPECT(error_message(refused) ==
+               "Failed to delete log files (deleted 0 of 3 before the failure); see the server log for details");
+        EXPECT(error_message(refused_item).rfind("Failed to delete log file: ", 0) == 0);
+        const auto deleted = route(router, "DELETE", "/management/v1/logfiles/alpacabridge-2020-01-01.log");
+        EXPECT(json_of(deleted)["Value"]["Deleted"] == "alpacabridge-2020-01-01.log");
+        const auto all = route(router, "DELETE", "/management/v1/logfiles");
+        EXPECT(json_of(all)["Value"]["DeletedCount"] == 2);
+        alpacahttp::util::configure_log_directory("", false);
+    }
+
+    {
+        // case: the wifi routes pass each request to the manager and answer its result
+        const ScratchCwd cwd("wifi");
+        auto& nm = alpacahttp::test::fake_nm_bus();
+        nm.reset();
+        nm.nl.cap_net_admin = true;
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        nm.add_access_point(wlan0, "Cafe", 2412, 20);
+        nm.script("RequestScan", {-EBUSY});
+        auto router_owner = std::make_unique<alpacahttp::Router>();
+        alpacahttp::Router& router = *router_owner;
+        const auto ok = [&](const std::string& method, const std::string& sub, const std::string& body = "") {
+            const auto response = route(router, method, "/management/v1/wifi/" + sub + "?ClientTransactionID=2", body);
+            EXPECT(error_number(response) == 0);
+            EXPECT(json_of(response).value("ClientTransactionID", 0) == 2);
+            return json_of(response)["Value"];
+        };
+        EXPECT((ok("PUT", "radio", R"({"Enabled":false})") == nlohmann::json{{"Enabled", false}}));
+        EXPECT(!nm.wireless_enabled);
+        nm.wireless_enabled = true;
+        EXPECT(ok("GET", "scan")[0]["Ssid"] == "Cafe");
+        ok("PUT", "profiles", R"({"Ssid":"Home","Passphrase":"password1","Autoconnect":false,"Priority":-3})");
+        EXPECT(nm.connections.size() == 1);
+        const auto profiles = ok("GET", "profiles");
+        EXPECT(profiles.size() == 1);
+        const std::string uuid = profiles[0].value("Uuid", "");
+        EXPECT((ok("PUT", "connect", nlohmann::json{{"Uuid", uuid}}.dump()) == nlohmann::json{{"Connecting", true}}));
+        EXPECT((ok("DELETE", "profiles/" + uuid) == nlohmann::json{{"Deleted", true}}));
+        EXPECT(nm.connections.empty());
+        ok("PUT", "ap", R"({"Ssid":"Rig","Passphrase":"password1","Band":"bg","Channel":6,"Enabled":true})");
+        EXPECT(ok("GET", "ap").value("Ssid", "") == "Rig");
+        EXPECT((ok("PUT", "country", R"({"Alpha2":"DE"})") == nlohmann::json{{"Alpha2", "DE"}}));
+        EXPECT((ok("GET", "country") == nlohmann::json{{"Alpha2", "DE"}}));
+        router_owner.reset();  // releases the manager's bus
+        nm.reset();
+    }
+
+    {
+        // case: a wifi failure that is not a WiFi error is answered as an internal one
+        const ScratchCwd cwd("wifi-internal");
+        auto& nm = alpacahttp::test::fake_nm_bus();
+        nm.reset();
+        nm.add_device("wlan0", "aa:bb:cc:dd:ee:01");
+        std::ofstream("config/wifi_client_adapter") << "aa:bb:cc:dd:ee:99\n";
+        const CaseSink sink({"wifi: "});
+        {
+            alpacahttp::Router router;
+            const auto response = route(router, "GET", "/management/v1/wifi/scan");
+            EXPECT(error_number(response) == 0x500);
+            EXPECT(error_message(response).rfind("WiFi (internal): test sink refused", 0) == 0);
+        }
+        nm.reset();
+    }
+
+    {
+        // case: a software update failure that is not an update error is answered as an internal one
+        class ThrowingBackend final : public alpacahttp::util::SoftwareUpdateBackend {
+        public:
+            std::string fetch_url(const std::string&, std::chrono::milliseconds) override {
+                throw std::runtime_error("fetch exploded");
+            }
+            void start_installer() override {}
+            alpacahttp::util::InstallerState installer_state() override { return {}; }
+            alpacahttp::util::UpdateChannel read_channel() override { throw std::runtime_error("channel exploded"); }
+            void start_channel_switch(alpacahttp::util::UpdateChannel) override {}
+            alpacahttp::util::InstallerState channel_switch_state() override { return {}; }
+        };
+        alpacahttp::Router router;
+        router.set_software_update_manager(std::make_unique<alpacahttp::util::SoftwareUpdateManager>(
+            alpacahttp::util::SoftwareUpdateSettings{alpacahttp::kVersion, alpacahttp::util::kDefaultPackagesUrl,
+                                                     "alpacabridge", "", ""},
+            std::make_unique<ThrowingBackend>()));
+        const auto response = route(router, "GET", "/management/v1/update/status");
+        EXPECT(error_number(response) == 0x500);
+        EXPECT(error_message(response) == "Software update (internal): channel exploded");
+    }
+
+    {
+        // case: a localtime link whose target names no zoneinfo directory reports no zone
+        const ScratchCwd cwd("timezone");
+        fs::create_symlink("Europe/Berlin", "localtime");
+        EXPECT(alpacahttp::util::host_time_zone(nullptr, cwd.dir.string()).empty());
+    }
+
+    std::cout << "Router management tests passed\n";
+    return 0;
+}

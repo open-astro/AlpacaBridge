@@ -54,9 +54,7 @@ const nlohmann::json* ManagementCall::json_field(std::initializer_list<const cha
 }
 
 Response ManagementCall::error(std::int32_t error_number, const std::string& message) const {
-    Response response;
-    response.set_body(make_error_response(client_tx_id_, server_tx_id_, error_number, message));
-    return response;
+    return with_body(Response{}, make_error_response(client_tx_id_, server_tx_id_, error_number, message));
 }
 
 Response ManagementCall::failure(const std::string& prefix, const std::exception& e) const {

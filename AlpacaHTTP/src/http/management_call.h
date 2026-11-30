@@ -54,9 +54,7 @@ public:
 
     template <typename T>
     Response ok(const T& value) const {
-        Response response;
-        response.set_body(make_success_response(client_tx_id_, server_tx_id_, value));
-        return response;
+        return with_body(Response{}, make_success_response(client_tx_id_, server_tx_id_, value));
     }
     Response error(std::int32_t error_number, const std::string& message) const;
     // error() with the number util::exception_to_error_code(e) gives and the
@@ -64,6 +62,14 @@ public:
     Response failure(const std::string& prefix, const std::exception& e) const;
 
 private:
+    // `response` with `body` set. The response comes in by value: a local
+    // returned by name would leave its exception cleanup on the closing brace,
+    // a line no input reaches (#2897).
+    static Response with_body(Response response, const AlpacaResponse& body) {
+        response.set_body(body);
+        return response;
+    }
+
     const Request& request_;
     std::uint32_t server_tx_id_;
     mutable std::uint32_t client_tx_id_ = 0;
