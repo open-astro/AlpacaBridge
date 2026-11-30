@@ -385,6 +385,7 @@ public:
             published_connected_ = true;  // the connect is complete (#910)
         } else {
             const bool axis_moving = manual_axis_slewing_[0] || manual_axis_slewing_[1];
+            note_relink_stop_if_check_owed_locked();  // the join below ends the check with no verdict
             ++session_;
             ++pulse_request_;
             pulse_generation_.bump();
@@ -888,6 +889,12 @@ public:
         // homes run in TheSkyX, not in a body here, so the refusal reads their own state, not slew_running().
         if (slewing_cached_ || homing_locked()) {
             throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
+                                  AlpacaError::InvalidOperation);
+        }
+        // #2966: AbortSlew clears Slewing before its stop check verifies the stop. A DirectGuide would hold the socket
+        // the check reads on, and a re-sent Abort() would cut the pulse.
+        if (abort_verify_owed_) {
+            throw AlpacaException("PulseGuide is not allowed until the AbortSlew stop check has verified the stop",
                                   AlpacaError::InvalidOperation);
         }
         // #2503: a pulse on the axis a non-zero MoveAxis drives is refused, so no DirectGuide goes into the jog; the
@@ -2050,10 +2057,21 @@ private:
     // A session that ends on a lost link while the driver had a slew or a MoveAxis running leaves the matching stop
     // for the next connect to send first: Abort() for a slew, DoCommand(10) for a MoveAxis. Under mutex_.
     void note_relink_stop_if_moving_locked() {
+        note_relink_stop_if_check_owed_locked();
         if (slewing_cached_) {
             relink_abort_pending_ = true;
         }
         if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
+            relink_move_stop_pending_ = true;
+        }
+    }
+
+    // #2966: an AbortSlew whose stop check has not ended has not verified its stop: the mount may still move. A lost
+    // link and a client disconnect both leave that stop to the next connect (decision 0009). Under mutex_.
+    void note_relink_stop_if_check_owed_locked() {
+        if (!abort_verify_owed_) return;
+        relink_abort_pending_ = true;
+        if (abort_verify_owed_->axes[0] || abort_verify_owed_->axes[1]) {
             relink_move_stop_pending_ = true;
         }
     }
@@ -2129,21 +2147,33 @@ private:
     // Starts the stop check AbortSlew asked for. Call with no driver lock held. A start the slot refuses is logged:
     // the stop went out, and the check is the safety net on top of it.
     void start_pending_abort_verify() noexcept {
+        AbortVerifyRequest request;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!abort_verify_pending_) return;
+            request = *abort_verify_pending_;
+            abort_verify_pending_.reset();
+        }
         try {
-            AbortVerifyRequest request;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (!abort_verify_pending_) return;
-                request = *abort_verify_pending_;
-                abort_verify_pending_.reset();
-            }
             run_abort_verify_hook("before_start");
             abort_verify_.start([this, request](util::OperationContext& ctx) { run_abort_verify(ctx, request); });
         } catch (const std::exception& ex) {
-            ALPACA_LOG_WARN("Bisque", std::string("The AbortSlew stop check did not start: ") + ex.what());
+            fail_abort_verify_start(request, ex.what());
         } catch (...) {
-            ALPACA_LOG_WARN("Bisque", "The AbortSlew stop check did not start: unknown exception");
+            fail_abort_verify_start(request, "unknown exception");
         }
+    }
+
+    // A check that did not start fails as one that never verifies: the stop is unverified, so the flags AbortSlew
+    // cleared come back and Slewing raises it. The check is no longer owed, so PulseGuide is not held (#2966).
+    void fail_abort_verify_start(const AbortVerifyRequest& request, const std::string& what) noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!connected_ || session_ != request.session || abort_verify_epoch_ != request.epoch) return;
+        abort_verify_owed_.reset();
+        restore_motion_after_failed_stop_locked(true, request.axes);
+        motion_error_ = "AbortSlew: the stop check did not start, so the stop is not verified: " + what;
+        ALPACA_LOG_ERROR("Bisque", motion_error_);
+        drop_poll_in_flight_locked();
     }
 
     // Starts the pending stop check when a scope that held the driver locks has ended.

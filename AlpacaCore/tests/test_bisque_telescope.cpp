@@ -2798,6 +2798,26 @@ TEST_CASE("Bisque AbortSlew - a slew started in the stop check's start gap is no
     CHECK(slewing);
 }
 
+// #2966 review: a stop check the slot refuses to start must not leave the check owed. An owed check refuses every
+// PulseGuide until the next motion command, so a refused start fails as a check that never verifies does: AbortSlew's
+// flags come back, Slewing raises the unverified stop, and the poll lowers Slewing once the mount reads stopped.
+TEST_CASE("Bisque AbortSlew - a stop check the slot refuses to start reports the stop unverified and frees PulseGuide",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    alpacacore::vendor::bisque::set_abort_verify_hook_for_testing(*rig.driver, [](const char* where) {
+        if (std::string(where) == "before_start") throw std::runtime_error("slot refused (test)");
+    });
+    REQUIRE_NOTHROW(rig.driver->abort_slew());  // its Abort() stops the fake; only the check does not start
+    alpacacore::vendor::bisque::set_abort_verify_hook_for_testing(*rig.driver, {});
+    const std::string failure = slewing_failure(*rig.driver);
+    CHECK(contains(failure, "the stop check did not start"));
+    CHECK(contains(failure, "slot refused (test)"));
+    poll_now(*rig.driver);  // the slew reads complete: the stored failure ends it where the stop left it
+    CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+}
+
 namespace {
 
 // Mutes the fake until the driver's poll declares the link lost (decision 0009): three failed ticks latch the
@@ -2993,6 +3013,92 @@ TEST_CASE("Bisque link loss - a slew the lost link left running gets Abort() fir
     REQUIRE(since.size() >= 2);
     CHECK(since[0] == "Abort");  // a slew only: no DoCommand(10)
     CHECK(since[1] == "IsParked");
+}
+
+// #2966 review: AbortSlew clears Slewing before its stop check verifies the stop. A link lost during the check must
+// still leave the stop to the next connect, as a running slew does.
+TEST_CASE("Bisque link loss - an AbortSlew whose stop check had not ended gets Abort() first from the reconnect",
+          "[bisque][telescope][goto-safety][taskclock][link-lost]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    rig.mount.ignore_aborts = 100;  // the slew goes on: the check cannot verify the stop
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.abort();
+    lose_link(rig);
+    rig.mount.ignore_aborts = 0;
+    const auto before = rig.mount.ledger().size();
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    pause_poll(*rig.driver);
+    const auto since = ledger_since(rig.mount, before);
+    REQUIRE(since.size() >= 2);
+    CHECK(since[0] == "Abort");
+    CHECK(since[1] == "IsParked");
+}
+
+// #2966 review: AbortSlew clears Slewing before its stop check verifies the stop. A DirectGuide during the check would
+// hold the socket, block the check's reads and be cut by a re-sent Abort(), so PulseGuide waits for the check to end.
+TEST_CASE("Bisque AbortSlew - PulseGuide is refused while the stop check runs, and accepted once it ends",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.mount.ignore_aborts = 1;  // the check sends Abort() again, and that one stops the slew
+    rig.abort();
+    require_alpaca_error([&] { rig.driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK_THROWS_WITH(rig.driver->pulse_guide(0, 100),
+                      "PulseGuide is not allowed until the AbortSlew stop check has verified the stop");
+    rig.advance_caps(std::chrono::seconds(0));
+    CHECK(rig.mount.abort_commands.load() == 2);
+    CHECK_FALSE(rig.driver->get_slewing());  // the check verified the stop
+    CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+}
+
+// #2966 review: a client disconnect during the stop check ends the check with no verdict. The stop is not verified, so
+// the next connect sends Abort() first, as after a lost link (decision 0009).
+TEST_CASE("Bisque AbortSlew - a disconnect during the stop check leaves Abort() first to the next connect",
+          "[bisque][telescope][goto-safety][taskclock][link-lost]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    rig.mount.ignore_aborts = 100;  // the slew goes on: the check cannot verify the stop
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.abort();
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    rig.mount.ignore_aborts = 0;
+    const auto before = rig.mount.ledger().size();
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    pause_poll(*rig.driver);
+    const auto since = ledger_since(rig.mount, before);
+    REQUIRE(since.size() >= 2);
+    CHECK(since[0] == "Abort");
+    CHECK(since[1] == "IsParked");
+}
+
+// #2966 review: an AbortSlew that stopped a jog over a running slew owes the jog's stop too. A lost link or a client
+// disconnect during its check leaves both stops to the next connect: Abort(), then DoCommand(10).
+TEST_CASE("Bisque AbortSlew - a stop check that owes a jog's stop leaves Abort() and DoCommand(10) to the reconnect",
+          "[bisque][telescope][goto-safety][taskclock][link-lost]") {
+    const bool clean_disconnect = GENERATE(false, true);
+    CAPTURE(clean_disconnect);
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    rig.mount.ignore_aborts = 100;  // the slew goes on: the check cannot verify the stop
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.move(0, 0.5);
+    rig.abort();
+    if (clean_disconnect) {
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    } else {
+        lose_link(rig);
+    }
+    rig.mount.ignore_aborts = 0;
+    const auto before = rig.mount.ledger().size();
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    pause_poll(*rig.driver);
+    const auto since = ledger_since(rig.mount, before);
+    REQUIRE(since.size() >= 3);
+    CHECK(since[0] == "Abort");
+    CHECK(since[1] == "MoveStop");
+    CHECK(since[2] == "IsParked");
 }
 
 TEST_CASE("Bisque AbortSlew - a running MoveAxis is stopped too", "[bisque][telescope][goto-safety][taskclock]") {
@@ -3779,11 +3885,15 @@ TEST_CASE("Bisque motion owner - PulseGuide during a slew, a Park or a FindHome 
         rig.mount.find_home_ms = 0;
         REQUIRE_NOTHROW(motion.get());  // FindHome returned at once (#2809); its body polls on the task clock
         REQUIRE(advance_until(rig.clock, [&] { return rig.driver->get_at_home(); }));
-    } else {
+    } else if (leg == 2) {
         REQUIRE_NOTHROW(rig.driver->abort_slew());
+    } else {
+        rig.abort();
+        rig.advance_caps(std::chrono::seconds(0));  // #2966: PulseGuide waits for the AbortSlew stop check to end
     }
     CHECK(rig.mount.guide_commands.load() == 0);
-    // The refusal ends with the motion: AbortSlew ends the slew or the Park, and FindHome has returned.
+    // The refusal ends with the motion: AbortSlew ends the slew (once its stop check verified it) or the Park, and
+    // FindHome has returned.
     REQUIRE_NOTHROW(rig.driver->pulse_guide(2, 100));
     CHECK(wait_for_pulse_guide_end(*rig.driver, std::chrono::steady_clock::now() + std::chrono::seconds(4)) == 0);
     CHECK(rig.mount.guide_commands.load() == 1);
