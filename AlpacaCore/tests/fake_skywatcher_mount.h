@@ -123,6 +123,10 @@ public:
     /// exchange times out with no datagram seen. Until cleared.
     void set_silent(bool on) { silent_.store(on); }
 
+    /// One shot: the next reply is preceded by a zero-length datagram, which a
+    /// recv() on the client's socket reads as 0 bytes.
+    void send_empty_datagram_first() { empty_datagram_first_.store(true); }
+
     /// Transactions the fake has finished, answered or dropped by set_silent().
     int transactions_served() const { return served_.load(); }
 
@@ -157,6 +161,8 @@ private:
             const bool drop = silent_.load();
             served_.fetch_add(1);
             if (drop) continue;
+            if (empty_datagram_first_.exchange(false))
+                ::sendto(fd_, reply.data(), 0, 0, reinterpret_cast<sockaddr*>(&peer), plen);
             ::sendto(fd_, reply.data(), reply.size(), 0, reinterpret_cast<sockaddr*>(&peer), plen);
         }
     }
@@ -168,6 +174,7 @@ private:
     std::atomic<int> hold_ms_{0};
     std::atomic<int> latency_ms_{0};
     std::atomic<bool> silent_{false};
+    std::atomic<bool> empty_datagram_first_{false};
     std::atomic<int> served_{0};
     std::mutex hook_mutex_;
     std::function<void()> reply_hook_;

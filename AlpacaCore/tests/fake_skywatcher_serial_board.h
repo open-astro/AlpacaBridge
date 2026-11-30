@@ -191,6 +191,13 @@ public:
     }
 
     /// The ":e1" payload (default: the profile's, "033A44" for the Wave 100i); overrides it.
+    /// A SynScan hand controller on the line: the bare "K<x>" echo test the
+    /// auto-detect scan sends before a non-9600 probe is answered "<x>#".
+    void answer_synscan_echo(bool on) {
+        std::lock_guard<std::mutex> lock(smutex_);
+        synscan_echo_ = on;
+    }
+
     void set_version_reply(std::string payload) {
         std::lock_guard<std::mutex> lock(smutex_);
         version_reply_ = std::move(payload);
@@ -347,6 +354,8 @@ private:
 
     void run() {
         std::string pending;
+        bool echo_next = false;  // answer_synscan_echo(): the byte after a bare 'K' is echoed
+        bool in_frame = false;   // between a ':' and its '\r'
         char buf[64];
         while (!stop_.load()) {
             struct pollfd pfd {};
@@ -361,14 +370,28 @@ private:
             }
             for (ssize_t i = 0; i < n; ++i) {
                 const char ch = buf[i];
+                if (echo_next) {
+                    echo_next = false;
+                    pty_write_bounded(pty_.master_fd(), std::string(1, ch) + "#", stop_);
+                    continue;
+                }
+                if (ch == 'K' && !in_frame) {
+                    std::lock_guard<std::mutex> lock(smutex_);
+                    if (synscan_echo_) {
+                        echo_next = true;
+                        continue;
+                    }
+                }
                 if (ch == ':') {
                     pending.clear();
+                    in_frame = true;
                     continue;
                 }
                 if (ch != '\r') {
                     pending += ch;
                     continue;
                 }
+                in_frame = false;
                 const std::string frame = pending;
                 pending.clear();
                 const std::string body = handle_frame(frame);
@@ -440,6 +463,7 @@ private:
     std::string reject_readback_code_;
     bool muted_ = false;
     bool reads_ignore_vtime_ = false;
+    bool synscan_echo_ = false;
     std::vector<std::string> frames_;
 };
 

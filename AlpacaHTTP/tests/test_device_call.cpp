@@ -404,6 +404,15 @@ void case_run_last_exposure_early_read_logs_debug() {
 
 int main() {
     {
+        // case: an empty ClientTransactionID or one with trailing text reads as 0 (#2897)
+        for (const char* target : {"/x?ClientTransactionID=", "/x?ClientTransactionID=12abc"}) {
+            auto request = make("GET", target);
+            EXPECT(DeviceCall(*request, kServerTx).client_tx_id() == 0);
+        }
+        EXPECT(alpacahttp::parse_client_transaction_id("12abc") == 0);
+        EXPECT(alpacahttp::parse_client_transaction_id("12") == 12);
+    }
+    {
         // case: a duplicated query parameter keeps its first value, as the form body does (#2292)
         auto q = make("GET", "/x?Position=1&position=2&Position=3");
         EXPECT(q->get_query_param("Position") == "1");
