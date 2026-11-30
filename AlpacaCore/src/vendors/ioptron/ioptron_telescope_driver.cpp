@@ -3845,7 +3845,9 @@ private:
         const bool falling = last && *altitude < *last;
         last = altitude;
         if (falling && *altitude < *altitude_limit_deg_) {
-            jog_floor_stopped_[axis] = floor.direction;  // #2967
+            // #2967: the first mark wins. A stop of the other (raising) jog is tracking's fall, and replacing the mark
+            // would re-open the lowering direction.
+            if (jog_floor_stopped_[axis] == 0) jog_floor_stopped_[axis] = floor.direction;
             return "MoveAxis stopped at the mount's altitude limit " + std::to_string(*altitude_limit_deg_) + "°";
         }
         return std::nullopt;
