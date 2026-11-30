@@ -2147,21 +2147,33 @@ private:
     // Starts the stop check AbortSlew asked for. Call with no driver lock held. A start the slot refuses is logged:
     // the stop went out, and the check is the safety net on top of it.
     void start_pending_abort_verify() noexcept {
+        AbortVerifyRequest request;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!abort_verify_pending_) return;
+            request = *abort_verify_pending_;
+            abort_verify_pending_.reset();
+        }
         try {
-            AbortVerifyRequest request;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (!abort_verify_pending_) return;
-                request = *abort_verify_pending_;
-                abort_verify_pending_.reset();
-            }
             run_abort_verify_hook("before_start");
             abort_verify_.start([this, request](util::OperationContext& ctx) { run_abort_verify(ctx, request); });
         } catch (const std::exception& ex) {
-            ALPACA_LOG_WARN("Bisque", std::string("The AbortSlew stop check did not start: ") + ex.what());
+            fail_abort_verify_start(request, ex.what());
         } catch (...) {
-            ALPACA_LOG_WARN("Bisque", "The AbortSlew stop check did not start: unknown exception");
+            fail_abort_verify_start(request, "unknown exception");
         }
+    }
+
+    // A check that did not start fails as one that never verifies: the stop is unverified, so the flags AbortSlew
+    // cleared come back and Slewing raises it. The check is no longer owed, so PulseGuide is not held (#2966).
+    void fail_abort_verify_start(const AbortVerifyRequest& request, const std::string& what) noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!connected_ || session_ != request.session || abort_verify_epoch_ != request.epoch) return;
+        abort_verify_owed_.reset();
+        restore_motion_after_failed_stop_locked(true, request.axes);
+        motion_error_ = "AbortSlew: the stop check did not start, so the stop is not verified: " + what;
+        ALPACA_LOG_ERROR("Bisque", motion_error_);
+        drop_poll_in_flight_locked();
     }
 
     // Starts the pending stop check when a scope that held the driver locks has ended.

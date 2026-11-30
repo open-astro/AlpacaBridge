@@ -2798,6 +2798,26 @@ TEST_CASE("Bisque AbortSlew - a slew started in the stop check's start gap is no
     CHECK(slewing);
 }
 
+// #2966 review: a stop check the slot refuses to start must not leave the check owed. An owed check refuses every
+// PulseGuide until the next motion command, so a refused start fails as a check that never verifies does: AbortSlew's
+// flags come back, Slewing raises the unverified stop, and the poll lowers Slewing once the mount reads stopped.
+TEST_CASE("Bisque AbortSlew - a stop check the slot refuses to start reports the stop unverified and frees PulseGuide",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    alpacacore::vendor::bisque::set_abort_verify_hook_for_testing(*rig.driver, [](const char* where) {
+        if (std::string(where) == "before_start") throw std::runtime_error("slot refused (test)");
+    });
+    REQUIRE_NOTHROW(rig.driver->abort_slew());  // its Abort() stops the fake; only the check does not start
+    alpacacore::vendor::bisque::set_abort_verify_hook_for_testing(*rig.driver, {});
+    const std::string failure = slewing_failure(*rig.driver);
+    CHECK(contains(failure, "the stop check did not start"));
+    CHECK(contains(failure, "slot refused (test)"));
+    poll_now(*rig.driver);  // the slew reads complete: the stored failure ends it where the stop left it
+    CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+}
+
 namespace {
 
 // Mutes the fake until the driver's poll declares the link lost (decision 0009): three failed ticks latch the
