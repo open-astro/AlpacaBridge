@@ -3002,9 +3002,7 @@ int main() {
                     idle_at_last_look = idle_fds.size();
                     send_all(parked, "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n\r\n");
                     for (const int fd : idle_fds) {
-                        struct pollfd pfd {
-                            fd, POLLIN, 0
-                        };
+                        struct pollfd pfd = {fd, POLLIN, 0};
                         EXPECT(::poll(&pfd, 1, 10000 * kSlowRunnerFactor) == 1);
                     }
                 });
