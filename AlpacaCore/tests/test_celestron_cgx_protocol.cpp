@@ -50,6 +50,15 @@ using alpacacore::vendor::celestron::encode_aux_frame;
 
 }  // namespace
 
+TEST_CASE("Celestron CGX AUX link - an expired poll budget never waits", "[celestron][cgx][protocol][unit]") {
+    using namespace std::chrono_literals;
+    using alpacacore::vendor::celestron::detail::cgx_poll_timeout_ms;
+    CHECK(cgx_poll_timeout_ms(-1ms) == 0);
+    CHECK(cgx_poll_timeout_ms(0ns) == 0);
+    CHECK(cgx_poll_timeout_ms(500us) == 1);
+    CHECK(cgx_poll_timeout_ms(2500us) == 2);
+}
+
 TEST_CASE("Celestron CGX AUX codec - encodes a motor position query", "[celestron][cgx][protocol][unit]") {
     const AuxFrame request{.source = 0x00, .destination = 0x10, .command = 0x01, .payload = {}};
     const std::array<std::uint8_t, 6> expected{0x3b, 0x03, 0x00, 0x10, 0x01, 0xec};

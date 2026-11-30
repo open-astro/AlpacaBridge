@@ -404,6 +404,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         stop_worker_hook_for_testing_ = std::move(hook);
     }
+    void set_stop_completion_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stop_completion_hook_for_testing_ = std::move(hook);
+    }
     void set_drain_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(mutex_);
         drain_hook_for_testing_ = std::move(hook);
@@ -706,6 +710,7 @@ private:
     // Test seam (set_stop_worker_hook_for_testing): runs at the top of stop_motion_worker_checked(), before it takes
     // motion_start_mutex_. Guarded by mutex_.
     std::function<void()> stop_worker_hook_for_testing_;
+    std::function<void()> stop_completion_hook_for_testing_;  // guarded by mutex_
     // Test seam (set_drain_hook_for_testing): runs in MotionTransition's guide handoff (the join of the pulse
     // bodies, or a slew, Park or FindHome's wait on the mount), with motion_start_mutex_ released. Guarded by mutex_.
     std::function<void()> drain_hook_for_testing_;
@@ -2264,7 +2269,10 @@ void CelestronCgxTelescopeDriver::start_stop_operation(bool unpark) {
     const bool was_transitioning = motion_transition_;
     motion_transition_ = true;
     try {
-        stop_slot_.start([this](util::OperationContext& context) { run_stop_operation(context); });
+        stop_slot_.start([this](util::OperationContext& context) {
+            run_stop_operation(context);
+            run_hook_for_testing(stop_completion_hook_for_testing_);
+        });
     } catch (...) {
         motion_transition_ = was_transitioning;
         std::lock_guard<std::mutex> lock(mutex_);
@@ -3156,6 +3164,12 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
 void set_stop_worker_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
         cgx->set_stop_worker_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_stop_completion_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
+        cgx->set_stop_completion_hook_for_testing(std::move(hook));
     }
 }
 

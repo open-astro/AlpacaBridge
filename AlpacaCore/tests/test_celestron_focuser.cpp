@@ -1024,8 +1024,9 @@ TEST_CASE("Celestron Focuser Driver - a cable pulled during a Move loses the lin
     CHECK(move.get() == AlpacaError::NotConnected);
     rig.check_lost();
     const auto reason = rig.driver->get_link_fault();
-    // The pty reports a pull as a hangup or, when the read wins the race, an end of file: both are the cable.
-    CHECK((reason.find("(hangup)") != std::string::npos || reason.find("(end of file)") != std::string::npos));
+    // A pty master closing during a read can report POLLHUP, EOF or EIO.
+    CHECK((reason.ends_with("(hangup)") || reason.ends_with("(end of file)") ||
+           reason.ends_with("(read: " + alpacacore::util::errno_string(EIO) + ")")));
 
     // No autonomous relink (rule 4): the poll ends at its next tick and time reopens nothing.
     rig.replug();
@@ -1078,8 +1079,9 @@ TEST_CASE("Celestron Focuser Driver - a cable pulled during the state poll ends 
     CHECK(rig.clock.waiter_count() == 0);  // the poll ended in the tick that met the pull, not at the 30 s bound
     rig.check_lost();
     const auto fault = rig.driver->get_link_fault();
-    // The pty reports a pull as a hangup or, when the read wins the race, an end of file: both are the cable.
-    CHECK((fault.find("(hangup)") != std::string::npos || fault.find("(end of file)") != std::string::npos));
+    // A pty master closing during a read can report POLLHUP, EOF or EIO.
+    CHECK((fault.ends_with("(hangup)") || fault.ends_with("(end of file)") ||
+           fault.ends_with("(read: " + alpacacore::util::errno_string(EIO) + ")")));
 
     // A Disconnect clears the reason (rule 5).
     rig.driver->set_connected(false);

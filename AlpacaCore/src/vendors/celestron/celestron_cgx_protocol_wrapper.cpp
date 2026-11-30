@@ -190,15 +190,14 @@ bool decode_guide_active(bool tcp, const AuxFrame& response) {
 }
 
 // The poll() timeout until @p deadline: 0 once it has passed, else at least 1 ms.
-int poll_timeout_ms(std::chrono::steady_clock::time_point deadline) {
-    const auto remaining = deadline - std::chrono::steady_clock::now();
+}  // namespace
+
+int detail::cgx_poll_timeout_ms(std::chrono::steady_clock::duration remaining) {
     const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(remaining).count();
     return remaining > std::chrono::steady_clock::duration::zero()
                ? static_cast<int>(std::max<std::int64_t>(1, milliseconds))
                : 0;
 }
-
-}  // namespace
 
 CelestronCgxProtocol::~CelestronCgxProtocol() { disconnect(); }
 
@@ -367,8 +366,9 @@ void CelestronCgxProtocol::drain_backlog_locked() {
         pollfd descriptor{};
         descriptor.fd = serial_fd_;
         descriptor.events = POLLIN;
-        const int ready = ::poll(&descriptor, 1,
-                                 poll_timeout_ms(std::min(std::chrono::steady_clock::now() + kTcpBacklogQuiet, bound)));
+        const auto deadline = std::min(std::chrono::steady_clock::now() + kTcpBacklogQuiet, bound);
+        const int ready =
+            ::poll(&descriptor, 1, detail::cgx_poll_timeout_ms(deadline - std::chrono::steady_clock::now()));
         if (ready == 0) break;
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -840,7 +840,8 @@ void CelestronCgxProtocol::wait_for_locked(short events, std::chrono::steady_clo
         struct pollfd descriptor {};
         descriptor.fd = serial_fd_;
         descriptor.events = events;
-        const int result = ::poll(&descriptor, 1, poll_timeout_ms(deadline));
+        const int result =
+            ::poll(&descriptor, 1, detail::cgx_poll_timeout_ms(deadline - std::chrono::steady_clock::now()));
         if (result > 0) {
             if (std::chrono::steady_clock::now() >= deadline) {
                 throw_timeout(tcp_.load());
