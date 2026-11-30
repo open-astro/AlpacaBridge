@@ -6018,6 +6018,12 @@ TEST_CASE("iOptron MoveAxis - after a floor stop the same direction is refused a
 
     jog(*driver, clock, cap, 1, rate);  // Dec rises: the altitude rises, away from the limit
     CHECK(mount.count(":ms#") + mount.count(":mn#") == 2);
+    mount.set_position(6.0, 11.0);  // back above the limit
+    poll_ticks(clock, 2);
+    driver->move_axis(1, 0.0);
+
+    jog(*driver, clock, cap, 1, -rate);  // above the limit the same direction runs again
+    CHECK(mount.count(":ms#") + mount.count(":mn#") == 3);
     driver->move_axis(1, 0.0);
     driver->set_connected(false);
 }
