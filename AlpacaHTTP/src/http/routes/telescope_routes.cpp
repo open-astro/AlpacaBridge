@@ -193,39 +193,24 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
             }
         }
         
-        // GET/PUT properties
+        // The setters of the read/write properties. The GET-only block above answers
+        // every one of these on GET, so only PUT gets here.
         if (method_name == "doesrefraction") {
-            if (request.method() == HttpMethod::GET) {
-                return call.ok(telescope->get_does_refraction());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 bool value = call.get_bool("DoesRefraction");
                 telescope->set_does_refraction(value);
                 return call.ok_void();
             }
         }
         else if (method_name == "slewsettletime") {
-            if (request.method() == HttpMethod::GET) {
-                return call.ok(telescope->get_slew_settle_time());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 int value = call.get_int("SlewSettleTime");
                 telescope->set_slew_settle_time(value);
                 return call.ok_void();
             }
         }
         else if (method_name == "utcdate") {
-            if (request.method() == HttpMethod::GET) {
-                auto utc = telescope->get_utc_date();
-                auto time_t = std::chrono::system_clock::to_time_t(utc);
-                std::ostringstream oss;
-                oss << std::put_time(std::gmtime(&time_t), "%Y-%m-%dT%H:%M:%S");
-                auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    utc.time_since_epoch()) % 1000;
-                oss << "." << std::setfill('0') << std::setw(3) << ms.count() << "Z";
-                return call.ok(oss.str());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 const std::string date_str = call.find_string("UTCDate").value_or("");
                 if (date_str.empty()) {
                     throw_bad_request("Missing parameter: UTCDate or Value");
@@ -306,70 +291,49 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
             }
         }
         else if (method_name == "tracking") {
-            if (request.method() == HttpMethod::GET) {
-                return call.ok(telescope->get_tracking());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 bool value = call.get_bool("Tracking");
                 telescope->set_tracking(value);
                 return call.ok_void();
             }
         }
         else if (method_name == "declinationrate") {
-            if (request.method() == HttpMethod::GET) {
-                return call.ok(telescope->get_declination_rate());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 double value = call.get_double("DeclinationRate");
                 telescope->set_declination_rate(value);
                 return call.ok_void();
             }
         }
         else if (method_name == "rightascensionrate") {
-            if (request.method() == HttpMethod::GET) {
-                return call.ok(telescope->get_right_ascension_rate());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 double value = call.get_double("RightAscensionRate");
                 telescope->set_right_ascension_rate(value);
                 return call.ok_void();
             }
         }
         else if (method_name == "trackingrate") {
-            if (request.method() == HttpMethod::GET) {
-                return call.ok(telescope->get_tracking_rate());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 int value = call.get_int("TrackingRate");
                 telescope->set_tracking_rate(value);
                 return call.ok_void();
             }
         }
         else if (method_name == "targetdeclination") {
-            if (request.method() == HttpMethod::GET) {
-                return call.ok(telescope->get_target_declination());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 double value = call.get_double("TargetDeclination");
                 telescope->set_target_declination(value);
                 return call.ok_void();
             }
         }
         else if (method_name == "targetrightascension") {
-            if (request.method() == HttpMethod::GET) {
-                return call.ok(telescope->get_target_right_ascension());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 double value = call.get_double("TargetRightAscension");
                 telescope->set_target_right_ascension(value);
                 return call.ok_void();
             }
         }
         else if (method_name == "siteelevation") {
-            if (request.method() == HttpMethod::GET) {
-                return call.ok(telescope->get_site_elevation());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 double value = call.get_double("SiteElevation");
                 telescope->set_site_elevation(value);
                 persist_client_site(*telescope, "siteElevation", value);  // open-astro#444
@@ -377,10 +341,7 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
             }
         }
         else if (method_name == "sitelatitude") {
-            if (request.method() == HttpMethod::GET) {
-                return call.ok(telescope->get_site_latitude());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 double value = call.get_double("SiteLatitude");
                 telescope->set_site_latitude(value);
                 persist_client_site(*telescope, "siteLatitude", value);  // open-astro#444
@@ -388,10 +349,7 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
             }
         }
         else if (method_name == "sitelongitude") {
-            if (request.method() == HttpMethod::GET) {
-                return call.ok(telescope->get_site_longitude());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 double value = call.get_double("SiteLongitude");
                 telescope->set_site_longitude(value);
                 persist_client_site(*telescope, "siteLongitude", value);  // open-astro#444
@@ -399,32 +357,21 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
             }
         }
         else if (method_name == "sideofpier") {
-            if (request.method() == HttpMethod::GET) {
-                return call.ok(telescope->get_side_of_pier());
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 int value = call.get_int("SideOfPier");
                 telescope->set_side_of_pier(value);
                 return call.ok_void();
             }
         }
         else if (method_name == "guideratedeclination") {
-            if (request.method() == HttpMethod::GET) {
-                auto guide_rate = telescope->get_guide_rate();
-                return call.ok(guide_rate.dec);
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 double value = call.get_double("GuideRateDeclination");
                 telescope->set_guide_rate_declination(value);
                 return call.ok_void();
             }
         }
         else if (method_name == "guideraterightascension") {
-            if (request.method() == HttpMethod::GET) {
-                auto guide_rate = telescope->get_guide_rate();
-                return call.ok(guide_rate.ra);
-            }
-            else if (request.method() == HttpMethod::PUT) {
+            if (request.method() == HttpMethod::PUT) {
                 double value = call.get_double("GuideRateRightAscension");
                 telescope->set_guide_rate_right_ascension(value);
                 return call.ok_void();
