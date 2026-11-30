@@ -172,6 +172,12 @@ struct ClockedBisque {
             REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
         }
     }
+    // AbortSlew of a running slew, then waits until its stop check (#2966) waits on the clock, as move() does.
+    void abort() {
+        const auto before = clock.wait_count();
+        REQUIRE_NOTHROW(driver->abort_slew());
+        REQUIRE(clock.wait_for_wait_count(before + 1, std::chrono::seconds(5)));
+    }
     ~ClockedBisque() { driver->set_connected(false); }
 };
 
@@ -2604,11 +2610,9 @@ TEST_CASE("Bisque MoveAxis - a jog that an unverified AbortSlew restores is stil
     rig.mount.ignore_aborts = 100;
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
     rig.move(0, 0.5);
-    auto aborted = std::async(std::launch::async, [&] { rig.driver->abort_slew(); });
-    // Two waits: the jog's cap body, and the abort's own verify sleep. With one the clock moved on during the abort's
-    // real I/O, so on a loaded host the 60 s cap fired inside the abort and left nothing to stop the restored jog.
-    CHECK(advance_until(rig.clock, [&] { return ready(aborted); }, 400, 2));
-    CHECK_THROWS(aborted.get());
+    rig.abort();  // #2966: the stop check runs on its own slot
+    rig.advance_caps(std::chrono::seconds(0));
+    REQUIRE(contains(slewing_failure(*rig.driver), alpacacore::util::kStopNotVerifiedText));
     rig.mount.ignore_aborts = 0;
     const int stops_before = rig.mount.move_stops.load();
     rig.advance_caps(std::chrono::seconds(61));
@@ -2682,17 +2686,96 @@ TEST_CASE("Bisque AbortSlew - an Abort the mount ignores is sent again, three ti
     rig.mount.slew_polls_needed = 100000;
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
     rig.mount.ignore_aborts = 1;
-    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    rig.abort();
+    CHECK(rig.mount.abort_commands.load() == 1);  // #2966: AbortSlew returns once its stop went out
+    rig.advance_caps(std::chrono::seconds(0));    // the stop check runs on its own slot
     CHECK(rig.mount.abort_commands.load() == 2);
     CHECK_FALSE(rig.mount.slewing.load());
     CHECK_FALSE(rig.driver->get_slewing());
 
+    // #2966: a stop that never verifies leaves util::kStopNotVerifiedText for Slewing.
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
     rig.mount.ignore_aborts = 10;
-    require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    rig.abort();
+    rig.advance_caps(std::chrono::seconds(0));
     CHECK(rig.mount.abort_commands.load() == 5);
-    CHECK(contains(slewing_failure(*rig.driver), "the mount still reports a slew after 3 stops"));
+    CHECK(contains(slewing_failure(*rig.driver), alpacacore::util::kStopNotVerifiedText));
     rig.mount.ignore_aborts = 0;
+}
+
+// #2966: AbortSlew runs util::run_verified_stop(): an IsSlewComplete that reads complete while the position still
+// moves is not a verified stop. Abort() goes out again, and after the third Slewing raises util::kStopNotVerifiedText.
+TEST_CASE("Bisque AbortSlew - a stop whose IsSlewComplete reads complete while the position moves is not verified",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.mount.drift_ra_step_hours = 0.01;  // Abort() ends the slew, but the mount keeps moving
+    rig.abort();
+    rig.advance_caps(std::chrono::seconds(0));
+    CHECK(rig.mount.abort_commands.load() == 3);
+    CHECK(contains(slewing_failure(*rig.driver), alpacacore::util::kStopNotVerifiedText));
+    rig.mount.drift_ra_step_hours = 0.0;
+}
+
+// #2966 (the #2698 OnStep review): a second AbortSlew lands while the first stop check waits to read. Its own check
+// must run: the first body, cancelled by it, must not cancel the second body (AsyncOperation::cancel() reaches the
+// slot's current body).
+TEST_CASE("Bisque AbortSlew - a second AbortSlew during the first stop check's read keeps its own check",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    rig.mount.ignore_aborts = 100;  // still slewing after every stop
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    std::atomic<bool> fired{false};
+    alpacacore::vendor::bisque::set_abort_verify_hook_for_testing(*rig.driver, [&](const char* where) {
+        if (std::string(where) == "read_status" && !fired.exchange(true)) {
+            try {
+                rig.driver->abort_slew();  // on the first body's thread, with no driver lock held
+            } catch (...) {                // NOLINT(bugprone-empty-catch): the counts below decide
+            }
+        }
+    });
+    rig.abort();
+    const auto waits_before = rig.clock.wait_count();
+    rig.clock.advance(std::chrono::milliseconds(500));  // the first body reads, and the hook sends the second AbortSlew
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    REQUIRE(rig.clock.wait_for_wait_count(waits_before + 1, std::chrono::seconds(5)));  // the second body waits
+    rig.advance_caps(std::chrono::seconds(0));
+    alpacacore::vendor::bisque::set_abort_verify_hook_for_testing(*rig.driver, {});
+    CHECK(fired.load());
+    CHECK(rig.mount.abort_commands.load() == 4);  // two AbortSlews, then the second check's two resends
+    CHECK(contains(slewing_failure(*rig.driver), alpacacore::util::kStopNotVerifiedText));
+    rig.mount.ignore_aborts = 0;
+}
+
+// #2966 (the #2698 OnStep review): a slew that starts after AbortSlew asked for its check, but before the check's body
+// starts, is a newer motion command. The check must not judge (and stop) that slew.
+TEST_CASE("Bisque AbortSlew - a slew started in the stop check's start gap is not stopped by the check",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    std::atomic<bool> fired{false};
+    alpacacore::vendor::bisque::set_abort_verify_hook_for_testing(*rig.driver, [&](const char* where) {
+        if (std::string(where) == "before_start" && !fired.exchange(true)) {
+            try {
+                rig.driver->slew_to_coordinates_async(6.0, 21.0);
+            } catch (...) {  // NOLINT(bugprone-empty-catch): the counts below decide
+            }
+        }
+    });
+    const auto waits_before = rig.clock.wait_count();
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    CHECK_FALSE(rig.clock.wait_for_wait_count(waits_before + 1, std::chrono::milliseconds(500)));  // no check runs
+    rig.advance_caps(std::chrono::seconds(0));
+    alpacacore::vendor::bisque::set_abort_verify_hook_for_testing(*rig.driver, {});
+    CHECK(fired.load());
+    CHECK(rig.mount.abort_commands.load() == 1);  // the new slew is never stopped
+    CHECK(rig.mount.slewing.load());
+    bool slewing = false;
+    CHECK_NOTHROW(slewing = rig.driver->get_slewing());
+    CHECK(slewing);
 }
 
 namespace {
@@ -2869,11 +2952,12 @@ TEST_CASE("Bisque AbortSlew - a stop it cannot verify fails, and Slewing raises 
     ClockedBisque rig;
     rig.mount.slew_polls_needed = 100000;
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
-    rig.mount.ignore_aborts = 1;
-    rig.mount.fail_slew_polls = 1;
-    require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
-    CHECK(contains(slewing_failure(*rig.driver), "the stop could not be verified"));
-    rig.mount.ignore_aborts = 0;
+    rig.mount.fail_slew_polls = 1000;  // #2966: a failed read is unknown, never a verified stop
+    rig.abort();
+    rig.advance_caps(std::chrono::seconds(0));
+    CHECK(rig.mount.abort_commands.load() == 3);
+    CHECK(contains(slewing_failure(*rig.driver), alpacacore::util::kStopNotVerifiedText));
+    rig.mount.fail_slew_polls = 0;
 }
 
 TEST_CASE("Bisque link loss - a slew the lost link left running gets Abort() first from the reconnect",
@@ -3043,9 +3127,10 @@ TEST_CASE("Bisque motion safety - a slew bound stop or an AbortSlew whose sessio
     CHECK(slewing_failure(*rig.driver).empty());
     CHECK_FALSE(rig.driver->get_slewing());
 
-    // AbortSlew: it fails, but the new session keeps its own state.
+    // AbortSlew: its stop went out, and its check (#2966) is the old session's, so the new session keeps its state.
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
-    require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());  // no check: the session ended
+    rig.advance_caps(std::chrono::seconds(0));
     CHECK(slewing_failure(*rig.driver).empty());
     CHECK_FALSE(rig.driver->get_slewing());
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));

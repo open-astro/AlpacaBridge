@@ -66,6 +66,10 @@ void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
 /// axis's cap body not yet started, so a case can land a second MoveAxis on the axis in that window. Pass an empty
 /// function to clear it, and release anything the hook blocks on first.
 void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// Test seam (issue #2966): runs with no driver lock held, in the AbortSlew stop check's start gap (`where` is
+/// "before_start": the request is taken, the body not yet started) and before each status read of its body
+/// ("read_status"). Pass an empty function to clear it. A driver not from the factories is ignored.
+void set_abort_verify_hook_for_testing(TelescopeDriver& driver, std::function<void(const char*)> hook);
 /// Whether the 8 s Slewing hold (decision 0022) is open now, on the driver's task clock. A Slewing read cannot tell
 /// once the slew's own flag is down, so the clear sites that lower it too (a disconnect, a landing) are pinned here.
 bool slew_hold_active_for_testing(TelescopeDriver& driver);
