@@ -880,7 +880,7 @@ int main() {
             EXPECT(!util::is_valid_log_filename("alpacabridge-2026-01-01." + std::string(60, '1') + ".log"));
             EXPECT(refused("../alpacabridge-2026-01-01.log") == "Invalid log file name");
             EXPECT(refused("alpacabridge-2020-01-01.log") == "Log file not found");
-            { std::ofstream big(dated(dir, "2020-01-02"), std::ios::binary); }
+            std::ofstream(dated(dir, "2020-01-02"), std::ios::binary).close();
             fs::resize_file(dated(dir, "2020-01-02"), util::kMaxLogFileReadBytes + 1);
             EXPECT(refused("alpacabridge-2020-01-02.log") ==
                    "Log file exceeds 10 MiB; download the file directly from disk");
