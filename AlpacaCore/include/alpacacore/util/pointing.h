@@ -19,15 +19,17 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace alpacacore::util {
 
 /**
  * @file
  * @brief Pointing arithmetic every mount driver shares: sidereal time, angle
- *        wraps, the shortest RA delta, the pier-side rules (the hour-angle
+ *        wraps, the shortest RA delta, RA/Dec to Alt/Az, the pier-side rules (the hour-angle
  *        rule and the German equatorial model of a controller that keeps its
  *        side past the meridian) and the RA/Dec and site range checks.
  *
@@ -105,6 +107,26 @@ inline double gmst_degrees(std::chrono::system_clock::time_point utc) {
 /// Local mean sidereal time in [0, 24) hours for an east-positive longitude.
 inline double local_sidereal_hours(std::chrono::system_clock::time_point utc, double longitude_degrees) {
     return wrap_degrees(gmst_degrees(utc) + longitude_degrees) / kPointingHoursToDegrees;
+}
+
+/// RA/Dec to Alt/Az (degrees, azimuth from north through east in [0, 360)) at a site latitude and local sidereal time.
+inline std::pair<double, double> alt_az_from_ra_dec(double ra_hours, double dec_degrees, double lst_hours,
+                                                    double latitude_degrees) {
+    constexpr double kDegToRad = std::numbers::pi / 180.0;
+    const double ha_rad = wrap_hour_angle(lst_hours - ra_hours) * kPointingHoursToDegrees * kDegToRad;
+    const double dec_rad = dec_degrees * kDegToRad;
+    const double lat_rad = latitude_degrees * kDegToRad;
+    const double sin_alt = std::clamp(
+        std::sin(dec_rad) * std::sin(lat_rad) + std::cos(dec_rad) * std::cos(lat_rad) * std::cos(ha_rad), -1.0, 1.0);
+    const double alt_rad = std::asin(sin_alt);
+    const double cos_az = std::clamp(
+        (std::sin(dec_rad) - std::sin(alt_rad) * std::sin(lat_rad)) / (std::cos(alt_rad) * std::cos(lat_rad)), -1.0,
+        1.0);
+    double az_deg = std::acos(cos_az) / kDegToRad;
+    if (std::sin(ha_rad) > 0.0) {
+        az_deg = 360.0 - az_deg;
+    }
+    return {alt_rad / kDegToRad, wrap_degrees(az_deg)};
 }
 
 /// Destination pier side from the hour angle: 0 (east) when `ha_hours >= 0`, else 1 (west).
