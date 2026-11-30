@@ -375,13 +375,9 @@ private:
         return it->second.camera;
     }
 
-    void close_session_locked(Session& session) {
-        if (session.camera == nullptr) {
-            return;
-        }
+    void close_session_locked(const Session& session) {
         gp_camera_exit(session.camera, context_);
         gp_camera_unref(session.camera);
-        session.camera = nullptr;
     }
 
     // One widget by name through libgphoto2's single-config API
