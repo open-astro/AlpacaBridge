@@ -2090,7 +2090,8 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!abort_verify_pending_) return;
-                request = *std::exchange(abort_verify_pending_, std::nullopt);
+                request = *abort_verify_pending_;
+                abort_verify_pending_.reset();
             }
             run_abort_verify_hook("before_start");
             abort_verify_.start([this, request](util::OperationContext& ctx) { run_abort_verify(ctx, request); });
