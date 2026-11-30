@@ -1723,6 +1723,9 @@ public:
                         // busy: rate offsets deferred, the limit guard exempt.
                         set_slewing_cached_false_locked();
                     }
+                } catch (const SlewTimedOut& ex) {
+                    // #2699: the count-frame GOTO past its 180 s deadline gets the verified stop too.
+                    fail_phase_at_deadline_locked(lock, ctx, homing_, std::string("FindHome failed: ") + ex.what());
                 } catch (const HomeSearchTimedOut& ex) {
                     fail_phase_at_deadline_locked(lock, ctx, homing_,
                                                   std::string("FindHome failed: ") + ex.what() + " after " +
@@ -2620,6 +2623,14 @@ public:
                 throw AlpacaException("Slew superseded by a concurrent motion command", AlpacaError::InvalidOperation);
             }
         } catch (...) {
+            bool timed_out = false;
+            try {
+                throw;
+            } catch (const SlewTimedOut&) {
+                timed_out = true;
+            } catch (...) {  // NOLINT(bugprone-empty-catch): only the deadline is told apart; rethrown below
+            }
+            bool verify_stop = false;
             // open-astro#2407: a goto that timed out, or whose dispatch, wait or
             // landing threw, can leave an axis running: stop both before Slewing
             // drops. Not when superseded, or when a newer command cleared the
@@ -2638,6 +2649,7 @@ public:
                     tracking_ = false;
                     restore_tracking_after_slew_ = false;
                     invalidate_position_cache_locked(false);
+                    verify_stop = timed_out;  // #2699: the deadline's answered stop is verified
                 }
             }
             // Failed, or superseded by a non-slew command (MoveAxis, Tracking,
@@ -2650,6 +2662,9 @@ public:
                 // stamp, and a Park/FindHome landing within the next 30 s would
                 // otherwise fold the abandoned interval into goto_overhead_seconds_.
                 last_goto_dispatch_time_ = std::chrono::steady_clock::time_point{};
+            }
+            if (verify_stop) {
+                start_deadline_stop_check(lock);
             }
             throw;
         }
@@ -2725,6 +2740,12 @@ public:
                     if (owns_slew_state_locked(ctx)) {
                         restoring_tracking_ = false;
                     }
+                } catch (const SlewTimedOut& ex) {
+                    if (fail_async_slew_locked(ctx, slew_epoch,
+                                               std::string("SlewToCoordinatesAsync failed: ") + ex.what())) {
+                        start_deadline_stop_check(lock);
+                    }
+                    ALPACA_LOG_WARN("SkyWatcher", std::string("Async slew failed: ") + ex.what());
                 } catch (const std::exception& ex) {
                     fail_async_slew_locked(ctx, slew_epoch, std::string("SlewToCoordinatesAsync failed: ") + ex.what());
                     ALPACA_LOG_WARN("SkyWatcher", std::string("Async slew failed: ") + ex.what());
@@ -7173,9 +7194,10 @@ private:
     // newer command that cleared the slot owns it now. last_slew_error_ stays
     // a driver member rather than the slot's last_failure(): AbortSlew,
     // MoveAxis and a reconnect must clear it without starting a body.
-    void fail_async_slew_locked(util::OperationContext& ctx, uint64_t slew_epoch, const std::string& message) {
+    // Returns true when this failure owns the axes and its stop was answered.
+    bool fail_async_slew_locked(util::OperationContext& ctx, uint64_t slew_epoch, const std::string& message) {
         if (!owns_slew_state_locked(ctx)) {
-            return;
+            return false;
         }
         // open-astro#2407: a goto that timed out, or whose dispatch, wait or
         // landing threw, can leave an axis running, so the failure stops both
@@ -7192,7 +7214,7 @@ private:
             // The stop gave up mutex_ for each exchange: a newer operation
             // may own the slot now.
             if (!owns_slew_state_locked(ctx)) {
-                return;
+                return false;
             }
             stopped = stop_error.empty();
         }
@@ -7203,6 +7225,7 @@ private:
         last_goto_dispatch_time_ = std::chrono::steady_clock::time_point{};
         set_slewing_cached_false_locked();
         slew_hold_.clear();
+        const bool answered = stopped && failure_owns_axes();
         if (failure_owns_axes()) {
             if (stopped) {
                 // Both axes are stopped: the drive is off, and the restart the
@@ -7225,6 +7248,20 @@ private:
         if (slew_error_epoch_ == slew_epoch) {
             stop_axes_if_cancelled_locked();
         }
+        return answered;
+    }
+
+    // #2699: a GoTo past its 180 s deadline whose stop of both axes was answered. An answered ":L" is not an axis at
+    // rest, so the AbortSlew stop check (run_abort_verify()) confirms it: Slewing holds true until the axes read
+    // stopped and still (abort_braking_watch_), ":L" is sent again as util::StopVerifier asks, and a stop that never
+    // verifies leaves util::kStopNotVerifiedText for Slewing and owes the next connect a stop. Any newer motion
+    // command or stop ends the check. `lock` is held on entry and on return, released around the start.
+    void start_deadline_stop_check(StateLock& lock) {
+        const util::MotionClaim watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
+        abort_braking_watch_ = watch;
+        lock.unlock();
+        start_abort_verify(watch);
+        lock.lock();
     }
 
     // The one start path of the four goto initiators (SlewToCoordinates[Async],
