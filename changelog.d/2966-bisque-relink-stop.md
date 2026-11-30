@@ -1,0 +1,2 @@
+### Fixed
+- **Bisque: a lost link during the AbortSlew stop check leaves the Abort to the reconnect** (Bisque telescope, issue #2966): AbortSlew clears Slewing before its stop check verifies the stop. A link lost during that check recorded no relink stop, so the next connect sent no `Abort()` and the mount could go on moving. An unended stop check now counts as motion for the relink record, so the next connect sends `Abort()` (and the MoveAxis stop for an axis the check still owes) first.
