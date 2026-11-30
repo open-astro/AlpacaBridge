@@ -1657,6 +1657,7 @@ private:
                          : send(socket_fd_, frame.data(), frame.size(), MSG_NOSIGNAL);
     }
     ssize_t udp_recv(char* buf, std::size_t len, int flags) {
+        // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- callers bound it: SO_RCVTIMEO/DONTWAIT
         return os_.recv ? os_.recv(socket_fd_, buf, len, flags) : recv(socket_fd_, buf, len, flags);
     }
     std::chrono::steady_clock::time_point udp_now() const {

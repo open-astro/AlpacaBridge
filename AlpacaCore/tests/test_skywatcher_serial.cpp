@@ -720,7 +720,7 @@ TEST_CASE("SkyWatcher serial - a poll that fails while a frame waits to be writt
             }
             return 0;
         }
-        struct pollfd pfd {};
+        pollfd pfd{};
         pfd.fd = fd;
         pfd.events = events;
         return ::poll(&pfd, 1, timeout_ms);
@@ -768,7 +768,7 @@ TEST_CASE("SkyWatcher serial - a poll that fails while a reply or a settle waits
                 return -1;
             }
         }
-        struct pollfd pfd {};
+        pollfd pfd{};
         pfd.fd = fd;
         pfd.events = events;
         return ::poll(&pfd, 1, timeout_ms);
