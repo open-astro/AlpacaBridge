@@ -2225,7 +2225,7 @@ TEST_CASE("Builtin catalog - a saved Celestron CGX entry without a connection ty
 #endif
 }
 
-TEST_CASE("Builtin catalog - Celestron CGX over WiFi needs the adapter's numeric address",
+TEST_CASE("Builtin catalog - Celestron CGX over WiFi takes the adapter's address or host name",
           "[catalog][celestron][unit]") {
     DeviceCatalog catalog;
     register_builtin_schemas(catalog);
@@ -2238,27 +2238,27 @@ TEST_CASE("Builtin catalog - Celestron CGX over WiFi needs the adapter's numeric
         config.set("siteLongitude", -75.0);
         return config;
     };
-    for (const char* host : {"1.2.3.4", "192.168.4.37", "fe80::1", "::1"}) {
-        INFO(host);
-        CHECK_FALSE(catalog.normalize(kCelestronKey, wifi_with(host), Source::Api).rejection.has_value());
-    }
-
-    const std::string numeric_only =
-        "Celestron CGX over WiFi needs the SkyPortal adapter's numeric IPv4 or IPv6 address "
-        "(1.2.3.4 on the adapter's own network)";
-    for (const std::string& host : {std::string("skyportal.local"), std::string("1.2.3"), std::string("1.2.3.4:2000"),
-                                    std::string("fe80::1%eth0"), std::string("1.2.3.4\0evil", 12)}) {
+    // The wrapper looks a name up inside the connect timeout since #2712, so the catalog takes one too.
+    for (const char* host : {"1.2.3.4", "192.168.4.37", "fe80::1", "::1", "cgx.local", "skyportal.local"}) {
         INFO(host);
         const auto api = catalog.normalize(kCelestronKey, wifi_with(host), Source::Api);
-        REQUIRE(api.rejection.has_value());
-        CHECK(*api.rejection == numeric_only);
-        // A saved one is kept, so it stays listed and editable (#380); its connect then fails on the address.
-        const auto persisted = catalog.normalize(kCelestronKey, wifi_with(host), Source::Persisted);
-        CHECK_FALSE(persisted.rejection.has_value());
-        CHECK(string_at(persisted.config, "host") == host);
-        REQUIRE(persisted.warnings.size() == 1);
-        CHECK(persisted.warnings[0] == numeric_only);
+        CHECK_FALSE(api.rejection.has_value());
+        CHECK(api.warnings.empty());
+        CHECK(string_at(api.config, "host") == host);
     }
+
+    // The lookup reads up to a NUL, so "1.2.3.4\0evil" would reach 1.2.3.4: it is refused.
+    const std::string with_nul("1.2.3.4\0evil", 12);
+    const std::string nul_refusal = "Celestron CGX over WiFi: the host must not contain a NUL character";
+    const auto api = catalog.normalize(kCelestronKey, wifi_with(with_nul), Source::Api);
+    REQUIRE(api.rejection.has_value());
+    CHECK(*api.rejection == nul_refusal);
+    // A saved one is kept, so it stays listed and editable (#380).
+    const auto persisted = catalog.normalize(kCelestronKey, wifi_with(with_nul), Source::Persisted);
+    CHECK_FALSE(persisted.rejection.has_value());
+    CHECK(string_at(persisted.config, "host") == with_nul);
+    REQUIRE(persisted.warnings.size() == 1);
+    CHECK(persisted.warnings[0] == nul_refusal);
 
     const auto empty = catalog.normalize(kCelestronKey, wifi_with(""), Source::Api);
     REQUIRE(empty.rejection.has_value());
