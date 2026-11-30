@@ -2614,8 +2614,8 @@ public:
         clock_resync_before_lock_hook_ = std::move(hook);
     }
 
-    std::string exchange_without_operation_lock_for_testing() const {
-        std::string refusal;
+    // `refusal` by value: no named local whose cleanup only an exception reaches.
+    std::string exchange_without_operation_lock_for_testing(std::string refusal = {}) const {
         try {
             (void)wire().get_status();
         } catch (const AlpacaException& ex) {
