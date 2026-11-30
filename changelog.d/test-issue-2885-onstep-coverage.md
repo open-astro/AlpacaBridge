@@ -1,0 +1,3 @@
+### Added (tests)
+
+- **OnStep focuser, rotator, switch, catalog and protocol wrapper at 100% line coverage** (issue #2885). New cases reach the focuser, rotator and switch refusals, their poll failures, reconnect races and destructors, the catalog's optics, the protocol wrapper's reply and argument checks, line speeds, failed writes and reads, lost links, and the serial auto-detect scan, through the existing fakes. The wrapper gains test seams for the scan's directories and boot waits and three link-loss hook points. Unused wrapper members (`stop_tracking()`, `get_sidereal_time_hours()`, `flush_input()`) and branches no input can reach are removed.
