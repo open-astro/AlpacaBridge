@@ -4565,6 +4565,11 @@ struct BoundedOnStep {
     alpacacore::test::FakeTaskClock clock;  // outlives the driver (decision 0005)
     std::shared_ptr<ScriptedOnStep> mount = std::make_shared<ScriptedOnStep>();
     alpacacore::test::FakeMountServer server{[m = mount](const std::string& chunk) { return m->reply(chunk); }};
+    // #2960: the thread of each stop-check body, in start order (the "body_start" seam), and the case's own hook.
+    // Declared before the driver, so they outlive the bodies the driver joins.
+    std::mutex hook_mutex;
+    std::vector<std::thread::id> check_threads;
+    std::function<void(const char*)> case_hook;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
     BoundedOnStep() {
@@ -4576,6 +4581,15 @@ struct BoundedOnStep {
         conn.tcp_port = server.port();
         conn.response_timeout_ms = 200;
         driver = alpacacore::vendor::onstep::create_onstep_telescope(0, conn, clock);
+        alpacacore::vendor::onstep::set_abort_verify_hook_for_testing(*driver, [this](const char* where) {
+            std::function<void(const char*)> hook;
+            {
+                const std::lock_guard<std::mutex> lock(hook_mutex);
+                if (std::string(where) == "body_start") check_threads.push_back(std::this_thread::get_id());
+                hook = case_hook;
+            }
+            if (hook) hook(where);  // outside hook_mutex: a case hook may wait for a check (start_and_wait_parked())
+        });
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
         REQUIRE(driver->get_tracking());
     }
@@ -4593,28 +4607,43 @@ struct BoundedOnStep {
             REQUIRE(healthy);
         }
     }
-    // 5 s of 250 ms steps: past the 3 s of a stop check (#2698) that start_and_wait_parked() saw park.
+    // 5 s of 250 ms steps: past the 3 s of a stop check (#2698) that wait_check_parked() saw park.
     void run_stop_check() {
         for (int step = 0; step < 20; ++step) {
             poll_after(std::chrono::milliseconds(250));
         }
     }
-    // Runs `start`, then waits (real time, at most 5 s) until a thread that had no wait on the clock before parks on
-    // it: the stop check `start` began (#2698). The loop in run_stop_check() waits only for threads an advance woke,
-    // so a body thread the scheduler runs late would otherwise miss its steps and not finish inside them. Call it on
-    // the test thread or a hook thread, with no driver lock held; returns whether a new thread parked.
-    template <typename Start>
-    bool start_and_wait_parked(Start&& start) {
-        const auto before = clock.waiter_threads();
-        start();
-        return alpacacore::test::wait_until(
+    // The case's own stop-check hook (set_abort_verify_hook_for_testing()); empty clears it.
+    void set_case_hook(std::function<void(const char*)> hook) {
+        const std::lock_guard<std::mutex> lock(hook_mutex);
+        case_hook = std::move(hook);
+    }
+    std::size_t checks_started() {
+        const std::lock_guard<std::mutex> lock(hook_mutex);
+        return check_threads.size();
+    }
+    // Waits (real time, at most 5 s each) until the stop check that starts after the first `before` ones has parked
+    // on the clock (#2960). The loop in run_stop_check() waits only for threads an advance woke, so a body thread
+    // the scheduler runs late would otherwise miss its steps and not finish inside them. Call it with no driver lock
+    // held, on the test thread or a hook thread.
+    bool wait_check_parked(std::size_t before) {
+        std::thread::id body;
+        const bool started = alpacacore::test::wait_until(
             [&] {
-                for (const auto& thread : clock.waiter_threads()) {
-                    if (before.count(thread) == 0) return true;
-                }
-                return false;
+                const std::lock_guard<std::mutex> lock(hook_mutex);
+                if (check_threads.size() <= before) return false;
+                body = check_threads[before];
+                return true;
             },
             std::chrono::seconds(5));
+        return started && clock.wait_for_waiter_thread(body, std::chrono::seconds(5));
+    }
+    // Runs `start`, then waits until the stop check it began has parked on the clock (wait_check_parked()).
+    template <typename Start>
+    bool start_and_wait_parked(Start&& start) {
+        const std::size_t before = checks_started();
+        start();
+        return wait_check_parked(before);
     }
 };
 
@@ -4696,7 +4725,7 @@ TEST_CASE("OnStep Telescope Driver - a synchronous GOTO timeout stop the mount i
     BoundedOnStep rig;
     alpacacore::vendor::onstep::set_status_poll_paused_for_testing(*rig.driver, true);  // the wait reads :GU#
     rig.mount->set_ms_reply("0");
-    const auto parked_before = rig.clock.waiter_threads();
+    const std::size_t checks_before = rig.checks_started();
     CHECK_THROWS_AS(run_synchronous_slew(
                         rig.clock, [&] { rig.driver->slew_to_coordinates(12.0, 45.0); },
                         [&] {
@@ -4710,14 +4739,8 @@ TEST_CASE("OnStep Telescope Driver - a synchronous GOTO timeout stop the mount i
                         }),
                     alpacacore::AlpacaException);
     CHECK(rig.mount->count(":Q#") == 1);
-    REQUIRE(alpacacore::test::wait_until(  // the check parks (start_and_wait_parked(), split around the slew)
-        [&] {
-            for (const auto& thread : rig.clock.waiter_threads()) {
-                if (parked_before.count(thread) == 0) return true;
-            }
-            return false;
-        },
-        std::chrono::seconds(5)));
+    // The check the slew call started as it returned.
+    REQUIRE(rig.wait_check_parked(checks_before));
     for (int step = 0; step < 20; ++step) {  // 5 s, no poll tick
         rig.clock.advance(std::chrono::milliseconds(250));
         (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));
@@ -4814,7 +4837,7 @@ TEST_CASE("OnStep Telescope Driver - a second AbortSlew during the first stop ch
 
     std::atomic<bool> fired{false};
     std::atomic<bool> second_parked{false};
-    alpacacore::vendor::onstep::set_abort_verify_hook_for_testing(*rig.driver, [&](const char* where) {
+    rig.set_case_hook([&](const char* where) {
         if (std::string(where) == "read_status" && !fired.exchange(true)) {
             // On the first body's thread, with no driver lock held: the second check parks before this body goes on.
             second_parked = rig.start_and_wait_parked([&] {
@@ -4827,7 +4850,7 @@ TEST_CASE("OnStep Telescope Driver - a second AbortSlew during the first stop ch
     });
     REQUIRE(rig.start_and_wait_parked([&] { rig.driver->abort_slew(); }));
     rig.run_stop_check();
-    alpacacore::vendor::onstep::set_abort_verify_hook_for_testing(*rig.driver, {});
+    rig.set_case_hook({});
     CHECK(fired.load());
     CHECK(second_parked.load());
     CHECK(rig.mount->count(":Q#") == 4);  // two AbortSlews, then the second check's two resends
@@ -4846,7 +4869,7 @@ TEST_CASE("OnStep Telescope Driver - a GOTO started in the stop check's start ga
           "[onstep][telescope][unit][goto-safety]") {
     BoundedOnStep rig;
     std::atomic<bool> fired{false};
-    alpacacore::vendor::onstep::set_abort_verify_hook_for_testing(*rig.driver, [&](const char* where) {
+    rig.set_case_hook([&](const char* where) {
         if (std::string(where) == "before_start" && !fired.exchange(true)) {
             try {
                 rig.driver->slew_to_coordinates_async(12.0, 45.0);
@@ -4858,7 +4881,7 @@ TEST_CASE("OnStep Telescope Driver - a GOTO started in the stop check's start ga
     REQUIRE(rig.start_and_wait_parked([&] { rig.driver->abort_slew(); }));
     CHECK(rig.mount->count(":Q#") == 1);
     rig.run_stop_check();
-    alpacacore::vendor::onstep::set_abort_verify_hook_for_testing(*rig.driver, {});
+    rig.set_case_hook({});
     CHECK(fired.load());
     CHECK(rig.mount->count(":Q#") == 1);  // the GOTO is never stopped
     CHECK_NOTHROW((void)rig.driver->get_slewing());
