@@ -1337,6 +1337,28 @@ TEST_CASE("Gemini Flat Panel Slots - a calibrator body that throws a non-standar
     driver->set_connected(false);
 }
 
+TEST_CASE("Gemini Flat Panel Slots - HaltCover during a cover move reports Unknown until the move ends",
+          "[gemini][flatpanel][unit][fake]") {
+    alpacacore::test::FakeGeminiFlatPanel panel;
+    auto driver = gemini::create_gemini_flatpanel_pro(0, panel.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    alpacacore::test::ConnectHoldGate gate;  // holds the >O# reply: the cover move stays in flight
+    panel.set_reply_delay(">O#", std::chrono::milliseconds(300));
+    driver->open_cover();
+    REQUIRE(gate.wait_entered(std::chrono::seconds(10)));
+    CHECK(driver->get_cover_state() == alpacacore::CoverState::Moving);
+
+    driver->halt_cover();
+    CHECK(driver->get_cover_state() == alpacacore::CoverState::Unknown);
+    CHECK_FALSE(driver->get_cover_moving());
+    gate.release();
+    // The move's reply ends it, and CoverState reads the panel again.
+    CHECK(alpacacore::test::wait_until([&] { return driver->get_cover_state() == alpacacore::CoverState::Open; },
+                                       std::chrono::seconds(5)));
+    driver->set_connected(false);
+}
+
 namespace {
 // Restores std::thread for the flat panel slots when a case ends, however it ends.
 struct SlotSpawnReset {

@@ -202,6 +202,122 @@ TEST_CASE("SkyWatcher async - a goto that times out with an axis still running s
     driver->set_connected(false);
 }
 
+// #2699: the 180 s GOTO deadline's stop is verified (the shared stop check, util::run_verified_stop()). A ":L" the
+// board answers while Dec runs on is sent again, util::kStopResendRounds stops in all, and Slewing then raises
+// util::kStopNotVerifiedText instead of the timeout of a mount reported stopped.
+namespace {
+
+// Steps the clock while the poll and the stop check wait on it, until Slewing raises the not-verified text; with no
+// stop check on the clock it ends at once.
+void step_stop_check(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,
+                     std::string* message) {
+    for (int poll = 0; poll < 40 && *message != alpacacore::util::kStopNotVerifiedText; ++poll) {
+        if (!clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous)) break;
+        clock.advance(std::chrono::milliseconds(250));
+        clock.wait_for_woken_settled(kRendezvous);
+        (void)read_slewing(driver, message);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("SkyWatcher async - a goto deadline stop the board ignores raises the not-verified text",
+          "[skywatcher][async][slewfailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);  // equatorial slews need Tracking (open-astro#1274)
+    const double lst = driver->get_sidereal_time();
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(std::fmod(lst - 5.0 + 24.0, 24.0), 20.0));
+    REQUIRE(run_clock_until(clock, [&] { return mount.frames_seen('J') >= 2; }, std::chrono::milliseconds(10000)));
+    // Dec stalls, running in goto mode without moving, and the board ignores every ":L" on it.
+    mount.set_axis_running(2, true, /*speed_mode=*/false);
+    mount.ignore_instant_stops(2, 100);
+    const int stops_before = mount.stop_count(2);
+    std::string message;
+    REQUIRE(run_clock_until(
+        clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; },
+        std::chrono::milliseconds(200000)));
+    CHECK(message.find("Slew timed out") != std::string::npos);
+    step_stop_check(clock, *driver, &message);
+    CHECK(message == alpacacore::util::kStopNotVerifiedText);
+    CHECK(mount.stop_count(2) - stops_before == alpacacore::util::kStopResendRounds);
+    mount.ignore_instant_stops(2, 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher sync slew - a goto deadline stop the board ignores raises the not-verified text",
+          "[skywatcher][async][slewfailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);  // equatorial slews need Tracking (open-astro#1274)
+    const double lst = driver->get_sidereal_time();
+    std::atomic<bool> done{false};
+    std::string thrown;
+    std::thread slewer([&] {
+        try {
+            driver->slew_to_coordinates(std::fmod(lst - 5.0 + 24.0, 24.0), 20.0);
+        } catch (const std::exception& ex) {
+            thrown = ex.what();
+        }
+        done.store(true);
+    });
+    const bool dispatched =
+        run_clock_until(clock, [&] { return mount.frames_seen('J') >= 2; }, std::chrono::milliseconds(10000));
+    // Dec stalls, running in goto mode without moving, and the board ignores every ":L" on it.
+    mount.set_axis_running(2, true, /*speed_mode=*/false);
+    mount.ignore_instant_stops(2, 100);
+    const int stops_before = mount.stop_count(2);
+    const bool returned = run_clock_until(clock, [&] { return done.load(); }, std::chrono::milliseconds(200000));
+    while (!done.load()) {
+        clock.advance(std::chrono::hours(1));  // release a hung caller so the thread can join
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    slewer.join();
+    REQUIRE(dispatched);
+    REQUIRE(returned);
+    CHECK(thrown.find("Slew timed out") != std::string::npos);
+    std::string message;
+    (void)read_slewing(*driver, &message);
+    step_stop_check(clock, *driver, &message);
+    CHECK(message == alpacacore::util::kStopNotVerifiedText);
+    CHECK(mount.stop_count(2) - stops_before == alpacacore::util::kStopResendRounds);
+    mount.ignore_instant_stops(2, 0);
+    driver->set_connected(false);
+}
+
+// The count-frame FindHome (no home sensors) is a GOTO with the same 180 s deadline; its stop is verified in the body
+// (fail_phase_at_deadline_locked(), as the Park deadline's).
+TEST_CASE("SkyWatcher async - a count-frame FindHome deadline stop the board ignores raises the not-verified text",
+          "[skywatcher][async][homefailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.jump_axis_degrees(2, 20.0);
+    REQUIRE_NOTHROW(driver->find_home());
+    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(10000)));
+    // Dec stalls, running in goto mode without moving, and the board ignores every ":L" on it.
+    mount.set_axis_running(2, true, /*speed_mode=*/false);
+    mount.ignore_instant_stops(2, 100);
+    const int stops_before = mount.stop_count(2);
+    std::string message;
+    REQUIRE(run_clock_until(
+        clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; },
+        std::chrono::milliseconds(200000)));
+    CHECK(message.find(std::string("FindHome failed: Slew timed out; the stop failed (") +
+                       alpacacore::util::kStopNotVerifiedText + "), the mount may still be moving") !=
+          std::string::npos);
+    // The guard's three stops, then the phase failure's own stop (fail_async_phase_locked(), as for the Park deadline).
+    CHECK(mount.stop_count(2) - stops_before == alpacacore::util::kStopResendRounds + 1);
+    CHECK_FALSE(driver->get_at_home());
+    mount.ignore_instant_stops(2, 0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - a new slew initiator replaces the stored failure (#575)",
           "[skywatcher][async][slewfailure]") {
     alpacacore::test::FakeTaskClock clock;

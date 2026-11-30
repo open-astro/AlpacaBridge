@@ -40,6 +40,8 @@ struct AlpacaResponse {
 class Response {
 public:
     Response() = default;
+    // A 200 carrying the Alpaca envelope, as set_body(alpaca_response) writes it.
+    explicit Response(const AlpacaResponse& alpaca_response) { set_body(alpaca_response); }
     ~Response() = default;
 
     // Set HTTP status

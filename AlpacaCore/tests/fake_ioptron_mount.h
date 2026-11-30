@@ -181,6 +181,13 @@ public:
         meridian_treatment_reply_ = std::move(reply);
     }
 
+    /// Issue #2769: the ":GSR#" maximum slewing speed reply, "7#" (256x), "8#" (512x) or "9#" (the maximum). Default
+    /// "9#". "" is no reply. Set it before connecting: the driver reads it once there.
+    void set_max_slew_speed_reply(std::string reply) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        max_slew_speed_reply_ = std::move(reply);
+    }
+
     /// open-astro#728: answer the position, Alt/Az and status reads (":GEP", ":GAC", ":GLS") with a short "0#" the
     /// driver cannot parse, so every such read fails until this is cleared. Commands are still acknowledged.
     void set_fail_reads(bool fail) { fail_reads_.store(fail); }
@@ -425,6 +432,10 @@ private:
         if (cmd.rfind(":GMT", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex_);
             return meridian_treatment_reply_;
+        }
+        if (cmd == ":GSR#") {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return max_slew_speed_reply_;
         }
         if (cmd == ":GEP#") {
             {
@@ -733,6 +744,7 @@ private:
     std::string guide_rate_reply_ = "5050#";
     std::string altitude_limit_reply_ = "-20#";       // under mutex_
     std::string meridian_treatment_reply_ = "0030#";  // under mutex_
+    std::string max_slew_speed_reply_ = "9#";         // under mutex_
     std::atomic<bool> fail_reads_{false};
     std::atomic<bool> goto_tracks_off_{false};
     std::atomic<bool> pulse_reports_guiding_{false};

@@ -467,6 +467,13 @@ datagrams before each send so replies cannot get off-by-one.
     `abort_braking_watch_` (the check's watch), and Slewing reads true until the check ends or a
     newer motion command or stop reaches them, so a client never reads a stopped mount that is still moving. A
     board that stops at once reads stopped there, and Slewing is false as AbortSlew returns, as before.
+  - *GoTo deadline* (#2699). A GoTo leg still running 180 s after it started (`wait_for_slew_complete()`'s
+    `SlewTimedOut`; the deadline is unchanged, not `util::slew_time_budget()`'s 300 s) is stopped with the `:L` pair
+    as before, and an answered pair then gets the same check (`start_deadline_stop_check()`, on the async body and
+    the blocking SlewToCoordinates alike): Slewing holds true through `abort_braking_watch_` until the axes read
+    stopped and still, and one that never verifies leaves `util::kStopNotVerifiedText`. The async body's failure text
+    stays on Slewing while the check runs. The count-frame FindHome's GOTO (no home sensors) past the same 180 s goes
+    through `fail_phase_at_deadline_locked()`, as the Park deadline does.
   - Tests: the `[goto-safety]` cases in `test_skywatcher_async.cpp`, `test_skywatcher_async_slew_failure.cpp`
     and `test_skywatcher_serial.cpp` (fake knobs `ignore_instant_stops()` and `reject_ramped_stops()`; the
     owed-stop cases pause the status poll where its Slewing frame would also mark a driver motion).
