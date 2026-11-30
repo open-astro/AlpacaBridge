@@ -2975,6 +2975,26 @@ TEST_CASE("Bisque link loss - a slew the lost link left running gets Abort() fir
     CHECK(since[1] == "IsParked");
 }
 
+// #2966 review: AbortSlew clears Slewing before its stop check verifies the stop. A link lost during the check must
+// still leave the stop to the next connect, as a running slew does.
+TEST_CASE("Bisque link loss - an AbortSlew whose stop check had not ended gets Abort() first from the reconnect",
+          "[bisque][telescope][goto-safety][taskclock][link-lost]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    rig.mount.ignore_aborts = 100;  // the slew goes on: the check cannot verify the stop
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.abort();
+    lose_link(rig);
+    rig.mount.ignore_aborts = 0;
+    const auto before = rig.mount.ledger().size();
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    pause_poll(*rig.driver);
+    const auto since = ledger_since(rig.mount, before);
+    REQUIRE(since.size() >= 2);
+    CHECK(since[0] == "Abort");
+    CHECK(since[1] == "IsParked");
+}
+
 TEST_CASE("Bisque AbortSlew - a running MoveAxis is stopped too", "[bisque][telescope][goto-safety][taskclock]") {
     ClockedBisque rig;
     REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.5));
