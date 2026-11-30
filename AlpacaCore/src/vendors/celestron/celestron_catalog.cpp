@@ -16,8 +16,8 @@
 // scan here, onto the registration path. Compiled only under
 // ALPACACORE_ENABLE_CELESTRON (unlike celestron_schema.cpp), so the vendor
 // headers are fine here. The direct CGX AUX protocol requires site coordinates
-// and an explicit endpoint: a USB port path, or the SkyPortal adapter's numeric
-// address over WiFi.
+// and an explicit endpoint: a USB port path, or the SkyPortal adapter's address
+// or host name over WiFi.
 
 #include <alpacacore/util/alignment_mode.h>
 #include <alpacacore/vendor/celestron/celestron_aux_beacon.h>

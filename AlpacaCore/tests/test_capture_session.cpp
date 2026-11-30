@@ -1875,3 +1875,37 @@ TEST_CASE("CaptureSession - image_ready with an actual duration commits it", "[u
     CHECK(h.session->image_ready());
     CHECK(h.session->last_exposure_duration() == Catch::Approx(0.25));
 }
+
+// open-astro#2896
+TEST_CASE("CaptureSession - a reservation from another session is refused", "[util][capture-session][reserve]") {
+    Harness h;
+    Harness other;
+    auto p = std::make_shared<Probe>();
+    CaptureReservation foreign = other.session->reserve();
+    std::string message;
+    CHECK(error_code_of([&] { (void)h.session->start(std::move(foreign), 1.0, polling_body(p)); }, &message) ==
+          AlpacaError::InvalidOperation);
+    CHECK(message.find("start() needs a reservation from this session's reserve()") != std::string::npos);
+    CHECK(h.session->camera_state() == CameraState::Idle);
+    CHECK_FALSE(p->entered.load());
+}
+
+TEST_CASE("CaptureSession - a zero-length exposure reads 100 percent while exposing", "[util][capture-session]") {
+    Harness h;
+    auto p = std::make_shared<Probe>();
+    h.session->start(0.0, polling_body(p));
+    REQUIRE(wait_until([&] { return p->entered.load(); }));
+    CHECK(h.session->camera_state() == CameraState::Exposing);
+    CHECK(h.session->percent_completed() == Catch::Approx(100.0));
+    h.session->abort();
+}
+
+TEST_CASE("CaptureSession - a body that throws a non-std exception fails the exposure", "[util][capture-session]") {
+    Harness h;
+    h.session->start(1.0, [](CaptureControl& c) {
+        c.exposure_started();
+        throw 2896;  // not a std::exception
+    });
+    REQUIRE(wait_until([&] { return h.session->failure().has_value(); }));
+    CHECK(*h.session->failure() == "unknown exception");
+}

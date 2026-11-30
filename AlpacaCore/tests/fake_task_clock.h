@@ -308,6 +308,18 @@ public:
         });
     }
 
+    /// Blocks the test thread until a thread outside `others` has a wait registered on this clock, or until
+    /// `real_timeout` of real time passes; returns whether one did. `others` is the threads that were parked before
+    /// the operation started (waiter_threads()), such as a driver's status poll, so a stepping loop advances only
+    /// while the operation's own thread waits, whichever thread runs it.
+    bool wait_for_waiter_other_than(const std::set<std::thread::id>& others, std::chrono::milliseconds real_timeout) {
+        std::unique_lock<std::mutex> guard(mutex_);
+        return count_cv_.wait_for(guard, real_timeout, [this, &others] {
+            return std::any_of(waiters_.begin(), waiters_.end(),
+                               [&others](const auto& waiter) { return others.count(waiter.second.thread) == 0; });
+        });
+    }
+
     /// The number of waiters (wait_for and sleep_for) registered now.
     std::size_t waiter_count() const {
         std::lock_guard<std::mutex> guard(mutex_);

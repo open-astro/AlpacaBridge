@@ -23,6 +23,7 @@
 #include <string>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "fake_ioptron_mount.h"
 #include "fake_task_clock.h"
 
@@ -308,6 +309,8 @@ TEST_CASE("FakeIoptronMount ConformU mode: the driver reads AtPark after Park ov
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, endpoint(rig.mount.port()), clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    // Issue #2990: an advance before the poll parks on the clock is lost to it, and AtPark then serves the Park frame.
+    alpacacore::test::wait_for_ioptron_connect_parked(clock);
 
     CHECK_FALSE(driver->get_at_park());
     driver->park();

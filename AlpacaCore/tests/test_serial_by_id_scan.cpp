@@ -10,6 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <unistd.h>
 
@@ -125,4 +126,21 @@ TEST_CASE("list_serial_by_id: entries come back sorted by name (issue #1202)", "
     CHECK(entries[1].name == "usb-m-port0");
     CHECK(entries[2].name == "usb-z-port0");
     std::filesystem::remove_all(dir, ec);
+}
+
+// open-astro#2896
+TEST_CASE("read_raw_tty_usb_descriptor: a device chain with no USB descriptor reads none", "[serial_by_id_scan]") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("by_id_2896_" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    fs::create_directories(root / "devices" / "platform" / "serial0");  // a UART: no idVendor anywhere above it
+    fs::create_directories(root / "class" / "ttyAMA0");
+    fs::create_directory_symlink(root / "devices" / "platform" / "serial0", root / "class" / "ttyAMA0" / "device");
+    CHECK_FALSE(alpacacore::util::read_raw_tty_usb_descriptor("/dev/ttyAMA0", root / "class").has_value());
+    fs::remove_all(root);
+}
+
+TEST_CASE("serial_auto_detect_failed_message: names the device label", "[serial_by_id_scan]") {
+    CHECK(alpacacore::util::serial_auto_detect_failed_message("iOptron mount") ==
+          "No iOptron mount found on any serial port.");
 }

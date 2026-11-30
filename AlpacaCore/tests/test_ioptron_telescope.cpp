@@ -578,10 +578,11 @@ namespace {
 constexpr const char* kReadFailure = "Failed to refresh mount position";
 constexpr const char* kLatched = "communications compromised";
 
-// The DriverException message of one forced position read, or "" on success.
+// The DriverException message of one forced position read, or "" on success. It syncs to the fake's power-up
+// position (RA 0, Dec 0), so the Sync bound (#2764) never refuses it.
 std::string sync_failure(alpacacore::TelescopeDriver& driver) {
     try {
-        driver.sync_to_coordinates(12.0, 20.0);
+        driver.sync_to_coordinates(0.0, 0.0);
         return "";
     } catch (const alpacacore::AlpacaException& ex) {
         REQUIRE(ex.error_code() == alpacacore::AlpacaError::DriverException);
@@ -1178,7 +1179,7 @@ TEST_CASE("iOptron Link - Connect over a lost link reopens without a Disconnect,
     REQUIRE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
     CHECK(second.model().count(":GUT#") >= 1);  // the connect re-ran its reads on the new port
-    CHECK_NOTHROW(driver->sync_to_coordinates(12.0, 20.0));
+    CHECK_NOTHROW(driver->sync_to_coordinates(0.0, 0.0));  // the fake's power-up position, inside the Sync bound
     driver->set_connected(false);
 }
 
@@ -4872,6 +4873,142 @@ TEST_CASE("iOptron async landing gate - a GOTO that came to rest far from the ta
     driver->set_connected(false);
 }
 
+namespace {
+
+// Runs @p call (a slew initiator) and returns the error_code() it throws, or 0 when it is accepted. A synchronous slew
+// that is accepted blocks on the fake clock: the clock is stepped, and the slew aborted, until it returns.
+int slew_refusal_code(FakeIoptronMount& mount, FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,
+                      const std::function<void()>& call) {
+    auto done = std::async(std::launch::async, [&]() -> int {
+        try {
+            call();
+        } catch (const alpacacore::AlpacaException& e) {
+            return e.error_code();
+        } catch (const std::exception&) {
+            return -1;
+        }
+        return 0;
+    });
+    const auto real_bound = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    bool aborted = false;
+    while (done.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready &&
+           std::chrono::steady_clock::now() < real_bound) {
+        if (!aborted && mount.count(":MS1#") > 0) {
+            driver.abort_slew();
+            aborted = true;
+        }
+        advance_polling(clock, std::chrono::milliseconds(100));
+    }
+    REQUIRE(done.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+    const int code = done.get();
+    return aborted && code != 0 ? 0 : code;  // an aborted slew was accepted: what ended it does not count
+}
+
+}  // namespace
+
+// A Sync near one pole leaves a 2 degree Dec offset; a GOTO near the other pole then asks the mount for a physical Dec
+// past +-90. The wrapper clamps the :Sd write to the pole, the mount moves there, and the landing gate fails the GOTO
+// 1.5 degrees short. A target the offset model cannot reach is refused with InvalidValue from the call, before the
+// mount moves, on SlewToCoordinates and SlewToCoordinatesAsync alike.
+// Falsified by: ioptron_telescope_driver.cpp slew_to_coordinates_async() or slew_to_coordinates() dispatching
+// phys_dec = dec - offset with no range check (the InvalidValue and :MS1# checks fail).
+TEST_CASE(
+    "iOptron Telescope Driver - a GOTO whose Sync-corrected Dec is past the pole is refused before the mount moves",
+    "[ioptron][telescope][unit][fake][goto-safety]") {
+    struct Pole {
+        double mount_dec, sync_dec, goto_dec;
+    };
+    const auto pole = GENERATE(Pole{86.0, 88.0, -89.5}, Pole{-86.0, -88.0, 89.5});
+    const bool synchronous = GENERATE(false, true);
+    CAPTURE(pole.mount_dec, pole.sync_dec, pole.goto_dec, synchronous);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+
+    mount.set_position(12.0, pole.mount_dec);
+    driver->sync_to_coordinates(12.0, pole.sync_dec);
+    const int code = slew_refusal_code(mount, clock, *driver, [&] {
+        if (synchronous) {
+            driver->slew_to_coordinates(12.0, pole.goto_dec);
+        } else {
+            driver->slew_to_coordinates_async(12.0, pole.goto_dec);
+        }
+    });
+    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(mount.count(":MS1#") == 0);
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
+// The same refusal for an Alt/Az GOTO: on a made-up site at 40 S, Alt 39.5 Az 180 is Dec -89.5, and a +2 degree Sync
+// offset puts the GOTO at -91.5. Both Alt/Az initiators refuse it with InvalidValue from the call, as the equatorial
+// ones do; the async one used to accept it and raise the refusal only through Slewing.
+// Falsified by: ioptron_telescope_driver.cpp slew_to_alt_az_async() checking the pole only in its slew body, or
+// slew_to_alt_az() dispatching with no physical_goto_dec_locked() check (the InvalidValue and :MS1# checks fail).
+TEST_CASE("iOptron Telescope Driver - an Alt/Az GOTO whose Sync-corrected Dec is past the pole is refused by the call",
+          "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
+    const bool synchronous = GENERATE(false, true);
+    CAPTURE(synchronous);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, -40.0, 170.0);
+    mount.set_system_status(0);  // stopped, Tracking off: an Alt/Az slew needs it
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_utc_date(std::chrono::system_clock::from_time_t(1700000000));  // Az 180 is the meridian at any time
+    age_past_connect_grace(clock);
+
+    mount.set_position(12.0, 86.0);
+    driver->sync_to_coordinates(12.0, 88.0);
+    const int code = slew_refusal_code(mount, clock, *driver, [&] {
+        if (synchronous) {
+            driver->slew_to_alt_az(39.5, 180.0);
+        } else {
+            driver->slew_to_alt_az_async(39.5, 180.0);
+        }
+    });
+    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(mount.count(":MS1#") == 0);
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
+// The pole check needs the session's Sync offset, so it is a state-dependent value check and runs after the state
+// gate, like the Sync bound: a parked mount with an offset that would put the target past the pole still answers
+// InvalidWhileParked, not InvalidValue.
+// Falsified by: ioptron_telescope_driver.cpp slew_to_coordinates_async() or slew_to_coordinates() calling
+// physical_goto_dec_locked() before util::check_equatorial_slew_state() (the code is InvalidValue).
+TEST_CASE("iOptron Telescope Driver - a parked mount refuses a past-the-pole GOTO as parked, not as a bad target",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    const bool synchronous = GENERATE(false, true);
+    CAPTURE(synchronous);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+
+    mount.set_position(12.0, 86.0);
+    driver->sync_to_coordinates(12.0, 88.0);
+    mount.set_system_status(6);  // parked
+    age_past_connect_grace(clock);
+    REQUIRE(driver->get_at_park());
+    const int code = slew_refusal_code(mount, clock, *driver, [&] {
+        if (synchronous) {
+            driver->slew_to_coordinates(12.0, -89.5);
+        } else {
+            driver->slew_to_coordinates_async(12.0, -89.5);
+        }
+    });
+    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidWhileParked));
+    CHECK(mount.count(":MS1#") == 0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron async landing gate - a failed position read keeps Slewing true",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/300.0);  // off the target, inside the far miss
@@ -5480,7 +5617,8 @@ TEST_CASE(
 
 // Issue #2761: after a Sync the mount's physical frame is what decides the pier side it uses. SideOfPier names the
 // side of the mount's own position, and DestinationSideOfPier the side of the RA the GOTO sends (the client RA less
-// the Sync offset). Both used to mix the two frames, so a +1 h Sync near the meridian named the wrong side.
+// the Sync offset). Both used to mix the two frames, so a +1 h Sync near the meridian named the wrong side. The cases
+// sync +0.3 h (4.2 degrees at Dec 20), inside the Sync bound (#2764).
 namespace {
 
 constexpr double kPierSiteLatitude = -33.856784;
@@ -5504,19 +5642,19 @@ int physical_side_for_ra(double ra_hours) {
 
 }  // namespace
 
-TEST_CASE("iOptron SideOfPier - after a +1 h Sync it names the side of the mount's own position",
+TEST_CASE("iOptron SideOfPier - after a +0.3 h Sync it names the side of the mount's own position",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
     mount.set_gps(0, kPierSiteLatitude, kPierSiteLongitude);
     const double lst = alpacacore::util::local_sidereal_hours(kPierUtc, kPierSiteLongitude);
-    const double physical_ra = alpacacore::util::wrap_hours(lst - 0.5);  // hour angle +0.5 h: pier east (0)
+    const double physical_ra = alpacacore::util::wrap_hours(lst - 0.15);  // hour angle +0.15 h: pier east (0)
     mount.set_position(physical_ra, 20.0);
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     driver->set_utc_date(kPierUtc);
 
-    driver->sync_to_coordinates(alpacacore::util::wrap_hours(physical_ra + 1.0), 20.0);  // synced frame: HA -0.5
+    driver->sync_to_coordinates(alpacacore::util::wrap_hours(physical_ra + 0.3), 20.0);  // synced frame: HA -0.15
     age_past_connect_grace(clock);
     poll_ticks(clock, 2);
 
@@ -5526,7 +5664,7 @@ TEST_CASE("iOptron SideOfPier - after a +1 h Sync it names the side of the mount
     driver->set_connected(false);
 }
 
-TEST_CASE("iOptron DestinationSideOfPier - after a +1 h Sync it names the side the GOTO lands on",
+TEST_CASE("iOptron DestinationSideOfPier - after a +0.3 h Sync it names the side the GOTO lands on",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
@@ -5537,16 +5675,16 @@ TEST_CASE("iOptron DestinationSideOfPier - after a +1 h Sync it names the side t
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     driver->set_utc_date(kPierUtc);
-    driver->sync_to_coordinates(alpacacore::util::wrap_hours(start_ra + 1.0), 20.0);  // offset +1 h
+    driver->sync_to_coordinates(alpacacore::util::wrap_hours(start_ra + 0.3), 20.0);  // offset +0.3 h
 
-    // Client RA at hour angle -0.5 h (west, 1) in the synced frame; the mount's frame is 1 h earlier: HA +0.5 (0).
-    const double client_ra = alpacacore::util::wrap_hours(lst + 0.5);
+    // Client RA at hour angle -0.15 h (west, 1) in the synced frame; the mount's frame is 0.3 h earlier: HA +0.15 (0).
+    const double client_ra = alpacacore::util::wrap_hours(lst + 0.15);
     const int destination = driver->get_destination_side_of_pier(client_ra, 20.0);
 
     driver->slew_to_coordinates_async(client_ra, 20.0);
     REQUIRE(wait_for_goto_dispatch(mount));
     const double sent_ra = last_sent_ra_hours(mount);  // the ledger: the RA the GOTO sent
-    CHECK(sent_ra == Catch::Approx(alpacacore::util::wrap_hours(client_ra - 1.0)).margin(1e-4));
+    CHECK(sent_ra == Catch::Approx(alpacacore::util::wrap_hours(client_ra - 0.3)).margin(1e-4));
     advance_polling(clock, std::chrono::seconds(31));
     REQUIRE_FALSE(driver->get_slewing());
     advance_polling(clock, std::chrono::seconds(31));
@@ -5556,6 +5694,73 @@ TEST_CASE("iOptron DestinationSideOfPier - after a +1 h Sync it names the side t
     CHECK(landed == 0);
     CHECK(destination == landed);
     CHECK(driver->get_side_of_pier() == landed);
+    driver->set_connected(false);
+}
+
+// Issue #2764: the driver keeps a Sync as an RA/Dec offset, and nothing bounded it, so a 6 h Sync (a wrong plate solve
+// or a client typo) was accepted and every later GOTO went to the wrong sky. A Sync that would move the reported
+// pointing by more than util::kMaxSyncOffsetDegrees is refused with InvalidValue before anything changes: the mount
+// gets no command but the position read, stays where it is, the offset and the target stay as they were.
+namespace {
+
+// Every command the mount received after the first `from`, less the position reads.
+std::vector<std::string> sent_after(const FakeIoptronMount& mount, std::size_t from) {
+    std::vector<std::string> out;
+    const auto all = mount.commands();
+    for (std::size_t i = from; i < all.size(); ++i) {
+        if (all[i] != ":GEP#") out.push_back(all[i]);
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("iOptron SyncToCoordinates - a 6 h Sync is refused with InvalidValue and changes nothing",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_position(3.0, 20.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+
+    const std::size_t before = mount.commands().size();
+    require_alpaca_error([&] { driver->sync_to_coordinates(9.0, 20.0); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sent_after(mount, before).empty());
+    CHECK(mount.ra_hours() == Catch::Approx(3.0).margin(1e-6));
+    CHECK(mount.dec_degrees() == Catch::Approx(20.0).margin(1e-6));
+    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
+    age_past_connect_grace(clock);
+    poll_ticks(clock, 2);
+    CHECK(driver->get_right_ascension() == Catch::Approx(3.0).margin(1e-4));  // no offset was stored
+
+    // Within the bound (0.25 h at Dec 20 is 3.5 degrees on the sky) the Sync is accepted and served.
+    driver->sync_to_coordinates(3.25, 20.0);
+    CHECK(driver->get_right_ascension() == Catch::Approx(3.25).margin(1e-4));
+    CHECK(mount.ra_hours() == Catch::Approx(3.0).margin(1e-6));
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron SyncToTarget - a 6 h Sync is refused with InvalidValue and changes nothing",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_position(3.0, 20.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+
+    driver->set_target_right_ascension(9.0);
+    driver->set_target_declination(20.0);
+    const std::size_t before = mount.commands().size();
+    require_alpaca_error([&] { driver->sync_to_target(); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sent_after(mount, before).empty());
+    CHECK(mount.ra_hours() == Catch::Approx(3.0).margin(1e-6));
+    age_past_connect_grace(clock);
+    poll_ticks(clock, 2);
+    CHECK(driver->get_right_ascension() == Catch::Approx(3.0).margin(1e-4));
+
+    driver->set_target_right_ascension(3.25);
+    driver->sync_to_target();
+    CHECK(driver->get_right_ascension() == Catch::Approx(3.25).margin(1e-4));
     driver->set_connected(false);
 }
 
@@ -5986,6 +6191,127 @@ TEST_CASE("iOptron MoveAxis - a jog that falls below the :GAL# altitude limit is
     driver->set_connected(false);
 }
 
+// A jog the floor stopped must not start again the same way: each restart would carry the tube a further two polls
+// below the limit before the floor stops it again. The other direction stays open so the tube can be brought back up.
+TEST_CASE("iOptron MoveAxis - after a floor stop the same direction is refused and the other direction runs",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_altitude_limit_reply("+10#");
+    at_north_pole(mount, 15.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
+    const double rate = driver->get_axis_rate_range(1).second;
+
+    jog(*driver, clock, cap, 1, -rate);  // Dec falls: the altitude falls
+    poll_ticks(clock, 2);
+    mount.set_position(6.0, 9.0);  // the jog carried the tube below the 10 degree limit
+    poll_until_sent(clock, mount, ":qD#");
+    poll_ticks(clock, 4);
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    REQUIRE(mount.count(":qD#") == 1);
+    REQUIRE(mount.count(":ms#") + mount.count(":mn#") == 1);
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, -rate); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
+    CHECK(contains(message, "altitude limit 10"));
+    CHECK(mount.count(":ms#") + mount.count(":mn#") == 1);  // no arrow command for the refused restart
+
+    jog(*driver, clock, cap, 1, rate);  // Dec rises: the altitude rises, away from the limit
+    CHECK(mount.count(":ms#") + mount.count(":mn#") == 2);
+    mount.set_position(6.0, 11.0);  // back above the limit
+    poll_ticks(clock, 2);
+    driver->move_axis(1, 0.0);
+
+    jog(*driver, clock, cap, 1, -rate);  // above the limit the same direction runs again
+    CHECK(mount.count(":ms#") + mount.count(":mn#") == 3);
+    driver->move_axis(1, 0.0);
+    driver->set_connected(false);
+}
+
+// Tracking can lower the tube faster than a slow raising jog lifts it, so the floor stops that jog too. That stop
+// must not re-open the lowering direction: pressing the two directions in turn would walk the tube down.
+TEST_CASE("iOptron MoveAxis - a floor stop of the other direction keeps the first direction refused",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_altitude_limit_reply("+10#");
+    at_north_pole(mount, 15.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
+    const double rate = driver->get_axis_rate_range(1).second;
+
+    jog(*driver, clock, cap, 1, -rate);
+    poll_ticks(clock, 2);
+    mount.set_position(6.0, 9.0);
+    poll_until_sent(clock, mount, ":qD#");
+    poll_ticks(clock, 4);
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    REQUIRE(mount.count(":qD#") == 1);
+
+    jog(*driver, clock, cap, 1, rate);  // the raising direction runs
+    poll_ticks(clock, 2);
+    mount.set_position(6.0, 8.0);  // yet the altitude still falls
+    poll_until_sent(clock, mount, ":qD#");
+    poll_ticks(clock, 4);
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    REQUIRE(mount.count(":qD#") == 2);
+    REQUIRE(mount.count(":ms#") + mount.count(":mn#") == 2);
+
+    CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, -rate); }) ==
+          static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
+    CHECK(mount.count(":ms#") + mount.count(":mn#") == 2);  // no arrow command for the refused restart
+
+    jog(*driver, clock, cap, 1, rate);  // the raising direction stays open
+    CHECK(mount.count(":ms#") + mount.count(":mn#") == 3);
+    driver->move_axis(1, 0.0);
+    driver->set_connected(false);
+}
+
+// The floor mark outlives a disconnect. A reconnect whose first position read fails holds no altitude, so the
+// restart cannot be checked: that is a value only the mount supplies (DriverException, decision 0010 rule 8).
+TEST_CASE("iOptron MoveAxis - an unknown altitude after a floor stop refuses the restart with DriverException",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_altitude_limit_reply("+10#");
+    at_north_pole(mount, 15.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
+    const double rate = driver->get_axis_rate_range(1).second;
+
+    jog(*driver, clock, cap, 1, -rate);
+    poll_ticks(clock, 2);
+    mount.set_position(6.0, 9.0);
+    poll_until_sent(clock, mount, ":qD#");
+    poll_ticks(clock, 4);
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    REQUIRE(mount.count(":qD#") == 1);
+
+    driver->set_connected(false);
+    mount.fail_next_position_reads(1);  // the connect seed's :GEP# read fails
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock);
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, -rate); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(contains(message, "altitude"));
+    CHECK(mount.count(":ms#") + mount.count(":mn#") == 1);  // no arrow command for the refused restart
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron MoveAxis - a floor stop the mount ignores is sent 3 times and Slewing names the altitude limit",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
@@ -6259,4 +6585,81 @@ TEST_CASE("iOptron MoveAxis - a cap body superseded before its floor check leave
     CHECK(contains(slewing_failure(*driver), "MoveAxis stopped at the mount's altitude limit 10"));
     driver->abort_slew();
     driver->set_connected(false);
+}
+
+// SlewToAltAz after a Sync: the Alt/Az is a sky point, so the GOTO it sends must carry the Sync offset like the
+// equatorial GOTOs do (RA/Dec less the offset). Two rigs at the same pinned UTC: one with no Sync gives the RA/Dec of
+// the Alt/Az; the other, after a +0.3 h / +0.5 deg Sync, must send that RA/Dec less the offset.
+namespace {
+
+// The Dec, in degrees, of the last ":Sd" the mount received.
+double last_sent_dec_degrees(const FakeIoptronMount& mount) {
+    const auto sent = mount.commands();
+    for (auto it = sent.rbegin(); it != sent.rend(); ++it) {
+        if (it->rfind(":Sd", 0) == 0) return std::atoll(it->substr(3, 9).c_str()) / (3600.0 * 100.0);
+    }
+    return -999.0;
+}
+
+// Made-up site; the RA/Dec, in the mount's frame, of the GOTO SlewToAltAzAsync(45, 90) (or, with @p synchronous,
+// SlewToAltAz) sends after a Sync that leaves the given offset (none when both are zero).
+std::pair<double, double> altaz_goto_after_sync(double ra_offset_hours, double dec_offset_degrees,
+                                                bool synchronous = false) {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, -40.0, 170.0);
+    mount.set_system_status(0);  // stopped, Tracking off: an Alt/Az slew needs it
+    mount.set_position(6.0, -30.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_utc_date(kPierUtc);
+    if (ra_offset_hours != 0.0 || dec_offset_degrees != 0.0) {
+        driver->sync_to_coordinates(6.0 + ra_offset_hours, -30.0 + dec_offset_degrees);
+    }
+    std::future<void> waiter;
+    if (synchronous) {
+        waiter = std::async(std::launch::async, [&] { driver->slew_to_alt_az(45.0, 90.0); });
+    } else {
+        driver->slew_to_alt_az_async(45.0, 90.0);
+    }
+    REQUIRE(wait_for_goto_dispatch(mount));
+    const std::pair<double, double> sent{last_sent_ra_hours(mount), last_sent_dec_degrees(mount)};
+    driver->abort_slew();
+    if (synchronous) {
+        // The wait sleeps on the fake clock on its own thread: step it until the aborted slew returns.
+        const auto real_bound = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (waiter.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready &&
+               std::chrono::steady_clock::now() < real_bound) {
+            advance_polling(clock, std::chrono::milliseconds(100));
+        }
+        REQUIRE(waiter.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+        try {
+            waiter.get();
+        } catch (const std::exception&) {  // the abort may end the wait with an error; only the GOTO sent matters
+        }
+    }
+    driver->set_connected(false);
+    return sent;
+}
+
+}  // namespace
+
+TEST_CASE("iOptron SlewToAltAzAsync - after a Sync the GOTO it sends carries the Sync offset",
+          "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
+    const auto sky = altaz_goto_after_sync(0.0, 0.0);  // no offset: the RA/Dec of Alt 45 Az 90 itself
+    const auto synced = altaz_goto_after_sync(0.3, 0.5);
+    INFO("RA/Dec of the Alt/Az: " << sky.first << " h, " << sky.second << " deg; sent after the Sync: " << synced.first
+                                  << " h, " << synced.second << " deg");
+    CHECK(synced.first == Catch::Approx(alpacacore::util::wrap_hours(sky.first - 0.3)).margin(1e-3));
+    CHECK(synced.second == Catch::Approx(sky.second - 0.5).margin(1e-3));
+}
+
+TEST_CASE("iOptron SlewToAltAz - after a Sync the GOTO it sends carries the Sync offset",
+          "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
+    const auto sky = altaz_goto_after_sync(0.0, 0.0, /*synchronous=*/true);
+    const auto synced = altaz_goto_after_sync(0.3, 0.5, /*synchronous=*/true);
+    INFO("RA/Dec of the Alt/Az: " << sky.first << " h, " << sky.second << " deg; sent after the Sync: " << synced.first
+                                  << " h, " << synced.second << " deg");
+    CHECK(synced.first == Catch::Approx(alpacacore::util::wrap_hours(sky.first - 0.3)).margin(1e-3));
+    CHECK(synced.second == Catch::Approx(sky.second - 0.5).margin(1e-3));
 }

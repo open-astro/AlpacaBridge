@@ -212,3 +212,19 @@ TEST_CASE("Raw command policy: a binary command is escaped in the refusal text",
     CHECK(escape_raw_command(bytes({'W', 0x21, 0x00, 0xFE})) == "W!\\x00\\xFE");
     CHECK(escape_raw_command("a\\b") == "a\\x5Cb");
 }
+
+// open-astro#2896
+TEST_CASE("Raw command policy: a NexStar pass-through read is checked against its own device's list",
+          "[raw-command-policy]") {
+    using alpacacore::util::raw_command_detail::nexstar_passthrough_read;
+    CHECK(nexstar_passthrough_read(0xB0, 0x01));        // GPS: is linked
+    CHECK_FALSE(nexstar_passthrough_read(0xB0, 0x3B));  // a motor read is not a GPS read
+    CHECK(nexstar_passthrough_read(0xB2, 0x03));        // RTC: get date
+    CHECK_FALSE(nexstar_passthrough_read(0xB2, 0x01));  // a GPS read is not an RTC read
+    CHECK_FALSE(nexstar_passthrough_read(0x20, 0x01));  // a device with no list passes only GET_VER
+    CHECK(nexstar_passthrough_read(0x20, 0xFE));
+}
+
+TEST_CASE("Raw command policy: a protocol outside the enum passes nothing", "[raw-command-policy]") {
+    CHECK_FALSE(allowed_raw_read(static_cast<RawCommandProtocol>(99), ":GR#").has_value());
+}

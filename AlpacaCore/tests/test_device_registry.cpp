@@ -11,12 +11,16 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/alpaca_defs.h>
+#include <alpacacore/device_capabilities.h>
 #include <alpacacore/device_registry.h>
 #include <alpacacore/focuser_driver.h>
+#include <alpacacore/util/logging.h>
 
 #include <algorithm>
+#include <iostream>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -291,4 +295,58 @@ TEST_CASE("DeviceState omits properties whose getters throw", "[driver]") {
     // AlpacaException -- both are omitted rather than propagated.
     CHECK_FALSE(has("Position"));
     CHECK_FALSE(has("Temperature"));
+}
+
+// open-astro#2896
+namespace {
+
+// Runs @p fn with no log sink installed, so log() writes through the default stderr sink, and returns what it wrote.
+template <typename Fn>
+std::string default_sink_output(Fn&& fn) {
+    const auto previous_sink = alpacacore::logging::get_log_sink();
+    const auto previous_level = alpacacore::logging::get_log_level();
+    alpacacore::logging::set_log_sink(nullptr);
+    alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Info);
+    std::ostringstream captured;
+    std::streambuf* const saved = std::cerr.rdbuf(captured.rdbuf());
+    fn();
+    std::cerr.rdbuf(saved);
+    alpacacore::logging::set_log_level(previous_level);
+    alpacacore::logging::set_log_sink(previous_sink);
+    return captured.str();
+}
+
+}  // namespace
+
+TEST_CASE("DeviceRegistry - a null device is refused with an error line", "[registry]") {
+    RegistryGuard guard;
+    bool registered = true;
+    const std::string out = default_sink_output(
+        [&] { registered = alpacacore::management::DeviceRegistry::instance().register_device(nullptr); });
+    CHECK_FALSE(registered);
+    CHECK(out.find("[ERROR] [DeviceRegistry] Attempted to register null device") != std::string::npos);
+    CHECK(alpacacore::management::DeviceRegistry::instance().device_count() == 0);
+}
+
+TEST_CASE("Logging - the default sink names the critical level and an unknown one", "[registry]") {
+    const std::string out = default_sink_output([] {
+        alpacacore::logging::log(alpacacore::logging::LogLevel::Critical, "Test", "critical line");
+        alpacacore::logging::log(static_cast<alpacacore::logging::LogLevel>(42), "Test", "odd line");
+    });
+    CHECK(out.find("[CRIT ] [Test] critical line") != std::string::npos);
+    CHECK(out.find("[UNKNW] [Test] odd line") != std::string::npos);
+}
+
+TEST_CASE("Device capabilities - the free function reads the device registry", "[registry]") {
+    RegistryGuard guard;
+    auto scope = std::make_shared<FakeDriver>(alpacacore::DeviceType::Telescope, 3, "Scope3", "scope-3");
+    REQUIRE(alpacacore::management::DeviceRegistry::instance().register_device(scope));
+    const auto caps = alpacacore::get_all_device_capabilities();
+    REQUIRE(caps.size() == 1);
+    CHECK(caps[0].unique_id == "scope-3");
+}
+
+TEST_CASE("AlpacaDriver - the base DeviceState is empty", "[driver]") {
+    const FakeDriver driver(alpacacore::DeviceType::Camera, 0, "Cam0", "cam-0");
+    CHECK(driver.get_device_state().empty());
 }

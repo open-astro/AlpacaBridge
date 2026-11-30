@@ -20,11 +20,14 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 
 using alpacacore::util::HostClock;
 using Outcome = HostClock::Outcome;
@@ -785,4 +788,144 @@ TEST_CASE("HostClockTrust - the kernel probe or the latch trusts the host clock,
         HostClockTrust::reset_for_testing();
         CHECK_FALSE(HostClockTrust::trusted());
     }
+}
+
+// open-astro#2896: the RTC probe's no-answer paths and its re-probe rate limit, over a temp sysfs tree.
+TEST_CASE("HostClock - an RTC tree with no usable answer reads no RTC and is re-read only past the rate limit",
+          "[util][hostclock][unit]") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("hostclock_2896_probe_" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    const auto put = [&](const char* file, const char* text) { std::ofstream(root / "rtc0" / file) << text; };
+
+    // A "no device" probe keeps the last answer, so settle it to false first: a battery-less RTC.
+    fs::create_directories(root / "rtc0");
+    put("hctosys", "1");
+    put("since_epoch", "946684800");
+    HostClock::set_sysfs_root_for_test(root.string());
+    HostClock::invalidate_rtc_probe();
+    REQUIRE_FALSE(HostClock::host_booted_from_rtc());
+
+    HostClock::set_sysfs_root_for_test((root / "absent").string());
+    HostClock::invalidate_rtc_probe();
+    CHECK_FALSE(HostClock::host_booted_from_rtc());  // no sysfs tree at all
+
+    fs::create_directories(root / "other");
+    put("hctosys", "0");  // present, but the kernel did not set the clock from it
+    put("since_epoch", "1900000000");
+    HostClock::set_sysfs_root_for_test(root.string());
+    HostClock::invalidate_rtc_probe();
+    CHECK_FALSE(HostClock::host_booted_from_rtc());
+
+    put("hctosys", "1");
+    fs::remove(root / "rtc0" / "since_epoch");  // a read that fails is "not answered yet"
+    HostClock::invalidate_rtc_probe();
+    CHECK_FALSE(HostClock::host_booted_from_rtc());
+
+    put("since_epoch", "1900000000");
+    CHECK_FALSE(HostClock::host_booted_from_rtc());  // inside kRtcProbeRateLimit: the cached answer
+    HostClock::invalidate_rtc_probe();
+    CHECK(HostClock::host_booted_from_rtc());
+
+    HostClock::set_sysfs_root_for_test("");
+    HostClock::invalidate_rtc_probe();
+    fs::remove_all(root);
+}
+
+TEST_CASE("HostClock - the kernel RTC write reports a node it cannot open or set", "[util][hostclock][unit]") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("hostclock_2896_write_" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    fs::create_directories(root / "sys" / "rtc7");
+    fs::create_directories(root / "dev");
+    std::ofstream(root / "sys" / "rtc7" / "hctosys") << "1";
+    HostClock::set_sysfs_root_for_test((root / "sys").string());
+    HostClock::set_rtc_dev_root_for_test((root / "dev").string());
+
+    std::string device;
+    std::string error;
+    CHECK(HostClock::kernel_write_rtc(device, error) == HostClock::RtcWrite::Failed);  // no node
+    CHECK(device == (root / "dev" / "rtc7").string());
+    CHECK(error.find("open failed") != std::string::npos);
+
+    std::ofstream(root / "dev" / "rtc7") << "";  // a regular file: RTC_SET_TIME is ENOTTY, for root too
+    error.clear();
+    CHECK(HostClock::kernel_write_rtc(device, error) == HostClock::RtcWrite::Failed);
+    CHECK(error.find("RTC_SET_TIME failed") != std::string::npos);
+
+    HostClock::set_sysfs_root_for_test((root / "dev").string());  // no rtc entry with hctosys 1
+    CHECK(HostClock::kernel_write_rtc(device, error) == HostClock::RtcWrite::NoDevice);
+
+    HostClock::set_sysfs_root_for_test("");
+    HostClock::set_rtc_dev_root_for_test("");
+    HostClock::invalidate_rtc_probe();
+    fs::remove_all(root);
+}
+
+TEST_CASE("HostClock - a refused kernel clock set names the missing capability", "[util][hostclock][unit]") {
+    if (::geteuid() == 0) {
+        WARN("running as root: clock_settime would succeed, so the refusal cannot be shown");
+        return;
+    }
+    std::string error;
+    CHECK_FALSE(HostClock::kernel_set_time(system_clock::now(), error));
+    CHECK(error.find("requires CAP_SYS_TIME") != std::string::npos);
+}
+
+TEST_CASE("HostClock - a write_rtc hook that throws is a failed RTC write and warns", "[util][hostclock][unit]") {
+    std::vector<std::string> warnings;
+    const auto previous = alpacacore::logging::get_log_sink();
+    alpacacore::logging::set_log_sink(
+        [&warnings](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn) {
+                warnings.emplace_back(message);
+            }
+        });
+    const auto set_ok = [](system_clock::time_point, std::string&) { return true; };
+    HostClock std_throw(
+        [] { return false; }, set_ok, [] { return false; },
+        [](std::string&, std::string&) -> HostClock::RtcWrite { throw std::runtime_error("rtc bus fault"); });
+    HostClock other_throw([] { return false; }, set_ok, [] { return false; },
+                          [](std::string&, std::string&) -> HostClock::RtcWrite { throw 7; });
+    const auto stepped = std_throw.step_from_client(kNow + seconds(120), kNow).outcome;
+    other_throw.mark_stepped();
+    alpacacore::logging::set_log_sink(previous);
+
+    CHECK(stepped == Outcome::Stepped);
+    REQUIRE(warnings.size() == 2);
+    CHECK(warnings[0].find("rtc bus fault") != std::string::npos);
+    CHECK(warnings[1].find("unknown error") != std::string::npos);
+}
+
+TEST_CASE("HostClock - an outcome outside the enum is named unknown", "[util][hostclock][unit]") {
+    CHECK(std::string(HostClock::outcome_name(static_cast<Outcome>(99))) == "unknown");
+}
+
+TEST_CASE("HostClock - set_hooks with three hooks writes no RTC", "[util][hostclock][unit]") {
+    std::vector<std::string> lines;
+    const auto previous = alpacacore::logging::get_log_sink();
+    alpacacore::logging::set_log_sink(
+        [&lines](alpacacore::logging::LogLevel, std::string_view, std::string_view m) { lines.emplace_back(m); });
+    HostClock c([] { return false; }, [](system_clock::time_point, std::string&) { return true; });
+    c.set_hooks([] { return false; }, [](system_clock::time_point, std::string&) { return true; },
+                [] { return false; });
+    const auto outcome = c.step_from_client(kNow + seconds(120), kNow).outcome;
+    alpacacore::logging::set_log_sink(previous);
+
+    CHECK(outcome == Outcome::Stepped);
+    for (const std::string& line : lines) {
+        CHECK(line.find("hardware clock") == std::string::npos);
+    }
+}
+
+TEST_CASE("HostClockTrust - a log sink that throws does not undo the latch", "[util][hostclock][unit]") {
+    using alpacacore::util::HostClockTrust;
+    HostClockTrust::reset_for_testing();
+    {
+        const alpacacore::test::ThrowingLogSink sink(alpacacore::test::ThrowingLogSink::Kind::NonStd);
+        HostClockTrust::mark_set("test");
+        CHECK(sink.thrown() == 1);
+    }
+    CHECK(HostClockTrust::latched());
+    HostClockTrust::reset_for_testing();
 }

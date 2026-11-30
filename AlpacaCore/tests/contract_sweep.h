@@ -644,7 +644,7 @@ inline ContractEntry contract_entry_celestron_cgx_telescope() {
     entry.can_move_axis = {false, false, false};
     return entry;
 }
-// The same CGX driver over the SkyPortal WiFi adapter (AUX over TCP): a numeric host selects the transport. The
+// The same CGX driver over the SkyPortal WiFi adapter (AUX over TCP): a non-empty host selects the transport. The
 // sweep's calls run disconnected and open no socket.
 inline ContractEntry contract_entry_celestron_cgx_tcp_telescope() {
     ContractEntry entry = make_entry(
