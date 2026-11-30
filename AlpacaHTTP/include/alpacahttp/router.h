@@ -21,7 +21,6 @@
 #include <alpacacore/dome_driver.h>
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/focuser_driver.h>
-#include <alpacacore/managementdriver.h>
 #include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/safetymonitor_driver.h>
@@ -167,8 +166,6 @@ public:
         attached_device_roots_ = std::move(roots);
     }
 
-    // Set management driver (from AlpacaCore)
-    void set_management_driver(std::shared_ptr<alpacacore::ManagementDriver> mgmt_driver);
     void set_server_info(std::string server_name, std::string manufacturer, std::string manufacturer_version,
                          std::string location, std::string profile_name = "");
     void set_config_path(std::string config_path);
@@ -345,7 +342,6 @@ private:
     alpacacore::catalog::DeviceCatalog catalog_;
     alpacacore::catalog::AttachedDeviceRoots attached_device_roots_;
 
-    std::shared_ptr<alpacacore::ManagementDriver> management_driver_;
     // Set and copied under callback_mutex_: a setter may run while a handler reads.
     std::function<void()> shutdown_callback_;
     std::function<void()> restart_callback_;

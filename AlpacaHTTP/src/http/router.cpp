@@ -1315,10 +1315,6 @@ void Router::check_host_clock(std::chrono::system_clock::time_point sys, std::ch
     }
 }
 
-void Router::set_management_driver(std::shared_ptr<alpacacore::ManagementDriver> mgmt_driver) {
-    management_driver_ = mgmt_driver;
-}
-
 void Router::set_server_info(std::string server_name, std::string manufacturer, std::string manufacturer_version,
                              std::string location, std::string profile_name) {
     std::lock_guard<std::mutex> lock(server_info_mutex_);
@@ -1821,20 +1817,6 @@ nlohmann::json Router::build_description_payload() const {
         target["DiscoveryPort"] = discovery_port_.load(std::memory_order_acquire);
     };
 
-    if (management_driver_) {
-        desc["ServerName"] = management_driver_->get_name();
-        desc["Manufacturer"] = management_driver_->get_manufacturer();
-        desc["ManufacturerVersion"] = management_driver_->get_manufacturer_version();
-        desc["Location"] = management_driver_->get_location();
-        {
-            std::lock_guard<std::mutex> lock(server_info_mutex_);
-            desc["ProfileName"] = profile_name_;
-        }
-        add_clock_fields(desc);
-        add_host_check_fields(desc);
-        return desc;
-    }
-
     std::string server_name;
     std::string manufacturer;
     std::string manufacturer_version;
@@ -2067,14 +2049,6 @@ Response Router::handle_description(const Request& request, std::uint32_t server
                 return response;
             }
 
-            if (new_location && management_driver_) {
-                AlpacaResponse err =
-                    make_error_response(client_tx_id, server_tx_id, util::ErrorCode::INVALID_OPERATION,
-                                        "Location updates are not supported when a management driver is active");
-                response.set_body(err);
-                return response;
-            }
-
             // open-astro#392: validate, persist and apply as one step.
             std::lock_guard<std::mutex> write_lock(description_write_mutex_);
 
@@ -2207,7 +2181,7 @@ Response Router::handle_description(const Request& request, std::uint32_t server
         response.set_body(alpaca_response);
         // #1476: an invalid field value in a write is a request the server
         // cannot interpret, answered 400 like the AllowedHosts refusal. A valid
-        // write that fails (persist error, management driver) stays HTTP 200.
+        // write that fails (a persist error) stays HTTP 200.
         // A client can trigger the 400, so it logs at DEBUG (ADR 0007 rule 9).
         if (is_write && error_code == util::ErrorCode::INVALID_VALUE) {
             util::log_debug("Refused description write: " + log_what(e));
@@ -3142,11 +3116,6 @@ Response Router::handle_root(const Request& request, std::uint32_t server_tx_id)
         std::lock_guard<std::mutex> lock(server_info_mutex_);
         server_name = server_name_;
         version = manufacturer_version_;
-    }
-
-    if (management_driver_) {
-        server_name = management_driver_->get_name();
-        version = management_driver_->get_version();
     }
 
     info["ServerName"] = server_name;
