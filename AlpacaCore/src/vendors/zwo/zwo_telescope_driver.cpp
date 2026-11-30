@@ -3964,6 +3964,7 @@ private:
     // the stop went out, and the check is the safety net on top of it.
     void start_pending_stop_verify() noexcept {
         try {
+            const std::lock_guard<std::mutex> start_lock(stop_verify_start_mutex_);
             std::uint64_t epoch = 0;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -4454,6 +4455,9 @@ private:
     util::HostClockWriteGate host_clock_gate_{"ZWO"};
     std::function<void(std::string_view)> clock_resync_hook_;  // test seam; set before connecting
     std::function<void(std::string_view)> stop_verify_hook_;   // test seam (#2966); set before connecting
+    // start_pending_stop_verify() holds it from its epoch check across stop_verify_slot_.start(), so a start with an
+    // older epoch never supersedes a newer check. Taken before mutex_; no body, getter or other lock holder takes it.
+    std::mutex stop_verify_start_mutex_;
     util::OperationGeneration stop_verify_generation_;
     // Declared last, so they are destroyed (and join) before any member their bodies touch; the teardown slot
     // first, because its body joins the pulse slot.
