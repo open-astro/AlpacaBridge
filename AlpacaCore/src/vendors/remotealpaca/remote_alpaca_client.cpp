@@ -67,9 +67,9 @@ const char* kind_name(Json::Kind kind) {
         case Json::Kind::Array:
             return "array";
         case Json::Kind::Object:
-            return "object";
+            break;
     }
-    return "unknown";
+    return "object";  // the last kind: no other value is ever stored
 }
 
 class JsonReader {
@@ -325,12 +325,10 @@ bool finite_number_into(const Json& value, double& out) {
     return true;
 }
 
-// application/x-www-form-urlencoded and query encoding: RFC 3986 unreserved characters as they are, every
-// other byte as %XX.
-std::string url_encode(std::string_view text) {
+// application/x-www-form-urlencoded and query encoding, appended to `out`: RFC 3986 unreserved characters as they
+// are, every other byte as %XX.
+void append_url_encoded(std::string& out, std::string_view text) {
     static constexpr char kHex[] = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(text.size());
     for (const char ch : text) {
         const auto c = static_cast<unsigned char>(ch);
         if (std::isalnum(c) != 0 || c == '-' || c == '.' || c == '_' || c == '~') {
@@ -341,6 +339,18 @@ std::string url_encode(std::string_view text) {
             out += kHex[c & 0x0F];
         }
     }
+}
+
+// `params` as key=value& pairs, then `ids`. The text is built in the by-value `out`, not a named local: a returned
+// local's closing brace would hold only the exception cleanup of an append, which no input runs.
+std::string form_text(const RemoteParams& params, std::string_view ids, std::string out = {}) {
+    for (const auto& [key, value] : params) {
+        append_url_encoded(out, key);
+        out += '=';
+        append_url_encoded(out, value);
+        out += '&';
+    }
+    out += ids;
     return out;
 }
 
@@ -522,12 +532,8 @@ std::string RemoteAlpacaClient::encoded_locked(const RemoteParams& params) {
     // 0 means "no id" to a server, so the count skips it when it wraps.
     next_transaction_id_ =
         next_transaction_id_ == std::numeric_limits<std::uint32_t>::max() ? 1 : next_transaction_id_ + 1;
-    std::string encoded;
-    for (const auto& [key, value] : params) {
-        encoded += url_encode(key) + "=" + url_encode(value) + "&";
-    }
-    encoded += "ClientID=" + std::to_string(client_id_) + "&ClientTransactionID=" + std::to_string(transaction_id);
-    return encoded;
+    return form_text(
+        params, "ClientID=" + std::to_string(client_id_) + "&ClientTransactionID=" + std::to_string(transaction_id));
 }
 
 RemoteAlpacaClient::Reply RemoteAlpacaClient::call(Verb verb, std::string_view member, const RemoteParams& params) {

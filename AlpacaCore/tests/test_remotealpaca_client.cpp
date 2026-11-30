@@ -248,6 +248,12 @@ TEST_CASE("Remote Alpaca client - a malformed upstream is refused when the clien
     CHECK(refused({"host", 65536, "observingconditions", 0}));
     CHECK(refused({"host", 11111, "ObservingConditions", 0}));
     CHECK(refused({"host", 11111, "observingconditions", -1}));
+    try {
+        RemoteAlpacaClient client(nullptr, {"host", 11111, "observingconditions", 0}, 1);
+        FAIL("a client with no HTTP client was built");
+    } catch (const AlpacaException& e) {
+        CHECK(e.error_code() == AlpacaError::InvalidValue);
+    }
 
     RemoteAlpacaClient ipv6(http.client(), {"::1", 32323, "safetymonitor", 2}, 1);
     CHECK(ipv6.member_url("issafe") == "http://[::1]:32323/api/v1/safetymonitor/2/issafe");
@@ -272,4 +278,83 @@ TEST_CASE("Remote Alpaca client - a malformed member name is refused before any 
 
     CHECK(client.get_double("temperature") == 21.5);  // the next good call is still sent
     CHECK(server.requests().size() == 1);
+}
+
+namespace {
+
+// A client whose every reply is an Alpaca success carrying `value` (JSON text) as its Value, over FakeHttpClient.
+struct ValueRig {
+    alpacacore::test::FakeHttpClient http;
+    std::string value;
+    RemoteAlpacaClient client{http.client(), upstream_at(11111), 1};
+
+    ValueRig() {
+        http.set_responder([this](const alpacacore::test::FakeHttpClient::Request&) {
+            return alpacacore::util::HttpResponse{
+                200, R"({"ErrorNumber":0,"ErrorMessage":"","Value":)" + value + "}", {}};
+        });
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Remote Alpaca client - the JSON reader decodes every string escape and number form",
+          "[remotealpaca][client]") {
+    ValueRig rig;
+    rig.value = R"("\b\f\n\r\t\/\\\"")";
+    CHECK(rig.client.get_string("description") == "\b\f\n\r\t/\\\"");
+    // \u escapes as UTF-8: one, two, three and four bytes (a surrogate pair), upper- and lower-case hex.
+    rig.value = "\"\\u0041\\u00e9\\u20AC\\uD83D\\uDE00\"";
+    CHECK(rig.client.get_string("description") ==
+          "A\xC3\xA9\xE2\x82\xAC"
+          "\xF0\x9F\x98\x80");
+    rig.value = "2.5E-3";
+    CHECK(rig.client.get_double("averageperiod") == 0.0025);
+    rig.value = "-1e+2";
+    CHECK(rig.client.get_double("averageperiod") == -100.0);
+    rig.value = "[]";
+    CHECK(rig.client.get_string_list("supportedactions").empty());
+}
+
+TEST_CASE("Remote Alpaca client - the JSON reader refuses a malformed string or number", "[remotealpaca][client]") {
+    ValueRig rig;
+    for (const char* bad : {
+             "\"\\u00G0\"",         // not a hex digit
+             "\"\\uDC00\"",         // a low surrogate alone
+             "\"\\uD83D\"",         // a high surrogate with no low one
+             "\"\\uD83D\\u0041\"",  // a high surrogate followed by no low one
+             "\"\\q\"",             // no such escape
+             "\"open",              // no closing quote
+             "-",                   // a sign with no digits
+             "1e",                  // an exponent with no digits
+         }) {
+        INFO(bad);
+        rig.value = bad;
+        const auto failure = thrown_by([&] { (void)rig.client.get_string("description"); });
+        CHECK(failure.first);
+        CHECK(std::string(failure.second.what()).find("is not an Alpaca JSON object") != std::string::npos);
+    }
+}
+
+TEST_CASE("Remote Alpaca client - a Value of the wrong kind is refused with its kind named", "[remotealpaca][client]") {
+    ValueRig rig;
+    const auto refusal = [&](const char* value, auto&& call) {
+        rig.value = value;
+        const auto failure = thrown_by(call);
+        CHECK(failure.first);
+        return std::string(failure.second.what());
+    };
+    CHECK(refusal("true", [&] { (void)rig.client.get_int("interfaceversion"); }).find("has a boolean Value") !=
+          std::string::npos);
+    CHECK(refusal("{}", [&] { (void)rig.client.get_string("name"); }).find("has a object Value") != std::string::npos);
+    CHECK(refusal("[1]", [&] { (void)rig.client.get_bool("connected"); }).find("has a array Value") !=
+          std::string::npos);
+    CHECK(refusal("null", [&] { (void)rig.client.get_bool("connected"); }).find("has a null Value") !=
+          std::string::npos);
+    CHECK(refusal(R"("x")", [&] {
+              (void)rig.client.get_double("temperature");
+          }).find("has a string Value, not a finite number") != std::string::npos);
+    CHECK(refusal("1e999", [&] {
+              (void)rig.client.get_double("temperature");
+          }).find("has a number Value, not a finite number") != std::string::npos);
 }

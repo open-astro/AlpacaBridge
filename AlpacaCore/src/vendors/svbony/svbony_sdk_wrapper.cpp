@@ -12,6 +12,7 @@
 
 #include <SVBCameraSDK.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/svbony/svbony_sdk_wrapper.h>
 
 #include <chrono>
@@ -65,7 +66,8 @@ SVB_IMG_TYPE to_svb_image_type(SVBImageType type) {
     return SVB_IMG_RAW8;
 }
 
-SVBBayerPattern from_svb_bayer_pattern(SVB_BAYER_PATTERN pattern) {
+// The raw int the SDK wrote (util::sdk_raw): SVB_BAYER_PATTERN names only 0..3, so a newer value is not one to load.
+SVBBayerPattern from_svb_bayer_pattern(int pattern) {
     switch (pattern) {
     case SVB_BAYER_RG:
         return SVBBayerPattern::RG;
@@ -176,48 +178,46 @@ SVB_CONTROL_TYPE to_svb_control_type(SVBControlType type) {
 
 std::string error_code_to_string(SVB_ERROR_CODE code) {
     switch (code) {
-    case SVB_SUCCESS:
-        return "SVB_SUCCESS";
-    case SVB_ERROR_INVALID_INDEX:
-        return "SVB_ERROR_INVALID_INDEX";
-    case SVB_ERROR_INVALID_ID:
-        return "SVB_ERROR_INVALID_ID";
-    case SVB_ERROR_INVALID_CONTROL_TYPE:
-        return "SVB_ERROR_INVALID_CONTROL_TYPE";
-    case SVB_ERROR_CAMERA_CLOSED:
-        return "SVB_ERROR_CAMERA_CLOSED";
-    case SVB_ERROR_CAMERA_REMOVED:
-        return "SVB_ERROR_CAMERA_REMOVED";
-    case SVB_ERROR_INVALID_PATH:
-        return "SVB_ERROR_INVALID_PATH";
-    case SVB_ERROR_INVALID_FILEFORMAT:
-        return "SVB_ERROR_INVALID_FILEFORMAT";
-    case SVB_ERROR_INVALID_SIZE:
-        return "SVB_ERROR_INVALID_SIZE";
-    case SVB_ERROR_INVALID_IMGTYPE:
-        return "SVB_ERROR_INVALID_IMGTYPE";
-    case SVB_ERROR_OUTOF_BOUNDARY:
-        return "SVB_ERROR_OUTOF_BOUNDARY";
-    case SVB_ERROR_TIMEOUT:
-        return "SVB_ERROR_TIMEOUT";
-    case SVB_ERROR_INVALID_SEQUENCE:
-        return "SVB_ERROR_INVALID_SEQUENCE";
-    case SVB_ERROR_BUFFER_TOO_SMALL:
-        return "SVB_ERROR_BUFFER_TOO_SMALL";
-    case SVB_ERROR_VIDEO_MODE_ACTIVE:
-        return "SVB_ERROR_VIDEO_MODE_ACTIVE";
-    case SVB_ERROR_EXPOSURE_IN_PROGRESS:
-        return "SVB_ERROR_EXPOSURE_IN_PROGRESS";
-    case SVB_ERROR_GENERAL_ERROR:
-        return "SVB_ERROR_GENERAL_ERROR";
-    case SVB_ERROR_INVALID_MODE:
-        return "SVB_ERROR_INVALID_MODE";
-    case SVB_ERROR_INVALID_DIRECTION:
-        return "SVB_ERROR_INVALID_DIRECTION";
-    case SVB_ERROR_UNKNOW_SENSOR_TYPE:
-        return "SVB_ERROR_UNKNOW_SENSOR_TYPE";
-    default:
-        return "SVB_ERROR_UNKNOWN";
+        case SVB_ERROR_INVALID_INDEX:
+            return "SVB_ERROR_INVALID_INDEX";
+        case SVB_ERROR_INVALID_ID:
+            return "SVB_ERROR_INVALID_ID";
+        case SVB_ERROR_INVALID_CONTROL_TYPE:
+            return "SVB_ERROR_INVALID_CONTROL_TYPE";
+        case SVB_ERROR_CAMERA_CLOSED:
+            return "SVB_ERROR_CAMERA_CLOSED";
+        case SVB_ERROR_CAMERA_REMOVED:
+            return "SVB_ERROR_CAMERA_REMOVED";
+        case SVB_ERROR_INVALID_PATH:
+            return "SVB_ERROR_INVALID_PATH";
+        case SVB_ERROR_INVALID_FILEFORMAT:
+            return "SVB_ERROR_INVALID_FILEFORMAT";
+        case SVB_ERROR_INVALID_SIZE:
+            return "SVB_ERROR_INVALID_SIZE";
+        case SVB_ERROR_INVALID_IMGTYPE:
+            return "SVB_ERROR_INVALID_IMGTYPE";
+        case SVB_ERROR_OUTOF_BOUNDARY:
+            return "SVB_ERROR_OUTOF_BOUNDARY";
+        case SVB_ERROR_TIMEOUT:
+            return "SVB_ERROR_TIMEOUT";
+        case SVB_ERROR_INVALID_SEQUENCE:
+            return "SVB_ERROR_INVALID_SEQUENCE";
+        case SVB_ERROR_BUFFER_TOO_SMALL:
+            return "SVB_ERROR_BUFFER_TOO_SMALL";
+        case SVB_ERROR_VIDEO_MODE_ACTIVE:
+            return "SVB_ERROR_VIDEO_MODE_ACTIVE";
+        case SVB_ERROR_EXPOSURE_IN_PROGRESS:
+            return "SVB_ERROR_EXPOSURE_IN_PROGRESS";
+        case SVB_ERROR_GENERAL_ERROR:
+            return "SVB_ERROR_GENERAL_ERROR";
+        case SVB_ERROR_INVALID_MODE:
+            return "SVB_ERROR_INVALID_MODE";
+        case SVB_ERROR_INVALID_DIRECTION:
+            return "SVB_ERROR_INVALID_DIRECTION";
+        case SVB_ERROR_UNKNOW_SENSOR_TYPE:
+            return "SVB_ERROR_UNKNOW_SENSOR_TYPE";
+        default:
+            return "SVB_ERROR_UNKNOWN";
     }
 }
 
@@ -250,16 +250,17 @@ void throw_on_error(SVB_ERROR_CODE code, const std::string& context) {
     throw AlpacaException(context + ": " + error_code_to_string(code), map_error_code(code));
 }
 
+// `out` is a by-value parameter, not a local: gcov charges a returned local's exception cleanup to the closing
+// brace, a line no case can reach (#2878, #2900).
 SVBCameraInfo convert_camera_info(const SVB_CAMERA_INFO& info, const SVB_CAMERA_PROPERTY& prop,
-                                   const SVB_CAMERA_PROPERTY_EX& prop_ex) {
-    SVBCameraInfo out;
+                                  const SVB_CAMERA_PROPERTY_EX& prop_ex, SVBCameraInfo out = {}) {
     out.camera_id = info.CameraID;
-    out.name = info.FriendlyName;
-    out.serial_number = info.CameraSN;
+    out.name = util::sdk_text(info.FriendlyName);
+    out.serial_number = util::sdk_text(info.CameraSN);
     out.max_width = static_cast<int>(prop.MaxWidth);
     out.max_height = static_cast<int>(prop.MaxHeight);
     out.is_color = (prop.IsColorCam == SVB_TRUE);
-    out.bayer_pattern = from_svb_bayer_pattern(prop.BayerPattern);
+    out.bayer_pattern = from_svb_bayer_pattern(util::sdk_raw(prop.BayerPattern));
     out.supports_pulse_guide = (prop_ex.bSupportPulseGuide == SVB_TRUE);
     out.supports_cooler = (prop_ex.bSupportControlTemp == SVB_TRUE);
     out.bit_depth = prop.MaxBitDepth;
@@ -414,8 +415,8 @@ std::vector<SVBControlCaps> SVBSDKWrapper::get_control_caps(int camera_id) {
         }
         SVBControlCaps caps_entry;
         caps_entry.type = mapped.value();
-        caps_entry.name = sdk_caps.Name;
-        caps_entry.description = sdk_caps.Description;
+        caps_entry.name = util::sdk_text(sdk_caps.Name);
+        caps_entry.description = util::sdk_text(sdk_caps.Description);
         caps_entry.max_value = sdk_caps.MaxValue;
         caps_entry.min_value = sdk_caps.MinValue;
         caps_entry.default_value = sdk_caps.DefaultValue;
@@ -563,7 +564,7 @@ std::string SVBSDKWrapper::get_firmware_version(int camera_id) {
     if (code != SVB_SUCCESS) {
         return "";
     }
-    return version;
+    return util::sdk_text(version);
 }
 
 void SVBSDKWrapper::set_camera_mode_normal(int camera_id) {

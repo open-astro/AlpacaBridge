@@ -26,9 +26,9 @@
 #include <alpacacore/vendor/remotealpaca/remote_device_config.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 
-#include <cstdint>
 #include <functional>
 #include <memory>
+#include <thread>
 
 namespace alpacacore::vendor::remotealpaca {
 
@@ -55,6 +55,11 @@ std::unique_ptr<ObservingConditionsDriver> create_remotealpaca_observingconditio
 // (the contract sweep's stale-frame case). No effect on a driver of another type.
 void set_poll_paused_for_testing(ObservingConditionsDriver& driver, bool paused);
 
+// Test seam: replaces the thread factory of the state poll's slot, so a case can make the poll's start at Connect fail.
+// Set it while no Connect runs. No effect on a driver of another type.
+void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
+                                std::function<std::thread(std::function<void()>)> spawn);
+
 // Runs `hook` inside each AveragePeriod and Refresh body, after its PUT and before the body touches driver state, so a
 // test can hold a body there. Set it while no command runs.
 void set_command_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook);
@@ -71,8 +76,5 @@ void set_command_done_hook_for_testing(ObservingConditionsDriver& driver, std::f
 // it (commands reach the upstream in caller order), so a test knows the caller is waiting. Set it while no command
 // runs.
 void set_command_waiting_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook);
-
-// The command slot's generation: it moves when a command body starts, so a test sees a newer command supersede one.
-std::uint64_t command_generation_for_testing(ObservingConditionsDriver& driver);
 
 }  // namespace alpacacore::vendor::remotealpaca
