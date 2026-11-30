@@ -554,3 +554,8 @@ endif()
 if(TARGET alpacacore_altair)
     alpacacore_add_fake_c_api_tests(alpacacore_altair fake_altaircam_c_api.cpp test_altair_c_api_wrappers.cpp)
 endif()
+
+if(TARGET alpacacore_gphoto)
+    alpacacore_add_fake_c_api_tests(alpacacore_gphoto fake_gphoto_c_api.cpp test_gphoto_c_api_wrapper.cpp)
+    target_link_options(alpacacore_gphoto_c_api_tests PRIVATE "LINKER:--wrap=nanosleep,--wrap=_Znwm")
+endif()
