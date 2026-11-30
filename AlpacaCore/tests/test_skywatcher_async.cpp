@@ -4461,7 +4461,8 @@ TEST_CASE("SkyWatcher async - a refused position read fails with no cache or a s
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
-    sw::set_status_poll_paused_for_testing(*driver, true);  // the case's reads are the only ':j' traffic
+    sw::set_status_poll_paused_for_testing(*driver, true);        // the case's reads are the only ':j' traffic
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));  // parked: it reads nothing more
     std::string message;
     SECTION("an invalidated cache: the read-back says why it failed") {
         std::mutex logged_mutex;
