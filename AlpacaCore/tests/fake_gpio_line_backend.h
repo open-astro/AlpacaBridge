@@ -134,8 +134,6 @@ public:
         }
     }
 
-    /// Test-only hook, null by default (the shape of FakeQHYSDK::before_call): called inside write() before it is
-    /// recorded, so a case can hold one write in flight. The only fake method that may block, and only through it.
     // The next close() releases the lines and then throws once, as a kernel error on the release would.
     void fail_close() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -147,6 +145,8 @@ public:
         short_read_ = on;
     }
 
+    /// Test-only hook, null by default (the shape of FakeQHYSDK::before_call): called inside write() before it is
+    /// recorded, so a case can hold one write in flight. The only fake method that may block, and only through it.
     void set_before_write(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(mutex_);
         before_write_ = std::move(hook);
