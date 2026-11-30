@@ -233,23 +233,32 @@ TEST_CASE("iOptron network sweep - known addresses then gateway then subnet find
         table << "fake0\t0000007F\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";  // on-link, no gateway
     }
     ioptron::iOptronScanHooks hooks;
-    hooks.known_addresses =
-        std::vector<std::pair<std::string, int>>{{"127.0.0.1", mount.port()}, {"127.0.0.1", closed}};
     hooks.probe_ports = std::vector<int>{mount.port(), closed};
     hooks.route_table = route.string();
-    hooks.local_subnets = [] {
-        return std::vector<ioptron::iOptronScanSubnet>{
-            {ipv4("127.0.0.0"), ipv4("255.255.255.252"), ipv4("127.0.0.2"), "fake0"},  // scans 127.0.0.1
-            {ipv4("127.0.0.9"), ipv4("255.255.255.255"), ipv4("127.0.0.9"), "fake1"},  // a /32: nothing to scan
-            {ipv4("10.0.0.0"), ipv4("255.255.0.0"), ipv4("10.0.0.5"), "fake2"},        // too large: skipped
+    SECTION("Known address, gateway and subnet results are deduplicated") {
+        hooks.known_addresses =
+            std::vector<std::pair<std::string, int>>{{"127.0.0.1", mount.port()}, {"127.0.0.1", closed}};
+        hooks.local_subnets = [] {
+            return std::vector<ioptron::iOptronScanSubnet>{
+                {ipv4("127.0.0.0"), ipv4("255.255.255.252"), ipv4("127.0.0.2"), "fake0"},  // scans 127.0.0.1
+                {ipv4("127.0.0.9"), ipv4("255.255.255.255"), ipv4("127.0.0.9"), "fake1"},  // a /32: nothing to scan
+                {ipv4("10.0.0.0"), ipv4("255.255.0.0"), ipv4("10.0.0.5"), "fake2"},        // too large: skipped
+            };
         };
-    };
+    }
+    SECTION("The default gateway is probed when the subnet has no other hosts") {
+        hooks.known_addresses = std::vector<std::pair<std::string, int>>{{"127.0.0.1", closed}};
+        hooks.local_subnets = [] {
+            return std::vector<ioptron::iOptronScanSubnet>{
+                {ipv4("127.0.0.9"), ipv4("255.255.255.255"), ipv4("127.0.0.9"), "fake0"},
+            };
+        };
+    }
     SweepEnvironment environment(std::move(hooks));
 
     const auto hosts = ioptron::enumerate_ioptron_network_hosts();
     std::filesystem::remove(route);
 
-    // Found by the known address, the gateway and the subnet scan, kept once.
     REQUIRE(hosts.size() == 1);
     CHECK(hosts[0].host == "127.0.0.1");
     CHECK(hosts[0].tcp_port == mount.port());
