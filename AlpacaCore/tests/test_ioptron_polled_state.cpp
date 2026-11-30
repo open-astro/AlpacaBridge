@@ -890,12 +890,14 @@ TEST_CASE("iOptron polled state - DestinationSideOfPier with no site throws Inva
     CHECK(mount.dec_degrees() == dec);
 }
 
-// A SiteLatitude write alone does not make the site known: with no site cached (the connect's site read failed),
-// writing only the latitude must leave SideOfPier on the no-site answer (the raw pier digit) and SiteLongitude on the
-// mount's stored longitude, not on a longitude nobody set. The mount stores a made-up longitude of 120 degrees; the
-// pier digit 2 (indeterminate) is never what the hour angle gives.
+// Issue #3005: one coordinate written does not make the site known. With no site cached (the connect's site read
+// failed), writing only SiteLatitude (or only SiteLongitude) must leave SideOfPier on the no-site refusal (#2764) and
+// the other coordinate on the mount's stored value, not on a value nobody set (the constructor's 0.0). The mount
+// stores a made-up site of 45 N, 120 E.
 TEST_CASE("iOptron polled state - a SiteLatitude write alone does not make an unset longitude known",
           "[ioptron][telescope][polled]") {
+    const bool write_latitude = GENERATE(true, false);
+    CAPTURE(write_latitude);
     auto rig = make_tcp_rig();
     auto& mount = rig.fake();
     mount.set_alt_az(45.0, 180.0);
@@ -907,12 +909,17 @@ TEST_CASE("iOptron polled state - a SiteLatitude write alone does not make an un
     REQUIRE(rig.driver().get_connected());
     auto& driver = rig.driver();
     tick(rig.clock());
-    REQUIRE(driver.get_side_of_pier() == 2);
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_side_of_pier(); }, AlpacaError::InvalidOperation);
 
-    driver.set_site_latitude(45.0);
+    if (write_latitude) {
+        driver.set_site_latitude(45.0);
+    } else {
+        driver.set_site_longitude(120.0);
+    }
 
-    CHECK(driver.get_side_of_pier() == 2);
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_side_of_pier(); }, AlpacaError::InvalidOperation);
     CHECK(driver.get_site_longitude() == Catch::Approx(120.0).margin(1e-6));
+    CHECK(driver.get_site_latitude() == Catch::Approx(45.0).margin(1e-6));
 }
 
 // Issue #2491 rule 4 and INVARIANT 14: a client's Tracking or TrackingRate write holds for its 2 s read-back window

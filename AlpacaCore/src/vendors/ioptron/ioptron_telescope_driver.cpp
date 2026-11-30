@@ -647,6 +647,7 @@ public:
                 }
             }
             site_info_valid_ = false;
+            site_latitude_known_ = site_longitude_known_ = false;
             guide_rate_valid_ = false;
             altitude_limit_deg_.reset();
             meridian_treatment_.clear();
@@ -792,6 +793,7 @@ public:
         published_connected_ = false;
         connected_ = false;
         site_info_valid_ = false;
+        site_latitude_known_ = site_longitude_known_ = false;
         guide_rate_valid_ = false;
         altitude_limit_deg_.reset();
         meridian_treatment_.clear();
@@ -1407,7 +1409,7 @@ public:
         // Issue #2765: a hemisphere flip turns the mount's frame over (:SHE), so only a parked or homed mount takes it.
         // An unknown old latitude counts as a flip. A change within the hemisphere is accepted: ConformU writes one
         // 10 degrees away on a tracking mount.
-        const bool known = site_info_valid_;
+        const bool known = site_latitude_known_;
         const double old_latitude = site_latitude_cached_;
         if (!known || (old_latitude >= 0.0) != (latitude >= 0.0)) {
             const bool parked = status.is_parked && park_override_until_ <= clock_.now();
@@ -1426,8 +1428,7 @@ public:
         site_latitude_cached_ = latitude;
         hemisphere_north_ = (latitude >= 0.0);
         ++site_latitude_write_generation_;  // the background clock sync must not publish over this write
-        site_info_valid_ = true;
-        last_site_info_fetch_ = clock_.now();
+        note_site_coordinate_locked(site_latitude_known_);
     }
 
     double get_site_longitude() const override {
@@ -1446,11 +1447,18 @@ public:
         const Wire protocol = wire();
         protocol.set_longitude(longitude);
         ALPACA_LOG_INFO("iOptron", "SiteLongitude changed from " +
-                                       (site_info_valid_ ? std::to_string(site_longitude_cached_) : "unknown") +
+                                       (site_longitude_known_ ? std::to_string(site_longitude_cached_) : "unknown") +
                                        " to " + std::to_string(longitude));
         site_longitude_cached_ = longitude;
         ++site_longitude_write_generation_;  // the background clock sync must not publish over this write
-        site_info_valid_ = true;
+        note_site_coordinate_locked(site_longitude_known_);
+    }
+
+    // Issue #3005: one coordinate written. The site is known only when both are, so a write of one never makes the
+    // other (never read, never written: the constructor's 0.0) look known; its getter keeps refilling from the mount.
+    void note_site_coordinate_locked(bool& known) {
+        known = true;
+        site_info_valid_ = site_latitude_known_ && site_longitude_known_;
         last_site_info_fetch_ = clock_.now();
     }
 
@@ -2231,7 +2239,7 @@ public:
         {
             StateLock lock(lock_gate_);
             double phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
-            double phys_dec = dec - sync_offset_dec_degrees_;
+            double phys_dec = physical_goto_dec_locked(dec, "SlewToCoordinates");
             util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinates"});
             refuse_goto_on_altitude_limit_locked("SlewToCoordinates");
             prepare_slew_state_locked(ra, dec, phys_ra, phys_dec, "SlewToCoordinates");
@@ -2253,7 +2261,7 @@ public:
         {
             StateLock lock(lock_gate_);
             phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
-            phys_dec = dec - sync_offset_dec_degrees_;
+            phys_dec = physical_goto_dec_locked(dec, "SlewToCoordinatesAsync");
             previous_slew_error = last_slew_error_;
             util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinatesAsync"});
             refuse_goto_on_altitude_limit_locked("SlewToCoordinatesAsync");
@@ -2345,6 +2353,19 @@ public:
                                {ra, dec}, util::kMaxSyncOffsetDegrees);
     }
 
+    // Issue #2995: the Dec a GOTO sends is the target less the Sync offset. One past a pole is refused before any wire
+    // command: set_target_dec() would clamp it, so the mount would slew to the pole and the landing gate fail there.
+    double physical_goto_dec_locked(double dec, const char* label) const {
+        const double phys_dec = dec - sync_offset_dec_degrees_;
+        if (phys_dec < -90.0 || phys_dec > 90.0) {
+            throw AlpacaException(std::string(label) + ": Dec " + std::to_string(dec) + " less the Sync offset of " +
+                                      std::to_string(sync_offset_dec_degrees_) + " degrees is " +
+                                      std::to_string(phys_dec) + ", past the pole; the mount cannot reach it",
+                                  AlpacaError::InvalidValue);
+        }
+        return phys_dec;
+    }
+
     void slew_to_alt_az_async(double altitude, double azimuth) override {
         util::check_alt_az_arguments(kCommandLimits, altitude, azimuth, "SlewToAltAzAsync");
         if (before_handoff_lock_) before_handoff_lock_();
@@ -2375,10 +2396,13 @@ public:
                                                                   site_longitude_cached_, current_utc_time_locked());
                                 double ra_hours = converted.first;
                                 double dec_degrees = converted.second;
+                                // Issue #3004: the Alt/Az is a sky point, so the GOTO takes the Sync offset off.
+                                const double phys_ra = util::wrap_hours(ra_hours - sync_offset_ra_hours_);
+                                const double phys_dec = physical_goto_dec_locked(dec_degrees, "SlewToAltAzAsync");
                                 // The initiator already claimed both axes and published the state.
-                                prepare_slew_state_locked(ra_hours, dec_degrees, ra_hours, dec_degrees,
-                                                          "SlewToAltAzAsync", false);
-                                dispatch_slew_command_locked(ra_hours, dec_degrees, &ctx, "SlewToAltAzAsync");
+                                prepare_slew_state_locked(ra_hours, dec_degrees, phys_ra, phys_dec, "SlewToAltAzAsync",
+                                                          false);
+                                dispatch_slew_command_locked(phys_ra, phys_dec, &ctx, "SlewToAltAzAsync");
                             });
                         });
         start_motion_bound_watchdog();
@@ -2397,7 +2421,11 @@ public:
                 altitude, azimuth, site_latitude_cached_, site_longitude_cached_, current_utc_time_locked());
             ra_hours = converted.first;
             dec_degrees = converted.second;
-            start_slew_to_coordinates_locked(ra_hours, dec_degrees);
+            // Issue #3004: the Alt/Az is a sky point, so the GOTO takes the Sync offset off.
+            const double phys_ra = util::wrap_hours(ra_hours - sync_offset_ra_hours_);
+            const double phys_dec = physical_goto_dec_locked(dec_degrees, "SlewToAltAz");
+            prepare_slew_state_locked(ra_hours, dec_degrees, phys_ra, phys_dec, "SlewToAltAz");
+            dispatch_slew_command_locked(phys_ra, phys_dec, nullptr, "SlewToAltAz");
             claim = slew_claim_;
         }
         wait_for_slew_completion("SlewToAltAz", claim);
@@ -2805,6 +2833,7 @@ private:
             timezone_offset_minutes_ = site.timezone_offset_minutes;
             timezone_offset_valid_ = true;
             dst_observed_ = site.dst_observed;
+            site_latitude_known_ = site_longitude_known_ = true;
             site_info_valid_ = true;
             last_site_info_fetch_ = now;
         } catch (const std::exception& e) {
@@ -3210,11 +3239,6 @@ private:
             ALPACA_LOG_WARN("iOptron", std::string("Stop after an unanswered :MS1# failed: ") + e.what());
         }
         return false;
-    }
-
-    void start_slew_to_coordinates_locked(double ra, double dec) {
-        prepare_slew_state_locked(ra, dec, ra, dec, "SlewToCoordinates");
-        dispatch_slew_command_locked(ra, dec, nullptr, "SlewToCoordinates");
     }
 
     // Issue #2396: a synchronous GOTO that fails after its dispatch (the 300 s bound, a far miss, failed position
@@ -4018,6 +4042,7 @@ private:
             timezone_offset_minutes_ = site.timezone_offset_minutes;
             timezone_offset_valid_ = true;
             dst_observed_ = site.dst_observed;
+            site_latitude_known_ = site_longitude_known_ = true;
             site_info_valid_ = true;
             last_site_info_fetch_ = now;
         } catch (const std::exception& e) {
@@ -4225,8 +4250,7 @@ private:
             if (retry_mount_command("site latitude", [&]() { wire().set_latitude(latitude); })) {
                 site_latitude_cached_ = latitude;
                 hemisphere_north_ = (latitude >= 0.0);
-                site_info_valid_ = true;
-                last_site_info_fetch_ = clock_.now();
+                note_site_coordinate_locked(site_latitude_known_);
             }
         }
 
@@ -4234,8 +4258,7 @@ private:
             double longitude = pending_site_longitude_.value();
             if (retry_mount_command("site longitude", [&]() { wire().set_longitude(longitude); })) {
                 site_longitude_cached_ = longitude;
-                site_info_valid_ = true;
-                last_site_info_fetch_ = clock_.now();
+                note_site_coordinate_locked(site_longitude_known_);
             }
         }
 
@@ -4600,13 +4623,11 @@ private:
             if (lat.has_value() && lat_generation == site_latitude_write_generation_) {
                 site_latitude_cached_ = lat.value();
                 hemisphere_north_ = (lat.value() >= 0.0);
-                site_info_valid_ = true;
-                last_site_info_fetch_ = clock_.now();
+                note_site_coordinate_locked(site_latitude_known_);
             }
             if (lon.has_value() && lon_generation == site_longitude_write_generation_) {
                 site_longitude_cached_ = lon.value();
-                site_info_valid_ = true;
-                last_site_info_fetch_ = clock_.now();
+                note_site_coordinate_locked(site_longitude_known_);
             }
             if (elev.has_value() && elev_generation == site_elevation_write_generation_) {
                 site_elevation_m_ = elev.value();
@@ -4906,7 +4927,9 @@ private:
     // Cached mount information
     mutable double site_latitude_cached_;
     mutable double site_longitude_cached_;
-    mutable bool site_info_valid_;
+    mutable bool site_info_valid_;  // both coordinates known (#3005)
+    mutable bool site_latitude_known_ = false;
+    mutable bool site_longitude_known_ = false;
     mutable bool hemisphere_north_;
     mutable std::optional<double> site_elevation_m_;  // nullopt until set or configured
     mutable int timezone_offset_minutes_;
