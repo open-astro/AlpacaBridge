@@ -4145,16 +4145,16 @@ private:
     // below the :GAL# limit or unknown, since each restart would run about two polls lower before the floor stops it
     // again. The other direction runs, so the tube can be brought back up. Call after refuse_unchecked_jog_locked().
     void refuse_jog_past_floor_locked(int axis, double rate) const {
-        if (jog_floor_stopped_[axis] != (rate > 0.0 ? 1 : -1)) return;
+        const std::optional<int> limit = altitude_limit_deg_;
+        if (!limit || jog_floor_stopped_[axis] != (rate > 0.0 ? 1 : -1)) return;
         const std::optional<double> altitude = jog_altitude_locked(held_frame_locked());
-        if (altitude && *altitude >= *altitude_limit_deg_) {
+        if (altitude && *altitude >= *limit) {
             jog_floor_stopped_[axis] = 0;
             return;
         }
-        const std::string limit = std::to_string(*altitude_limit_deg_);
         const std::string message =
-            "MoveAxis refused: a jog in this direction was stopped at the mount's altitude limit " + limit +
-            "°; move the axis the other way";
+            "MoveAxis refused: a jog in this direction was stopped at the mount's altitude limit " +
+            std::to_string(*limit) + "°; move the axis the other way";
         ALPACA_LOG_INFO("iOptron", message);
         throw AlpacaException(message, AlpacaError::InvalidOperation);
     }
