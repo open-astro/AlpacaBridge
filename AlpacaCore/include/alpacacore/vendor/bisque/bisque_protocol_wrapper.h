@@ -43,7 +43,8 @@ public:
     /// Opens the TCP link through util::connect_tcp() (#2712): the lookup and the connect end within 7000 ms, or
     /// within 50 ms of @p cancel being set. False, with last_connect_error(), when it cannot.
     bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel = nullptr);
-    void disconnect();
+    /// Closes the TCP link; a no-op when none is open. Never throws: it takes the link lock and closes the socket.
+    void disconnect() noexcept;
     bool is_connected() const;
     /// Why the last connect() returned false (the host, the port and the reason); empty when it gave none.
     std::string last_connect_error() const;

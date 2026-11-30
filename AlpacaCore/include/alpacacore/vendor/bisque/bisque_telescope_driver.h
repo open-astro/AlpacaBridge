@@ -62,6 +62,14 @@ void set_stop_sent_hook_for_testing(TelescopeDriver& driver, std::function<void(
 /// a cap body's start fail. Call only while no start is in flight. A driver not from the factories is ignored.
 void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
                                          std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams (#2880): replace the thread factory of the status poll slot (its start at the end of a Connect), of the
+/// Park and FindHome slot, and of the PulseGuide slot, so a case can make that start fail. Call only while the slot
+/// has no start in flight. A driver not from the factories is ignored.
+void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+void set_motion_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+void set_pulse_guide_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
 /// Test seam (issue #2651): `hook` runs on the thread of a non-zero MoveAxis, with the initiator lock released and the
 /// axis's cap body not yet started, so a case can land a second MoveAxis on the axis in that window. Pass an empty
 /// function to clear it, and release anything the hook blocks on first.

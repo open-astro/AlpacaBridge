@@ -364,10 +364,7 @@ public:
             if (!started) {
                 reset_snapshot_state_locked();
                 lock.unlock();
-                try {
-                    protocol.disconnect();
-                } catch (...) {  // NOLINT(bugprone-empty-catch): the connect fails either way
-                }
+                protocol.disconnect();
                 throw AlpacaException("Bisque status poll did not start", AlpacaError::DriverException);
             }
             connected_ = true;
@@ -409,10 +406,7 @@ public:
             }
             // State is cleared first; the close then takes the wrapper's lock with mutex_ free, so an exchange in
             // flight finishes before the socket closes and no getter waits for it.
-            try {
-                protocol.disconnect();
-            } catch (...) {  // NOLINT(bugprone-empty-catch): state is already cleared
-            }
+            protocol.disconnect();
             polled_.stop_and_join();
             pulse_guide_op_.cancel_all_and_join();
             join_move_axis_caps();
@@ -900,21 +894,13 @@ public:
         double ra_rate_fraction = guide_rate_.ra / (kSiderealRateArcsecPerSec / 3600.0);
         double dec_rate_fraction = guide_rate_.dec / (kSiderealRateArcsecPerSec / 3600.0);
 
-        switch (direction) {
-            case 0: // North
-                dec_arcsec = dec_rate_fraction * kSiderealRateArcsecPerSec * duration / 1000.0;
-                break;
-            case 1: // South
-                dec_arcsec = -dec_rate_fraction * kSiderealRateArcsecPerSec * duration / 1000.0;
-                break;
-            case 2: // East
-                ra_arcsec = ra_rate_fraction * kSiderealRateArcsecPerSec * duration / 1000.0;
-                break;
-            case 3: // West
-                ra_arcsec = -ra_rate_fraction * kSiderealRateArcsecPerSec * duration / 1000.0;
-                break;
-            default:
-                return;  // validated above
+        // The direction was validated above: 0 North and 1 South move Dec, 2 East and 3 West move RA, North and East
+        // the positive way.
+        const double sign = (direction == 0 || direction == 2) ? 1.0 : -1.0;
+        if (direction < 2) {
+            dec_arcsec = sign * dec_rate_fraction * kSiderealRateArcsecPerSec * duration / 1000.0;
+        } else {
+            ra_arcsec = sign * ra_rate_fraction * kSiderealRateArcsecPerSec * duration / 1000.0;
         }
 
         pulse_guiding_ = true;
@@ -939,15 +925,7 @@ public:
                 [this, request, ra_arcsec, dec_arcsec, guide_timeout_ms](util::OperationContext& ctx) {
                     {
                         std::lock_guard<std::mutex> lock(mutex_);
-                        if (!connected_ || ctx.stop_reason() != util::StopReason::None || request != pulse_request_) {
-                            // Two start() calls can run in the opposite order
-                            // to their requests, so a body the slot stopped
-                            // while its request is current retires it here.
-                            if (request == pulse_request_) {
-                                pulse_guiding_ = false;
-                            }
-                            return;
-                        }
+                        if (pulse_body_retired_locked(ctx, request)) return;
                     }
                     std::string error;
                     try {
@@ -959,12 +937,7 @@ public:
                     }
                     // The request check and the state write share one mutex_ hold.
                     std::unique_lock<std::mutex> lock(mutex_);
-                    if (ctx.stop_reason() != util::StopReason::None || request != pulse_request_) {
-                        if (request == pulse_request_) {
-                            pulse_guiding_ = false;
-                        }
-                        return;
-                    }
+                    if (pulse_body_retired_locked(ctx, request)) return;
                     if (!error.empty()) {
                         // pulse_guiding_ stays true; IsPulseGuiding reports the
                         // error until the next PulseGuide, abort or connect.
@@ -978,12 +951,7 @@ public:
                     lock.unlock();
                     const auto measured = measure_frame();
                     lock.lock();
-                    if (ctx.stop_reason() != util::StopReason::None || request != pulse_request_) {
-                        if (request == pulse_request_) {
-                            pulse_guiding_ = false;
-                        }
-                        return;
-                    }
+                    if (pulse_body_retired_locked(ctx, request)) return;
                     pulse_guiding_ = false;
                     publish_measured_locked(token, measured);
                 });
@@ -994,6 +962,17 @@ public:
             }
             throw;
         }
+    }
+
+    // A guide body that AbortSlew, a connect, a disconnect or a newer PulseGuide retired sends and records nothing.
+    // Each of those bumps pulse_request_ and sets pulse_guiding_ itself in the same mutex_ hold; a stopped body whose
+    // request is still the current one (two start() calls running in the opposite order to their requests) clears
+    // it here. Under mutex_.
+    bool pulse_body_retired_locked(const util::OperationContext& ctx, uint64_t request) {
+        const bool current = request == pulse_request_;
+        const bool retired = !connected_ || ctx.stop_reason() != util::StopReason::None || !current;
+        if (retired && current) pulse_guiding_ = false;
+        return retired;
     }
 
     void set_park() override {
@@ -1390,6 +1369,18 @@ public:
         move_axis_cap_[1].set_spawn_for_testing(std::move(spawn));
     }
 
+    void set_status_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        polled_.set_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_motion_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        motion_op_.set_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_pulse_guide_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        pulse_guide_op_.set_spawn_for_testing(std::move(spawn));
+    }
+
     bool slew_hold_active_for_testing() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return slew_hold_.active(clock_.now());
@@ -1480,15 +1471,11 @@ private:
     }
 
     // The frame a getter serves, or the refusal that applies: a lost link (NotConnected), a latched fault
-    // (DriverException "communications compromised", Connected stays true, decision 0009 point 1), no frame yet.
-    // A frame past kSnapshotMaxAge is served as it is: stale is not lost.
+    // (DriverException "communications compromised", Connected stays true, decision 0009 point 1).
+    // A frame past kSnapshotMaxAge is served as it is: stale is not lost. A connected driver always holds a frame:
+    // connected_ is set only once the connect's seed published one, and every reset() runs with connected_ false.
     util::PolledState<PolledFrame>::Reading served_frame_locked() const {
         check_link_locked();
-        if (!polled_.read()) {
-            throw AlpacaException(
-                "Bisque mount state is not available yet: the first status poll has not been answered",
-                AlpacaError::DriverException);
-        }
         return polled_.served();
     }
 
@@ -1560,7 +1547,11 @@ private:
 
     // A slew claims both axes (#2263) before it sets its flags (decision 0006 rule 3).
     SlewStart begin_slew_locked() {
-        SlewStart start{slew_hold_, slewing_cached_, slew_poll_error_, slew_poll_error_code_, slew_claim_, {}};
+        return arm_slew_locked({slew_hold_, slewing_cached_, slew_poll_error_, slew_poll_error_code_, slew_claim_, {}});
+    }
+
+    // `start` holds the state the slew replaces; it is taken by value, so the caller owns its cleanup.
+    SlewStart arm_slew_locked(SlewStart start) {
         slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);
         start.claim = slew_claim_;
         note_slew_started_locked();
@@ -2076,14 +2067,19 @@ private:
 
     // Abort() and its verification; "" once the stop is verified. Same locking as verify_abort(). Every caller
     // re-checks session_ after it, since a disconnect and reconnect can land during the exchange.
-    std::string send_verified_abort() {
-        std::string failure;
+    std::string send_verified_abort() { return after_stop_sent(abort_and_verify()); }
+
+    std::string abort_and_verify() {
         try {
             BisqueProtocolWrapper::instance().abort();
-            failure = verify_abort(1);
+            return verify_abort(1);
         } catch (const std::exception& e) {
-            failure = std::string("Abort failed: ") + e.what();
+            return std::string("Abort failed: ") + e.what();
         }
+    }
+
+    // `failure` is taken by value, so the caller owns its cleanup.
+    std::string after_stop_sent(std::string failure) {
         run_stop_sent_hook();  // test seam: a disconnect and reconnect land during the stop
         return failure;
     }
@@ -2494,29 +2490,31 @@ private:
     // renewed or stopped the axis cancelled the slot while it held that lock (decision 0006 rule 6). The reads take no
     // driver lock. Both axes are verified together, since both are stopped.
     util::StopVerifyHooks move_axis_cap_hooks(int axis, util::OperationContext& ctx) {
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, &ctx] {
-            std::lock_guard<std::mutex> ilock(initiator_mutex_);
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (!move_axis_cap_owns_locked(axis, ctx)) {
-                    return;
-                }
-            }
-            BisqueProtocolWrapper::instance().stop_open_loop_motion();
+        return {
+            .send_stop =
+                [this, axis, &ctx] {
+                    std::lock_guard<std::mutex> ilock(initiator_mutex_);
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        if (!move_axis_cap_owns_locked(axis, ctx)) {
+                            return;
+                        }
+                    }
+                    BisqueProtocolWrapper::instance().stop_open_loop_motion();
+                },
+            .read_status = [this]() -> std::optional<util::MotionStatusReading> {
+                // TODO (rig evidence owed): TheSkyX shows no open-loop motion flag, so IsSlewComplete is read and is
+                // taken to read complete during a jog; position stillness decides. If a Paramount reads "not
+                // complete" during a jog, the cap stop never verifies.
+                const bool moving = !BisqueProtocolWrapper::instance().is_slew_complete();
+                return util::MotionStatusReading{moving, clock_.now()};
+            },
+            .read_position = [this]() -> std::optional<util::PositionReading> {
+                const auto position = BisqueProtocolWrapper::instance().get_ra_dec();
+                return util::PositionReading{util::MountPosition{position.ra_hours, position.dec_degrees},
+                                             clock_.now()};
+            },
         };
-        hooks.read_status = [this]() -> std::optional<util::MotionStatusReading> {
-            // TODO (rig evidence owed): TheSkyX shows no open-loop motion flag, so IsSlewComplete is read and is taken
-            // to read complete during a jog; position stillness decides. If a Paramount reads "not complete" during a
-            // jog, the cap stop never verifies.
-            const bool moving = !BisqueProtocolWrapper::instance().is_slew_complete();
-            return util::MotionStatusReading{moving, clock_.now()};
-        };
-        hooks.read_position = [this]() -> std::optional<util::PositionReading> {
-            const auto position = BisqueProtocolWrapper::instance().get_ra_dec();
-            return util::PositionReading{util::MountPosition{position.ra_hours, position.dec_degrees}, clock_.now()};
-        };
-        return hooks;
     }
 
     // What the cap kept, only while the body still owns its move: the stop verified, so both axes stand still and
@@ -2705,12 +2703,7 @@ private:
         poll_generation_,
         {kStatusPollPeriod, kPositionLinkFailureThreshold, kSnapshotMaxAge, "Bisque mount"},
         [this] { return probe(); },
-        [] {
-            try {
-                BisqueProtocolWrapper::instance().disconnect();
-            } catch (...) {  // NOLINT(bugprone-empty-catch): best effort, the link is lost already
-            }
-        }};
+        [] { BisqueProtocolWrapper::instance().disconnect(); }};
 };
 
 std::unique_ptr<TelescopeDriver> create_bisque_telescope(int device_number, const ConnectionInfo& connection_info,
@@ -2733,10 +2726,8 @@ void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
 }
 
 bool poll_status_now_for_testing(TelescopeDriver& driver) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        return bisque->poll_status_now_for_testing();
-    }
-    return false;
+    auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver);
+    return bisque != nullptr && bisque->poll_status_now_for_testing();
 }
 
 void set_slew_complete_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
@@ -2758,6 +2749,26 @@ void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
     }
 }
 
+void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
+        bisque->set_status_poll_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_motion_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
+        bisque->set_motion_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_pulse_guide_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
+        bisque->set_pulse_guide_spawn_for_testing(std::move(spawn));
+    }
+}
+
 void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
         bisque->set_move_axis_cap_before_start_hook_for_testing(std::move(hook));
@@ -2765,17 +2776,13 @@ void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, st
 }
 
 bool slew_hold_active_for_testing(TelescopeDriver& driver) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        return bisque->slew_hold_active_for_testing();
-    }
-    return false;
+    auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver);
+    return bisque != nullptr && bisque->slew_hold_active_for_testing();
 }
 
 bool slew_hold_cleared_for_testing(TelescopeDriver& driver) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        return bisque->slew_hold_cleared_for_testing();
-    }
-    return false;
+    auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver);
+    return bisque != nullptr && bisque->slew_hold_cleared_for_testing();
 }
 
 void set_motion_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
