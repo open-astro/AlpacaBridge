@@ -8179,11 +8179,13 @@ ConnectionInfo resolve_skywatcher_auto(int mount_index, const catalog::AttachedD
 std::unique_ptr<TelescopeDriver> create_skywatcher_telescope_auto(
     int device_number, int mount_index, std::optional<double> site_latitude_deg,
     std::optional<double> site_longitude_deg, std::optional<double> site_elevation_m, util::MotionLimits motion_limits,
-    DecAxisSenseSetting dec_axis_sense, BacklashSettings backlash) {
+    DecAxisSenseSetting dec_axis_sense, BacklashSettings backlash, const catalog::AttachedDeviceRoots& roots,
+    const SkyWatcherDiscoveryTargets& targets) {
     // The serial scan and UDP discovery run at connect time (#659), not here.
     return create_skywatcher_telescope_deferred(
-        device_number, [mount_index] { return resolve_skywatcher_auto(mount_index); }, site_latitude_deg,
-        site_longitude_deg, site_elevation_m, {}, motion_limits, util::default_task_clock(), dec_axis_sense, backlash);
+        device_number, [mount_index, roots, targets] { return resolve_skywatcher_auto(mount_index, roots, targets); },
+        site_latitude_deg, site_longitude_deg, site_elevation_m, {}, motion_limits, util::default_task_clock(),
+        dec_axis_sense, backlash);
 }
 
 }  // namespace alpacacore::vendor::skywatcher
