@@ -1336,3 +1336,44 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a frame still showing the old slot
     CHECK(wheel.driver->get_position() == -1);
     CHECK(wheel.driver->get_position() == 3);  // the -1 frame was not held: the next read sees the arrival
 }
+
+TEST_CASE("iOptron iEFW Filter Wheel Driver - a Disconnect recorded before the connect task runs keeps the wheel down",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path());
+    // Hold the connect task at its entry log line, before it reaches set_connected(true), so the synchronous
+    // disconnect below runs while the task is in flight and finds the device down (no thread-start race).
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    driver->set_connected(false);  // recorded for the task in flight, nothing to tear down
+    held.release();
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.commands().empty());  // the task consumed the disconnect and never opened the port
+}
+
+TEST_CASE("iOptron iEFW protocol wrapper - a write that fails without losing the port throws DriverException",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IefwConnectionConfig cfg;
+    cfg.serial_port = fake.slave_path();
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    wrapper.connect(cfg);
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));  // a short write is EINVAL, not a loss errno
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)wrapper.get_position(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message == "Write failed: " + alpacacore::util::errno_string(EINVAL));
+    CHECK(wrapper.link_alive());
+    wrapper.disconnect();
+}

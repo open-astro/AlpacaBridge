@@ -584,3 +584,20 @@ TEST_CASE("iOptron iFR session - a silent unit fails the open after its retries 
     link.reset();
     ifr::reset_ifr_link_registry_for_testing();
 }
+
+TEST_CASE("iOptron iFR session - a write that fails without losing the port throws DriverException",
+          "[ioptron][ifr][unit]") {
+    FakeIoptronIfr fake;
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));  // a short write is EINVAL, not a loss errno
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)link->focuser_status(); }, &message) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(message == "iFR write failed: " + alpacacore::util::errno_string(EINVAL));
+    CHECK(link->link_alive());
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+}
