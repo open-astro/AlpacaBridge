@@ -115,10 +115,9 @@ Server::~Server() {
 // lifecycle_mutex_.
 void Server::join_orphaned_threads(std::thread::id current_id) {
     std::vector<std::thread> still_orphaned;
+    // Every thread here is joinable: each push site moves a thread it has
+    // just checked, and the swap below drops the ones this loop joined.
     for (auto& thread : orphaned_threads_) {
-        if (!thread.joinable()) {
-            continue;
-        }
         if (thread.get_id() == current_id) {
             still_orphaned.push_back(std::move(thread));
             continue;
@@ -209,7 +208,7 @@ void Server::start_async() {
 void Server::stop() {
     if (!running_) {
         // Not "nothing to do". run_server() can return early with running_
-        // already false -- an out-of-range port, a bind() that failed because
+        // already false -- a bind() that failed because
         // the port is in use or a previous instance has not released it, or a
         // missing reactor wake pipe -- and start_async() has by then created
         // the thread and stored it. Returning here without joining left a
@@ -294,10 +293,9 @@ void Server::stop() {
         // One permit per live worker, including any detached one that is no
         // longer in worker_threads_, so none stays blocked on the semaphore.
         ready_signal_.release(static_cast<std::ptrdiff_t>(worker_count_.load(std::memory_order_relaxed)));
+        // All joinable: run_server() emplaced them and only this loop, which
+        // clears the vector after it, joins them.
         for (auto& thread : worker_threads_) {
-            if (!thread.joinable()) {
-                continue;
-            }
             if (thread.get_id() == current_id) {
                 // stop() was called from inside a request handler on this
                 // worker (not a path any current handler takes: the management
@@ -614,12 +612,8 @@ util::SocketHandle create_listener(int port, const Server::SystemCalls& calls) {
 
 void Server::run_server() {
     util::ensure_winsock();
+    // Always a valid port: Config holds it as a std::uint16_t.
     const int port = config_.http_port();
-    if (port < 0 || port > static_cast<int>(std::numeric_limits<u_short>::max())) {
-        util::log_error("Invalid HTTP port: " + std::to_string(port));
-        running_ = false;
-        return;
-    }
 
     util::SocketHandle server_fd = create_listener(port, calls_);
     if (server_fd == util::kInvalidSocket) {
@@ -1470,11 +1464,9 @@ void Server::enqueue_ready(ConnectionPtr conn) {
 }
 
 // The single place a client socket is closed, so live_connections_ can never
-// drift: every owner ends a connection through here.
+// drift: every owner ends a connection through here, and always hands over a
+// live one (the queues and the reactor's lists only ever hold live ones).
 void Server::close_connection(ConnectionPtr conn, bool graceful) {
-    if (!conn) {
-        return;
-    }
     if (graceful) {
         util::socket_close_graceful(conn->fd);
     } else {

@@ -351,7 +351,7 @@ private:
     // Joins server_thread_ if it is joinable, keeping it as an orphan when it
     // IS the calling thread. Called from the end of stop(), and from stop()'s
     // and start_async()'s !running_ paths: a run_server() that returned early
-    // (bad port, bind() failure, no wake pipe) leaves a joinable thread behind
+    // (bind() failure, no wake pipe) leaves a joinable thread behind
     // with running_ already false, and destroying a joinable std::thread calls
     // std::terminate() (issue #402).
     // `only_if_stopped` is how stop()'s !running_ path asks for "reap a thread
