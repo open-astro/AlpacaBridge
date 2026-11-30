@@ -3055,8 +3055,7 @@ TEST_CASE("Bisque AbortSlew - a disconnect during the stop check leaves Abort() 
 
 // #2966 review: an AbortSlew that stopped a jog over a running slew owes the jog's stop too. A lost link or a client
 // disconnect during its check leaves both stops to the next connect: Abort(), then DoCommand(10).
-TEST_CASE("Bisque AbortSlew - a stop check that owes a jog's stop leaves Abort() and the MoveAxis stop to the next "
-          "connect",
+TEST_CASE("Bisque AbortSlew - a stop check that owes a jog's stop leaves Abort() and DoCommand(10) to the reconnect",
           "[bisque][telescope][goto-safety][taskclock][link-lost]") {
     const bool clean_disconnect = GENERATE(false, true);
     CAPTURE(clean_disconnect);
