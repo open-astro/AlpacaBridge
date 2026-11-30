@@ -58,6 +58,10 @@ struct FakeHidState {
     int reply_bytes = 0;                      // a read returns this many bytes when > 0 (a short report)
     bool wrong_echo = false;                  // replies echo a command other than the one sent
     bool move_reports_moving = true;          // the device reports "moving" after a Move (0x36)
+    std::uint32_t handshake_nonce = 0;        // the last handshake's (0x11) 4 payload bytes, in host order
+    std::vector<std::uint8_t> last_out;       // the last report write() was handed, all `length` bytes
+    std::vector<std::size_t> read_lengths;    // the buffer length of every read() call, in order
+    bool write_returns_zero = false;          // write() answers as usual but returns 0 bytes written
     // Opt-in: a Move (0x36) travels to its target at this many steps per second, worked out from steady_clock when
     // the device is asked, instead of leaving `position` alone. 0 (the default) keeps the scripted behaviour.
     // TODO: replace the stand-in rates callers set with the measured Oasis focuser speed.
@@ -113,6 +117,7 @@ public:
     int write(const std::uint8_t* data, std::size_t length) override {
         std::unique_lock<std::mutex> lock(state_->mutex);
         if (state_->removed) return -1;
+        state_->last_out.assign(data, data + length);
         const std::uint8_t cmd = data[1];
         std::vector<std::uint8_t> resp;
         auto be32 = [&resp](std::uint32_t v) {
@@ -121,6 +126,7 @@ public:
         resp.push_back(state_->wrong_echo ? static_cast<std::uint8_t>(cmd ^ 0xFF) : cmd);
         switch (cmd) {
             case 0x11:
+                std::memcpy(&state_->handshake_nonce, data + 3, sizeof(state_->handshake_nonce));
                 resp.insert(resp.end(), {1, 0});
                 break;
             case 0x10:
@@ -176,11 +182,12 @@ public:
                 break;
         }
         state_->pending = std::move(resp);
-        return static_cast<int>(length);
+        return state_->write_returns_zero ? 0 : static_cast<int>(length);
     }
 
     int read(std::uint8_t* data, std::size_t length, int) override {
         std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->read_lengths.push_back(length);
         if (state_->removed || state_->read_fails) return -1;
         if (state_->dead || state_->pending.empty()) {
             state_->pending.clear();
