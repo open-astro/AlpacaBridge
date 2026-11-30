@@ -46,7 +46,9 @@
 //
 // SoftwareUpdateBackend is the seam between policy and the two privileged
 // mechanisms: tests inject a scripted backend, production installs
-// SystemSoftwareUpdateBackend.
+// SystemSoftwareUpdateBackend. Below it, SoftwareUpdateSystemCalls is the seam
+// between the system backend and libcurl and sd-bus: tests run the backend
+// itself over a fake network and a fake systemd.
 
 #include <chrono>
 #include <cstdint>
@@ -167,6 +169,11 @@ public:
     virtual InstallerState channel_switch_state() = 0;
 };
 
+// The libcurl and sd-bus functions the system backend calls
+// (alpacahttp/software_update_calls.h), and the production table of them.
+struct SoftwareUpdateSystemCalls;
+const SoftwareUpdateSystemCalls& system_software_update_calls();
+
 // libcurl for the index fetch, sd-bus (org.freedesktop.systemd1) for the
 // helper unit, and the helper's transcript file for the log tail.
 class SystemSoftwareUpdateBackend final : public SoftwareUpdateBackend {
@@ -175,8 +182,11 @@ public:
     // log_path: where the helper writes its transcript.
     // channel_marker_path / channel_log_path: kChannelDropInPath and
     // kChannelLogPath in production; tests point them at a scratch directory.
+    // calls: the libcurl and sd-bus functions; tests pass fakes, and the table
+    // must outlive the backend.
     SystemSoftwareUpdateBackend(std::string unit, std::string log_path, std::string channel_marker_path,
-                                std::string channel_log_path);
+                                std::string channel_log_path,
+                                const SoftwareUpdateSystemCalls& calls = system_software_update_calls());
 
     std::string fetch_url(const std::string& url, std::chrono::milliseconds timeout) override;
     void start_installer() override;
@@ -190,6 +200,7 @@ private:
     std::string log_path_;
     std::string channel_marker_path_;
     std::string channel_log_path_;
+    const SoftwareUpdateSystemCalls* calls_;
 };
 
 // Everything the manager needs to know about this host and the repository.
