@@ -728,6 +728,28 @@ TEST_CASE("Builtin catalog - the WeeWX factory refuses an interval or timeout ab
     CHECK(create_refusal(catalog, timeout_huge) == "timeoutMs must be at most 60000");
 }
 
+// #2959 (Mull trial): only the boundary values tell `<=` from `<` and `>` from `>=`.
+TEST_CASE("Builtin catalog - the WeeWX factory refuses a timeoutMs of 0", "[catalog][weewx][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig timeout_zero;
+    timeout_zero.set("weewxUrl", std::string{"http://weewx.test:8998/current.json"});
+    timeout_zero.set("timeoutMs", std::int64_t{0});
+    CHECK(create_refusal(catalog, timeout_zero) == "timeoutMs must be greater than 0");
+}
+
+TEST_CASE("Builtin catalog - the WeeWX factory accepts a pollIntervalSeconds of INT_MAX", "[catalog][weewx][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    constexpr std::int64_t kIntMax = std::numeric_limits<int>::max();
+    DeviceConfig at_max;
+    at_max.set("weewxUrl", std::string{"http://weewx.test:8998/current.json"});
+    at_max.set("pollIntervalSeconds", kIntMax);
+    CHECK(catalog.create(kWeeWxKey, at_max, 0) != nullptr);
+
+    DeviceConfig above_max = at_max;
+    above_max.set("pollIntervalSeconds", kIntMax + 1);
+    CHECK(create_refusal(catalog, above_max) == "pollIntervalSeconds must be at most 2147483647");
+}
+
 TEST_CASE("Builtin catalog - the WeeWX factory caps timeoutMs at 60000", "[catalog][weewx][unit]") {
     // One value governs connect and transfer; INT_MAX ms blocked a fetch for weeks.
     const DeviceCatalog catalog = builtin_catalog();
