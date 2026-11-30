@@ -77,31 +77,19 @@ NormalizeResult normalize_ioptron_telescope(const DeviceConfig& in, Source sourc
 }
 
 NormalizeResult normalize_ioptron_filterwheel(const DeviceConfig& in, Source) {
-    NormalizeResult result;
-    result.config = in;
-    result.rejection = ioptron_filterwheel_refusal(in);
-    return result;
+    return {.config = in, .warnings = {}, .rejection = ioptron_filterwheel_refusal(in)};
 }
 
 NormalizeResult normalize_iguider_camera(const DeviceConfig& in, Source) {
-    NormalizeResult result;
-    result.config = in;
-    result.rejection = iguider_camera_refusal(in);
-    return result;
+    return {.config = in, .warnings = {}, .rejection = iguider_camera_refusal(in)};
 }
 
 NormalizeResult normalize_ifr(const DeviceConfig& in, Source) {
-    NormalizeResult result;
-    result.config = in;
-    result.rejection = ifr_refusal(in);
-    return result;
+    return {.config = in, .warnings = {}, .rejection = ifr_refusal(in)};
 }
 
 NormalizeResult normalize_ioptron_switch(const DeviceConfig& in, Source) {
-    NormalizeResult result;
-    result.config = in;
-    result.rejection = ioptron_switch_refusal(in);
-    return result;
+    return {.config = in, .warnings = {}, .rejection = ioptron_switch_refusal(in)};
 }
 
 void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view display_name, std::string_view build_option,
