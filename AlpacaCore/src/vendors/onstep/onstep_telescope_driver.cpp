@@ -822,11 +822,9 @@ public:
     // PolledState's on_lost, on the poll thread with no driver lock held: a fault, or a frame no probe refreshed,
     // standing for util::kLinkStalenessBound. The wrapper records the loss and closes the port, as for a pulled adapter
     // (#1241), so the #521 relink stops time the outage; a sibling device on the link reads it too (#2223).
+    // The link is held: the poll is joined before every release_link(), and the relink calls it before its own.
     void declare_poll_loss() const {
         const auto link = link_.load();
-        if (!link) {
-            return;
-        }
         const std::string bound =
             std::to_string(std::chrono::duration_cast<std::chrono::seconds>(util::kLinkStalenessBound).count()) + " s";
         const std::string fault = polled_.fault();
@@ -1598,9 +1596,8 @@ public:
         const Position position = wire().get_position();
         ensure_site_info_cached_locked();
         throw_if_site_unknown_locked(who);
-        if (!pier_settings_) {
-            throw AlpacaException("Pier side is not settable", AlpacaError::PropertyNotImplemented);
-        }
+        // Still read: can_set_pier_side_locked() above needed it, and only a poll tick or a connect or disconnect
+        // writes it, each under the operation lock this call holds across its reads (decision 0016 rule 6).
         const PierSettings settings = *pier_settings_;
         const double lst = util::local_sidereal_hours(current_utc_time_locked(), site_longitude_cached_);
         const double hour_angle = util::shortest_ra_delta_hours(lst, position.ra_hours);
@@ -2321,11 +2318,10 @@ public:
     // them together, and mutex_ is free while they are on the wire (decision 0016, #1449). Returns the
     // first error, empty when every stop went out; `on_failure`, when set, also sees each failure with the
     // command it was.
-    std::string send_stops_locked(
-        bool abort_goto, std::initializer_list<int> directions,
-        const std::function<void(const char*, const std::string&)>& on_failure = nullptr) const {
+    std::string send_stops_locked(bool abort_goto, std::initializer_list<int> directions,
+                                  const std::function<void(const char*, const std::string&)>& on_failure = nullptr,
+                                  std::string stop_error = {}) const {
         const Wire protocol = wire();
-        std::string stop_error;
         const auto try_stop = [&](const char* what, const std::function<void()>& stop) {
             std::string error;
             try {
@@ -2553,6 +2549,18 @@ public:
         polled_.set_spawn_for_testing(std::move(spawn));
     }
 
+    void set_connect_task_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        AsyncConnectable::set_connection_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_pulse_measurement_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        pulse_measurement_.set_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_clock_resync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        clock_resync_.set_spawn_for_testing(std::move(spawn));
+    }
+
     void set_disconnect_before_close_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
         disconnect_before_close_hook_ = std::move(hook);
@@ -2568,6 +2576,11 @@ public:
         move_axis_send_hook_ = std::move(hook);
     }
 
+    void set_move_axis_cap_before_outcome_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
+        move_axis_cap_before_outcome_hook_ = std::move(hook);
+    }
+
     void set_move_axis_cap_before_start_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
         move_axis_cap_before_start_hook_ = std::move(hook);
@@ -2578,8 +2591,8 @@ public:
         abort_verify_hook_ = std::move(hook);
     }
 
-    // Test seam (#2698): runs with no driver lock held, in the stop check's start gap ("before_start") and before
-    // each status read of its body ("read_status").
+    // Test seam (#2698): runs with no driver lock held, in the stop check's start gap ("before_start"), first on the
+    // body's own thread ("body_start", #2960) and before each status read of its body ("read_status").
     void run_abort_verify_hook(const char* where) const {
         std::function<void(const char*)> hook;
         {
@@ -2599,6 +2612,16 @@ public:
     void set_clock_resync_before_lock_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
         clock_resync_before_lock_hook_ = std::move(hook);
+    }
+
+    // `refusal` by value: no named local whose cleanup only an exception reaches.
+    std::string exchange_without_operation_lock_for_testing(std::string refusal = {}) const {
+        try {
+            (void)wire().get_status();
+        } catch (const AlpacaException& ex) {
+            refusal = ex.what();
+        }
+        return refusal;
     }
 
     void set_connected_before_transition_unlock_hook_for_testing(std::function<void()> hook) {
@@ -2672,6 +2695,19 @@ private:
     }
 
     // Test seam (#2651): runs in move_axis()'s unlocked gap, before start_move_axis_cap().
+    // Test seam (#2885): runs in the cap body once its verified stop has thrown, before it takes mutex_ to keep the
+    // outcome, with no driver lock held.
+    void run_move_axis_cap_before_outcome_hook() const {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
+            hook = move_axis_cap_before_outcome_hook_;
+        }
+        if (hook) {
+            hook();
+        }
+    }
+
     void run_move_axis_cap_before_start_hook() const {
         std::function<void()> hook;
         {
@@ -2985,53 +3021,56 @@ private:
     // is the whole mount's, so it reads as stopped while the other axis jogs, and the position is the axis's own
     // coordinate (azimuth and altitude on an alt-az mount, RA and Dec otherwise) with the other field pinned.
     util::StopVerifyHooks move_axis_cap_hooks(int axis, util::OperationContext& ctx) {
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, &ctx] {
-            StateLock lock(lock_gate_);
-            // A stop that a newer command or a disconnect cancelled sends nothing: the initiator cancels the slot
-            // while it holds this lock (decision 0006 rule 6), so the check inside the lock is the order on the wire.
-            if (!move_axis_cap_owns_locked(axis, ctx)) {
-                return;
-            }
-            const std::string stop_error = stop_axis_locked(axis);
-            if (!stop_error.empty()) {
-                throw AlpacaException(stop_error, AlpacaError::DriverException);
-            }
-        };
-        hooks.read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
-            StateLock lock(lock_gate_);
-            if (!connected_) return std::nullopt;
-            if (manual_axis_slewing_[1 - axis]) {
-                return util::MotionStatusReading{false,
-                                                 clock_.now()};  // the other axis's jog is not this axis's motion
-            }
-            const MountStatus status = wire().get_status();
-            return util::MotionStatusReading{status.is_guide_active || status.is_slewing, clock_.now()};
-        };
-        hooks.read_position = [this, axis]() -> std::optional<util::PositionReading> {
-            StateLock lock(lock_gate_);
-            if (!connected_) return std::nullopt;
-            const bool alt_az =
-                mount_type_seen_ && (*mount_type_seen_ == MountType::AltAz || *mount_type_seen_ == MountType::AltAlt);
-            const Wire protocol = wire();
-            // The axis's coordinate: axis 0 reports it as hours (the field axis_miss_arcsec scales back by 15).
-            double first = 0.0;
-            double second = 0.0;
-            if (alt_az) {
-                // TODO: near the zenith the azimuth of a tracking alt-az mount moves faster than StillnessCheck's
-                // tolerance, so an axis-0 cap stop can read as not verified; the check needs a tracking-rate allowance.
-                const AltAz altaz = protocol.get_alt_az();
-                first = util::wrap_degrees(altaz.azimuth_degrees) / 15.0;
-                second = altaz.altitude_degrees;
-            } else {
-                const Position position = protocol.get_position();
-                first = position.ra_hours;
-                second = position.dec_degrees;
-            }
-            const util::MountPosition position{axis == 0 ? first : 0.0, axis == 0 ? 0.0 : second};
-            return util::PositionReading{position, clock_.now()};
-        };
-        return hooks;
+        // One aggregate in the return statement: no named local to clean up if building a member throws.
+        return util::StopVerifyHooks{
+            .send_stop =
+                [this, axis, &ctx] {
+                    StateLock lock(lock_gate_);
+                    // A stop that a newer command or a disconnect cancelled sends nothing: the initiator cancels the
+                    // slot while it holds this lock (decision 0006 rule 6), so the check inside the lock is the order
+                    // on the wire.
+                    if (!move_axis_cap_owns_locked(axis, ctx)) {
+                        return;
+                    }
+                    const std::string stop_error = stop_axis_locked(axis);
+                    if (!stop_error.empty()) {
+                        throw AlpacaException(stop_error, AlpacaError::DriverException);
+                    }
+                },
+            .read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
+                StateLock lock(lock_gate_);
+                if (!connected_) return std::nullopt;
+                if (manual_axis_slewing_[1 - axis]) {
+                    return util::MotionStatusReading{false,
+                                                     clock_.now()};  // the other axis's jog is not this axis's motion
+                }
+                const MountStatus status = wire().get_status();
+                return util::MotionStatusReading{status.is_guide_active || status.is_slewing, clock_.now()};
+            },
+            .read_position = [this, axis]() -> std::optional<util::PositionReading> {
+                StateLock lock(lock_gate_);
+                if (!connected_) return std::nullopt;
+                const bool alt_az = mount_type_seen_ &&
+                                    (*mount_type_seen_ == MountType::AltAz || *mount_type_seen_ == MountType::AltAlt);
+                const Wire protocol = wire();
+                // The axis's coordinate: axis 0 reports it as hours (the field axis_miss_arcsec scales back by 15).
+                double first = 0.0;
+                double second = 0.0;
+                if (alt_az) {
+                    // TODO: near the zenith the azimuth of a tracking alt-az mount moves faster than StillnessCheck's
+                    // tolerance, so an axis-0 cap stop can read as not verified; the check needs a tracking-rate
+                    // allowance.
+                    const AltAz altaz = protocol.get_alt_az();
+                    first = util::wrap_degrees(altaz.azimuth_degrees) / 15.0;
+                    second = altaz.altitude_degrees;
+                } else {
+                    const Position position = protocol.get_position();
+                    first = position.ra_hours;
+                    second = position.dec_degrees;
+                }
+                const util::MountPosition position{axis == 0 ? first : 0.0, axis == 0 ? 0.0 : second};
+                return util::PositionReading{position, clock_.now()};
+            }};
     }
 
     // What the cap kept, only while the body still owns its move: the stop verified, so the axis stands still and
@@ -3040,6 +3079,7 @@ private:
     // WARN). The axis is never re-sent afterwards: the stop dropped its re-send flag.
     void keep_move_axis_cap_outcome(int axis, const util::OperationContext& ctx, const std::string& expired,
                                     const AlpacaException& ex) {
+        run_move_axis_cap_before_outcome_hook();
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (!move_axis_cap_owns_locked(axis, ctx)) {
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
@@ -3416,10 +3456,9 @@ private:
             lock.lock();
             return woke && still_ours();
         };
+        // The caller found the request under the state lock it still holds, and every cancel, supersede and
+        // disconnect clears or replaces the request under that lock: the body starts as its owner.
         try {
-            if (!still_ours()) {
-                return;
-            }
             if (settle) {
                 const auto settle_deadline = clock_.now() + kStopSettleTimeout;
                 for (;;) {
@@ -3567,10 +3606,8 @@ private:
 
     // Ends the watch with a kept failure: "<who> failed: <why>". `stop_code` is the :GU# general error that stopped
     // it, 0 for none.
+    // Callers hold a watch (each checks watched_motion_ first).
     void fail_watched_motion_locked(const std::string& why, int stop_code = 0) const {
-        if (!watched_motion_) {
-            return;
-        }
         const std::string message = std::string(watched_motion_->who) + " failed: " + why;
         if (judging_abort_) {
             // Inside AbortSlew the client stopped the slew itself, and a 4.x latched code cannot tell its stop from a
@@ -3696,9 +3733,6 @@ private:
             tracking_before_slew_ = false;
         }
         const std::optional<bool> landed = watched_goto_landed_locked(status, position);
-        if (!watched_motion_) {
-            return;  // superseded while the position was read
-        }
         if (landed && *landed) {
             // OnStep 4.x re-checks its limits on every pass and stops tracking again past one (OnStep.ino safety
             // checks), so its restore stays as before.
@@ -3722,24 +3756,21 @@ private:
     // alone, so a flip stopped part-way can already show it). A GOTO started with tracking off holds its target's
     // hour angle, so its target RA is advanced by the sidereal time since the command (the Alt/Az slews: the mount sits
     // at the requested Alt/Az while the RA it reports moves on). nullopt when the position cannot be read now.
-    // Decision 0016 rule 6: the read drops mutex_, so the watch is re-checked after it (here and in the caller). That
-    // it is still there is enough, with no generation: every caller holds the operation lock across the read, as does
-    // every write that starts or replaces a watch (watch_motion_locked(), the target writes after a GOTO dispatch and a
-    // flip, the relink, AbortSlew, a disconnect), and the only write a getter makes, expire_watched_motion_locked(),
-    // ends a park or home watch, never a slew's. So after the read the watch is the one before it, or none.
+    // Decision 0016 rule 6: the read drops mutex_, and the watch needs no re-check after it: every caller holds the
+    // operation lock across the read, as does every write that starts, replaces or ends a slew's watch
+    // (watch_motion_locked(), the target writes after a GOTO dispatch and a flip, the relink, AbortSlew, a disconnect,
+    // end_park_or_home_locked()), and the only write a getter makes, expire_watched_motion_locked(), ends a park or
+    // home watch, never a slew's. So after the read the watch is the one before it (#2885). The caller,
+    // note_motion_end_locked(), holds a slew's watch, and both callers of dispatch_goto_locked() write its target under
+    // the lock that started it.
     std::optional<bool> watched_goto_landed_locked(const MountStatus& status, std::optional<Position> position) const {
-        if (!watched_motion_) {
-            return std::nullopt;
-        }
         const int target_side = watched_motion_->target_side;
-        const std::optional<std::pair<double, double>> target = watched_motion_->target;
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access): written with the watch (see above); value() throws if not
+        const std::pair<double, double> target = watched_motion_->target.value();
         const bool fixed_hour_angle = watched_motion_->fixed_hour_angle;
         const auto commanded_at = watched_motion_->commanded_at;
         if (target_side >= 0 && status.side_of_pier >= 0 && status.side_of_pier != target_side) {
             return false;  // a flip that ended on the side it started from
-        }
-        if (!target) {
-            return true;  // no target to compare with: not a stop
         }
         if (!position) {
             try {
@@ -3751,11 +3782,8 @@ private:
                 ALPACA_LOG_WARN("OnStep", std::string("Position read after a GOTO end failed: ") + ex.what());
                 return std::nullopt;
             }
-            if (!watched_motion_) {
-                return std::nullopt;
-            }
         }
-        auto [ra, dec] = *target;
+        auto [ra, dec] = target;
         if (fixed_hour_angle) {
             ra += std::chrono::duration<double>(clock_.now() - commanded_at).count() * kSiderealPerSolar / 3600.0;
         }
@@ -4088,15 +4116,10 @@ private:
                                code == '4' ? AlpacaError::InvalidWhileParked : AlpacaError::InvalidOperation);
     }
 
-    // Tracking as the getter serves it (the frame, a write-through included); a
-    // frame with no status yet is filled by a control-path :GU# read first.
-    bool tracking_as_served_locked() const {
-        const auto reading = polled_.read();
-        if (!reading || !reading->value.status_known) {
-            refresh_status_locked();
-        }
-        return frame_status_locked().is_tracking;
-    }
+    // Tracking as the getter serves it (the frame, a write-through included). Every caller (SideOfPier and the slew
+    // gate's Tracking checks) first runs check_not_parked_locked() for a non-stop, whose ensure_status_read_locked()
+    // leaves a frame with a status or throws, and no later write takes the status away (#2885).
+    bool tracking_as_served_locked() const { return frame_status_locked().is_tracking; }
 
     // ── Rates (OnStepX tracking rate, rate offsets, pulse-guide rate) ──────────
 
@@ -4651,14 +4674,11 @@ private:
     }
 
     // The frame a getter serves, or the refusal that applies: NotConnected (the caller checked), a latched fault
-    // (DriverException, Connected stays true), or no frame yet. A frame past kSnapshotMaxAge is served as it
-    // is: stale is not lost (decision 0010 rule 6).
+    // (DriverException, Connected stays true), or no frame yet (PolledState::served(); a connected driver always has
+    // one: the connect publishes its seed before Connected). A frame past kSnapshotMaxAge is served as it is: stale is
+    // not lost (decision 0010 rule 6).
     PolledFrame served_frame_locked() const {
         throw_if_faulted_locked();
-        if (!polled_.read()) {
-            throw AlpacaException("OnStep mount state is not available yet: the first status poll has not answered",
-                                  AlpacaError::DriverException);
-        }
         return polled_.served().value;  // NotConnected once the frame is util::kLinkStalenessBound old
     }
 
@@ -4757,9 +4777,8 @@ private:
             return;
         }
         const PolledFrame& frame = reading->value;
-        const Position position =
-            offset_model_position(OffsetAnchor{frame.ra_hours, frame.dec_degrees, frame.position_at},
-                                  rate_offset_ra_arcsec_, rate_offset_dec_arcsec_, now);
+        const OffsetAnchor measured{frame.ra_hours, frame.dec_degrees, frame.position_at};
+        const Position position = offset_model_position(measured, rate_offset_ra_arcsec_, rate_offset_dec_arcsec_, now);
         offset_model_.reanchor(now, OffsetAnchor{position.ra_hours, position.dec_degrees, now});
     }
 
@@ -5169,42 +5188,48 @@ private:
     // is cancelled or its `epoch` is over (decision 0006 rule 6). A body that owns nothing never cancels the slot:
     // cancel() would reach a newer body.
     void run_abort_verify(util::OperationContext& ctx, std::uint64_t epoch) const {
+        run_abort_verify_hook("body_start");
         const auto owns_locked = [&] {
             return connected_ && link_alive() && ctx.stop_reason() == util::StopReason::None &&
                    abort_verify_epoch_ == epoch;
         };
         bool first_stop_already_sent = true;
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [&] {
-            if (std::exchange(first_stop_already_sent, false)) return;
-            StateLock lock(lock_gate_);
-            if (!owns_locked()) return;
-            ALPACA_LOG_WARN("OnStep", "AbortSlew: the mount still reports motion; sending the stops again");
-            const std::string stop_error =
-                send_stops_locked(true, {0, 1, 2, 3}, [](const char* what, const std::string& error) {
-                    ALPACA_LOG_ERROR("OnStep", std::string("AbortSlew re-send failed (") + what + "): " + error);
-                });
-            if (!stop_error.empty()) {
-                throw AlpacaException(stop_error, AlpacaError::DriverException);
-            }
-        };
-        hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
-            run_abort_verify_hook("read_status");
-            StateLock lock(lock_gate_);
-            if (!owns_locked()) return std::nullopt;
-            const MountStatus status = wire().get_status();
-            const bool moving =
-                status.is_slewing || status.is_homing || (status.is_guide_active && !status.is_pulse_guide_active);
-            return util::MotionStatusReading{moving, clock_.now()};
-        };
-        hooks.read_position = [&]() -> std::optional<util::PositionReading> {
-            StateLock lock(lock_gate_);
-            if (!owns_locked()) return std::nullopt;
-            const Position position = wire().get_position();
-            return util::PositionReading{{position.ra_hours, position.dec_degrees}, clock_.now()};
+        const auto log_resend_failure = [](const char* what, const std::string& error) {
+            ALPACA_LOG_ERROR("OnStep", std::string("AbortSlew re-send failed (") + what + "): " + error);
         };
         try {
-            if (util::run_verified_stop(ctx, clock_, hooks)) {
+            // The hooks are built in the call: no named local whose cleanup only an exception reaches (#2885).
+            if (util::run_verified_stop(
+                    ctx, clock_,
+                    util::StopVerifyHooks{
+                        .send_stop =
+                            [&] {
+                                if (std::exchange(first_stop_already_sent, false)) return;
+                                StateLock lock(lock_gate_);
+                                if (!owns_locked()) return;
+                                ALPACA_LOG_WARN("OnStep",
+                                                "AbortSlew: the mount still reports motion; sending the stops again");
+                                const std::string stop_error =
+                                    send_stops_locked(true, {0, 1, 2, 3}, log_resend_failure);
+                                if (!stop_error.empty()) {
+                                    throw AlpacaException(stop_error, AlpacaError::DriverException);
+                                }
+                            },
+                        .read_status = [&]() -> std::optional<util::MotionStatusReading> {
+                            run_abort_verify_hook("read_status");
+                            StateLock lock(lock_gate_);
+                            if (!owns_locked()) return std::nullopt;
+                            const MountStatus status = wire().get_status();
+                            const bool moving = status.is_slewing || status.is_homing ||
+                                                (status.is_guide_active && !status.is_pulse_guide_active);
+                            return util::MotionStatusReading{moving, clock_.now()};
+                        },
+                        .read_position = [&]() -> std::optional<util::PositionReading> {
+                            StateLock lock(lock_gate_);
+                            if (!owns_locked()) return std::nullopt;
+                            const Position position = wire().get_position();
+                            return util::PositionReading{{position.ra_hours, position.dec_degrees}, clock_.now()};
+                        }})) {
                 ALPACA_LOG_DEBUG("OnStep", "AbortSlew: the stop is verified");
             }
         } catch (const AlpacaException& ex) {
@@ -5455,12 +5480,11 @@ private:
     // lost. Call with no driver lock held.
     void drain_pending_clock_resync() noexcept {
         try {
-            while (host_clock_gate_.owed()) {
+            for (;;) {
+                // A holder drains as it lets go. Nothing owed, or a change another drainer took between our owed()
+                // and our lock, ends it here too (take_owed() is true for exactly one caller per change).
                 std::unique_lock<std::mutex> transition(transition_mutex_, std::try_to_lock);
-                if (!transition.owns_lock()) {
-                    return;  // its holder drains as it lets go
-                }
-                if (!host_clock_gate_.take_owed()) {
+                if (!transition.owns_lock() || !host_clock_gate_.take_owed()) {
                     return;
                 }
                 start_clock_resync_transition_locked();
@@ -5855,6 +5879,7 @@ private:
     std::function<bool()> move_axis_resend_before_send_hook_;
     std::function<void()> move_axis_send_hook_;
     std::function<void()> move_axis_cap_before_start_hook_;
+    std::function<void()> move_axis_cap_before_outcome_hook_;
     std::function<void(const char*)> abort_verify_hook_;  // under disconnect_hook_mutex_ (#2698)
     // Test seam: runs at the start of the host clock re-sync body, with no driver lock held (#2419).
     std::function<void()> clock_resync_before_lock_hook_;
@@ -5981,6 +6006,12 @@ void set_move_axis_send_hook_for_testing(TelescopeDriver& driver, std::function<
     }
 }
 
+void set_move_axis_cap_before_outcome_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
+        onstep->set_move_axis_cap_before_outcome_hook_for_testing(std::move(hook));
+    }
+}
+
 void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
         onstep->set_move_axis_cap_before_start_hook_for_testing(std::move(hook));
@@ -6015,6 +6046,10 @@ void set_connected_before_transition_unlock_hook_for_testing(TelescopeDriver& dr
     if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
         onstep->set_connected_before_transition_unlock_hook_for_testing(std::move(hook));
     }
+}
+
+std::string exchange_without_operation_lock_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<OnStepTelescopeDriver&>(driver).exchange_without_operation_lock_for_testing();
 }
 
 bool clock_resync_running_for_testing(const TelescopeDriver& driver) {
@@ -6084,6 +6119,27 @@ void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
                                        std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
         onstep->set_status_poll_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_connection_spawn_for_testing(TelescopeDriver& driver,
+                                      std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
+        onstep->set_connect_task_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_pulse_measurement_spawn_for_testing(TelescopeDriver& driver,
+                                             std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
+        onstep->set_pulse_measurement_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
+                                        std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
+        onstep->set_clock_resync_spawn_for_testing(std::move(spawn));
     }
 }
 

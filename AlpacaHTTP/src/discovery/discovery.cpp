@@ -17,10 +17,14 @@
 #include <cstring>
 #include <sstream>
 #include <string_view>
+#include <utility>
 
 namespace alpacahttp {
 
-Discovery::Discovery(const Config& config) : config_(config), advertised_port_(config.http_port()) {}
+Discovery::Discovery(const Config& config) : Discovery(config, SocketCalls{}) {}
+
+Discovery::Discovery(const Config& config, SocketCalls socket_calls)
+    : config_(config), socket_calls_(std::move(socket_calls)), advertised_port_(config.http_port()) {}
 
 Discovery::~Discovery() {
     stop();
@@ -31,6 +35,10 @@ void Discovery::start() {
         return;
     }
 
+    // A failed bind clears running_ but leaves the finished worker joinable.
+    if (discovery_thread_.joinable()) {
+        discovery_thread_.join();
+    }
     running_ = true;
     discovery_thread_ = std::thread(&Discovery::run_discovery, this);
 }
@@ -44,10 +52,10 @@ void Discovery::stop() {
 
 void Discovery::run_discovery() {
     util::ensure_winsock();
-    socket_fd_ = socket(AF_INET, SOCK_DGRAM, 0);
+    socket_fd_ = socket_calls_.create(AF_INET, SOCK_DGRAM, 0);
     if (socket_fd_ == util::kInvalidSocket) {
-        util::log_error("Failed to create discovery socket");
         running_ = false;
+        util::log_error("Failed to create discovery socket");
         return;
     }
 
@@ -56,12 +64,12 @@ void Discovery::run_discovery() {
     // option is logged and the bind still tried; it may succeed alone.
     int reuse = 1;
     const char* reuse_ptr = reinterpret_cast<const char*>(&reuse);
-    if (setsockopt(socket_fd_, SOL_SOCKET, SO_REUSEADDR, reuse_ptr, sizeof(reuse)) < 0) {
+    if (socket_calls_.set_option(socket_fd_, SOL_SOCKET, SO_REUSEADDR, reuse_ptr, sizeof(reuse)) < 0) {
         util::log_warning("Discovery: failed to set SO_REUSEADDR: " +
                           util::socket_error_message(util::socket_get_last_error()));
     }
 #ifdef SO_REUSEPORT
-    if (setsockopt(socket_fd_, SOL_SOCKET, SO_REUSEPORT, reuse_ptr, sizeof(reuse)) < 0) {
+    if (socket_calls_.set_option(socket_fd_, SOL_SOCKET, SO_REUSEPORT, reuse_ptr, sizeof(reuse)) < 0) {
         util::log_warning("Discovery: failed to set SO_REUSEPORT: " +
                           util::socket_error_message(util::socket_get_last_error()));
     }
@@ -77,11 +85,11 @@ void Discovery::run_discovery() {
     if (bind(socket_fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
         // Read errno before socket_close() can overwrite it.
         const int err = util::socket_get_last_error();
-        util::log_error("Failed to bind discovery socket on UDP port " + std::to_string(config_.discovery_port()) +
-                        ": " + util::socket_error_message(err) + "; discovery is disabled");
         util::socket_close(socket_fd_);
         socket_fd_ = util::kInvalidSocket;
         running_ = false;
+        util::log_error("Failed to bind discovery socket on UDP port " + std::to_string(config_.discovery_port()) +
+                        ": " + util::socket_error_message(err) + "; discovery is disabled");
         return;
     }
 
@@ -95,7 +103,7 @@ void Discovery::run_discovery() {
     mreq.imr_multiaddr.s_addr = inet_addr(ALPACA_DISCOVERY_MULTICAST_GROUP);
     mreq.imr_interface.s_addr = INADDR_ANY;
     const char* mreq_ptr = reinterpret_cast<const char*>(&mreq);
-    if (setsockopt(socket_fd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, mreq_ptr, sizeof(mreq)) < 0) {
+    if (socket_calls_.set_option(socket_fd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, mreq_ptr, sizeof(mreq)) < 0) {
         util::log_warning("Failed to join Alpaca multicast group " +
                           std::string(ALPACA_DISCOVERY_MULTICAST_GROUP) +
                           " (continuing with broadcast/unicast discovery only)");
@@ -115,7 +123,7 @@ void Discovery::run_discovery() {
         timeout.tv_sec = 0;
         timeout.tv_usec = 200000; // 200 ms
 
-        int select_result = util::socket_select(socket_fd_, &read_fds, nullptr, nullptr, &timeout);
+        int select_result = socket_calls_.select(socket_fd_, &read_fds, nullptr, nullptr, &timeout);
         if (!running_) {
             break;
         }
@@ -134,8 +142,9 @@ void Discovery::run_discovery() {
         struct sockaddr_in sender_addr;
         util::SocketLen sender_len = sizeof(sender_addr);
 
-        int bytes_received = static_cast<int>(recvfrom(socket_fd_, buffer, static_cast<int>(sizeof(buffer) - 1), 0,
-                                                       reinterpret_cast<struct sockaddr*>(&sender_addr), &sender_len));
+        int bytes_received =
+            static_cast<int>(socket_calls_.receive(socket_fd_, buffer, static_cast<int>(sizeof(buffer) - 1), 0,
+                                                   reinterpret_cast<struct sockaddr*>(&sender_addr), &sender_len));
 
         if (bytes_received > 0) {
             buffer[bytes_received] = '\0';
@@ -156,6 +165,7 @@ void Discovery::run_discovery() {
 
     util::socket_close(socket_fd_);
     socket_fd_ = util::kInvalidSocket;
+    running_ = false;
     util::log_info("Discovery service stopped");
 }
 
@@ -197,8 +207,9 @@ void Discovery::handle_probe(const std::string& probe_data, const std::string& s
         target_addr.sin_port = htons(sender_port);
 
         const int payload_len = static_cast<int>(json_response.size());
-        int sent = static_cast<int>(sendto(socket_fd_, json_response.c_str(), payload_len, 0,
-                                           reinterpret_cast<struct sockaddr*>(&target_addr), sizeof(target_addr)));
+        int sent =
+            static_cast<int>(socket_calls_.send(socket_fd_, json_response.c_str(), payload_len, 0,
+                                                reinterpret_cast<struct sockaddr*>(&target_addr), sizeof(target_addr)));
 
         if (sent > 0) {
             util::log_info("Discovery: Sent JSON response to " + sender_address + ":" + std::to_string(sender_port) +
@@ -212,22 +223,6 @@ void Discovery::handle_probe(const std::string& probe_data, const std::string& s
         util::log_debug("Discovery: Received non-Alpaca probe from " + sender_address + ":" +
                         std::to_string(sender_port));
     }
-}
-
-std::string Discovery::build_response() const {
-    // Alpaca discovery response format:
-    // alpacadiscovery1\n
-    // {Manufacturer}\n
-    // {Location}\n
-    // {ServerName}\n
-    // {BaseURL}\n
-    std::ostringstream oss;
-    oss << "alpacadiscovery1\n";
-    oss << config_.manufacturer() << "\n";
-    oss << config_.location() << "\n";
-    oss << config_.server_name() << "\n";
-    oss << "/api/v1\n";
-    return oss.str();
 }
 
 } // namespace alpacahttp

@@ -28,6 +28,12 @@
 namespace alpacacore::vendor::zwo {
 class ZWOSDK;
 }
+namespace alpacacore::vendor::touptek {
+class ToupTekSDK;
+}
+namespace alpacacore::vendor::playerone {
+class PlayerOneSDK;
+}
 
 namespace alpacacore::catalog {
 
@@ -78,5 +84,9 @@ void register_zwo_camera_factory(DeviceCatalog& catalog, vendor::zwo::ZWOSDK& sd
 // <vendor>_thermal_listing.cpp).
 void register_zwo_thermal_camera_lister(DeviceCatalog& catalog);
 void register_touptek_thermal_camera_lister(DeviceCatalog& catalog);
+// The attachedcameras listers over `sdk` (#2313), defined in <vendor>_camera_listing.cpp and called from the
+// vendor's register_*_factory(); the *_c_api_tests run them over the fake C libraries.
+void register_touptek_camera_lister(DeviceCatalog& catalog, vendor::touptek::ToupTekSDK& sdk);
+void register_playerone_camera_lister(DeviceCatalog& catalog, vendor::playerone::PlayerOneSDK& sdk);
 
 }  // namespace alpacacore::catalog

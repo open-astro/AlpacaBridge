@@ -25,6 +25,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -282,4 +284,41 @@ TEST_CASE("LockedHttpClient over FakeHttpClient - requests forward one at a time
         }
     }
     CHECK(puts == 2);
+}
+
+// open-astro#2896
+TEST_CASE("HttpClient - a zero body cap refuses any body in the write callback", "[util][http-client]") {
+    // libcurl reads a MAXFILESIZE of 0 as no limit, so only the write callback's own cap check refuses it.
+    LoopbackHttpServer server;
+    server.set_body("x");
+    const std::string error = driver_error_of(
+        [&] { (void)client()->get_with(server.url(), kTimeout, alpacacore::util::HttpGetOptions{"", 0}); });
+    CHECK(error.find("Failed writing") != std::string::npos);
+}
+
+TEST_CASE("HttpClient - a declared length the body string cannot hold fails the request, not the process",
+          "[util][http-client]") {
+    LoopbackHttpServer server;
+    server.set_declare_length(false);
+    server.set_extra_headers("Content-Length: 9223372036854775807\r\n");  // past std::string::max_size()
+    server.set_body("abc");
+    const auto cap = static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max());
+    const std::string error = driver_error_of(
+        [&] { (void)client()->get_with(server.url(), kTimeout, alpacacore::util::HttpGetOptions{"", cap}); });
+    CHECK(error.find("Failed writing") != std::string::npos);  // the reserve threw length_error: a short count
+}
+
+TEST_CASE("HttpClient - a handle or header that cannot be allocated is a DriverException", "[util][http-client]") {
+    using alpacacore::util::CurlAllocFault;
+    LoopbackHttpServer server;
+    server.set_body("{}");
+    alpacacore::util::set_curl_alloc_fault_for_testing(CurlAllocFault::Handle);
+    CHECK(driver_error_of([&] {
+              (void)client()->get(server.url(), kTimeout);
+          }).find("Unable to initialize HTTP client") != std::string::npos);
+    alpacacore::util::set_curl_alloc_fault_for_testing(CurlAllocFault::Headers);
+    CHECK(driver_error_of([&] {
+              (void)client()->get_with(server.url(), kTimeout, alpacacore::util::HttpGetOptions{"text/plain"});
+          }).find("Unable to build the HTTP request headers") != std::string::npos);
+    CHECK(client()->get(server.url(), kTimeout).body == "{}");  // one-shot: the next request is unaffected
 }

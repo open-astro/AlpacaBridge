@@ -17,8 +17,9 @@ namespace alpacacore::util {
 
 namespace {
 
-std::string join_cameras(const std::vector<ThermalCameraCandidate>& cameras, bool thermal_only) {
-    std::string text;
+// The result is a by-value parameter its callers leave at its default: a local returned by NRVO leaves its exception
+// cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
+std::string join_cameras(const std::vector<ThermalCameraCandidate>& cameras, bool thermal_only, std::string text = {}) {
     for (const auto& camera : cameras) {
         if (thermal_only && !camera.has_thermal) {
             continue;

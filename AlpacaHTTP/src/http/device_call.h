@@ -97,9 +97,7 @@ public:
 
     template <typename T>
     Response ok(const T& value) const {
-        Response response;
-        response.set_body(make_success_response(client_tx_id_, server_tx_id_, value));
-        return response;
+        return Response(make_success_response(client_tx_id_, server_tx_id_, value));
     }
     Response ok_void() const;
     // The success envelope up to, not including, its closing brace:

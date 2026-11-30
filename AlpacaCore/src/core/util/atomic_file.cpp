@@ -32,7 +32,8 @@ void fsync_path(const std::filesystem::path& p) {
     if (fd < 0) {
         throw std::runtime_error("cannot open " + p.string() + " for fsync: " + std::strerror(errno));
     }
-    const int rc = ::fsync(fd);
+    const FsyncFn fsync_fn = fsync_for_testing().load();
+    const int rc = fsync_fn != nullptr ? fsync_fn(fd) : ::fsync(fd);
     const int err = errno;
     ::close(fd);
     if (rc != 0) {
@@ -41,6 +42,11 @@ void fsync_path(const std::filesystem::path& p) {
 }
 
 }  // namespace
+
+std::atomic<FsyncFn>& fsync_for_testing() {
+    static std::atomic<FsyncFn> fn{nullptr};
+    return fn;
+}
 
 void write_file_atomic(const std::filesystem::path& path, std::string_view content) {
     const std::filesystem::path temp = path.string() + ".tmp";

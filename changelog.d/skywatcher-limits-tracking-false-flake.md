@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **Sky-Watcher: the slew-after-a-failed-Tracking=false case sends its slew before the stop can be confirmed** (tests, issue #2608): the case released the fake's RA "running" hold and then sent the slew. The status poll runs every 100 ms, and a poll that read `:f` between the release and the slew saw RA stopped, so it confirmed the old stop. The slew then read Tracking false and was refused, as ITelescopeV4 requires. On a loaded runner that poll often fell in the gap. The case now sends the slew while the hold still reports RA running and releases the hold after it, so no poll can confirm the stop first. The driver is unchanged.

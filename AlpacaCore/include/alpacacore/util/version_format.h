@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <string>
 
 namespace alpacacore::util {
@@ -25,16 +26,12 @@ namespace alpacacore::util {
  * one place so a future SDK format change is a single edit (was previously
  * copy-pasted across the ZWO camera/EFW/EAF drivers).
  */
-inline std::string normalize_dotted_version(const std::string& version) {
-    std::string out;
-    out.reserve(version.size());
-    for (char c : version) {
-        if (c == ' ') {
-            continue;
-        }
-        out.push_back(c == ',' ? '.' : c);
-    }
-    return out;
+// By value and edited in place: a local returned by NRVO leaves its exception cleanup alone on the closing brace,
+// which gcov counts as a line no test runs (#2896).
+inline std::string normalize_dotted_version(std::string version) {
+    version.erase(std::remove(version.begin(), version.end(), ' '), version.end());
+    std::replace(version.begin(), version.end(), ',', '.');
+    return version;
 }
 
 }  // namespace alpacacore::util

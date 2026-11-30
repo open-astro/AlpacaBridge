@@ -15,10 +15,12 @@
 
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 
 #include "catch2_compat.h"
 #include "device_location_test_dir.h"
+#include "driver_rig.h"
 
 namespace {
 
@@ -177,4 +179,43 @@ TEST_CASE("Device location store - location_key separates the enumeration indexe
     using alpacacore::util::location_key;
     CHECK(location_key("A", 0) == "A#0");
     CHECK(location_key("A", 0) != location_key("A", 1));
+}
+
+// open-astro#2896
+TEST_CASE("Device location store - a value followed by anything but a comma or brace is a corrupt file",
+          "[device-location][unit]") {
+    alpacacore::test::TempLocationDir dir;
+    std::filesystem::create_directories(dir.file().parent_path());
+    { std::ofstream(dir.file(), std::ios::trunc) << R"({"k": "/dev/ttyUSB0" x})"; }
+    CHECK_FALSE(DeviceLocationStore::load("k").has_value());
+}
+
+TEST_CASE("Device location store - a file that exists but cannot be read warns and remembers nothing",
+          "[device-location][unit]") {
+    alpacacore::test::TempLocationDir dir;
+    std::filesystem::create_directories(dir.file().parent_path());
+    REQUIRE(alpacacore::test::make_unopenable_file(dir.file()));
+    const alpacacore::test::ThrowingLogSink sink(alpacacore::test::ThrowingLogSink::Kind::NonStd, 0);  // records
+    CHECK_FALSE(DeviceLocationStore::load("k").has_value());
+    const auto messages = sink.messages();
+    REQUIRE(messages.size() == 1);
+    CHECK(messages[0].find("Could not read remembered device locations") != std::string::npos);
+}
+
+TEST_CASE("Device location store - the default file is config/device_locations.json", "[device-location][unit]") {
+    CHECK(DeviceLocationStore::default_path() == "config/device_locations.json");
+}
+
+TEST_CASE("Device location store - a read that throws a non-std exception is swallowed", "[device-location][unit]") {
+    alpacacore::test::TempLocationDir dir;
+    std::filesystem::create_directories(dir.file().parent_path());
+    { std::ofstream(dir.file(), std::ios::trunc) << "not json"; }  // the reader logs a WARN, which throws
+    const alpacacore::test::ThrowingLogSink sink(alpacacore::test::ThrowingLogSink::Kind::NonStd, 2);
+    std::optional<std::string> loaded = "x";
+    bool saved = true;
+    CHECK_NOTHROW(loaded = DeviceLocationStore::load("k"));
+    CHECK_NOTHROW(saved = DeviceLocationStore::save("k", "/dev/ttyUSB0"));
+    CHECK(sink.thrown() == 2);
+    CHECK_FALSE(loaded.has_value());
+    CHECK_FALSE(saved);
 }

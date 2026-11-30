@@ -11,6 +11,9 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/device_name.h>
+#include <alpacacore/util/findhome_sensor_search.h>
+
+#include <string>
 
 #include "catch2_compat.h"
 
@@ -24,4 +27,12 @@ TEST_CASE("Device name - without_qualifiers leaves no bracket", "[util][device_n
     CHECK(without_qualifiers("EQ6 (belt mod") == "EQ6");
     CHECK(without_qualifiers("(unnamed)").empty());
     CHECK(without_qualifiers("ASI2600MC Pro") == "ASI2600MC Pro");
+}
+
+// open-astro#2896: the model a mount reports goes into the findhomeissensorsearch JSON escaped.
+TEST_CASE("FindHome sensor search - a model with quotes, backslashes or control bytes is escaped",
+          "[device_name][findhome-sensor]") {
+    const std::string json =
+        alpacacore::util::format_findhome_sensor_search(true, "zero_sensor_search", std::string("A\"B\\C\x01", 6));
+    CHECK(json == "{\"sensor_search\":true,\"method\":\"zero_sensor_search\",\"model\":\"A\\\"B\\\\C\\u0001\"}");
 }

@@ -37,8 +37,10 @@ namespace {
 // The endpoint of a configured (non-auto) connection, shared by both device types. normalize has left "serial" or
 // "network" here; anything else is read as serial, never auto (#380). Only "auto" scans, and only the serial ports:
 // a network endpoint is the configured one (#2220).
-vendor::onstep::ConnectionInfo configured_connection(const DeviceConfig& config) {
-    vendor::onstep::ConnectionInfo info;
+// `info` by value and edited in place (callers pass none): the caller owns it, so the closing brace here has no
+// cleanup of its own.
+vendor::onstep::ConnectionInfo configured_connection(const DeviceConfig& config,
+                                                     vendor::onstep::ConnectionInfo info = {}) {
     if (config.get(kOnStepConnectionType) == "network") {
         info.type = vendor::onstep::ConnectionType::Network;
         info.host = config.get(kOnStepHost);

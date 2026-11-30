@@ -110,9 +110,9 @@ bool is_socket_loss_errno(int err) {
 
 // The longest drain_stale() runs, its first-byte wait included. A drain holds
 // the wrapper lock, and the driver's io_mutex_ above it, so every command
-// waits behind it (#1449). Its callers end well inside this: the drain after
-// a blind command (drain_stale(50)) and the TCP flush_input() (drain_stale(0))
-// wait one read slice (100 ms serial, 200 ms TCP) for a first byte and end
+// waits behind it (#1449). Its caller ends well inside this: the drain after
+// a blind command (drain_stale(50)) waits one read slice (100 ms serial,
+// 200 ms TCP) for a first byte and ends
 // after a quiet one, so a stray ack or a stale reply in flight costs well
 // under a second. Only a line that never goes quiet for one slice reaches the
 // cap; before it the bound was max_len idle gaps (about 6,554 s on serial).
@@ -175,9 +175,8 @@ std::optional<long> parse_steps(const std::string& text) {
         }
         value = value * 10 + (text[i] - '0');
     }
-    if (value > std::numeric_limits<long>::max()) {
-        return std::nullopt;
-    }
+    // At most 10 digits: below 10^10, which a 64-bit long holds (arm64 only, AGENTS.md).
+    static_assert(std::numeric_limits<long>::max() >= 9'999'999'999LL);
     return static_cast<long>(text[0] == '-' ? -value : value);
 }
 
@@ -205,9 +204,11 @@ std::optional<double> parse_decimal(const std::string& text, bool require_fracti
     return std::strtod(text.c_str(), nullptr);
 }
 
-MountStatus parse_status(const std::string& raw) {
+// By value, moved in: nothing after `status` is built can throw, so its closing brace has no cleanup of its own.
+MountStatus parse_status(std::string text) {
     MountStatus status;
-    status.raw_status = raw;
+    status.raw_status = std::move(text);
+    const std::string& raw = status.raw_status;
     // See .github/instructions/onstep.instructions.md for the full :GU# status-character table,
     // verified against real OnStep firmware (Command.ino) and live hardware
     // during driver development: 'n' is only appended when tracking is NOT
@@ -325,7 +326,8 @@ std::string probe_query(util::SerialLink& link, const char* cmd, int budget_ms) 
 // port is not an OnStep controller or could not be opened (a refused claim
 // is logged at DEBUG: the port belongs to a connected device or another
 // scan is still probing it).
-std::string probe_onstep_port(const std::string& port_path, std::string& version) {
+std::string probe_onstep_port(const std::string& port_path, std::string& version,
+                              const detail::SerialScanForTesting& scan) {
     std::string error;
     util::SerialLink link = util::SerialLink::open(
         port_path, util::SerialClaimKind::Probe, kSerialOwner,
@@ -341,7 +343,7 @@ std::string probe_onstep_port(const std::string& port_path, std::string& version
     // try the identity handshake. Two attempts: first waits for boot, second
     // is a quick retry in case the first command landed mid-boot.
     for (int attempt = 0; attempt < 2; ++attempt) {
-        std::this_thread::sleep_for(std::chrono::seconds(attempt == 0 ? 2 : 1));
+        std::this_thread::sleep_for(attempt == 0 ? scan.boot_wait : scan.retry_wait);
         tcflush(fd, TCIOFLUSH);
 
         const std::string response = probe_query(link, ":GVP#", 3000);
@@ -364,8 +366,8 @@ std::string probe_onstep_port(const std::string& port_path, std::string& version
 // hardware. Filters the raw fallback exactly as narrowly as the by-id loop
 // below via the shared sysfs vendor-descriptor helper. Returns false --
 // never probe -- if the descriptor can't be read.
-bool raw_port_looks_like_onstep_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_onstep_candidate(const std::string& port_path, const std::string& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, onstep_usb_tokens());
 }
@@ -379,10 +381,12 @@ bool raw_port_looks_like_onstep_candidate(const std::string& port_path) {
 // alpacacore::util::list_serial_by_id()'s pattern) so a mid-scan unplug ends
 // the scan with whatever entries were already found instead of throwing
 // filesystem_error out of the whole enumeration.
-std::vector<std::string> list_dev_nodes_with_prefix(const std::string& prefix) {
-    std::vector<std::string> results;
+// `results` by value and filled in place (callers pass none): the caller owns it, so the closing brace here has no
+// cleanup of its own.
+std::vector<std::string> list_dev_nodes_with_prefix(const std::string& dev_dir, const std::string& prefix,
+                                                    std::vector<std::string> results = {}) {
     std::error_code dir_ec;
-    for (auto it = std::filesystem::directory_iterator("/dev", dir_ec);
+    for (auto it = std::filesystem::directory_iterator(dev_dir, dir_ec);
          !dir_ec && it != std::filesystem::directory_iterator(); it.increment(dir_ec)) {
         const std::string name = it->path().filename().string();
         if (name.compare(0, prefix.size(), prefix) == 0) {
@@ -391,6 +395,20 @@ std::vector<std::string> list_dev_nodes_with_prefix(const std::string& prefix) {
     }
     std::sort(results.begin(), results.end());
     return results;
+}
+
+// The scan's roots and probe waits (detail::set_serial_scan_for_testing()); the defaults unless a test set them.
+std::mutex& serial_scan_mutex() {
+    static std::mutex m;
+    return m;
+}
+std::optional<detail::SerialScanForTesting>& serial_scan_override() {
+    static std::optional<detail::SerialScanForTesting> scan;
+    return scan;
+}
+detail::SerialScanForTesting serial_scan_settings() {
+    std::lock_guard<std::mutex> lock(serial_scan_mutex());
+    return serial_scan_override().value_or(detail::SerialScanForTesting{});
 }
 
 // Never destroyed: a link still held at exit disconnects from its destructor,
@@ -485,6 +503,7 @@ bool is_onstepx_version(const std::string& version) {
 }
 
 std::vector<OnStepPortInfo> enumerate_onstep_ports() {
+    const detail::SerialScanForTesting scan = serial_scan_settings();
     std::vector<OnStepPortInfo> results;
 
     // Resolved (canonical) paths already probed via by-id, so the raw-node
@@ -496,7 +515,7 @@ std::vector<OnStepPortInfo> enumerate_onstep_ports() {
     // not probed either, but keeps its place in the results so the auto-detect
     // index of every other mount stays stable; a driver that picks it joins
     // that open link through acquire() (#2223), as the focuser's auto-detect does.
-    auto consider = [&results](const std::string& resolved, const std::string& name) {
+    auto consider = [&results, &scan](const std::string& resolved, const std::string& name) {
         switch (util::serial_candidate_use(resolved, kSerialOwner)) {
             case util::SerialCandidateUse::HeldByOther:
                 ALPACA_LOG_DEBUG("OnStep", "Skipping " + resolved + ": held by another connected device");
@@ -510,14 +529,14 @@ std::vector<OnStepPortInfo> enumerate_onstep_ports() {
         }
         ALPACA_LOG_INFO("OnStep", "Probing " + resolved + (name.empty() ? "" : " (" + name + ")") + "...");
         std::string version;
-        const std::string identity = probe_onstep_port(resolved, version);
+        const std::string identity = probe_onstep_port(resolved, version, scan);
         if (!identity.empty()) {
             ALPACA_LOG_INFO("OnStep", "Found OnStep mount on " + resolved + " (" + identity + ")");
             results.push_back({resolved, name, version});
         }
     };
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path serial_by_id(scan.by_id_dir);
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -556,7 +575,7 @@ std::vector<OnStepPortInfo> enumerate_onstep_ports() {
     // /dev/ttyUSBn, while Arduino Mega/Due/Teensy/ESP32 boards running
     // OnStep commonly enumerate as /dev/ttyACMn (native USB-CDC).
     for (const char* prefix : {"ttyUSB", "ttyACM"}) {
-        for (const std::string& port : list_dev_nodes_with_prefix(prefix)) {
+        for (const std::string& port : list_dev_nodes_with_prefix(scan.dev_dir, prefix)) {
             // Hot-pluggable node: it can vanish between the directory scan
             // above and here (or during the probe below). Use the
             // error_code overload so a mid-scan unplug skips this port
@@ -566,7 +585,7 @@ std::vector<OnStepPortInfo> enumerate_onstep_ports() {
             std::string resolved = std::filesystem::canonical(port, canon_ec).string();
             if (canon_ec) continue;
             if (probed.count(resolved) != 0) continue;
-            if (!raw_port_looks_like_onstep_candidate(resolved)) continue;
+            if (!raw_port_looks_like_onstep_candidate(resolved, scan.tty_class_dir)) continue;
             probed.insert(resolved);
             consider(resolved, "");
         }
@@ -868,21 +887,6 @@ public:
         }
     }
 
-    void flush_input() {
-        std::lock_guard<std::recursive_mutex> sequence(sequence_mutex_);
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_) {
-            return;
-        }
-        if (connection_type_ == ConnectionType::Serial) {
-            if (serial_fd_ >= 0) {
-                tcflush(serial_fd_, TCIFLUSH);
-            }
-        } else {
-            drain_stale(0);
-        }
-    }
-
     // ── High-level protocol operations ──
 
     std::string get_product_name() { return send_command(":GVP#", true, 0); }
@@ -955,11 +959,9 @@ public:
         if (!steps_per_degree || !std::isfinite(*steps_per_degree) || !(*steps_per_degree > 0.0)) {
             return std::nullopt;
         }
-        const double rate = 1e6 / (*us_per_step * *steps_per_degree);
-        if (!std::isfinite(rate) || !(rate > 0.0)) {
-            return std::nullopt;
-        }
-        return rate;
+        // Finite and above 0: parse_decimal() reads at most 24 characters, so each reading is in [1e-23, 1e24) and
+        // the product in [1e-46, 1e48).
+        return 1e6 / (*us_per_step * *steps_per_degree);
     }
 
     Position get_position() {
@@ -1007,10 +1009,7 @@ public:
         return limits;
     }
 
-    MountStatus get_status() {
-        std::string raw = send_command(":GU#", true, 0);
-        return parse_status(raw);
-    }
+    MountStatus get_status() { return parse_status(send_command(":GU#", true, 0)); }
 
     void set_target_ra(double ra_hours) {
         // :Sr#/:Sd# are the same "bare '1', no '#'" ack pattern as
@@ -1069,8 +1068,6 @@ public:
     // OnStepX: :Te# starts tracking at the selected rate (:ST sets the rate to sidereal, Mount.command.cpp
     // af1d26bf, which would cancel a lunar, solar or King selection).
     void start_tracking(bool use_enable_command) { send_command_blind(use_enable_command ? ":Te#" : ":ST60.164275#"); }
-
-    void stop_tracking() { send_command_blind(":ST0#"); }
 
     // A numeric reply: one bare digit, no '#' (OnStepX ProcessCmds.cpp).
     bool set_tracking_checked(bool on, bool use_enable_command) {
@@ -1235,14 +1232,6 @@ public:
         if (response != "1") {
             throw AlpacaException("Mount rejected site longitude");
         }
-    }
-
-    double get_sidereal_time_hours() {
-        auto value = parse_sexagesimal(send_command(":GS#", true, 0));
-        if (!value.has_value()) {
-            throw AlpacaException("Invalid OnStep sidereal time response");
-        }
-        return value.value();
     }
 
     TimeInfo get_time() {
@@ -1497,8 +1486,8 @@ public:
     }
 
 private:
-    static std::string normalize_command(const std::string& command) {
-        std::string full = command;
+    // By value and edited in place: no local for the closing brace to clean up.
+    static std::string normalize_command(std::string full) {
         if (full.empty() || full.front() != ':') {
             full = ":" + full;
         }
@@ -1668,9 +1657,11 @@ private:
             if (r.outcome == util::ReadOutcome::LinkDead) {
                 lose_link_locked("read failed: " + util::errno_string(r.err));
             }
-            if ((r.outcome == util::ReadOutcome::Timeout || r.outcome == util::ReadOutcome::Idle) &&
-                node_removed_locked()) {
-                lose_link_locked("the adapter was removed");
+            if (r.outcome == util::ReadOutcome::Timeout || r.outcome == util::ReadOutcome::Idle) {
+                run_link_loss_hook(detail::LinkLossHookPoint::ReadEndedQuiet);
+                if (node_removed_locked()) {
+                    lose_link_locked("the adapter was removed");
+                }
             }
             return r;
         }
@@ -1870,6 +1861,7 @@ private:
     // serial errno list.
     [[noreturn]] void fail_write_locked() {
         const int err = errno;
+        run_link_loss_hook(detail::LinkLossHookPoint::WriteFailed);
         if (connection_type_ == ConnectionType::Serial) {
             if (link_.lost()) {
                 lose_link_locked("write failed: " + util::errno_string(err));
@@ -1930,6 +1922,7 @@ std::shared_ptr<OnStepProtocolWrapper> OnStepProtocolWrapper::acquire(const Conn
                 }
                 return live;
             }
+            run_link_loss_hook(detail::LinkLossHookPoint::AcquireFoundLost);
             live->pimpl_->close_lost_link();
         }
         registry.erase(it);
@@ -2088,7 +2081,6 @@ void OnStepProtocolWrapper::abort_slew() { pimpl_->abort_slew(); }
 
 void OnStepProtocolWrapper::start_tracking(bool use_enable_command) { pimpl_->start_tracking(use_enable_command); }
 
-void OnStepProtocolWrapper::stop_tracking() { pimpl_->stop_tracking(); }
 bool OnStepProtocolWrapper::set_tracking_checked(bool on, bool use_enable_command) {
     return pimpl_->set_tracking_checked(on, use_enable_command);
 }
@@ -2138,8 +2130,6 @@ void OnStepProtocolWrapper::set_latitude(double latitude_degrees) { pimpl_->set_
 
 void OnStepProtocolWrapper::set_longitude(double longitude_degrees) { pimpl_->set_longitude(longitude_degrees); }
 
-double OnStepProtocolWrapper::get_sidereal_time_hours() { return pimpl_->get_sidereal_time_hours(); }
-
 TimeInfo OnStepProtocolWrapper::get_time() { return pimpl_->get_time(); }
 
 void OnStepProtocolWrapper::set_time(const TimeInfo& info) { pimpl_->set_time(info); }
@@ -2151,8 +2141,6 @@ std::string OnStepProtocolWrapper::send_command(const std::string& command, bool
 
 void OnStepProtocolWrapper::send_command_blind(const std::string& command) { pimpl_->send_command_blind(command); }
 
-void OnStepProtocolWrapper::flush_input() { pimpl_->flush_input(); }
-
 namespace detail {
 void set_link_loss_hook(std::function<void(LinkLossHookPoint)> hook) {
     std::lock_guard<std::mutex> lock(link_loss_hook_mutex());
@@ -2161,6 +2149,11 @@ void set_link_loss_hook(std::function<void(LinkLossHookPoint)> hook) {
 }
 
 void run_connection_check_hook() { run_link_loss_hook(LinkLossHookPoint::AfterConnectionCheck); }
+
+void set_serial_scan_for_testing(std::optional<SerialScanForTesting> scan) {
+    std::lock_guard<std::mutex> lock(serial_scan_mutex());
+    serial_scan_override() = std::move(scan);
+}
 
 std::shared_ptr<OnStepProtocolWrapper> registered_link_for_testing(const ConnectionInfo& info) {
     std::lock_guard<std::mutex> lock(link_registry_mutex());

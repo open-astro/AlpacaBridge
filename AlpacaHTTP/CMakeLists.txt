@@ -558,8 +558,8 @@ if(ALPACAHTTP_BUILD_TESTS)
     # Fault injection stays in this standalone helper test, away from the server.
     add_executable(test_socket_send tests/test_socket_send.cpp)
     target_include_directories(test_socket_send PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_link_options(test_socket_send PRIVATE "-Wl,--wrap=poll")
-    foreach(send_case expired retry interrupted nonpositive three)
+    target_link_options(test_socket_send PRIVATE "-Wl,--wrap=poll" "-Wl,--wrap=sendmsg")
+    foreach(send_case expired retry interrupted nonpositive three late pollerror nothing invalid notsock)
         add_test(NAME test_socket_send_${send_case} COMMAND test_socket_send ${send_case})
         set_tests_properties(test_socket_send_${send_case} PROPERTIES TIMEOUT 5)
     endforeach()
@@ -609,6 +609,8 @@ if(ALPACAHTTP_BUILD_TESTS)
     add_test(NAME test_log_text COMMAND test_log_text)
     add_executable(test_log_size_cap tests/test_log_size_cap.cpp)
     target_link_libraries(test_log_size_cap alpacahttp)
+    # A case picks the passwd home the fallback log directory reads.
+    target_link_options(test_log_size_cap PRIVATE "-Wl,--wrap=getpwuid")
     add_test(NAME test_log_size_cap COMMAND test_log_size_cap)
 
     # open-astro#1333: log level of the router's line for a driver exception.

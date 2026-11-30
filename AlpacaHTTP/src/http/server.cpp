@@ -1634,6 +1634,18 @@ void Server::reactor_loop() {
     // the wire goes to the workers, which are still draining their queue and
     // will answer it with Connection: close (serve_one_request sees
     // running_ false).
+#ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+    {
+        // Lets a test land a request after the reactor's last poll and
+        // before this look, a window only a race reached before.
+        std::vector<int> idle_fds;
+        idle_fds.reserve(idle.size());
+        for (const auto& conn : idle) {
+            idle_fds.push_back(conn->fd);
+        }
+        detail::run_reactor_last_look_hook(idle_fds);
+    }
+#endif
     pfds.clear();
     for (const auto& conn : idle) {
         pfds.push_back({conn->fd, POLLIN, 0});

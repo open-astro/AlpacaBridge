@@ -64,20 +64,16 @@ public:
     // respawn (#713). restart_epoch_ bridges that window: it is odd while a
     // restart runs, and a running_ read counts only when the epoch is even and
     // unchanged on both sides of it, so the read cannot fall inside a restart
-    // (two separate loads of running_ and a bool flag could). It is view-only:
+    // (two separate loads of running_ and a bool flag could). An epoch that
+    // moved between the two loads means a restart ran at some instant inside
+    // this read, when the answer was true, so the read returns true then
+    // instead of retrying. It is view-only:
     // start(), start_async() and stop() keep testing the raw running_, so the
     // !running_ reap-only path and the idempotency early-returns are unchanged.
     bool is_running() const {
-        for (;;) {
-            const std::uint64_t epoch = restart_epoch_.load();
-            if ((epoch & 1U) != 0) {
-                return true;
-            }
-            const bool running = running_.load();
-            if (restart_epoch_.load() == epoch) {
-                return running;
-            }
-        }
+        const std::uint64_t epoch = restart_epoch_.load();
+        const bool running = running_.load();
+        return (epoch & 1U) != 0 || restart_epoch_.load() != epoch || running;
     }
 
     // Test-only: true from the moment a management restart claims the server

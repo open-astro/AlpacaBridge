@@ -180,6 +180,35 @@ void set_abort_verify_spawn_for_testing(TelescopeDriver& driver,
 void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
                                          std::function<std::thread(std::function<void()>)> spawn);
 
+/// Test seam: replaces the thread factory of both MoveAxis(axis, 0) stop-check slots (one per axis), so a case can
+/// make a stop body's start fail. Call only while no start is in flight. `driver` must come from the factories above;
+/// anything else is ignored.
+void set_move_axis_stop_spawn_for_testing(TelescopeDriver& driver,
+                                          std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam: replaces the thread factory of the motion-limit guard slot, so a case can make the guard fail to
+/// start. Call only while no start is in flight. `driver` must come from the factories above; anything else is
+/// ignored.
+void set_limit_guard_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam: replaces the thread factory of the status poll slot (decision 0010), so a case can make the poll fail
+/// to start at connect. Call before the connect. `driver` must come from the factories above; anything else is
+/// ignored.
+void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam: replaces the thread the async Connect/Disconnect task runs on (AsyncConnectable), so a case can hold
+/// a connect task before it starts. Call before the first connect. `driver` must come from the factories above;
+/// anything else is ignored.
+void set_connection_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam: replaces the thread factory of the RA rate-applied check slot, so a case can make the check fail to
+/// start. Call only while no start is in flight. `driver` must come from the factories above; anything else is
+/// ignored.
+void set_rate_verify_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+
 /// Test seam: while paused the driver's status poll (decision 0010) wakes and
 /// samples nothing, so a case can age the snapshot's frame on the task clock
 /// without the board going quiet. `driver` must come from the factories above;
@@ -232,7 +261,8 @@ std::unique_ptr<TelescopeDriver> create_skywatcher_telescope_deferred(
 
 /// The scan behind create_skywatcher_telescope_auto(): serial ports first, then
 /// Wi-Fi discovery (UDP 11880); throws when nothing answers.
-ConnectionInfo resolve_skywatcher_auto(int mount_index);
+ConnectionInfo resolve_skywatcher_auto(int mount_index, const catalog::AttachedDeviceRoots& roots = {},
+                                       const SkyWatcherDiscoveryTargets& targets = {});
 
 // Auto-detect: scan serial ports first, then Wi-Fi discovery (UDP 11880). The
 // scan runs at connect time, so construction succeeds while the mount is absent (#659).

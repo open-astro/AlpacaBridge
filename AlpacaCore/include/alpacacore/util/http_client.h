@@ -27,6 +27,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -88,5 +89,10 @@ protected:
 // The libcurl client. Each call uses its own curl handle, so one client is safe to share between threads.
 // `user_agent` is sent on every request.
 std::shared_ptr<HttpClient> make_curl_http_client(std::string user_agent);
+
+// Test seam (#2896): the next request of a make_curl_http_client() client fails as if libcurl ran out of memory
+// building its handle (Handle) or its Accept header (Headers). One-shot: it clears itself when it fires.
+enum class CurlAllocFault : std::uint8_t { None, Handle, Headers };
+void set_curl_alloc_fault_for_testing(CurlAllocFault fault);
 
 }  // namespace alpacacore::util

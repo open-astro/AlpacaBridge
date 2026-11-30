@@ -12,9 +12,11 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -116,6 +118,10 @@ struct BoxState {
  * @return Vector of detected WandererBox Pro V3 ports
  */
 std::vector<BoxPortInfo> enumerate_wandererbox_ports();
+
+/// Test seam for enumerate_wandererbox_ports(): @p roots is where the scan looks. A default-constructed value
+/// restores the real paths.
+void set_wandererbox_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
 
 /// The USB descriptor tokens of a WandererBox adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
@@ -231,6 +237,10 @@ public:
      * @param on Desired state
      */
     void set_usb(int group, bool on);
+
+    /// Test seam: @p hook runs on the reader thread once a status frame has parsed, before the cache takes it, with
+    /// no lock held, so a test can latch a loss in that window. Set it before connect(); null clears it.
+    void set_frame_hook_for_testing(std::function<void()> hook);
 
 private:
     class Impl;

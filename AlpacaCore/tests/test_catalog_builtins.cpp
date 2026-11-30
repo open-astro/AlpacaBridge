@@ -27,6 +27,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -726,6 +727,28 @@ TEST_CASE("Builtin catalog - the WeeWX factory refuses an interval or timeout ab
     timeout_huge.set("weewxUrl", std::string{"http://weewx.test:8998/current.json"});
     timeout_huge.set("timeoutMs", std::int64_t{10000000000});
     CHECK(create_refusal(catalog, timeout_huge) == "timeoutMs must be at most 60000");
+}
+
+// #2959 (Mull trial): only the boundary values tell `<=` from `<` and `>` from `>=`.
+TEST_CASE("Builtin catalog - the WeeWX factory refuses a timeoutMs of 0", "[catalog][weewx][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig timeout_zero;
+    timeout_zero.set("weewxUrl", std::string{"http://weewx.test:8998/current.json"});
+    timeout_zero.set("timeoutMs", std::int64_t{0});
+    CHECK(create_refusal(catalog, timeout_zero) == "timeoutMs must be greater than 0");
+}
+
+TEST_CASE("Builtin catalog - the WeeWX factory accepts a pollIntervalSeconds of INT_MAX", "[catalog][weewx][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    constexpr std::int64_t kIntMax = std::numeric_limits<int>::max();
+    DeviceConfig at_max;
+    at_max.set("weewxUrl", std::string{"http://weewx.test:8998/current.json"});
+    at_max.set("pollIntervalSeconds", kIntMax);
+    CHECK(catalog.create(kWeeWxKey, at_max, 0) != nullptr);
+
+    DeviceConfig above_max = at_max;
+    above_max.set("pollIntervalSeconds", kIntMax + 1);
+    CHECK(create_refusal(catalog, above_max) == "pollIntervalSeconds must be at most 2147483647");
 }
 
 TEST_CASE("Builtin catalog - the WeeWX factory caps timeoutMs at 60000", "[catalog][weewx][unit]") {
@@ -2225,7 +2248,7 @@ TEST_CASE("Builtin catalog - a saved Celestron CGX entry without a connection ty
 #endif
 }
 
-TEST_CASE("Builtin catalog - Celestron CGX over WiFi needs the adapter's numeric address",
+TEST_CASE("Builtin catalog - Celestron CGX over WiFi takes the adapter's address or host name",
           "[catalog][celestron][unit]") {
     DeviceCatalog catalog;
     register_builtin_schemas(catalog);
@@ -2238,27 +2261,27 @@ TEST_CASE("Builtin catalog - Celestron CGX over WiFi needs the adapter's numeric
         config.set("siteLongitude", -75.0);
         return config;
     };
-    for (const char* host : {"1.2.3.4", "192.168.4.37", "fe80::1", "::1"}) {
-        INFO(host);
-        CHECK_FALSE(catalog.normalize(kCelestronKey, wifi_with(host), Source::Api).rejection.has_value());
-    }
-
-    const std::string numeric_only =
-        "Celestron CGX over WiFi needs the SkyPortal adapter's numeric IPv4 or IPv6 address "
-        "(1.2.3.4 on the adapter's own network)";
-    for (const std::string& host : {std::string("skyportal.local"), std::string("1.2.3"), std::string("1.2.3.4:2000"),
-                                    std::string("fe80::1%eth0"), std::string("1.2.3.4\0evil", 12)}) {
+    // The wrapper looks a name up inside the connect timeout since #2712, so the catalog takes one too.
+    for (const char* host : {"1.2.3.4", "192.168.4.37", "fe80::1", "::1", "cgx.local", "skyportal.local"}) {
         INFO(host);
         const auto api = catalog.normalize(kCelestronKey, wifi_with(host), Source::Api);
-        REQUIRE(api.rejection.has_value());
-        CHECK(*api.rejection == numeric_only);
-        // A saved one is kept, so it stays listed and editable (#380); its connect then fails on the address.
-        const auto persisted = catalog.normalize(kCelestronKey, wifi_with(host), Source::Persisted);
-        CHECK_FALSE(persisted.rejection.has_value());
-        CHECK(string_at(persisted.config, "host") == host);
-        REQUIRE(persisted.warnings.size() == 1);
-        CHECK(persisted.warnings[0] == numeric_only);
+        CHECK_FALSE(api.rejection.has_value());
+        CHECK(api.warnings.empty());
+        CHECK(string_at(api.config, "host") == host);
     }
+
+    // The lookup reads up to a NUL, so "1.2.3.4\0evil" would reach 1.2.3.4: it is refused.
+    const std::string with_nul("1.2.3.4\0evil", 12);
+    const std::string nul_refusal = "Celestron CGX over WiFi: the host must not contain a NUL character";
+    const auto api = catalog.normalize(kCelestronKey, wifi_with(with_nul), Source::Api);
+    REQUIRE(api.rejection.has_value());
+    CHECK(*api.rejection == nul_refusal);
+    // A saved one is kept, so it stays listed and editable (#380).
+    const auto persisted = catalog.normalize(kCelestronKey, wifi_with(with_nul), Source::Persisted);
+    CHECK_FALSE(persisted.rejection.has_value());
+    CHECK(string_at(persisted.config, "host") == with_nul);
+    REQUIRE(persisted.warnings.size() == 1);
+    CHECK(persisted.warnings[0] == nul_refusal);
 
     const auto empty = catalog.normalize(kCelestronKey, wifi_with(""), Source::Api);
     REQUIRE(empty.rejection.has_value());
@@ -3023,6 +3046,27 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
         CHECK(std::string(e.what()).find("ToupTek StellaVita switch not built") != std::string::npos);
     }
 #endif
+#endif
+}
+
+// attachedcameras?vendor=touptek / playerone (#2313): a built vendor registers its camera lister. Only the
+// registration is checked here; the listers run over the vendors' fake C libraries in their *_c_api_tests.
+TEST_CASE("Builtin catalog - ToupTek and Player One register a camera lister only when built",
+          "[catalog][touptek][playerone][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto vendors = catalog.camera_lister_vendors();
+    const auto has = [&vendors](const char* vendor) {
+        return std::find(vendors.begin(), vendors.end(), vendor) != vendors.end();
+    };
+#ifdef ALPACACORE_ENABLE_TOUPTEK
+    CHECK(has("touptek"));
+#else
+    CHECK_FALSE(has("touptek"));
+#endif
+#ifdef ALPACACORE_ENABLE_PLAYERONE
+    CHECK(has("playerone"));
+#else
+    CHECK_FALSE(has("playerone"));
 #endif
 }
 
