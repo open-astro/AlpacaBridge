@@ -4316,6 +4316,19 @@ private:
         }
     }
 
+    // Test seam: runs on a MoveAxis cap body's thread with no lock held, before each stop it sends (false) and
+    // before it keeps an expired cap's outcome (true).
+    void run_move_axis_cap_stop_hook(bool outcome) {
+        std::function<void(bool)> hook;
+        {
+            std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
+            hook = move_axis_cap_stop_hook_;
+        }
+        if (hook) {
+            hook(outcome);
+        }
+    }
+
     // Test seam: runs in spawn_rate_verify_task_locked()'s unlocked gap, before start().
     void run_rate_verify_before_start_hook() {
         std::function<void()> hook;
@@ -4714,9 +4727,6 @@ private:
     // on the same lock hold; releases it around start() and returns with it held.
     void spawn_rate_verify_task_locked(StateLock& lock, double previous_rate_deg_per_sec,
                                        double expected_rate_deg_per_sec) {
-        if (previous_rate_deg_per_sec == expected_rate_deg_per_sec) {
-            return;
-        }
         const std::uint64_t epoch = ++rate_verify_epoch_;
         // start() is called without mutex_ (AsyncOperation rule 10). The epoch
         // is what a reaper in the unlocked window invalidates: it bumps it
@@ -6560,6 +6570,7 @@ private:
         try {
             util::run_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(axis, owner, ctx), expired);
         } catch (const AlpacaException& ex) {
+            run_move_axis_cap_stop_hook(true);
             keep_move_axis_cap_outcome(axis, owner, ctx, expired, ex);
         }
     }
@@ -6579,6 +6590,7 @@ private:
         const int channel = axis == 0 ? kAxisRa : kAxisDec;
         util::StopVerifyHooks hooks;
         hooks.send_stop = [this, axis, channel, owner, &ctx] {
+            run_move_axis_cap_stop_hook(false);
             StateLock lock(lock_gate_);
             if (!move_axis_cap_owns_locked(axis, owner, ctx)) {
                 return;  // a newer command or a disconnect owns the axis: it sends nothing
@@ -7294,6 +7306,11 @@ public:
         move_axis_cap_before_start_hook_ = std::move(hook);
     }
 
+    void set_move_axis_cap_stop_hook_for_testing(std::function<void(bool)> hook) {
+        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
+        move_axis_cap_stop_hook_ = std::move(hook);
+    }
+
     void set_rate_verify_before_start_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
         rate_verify_before_start_hook_ = std::move(hook);
@@ -7690,6 +7707,7 @@ private:
     std::function<void()> status_poll_after_sample_hook_;
     std::function<void()> rate_verify_before_start_hook_;
     std::function<void()> move_axis_cap_before_start_hook_;
+    std::function<void(bool)> move_axis_cap_stop_hook_;
     std::function<void()> disconnect_before_close_hook_;
     std::function<void()> duty_before_exit_stop_hook_;
     std::function<void()> slots_cancelled_hook_;  // test seam, see set_slots_cancelled_hook_for_testing()
@@ -8006,6 +8024,12 @@ void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std:
 void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
         sw->set_move_axis_cap_before_start_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_move_axis_cap_stop_hook_for_testing(TelescopeDriver& driver, std::function<void(bool outcome)> hook) {
+    if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
+        sw->set_move_axis_cap_stop_hook_for_testing(std::move(hook));
     }
 }
 

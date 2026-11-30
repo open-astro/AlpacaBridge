@@ -8431,6 +8431,480 @@ TEST_CASE("SkyWatcher async - AbortSlew during a pulse leaves no armed hold wind
 // Decision 0006 rule 3: a synchronous goto supersedes the slew body in flight,
 // it does not join it. The body's thread is held back, so a join would stall
 // the goto until the release.
+// ── #2889: MoveAxis, rate-check, duty and limit-guard failure paths ───────────────────────────────────────────────
+
+namespace {
+
+// The log lines of one case at `level` and above. `on_line` runs for each on the logging thread and may throw from
+// it: a value that is not a std::exception reaches a driver's catch (...) arm.
+class CaseLog {
+public:
+    explicit CaseLog(alpacacore::logging::LogLevel level, std::function<void(std::string_view)> on_line = {})
+        : sink_(level, [this, fn = std::move(on_line)](alpacacore::logging::LogLevel, std::string_view message) {
+              {
+                  std::lock_guard<std::mutex> lock(mutex_);
+                  lines_.emplace_back(message);
+              }
+              if (fn) fn(message);
+          }) {}
+
+    // True once a line starting with `prefix` was logged.
+    bool saw(std::string_view prefix) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return std::any_of(lines_.begin(), lines_.end(),
+                           [&](const std::string& line) { return line.rfind(prefix, 0) == 0; });
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::vector<std::string> lines_;
+    alpacacore::test::CaseLogSink sink_;
+};
+
+// Throws `value` from the first log line equal to `line` once armed, and records the thread it was thrown on.
+template <typename T>
+struct ThrowOnLine {
+    ThrowOnLine(std::string thrown_on, T thrown) : line(std::move(thrown_on)), value(std::move(thrown)) {}
+    std::string line;
+    T value;
+    std::atomic<bool> armed{true};
+    std::atomic<bool> thrown{false};
+    std::thread::id thread;
+    void operator()(std::string_view message) {
+        if (message == line && armed.exchange(false)) {
+            thread = std::this_thread::get_id();
+            thrown = true;
+            throw value;
+        }
+    }
+};
+
+// Steps virtual time past a MoveAxis cap (60 s) and through its verified stop's 250 ms rounds.
+bool run_past_move_axis_cap(FakeTaskClock& clock) {
+    for (int i = 0; i < 60; ++i) {
+        if (!clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous)) return false;
+        clock.advance(std::chrono::seconds(1));
+        if (!clock.wait_for_woken_settled(kRendezvous)) return false;
+    }
+    for (int i = 0; i < 24 && clock.wait_for_waiters(kPollerWaiter + 1, std::chrono::milliseconds(200)); ++i) {
+        clock.advance(std::chrono::milliseconds(250));
+        clock.wait_for_woken_settled(kRendezvous);
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("SkyWatcher async - a MoveAxis RA stop whose tracking restart the board refuses says so",
+          "[skywatcher][async][moveaxis]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    driver->set_tracking(true);
+    CaseLog log(alpacacore::logging::LogLevel::Warn);
+    driver->move_axis(0, 2.0);
+    mount.reject_start_motion(1, 3);  // the restore's ':J1'
+    driver->move_axis(0, 0.0);
+    CHECK(wait_until([&] { return log.saw("MoveAxis stop: failed to restore tracking: "); }, 10s));
+    CHECK(wait_until([&] { return !driver->get_slewing(); }, 5s));
+    mount.reject_start_motion(1, 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a MoveAxis Dec stop whose DeclinationRate restart the board refuses says so",
+          "[skywatcher][async][moveaxis]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    driver->set_tracking(true);
+    mount.jump_axis_degrees(2, 45.0);
+    driver->set_declination_rate(10.0);  // a continuous offset: the stop restarts Dec at it
+    REQUIRE(wait_until([&] { return mount.axis_running(2); }, 3s));
+    CaseLog log(alpacacore::logging::LogLevel::Warn);
+    driver->move_axis(1, 1.0);
+    mount.reject_start_motion(2, 3);  // the restore's ':J2'
+    driver->move_axis(1, 0.0);
+    CHECK(wait_until([&] { return log.saw("MoveAxis stop: failed to restore Dec rate offset: "); }, 10s));
+    CHECK(wait_until([&] { return !driver->get_slewing(); }, 5s));
+    mount.reject_start_motion(2, 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a rate change that did not take is resent even when the status read fails",
+          "[skywatcher][async][rate-check]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    sw::set_status_poll_paused_for_testing(*driver, true);  // the check's reads are the only ':j' and ':f' traffic
+    driver->set_tracking(true);
+    REQUIRE(mount.axis_running(1));
+    CaseLog log(alpacacore::logging::LogLevel::Warn);
+    mount.stall_live_rate_writes(1, 1);  // the ':I' is stored, not applied
+    mount.ignore_start_relatches(1, 1);  // and its ':J' kick does not latch it either
+    driver->set_right_ascension_rate(0.5);
+    const int period_writes = mount.frames_seen('I');
+    mount.fail_status_replies(1, 1);
+    REQUIRE(run_clock_until(clock, [&] { return mount.frames_seen('I') > period_writes; }, std::chrono::seconds(5)));
+    CHECK(log.saw("Axis 1 step-period change did not take: "));
+    CHECK_FALSE(log.saw("Resend after rate-applied check failed"));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a rate check whose axis a newer command took does not resend",
+          "[skywatcher][async][rate-check]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    sw::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_tracking(true);
+    REQUIRE(mount.axis_running(1));
+    std::atomic<bool> reaped{false};
+    // Tracking=false takes RA in the window after the verdict, before the resend takes the lock.
+    CaseLog log(alpacacore::logging::LogLevel::Warn, [&](std::string_view message) {
+        if (message.rfind("Axis 1 step-period change did not take: ", 0) == 0 && !reaped.exchange(true)) {
+            driver->set_tracking(false);
+        }
+    });
+    mount.stall_live_rate_writes(1, 1);
+    mount.ignore_start_relatches(1, 1);
+    driver->set_right_ascension_rate(0.5);
+    const int period_writes = mount.frames_seen('I');
+    const int starts = mount.frames_seen('J');
+    REQUIRE(run_clock_until(clock, [&] { return reaped.load() && !driver->get_tracking(); }, std::chrono::seconds(5)));
+    sw::set_status_poll_paused_for_testing(*driver, false);
+    driver->set_connected(false);  // joins the check
+    CHECK(mount.frames_seen('I') == period_writes);
+    CHECK(mount.frames_seen('J') == starts);
+}
+
+TEST_CASE("SkyWatcher async - a rate check that throws a std::exception is logged and ends",
+          "[skywatcher][async][rate-check]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    driver->set_tracking(true);
+    REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3s));
+    // A Solar drive is 0.27 % off sidereal, below what the check resolves: it says so, and that line throws.
+    std::atomic<bool> thrown{false};
+    CaseLog log(alpacacore::logging::LogLevel::Info, [&](std::string_view message) {
+        if (message.find("below the rate-applied check's resolution") != std::string_view::npos &&
+            !thrown.exchange(true)) {
+            throw std::runtime_error("log sink refused");
+        }
+    });
+    driver->set_tracking_rate(2);
+    CHECK(wait_until([&] { return log.saw("RA rate-applied check failed: log sink refused"); }, 5s));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a rate check that throws a non-standard value is logged and ends",
+          "[skywatcher][async][rate-check]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    driver->set_tracking(true);
+    REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3s));
+    std::atomic<bool> thrown{false};
+    CaseLog log(alpacacore::logging::LogLevel::Info, [&](std::string_view message) {
+        if (message.find("below the rate-applied check's resolution") != std::string_view::npos &&
+            !thrown.exchange(true)) {
+            throw 7;
+        }
+    });
+    driver->set_tracking_rate(2);
+    CHECK(wait_until([&] { return log.saw("RA rate-applied check failed with unknown exception"); }, 5s));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a duty burst whose start throws a non-standard value keeps the duty cycle running",
+          "[skywatcher][async][duty]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    ThrowOnLine<int> start_throws{"MC :J2 -> =", 7};
+    CaseLog log(alpacacore::logging::LogLevel::Trace, std::ref(start_throws));
+    const int stops = mount.stop_count(2);
+    driver->set_declination_rate(0.1);  // below the slow-mode floor: duty-cycled
+    REQUIRE(run_clock_until(clock, [&] { return mount.stop_count(2) >= stops + 1; }, std::chrono::milliseconds(7500)));
+    CHECK(start_throws.thrown.load());
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a duty exit stop that throws a non-standard value still lets the disconnect end",
+          "[skywatcher][async][duty]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    const int starts = mount.start_count(2);
+    driver->set_declination_rate(0.1);
+    REQUIRE(run_clock_until(clock, [&] { return mount.start_count(2) > starts; }, std::chrono::milliseconds(7500)));
+    REQUIRE(mount.axis_running(2));  // mid-burst: the worker's exit stop owes Dec a stop
+    ThrowOnLine<int> stop_throws{"MC :K2 -> =", 7};
+    CaseLog log(alpacacore::logging::LogLevel::Trace, std::ref(stop_throws));
+    driver->set_connected(false);
+    CHECK(stop_throws.thrown.load());
+    CHECK(stop_throws.thread != std::this_thread::get_id());  // the worker's exit stop, not the disconnect's
+    CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("SkyWatcher async - a guarded MoveAxis whose pre-dispatch sample fails still starts",
+          "[skywatcher][async][limits]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    alpacacore::util::MotionLimits limits;
+    limits.min_altitude_deg = 10.0;
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, limits, clock);
+    driver->set_connected(true);
+    sw::set_status_poll_paused_for_testing(*driver, true);
+    driver->move_axis(1, 0.0);  // a no-op that leaves the position cache to be read again
+    CaseLog log(alpacacore::logging::LogLevel::Debug);
+    mount.answer_next('j', "!0");
+    driver->move_axis(1, 1.0);
+    CHECK(log.saw("Motion limit guard: no pre-dispatch sample: "));
+    CHECK(mount.axis_running(2));
+    sw::set_status_poll_paused_for_testing(*driver, false);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a limit-guard stop that throws a std::exception is retried",
+          "[skywatcher][async][limits][guard]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.jump_axis_degrees(2, 30.0);  // altitude ~33.6 deg at this latitude
+    alpacacore::util::MotionLimits limits;
+    limits.min_altitude_deg = 32.1;
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, limits, clock);
+    driver->set_connected(true);
+    driver->move_axis(1, -800.0 * 360.0 / 86164.0905);
+    REQUIRE(follow_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(2000)));
+    ThrowOnLine<std::runtime_error> stop_throws{"MC :K2 -> =", std::runtime_error("log sink refused")};
+    CaseLog log(alpacacore::logging::LogLevel::Trace, std::ref(stop_throws));
+    CHECK(pump_until(
+        clock, mount, [&] { return log.saw("Motion limit guard: stop failed: log sink refused"); },
+        std::chrono::seconds(6)));
+    CHECK(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(6)));
+    CHECK_FALSE(mount.axis_running(2));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a MoveAxis whose cap cannot start and whose stop the board refuses says both",
+          "[skywatcher][async][moveaxis]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    sw::set_move_axis_cap_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    mount.reject_instant_stop(2, 1);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, 1.0); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message.find("MoveAxis could not start its time limit (") == 0);
+    CHECK(message.find("; stopping the axis failed: ") != std::string::npos);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - an RA MoveAxis the cap stops leaves Tracking false", "[skywatcher][async][moveaxis]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->move_axis(0, 1.0);
+    REQUIRE(run_past_move_axis_cap(clock));
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_THROWS_AS(driver->get_slewing(), alpacacore::AlpacaException);
+    CHECK_FALSE(driver->get_tracking());
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a MoveAxis stop that lands in the cap's stop window sends no cap stop",
+          "[skywatcher][async][moveaxis]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    std::atomic<bool> landed{false};
+    sw::set_move_axis_cap_stop_hook_for_testing(*driver, [&](bool outcome) {
+        if (!outcome && !landed.exchange(true)) driver->move_axis(1, 0.0);  // the client's stop, first
+    });
+    driver->move_axis(1, 1.0);
+    const int instant_stops = mount.frames_seen('L');
+    REQUIRE(run_past_move_axis_cap(clock));
+    CHECK(landed.load());
+    CHECK(mount.frames_seen('L') == instant_stops);  // only the client's ramped ':K' went out
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::seconds(5)));
+    sw::set_move_axis_cap_stop_hook_for_testing(*driver, {});
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a MoveAxis stop that lands before the cap keeps its outcome leaves Slewing clean",
+          "[skywatcher][async][moveaxis]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    std::atomic<bool> landed{false};
+    sw::set_move_axis_cap_stop_hook_for_testing(*driver, [&](bool outcome) {
+        if (outcome && !landed.exchange(true)) driver->move_axis(1, 0.0);
+    });
+    driver->move_axis(1, 1.0);
+    REQUIRE(run_past_move_axis_cap(clock));
+    CHECK(landed.load());
+    bool slewing = true;
+    REQUIRE(run_clock_until(
+        clock,
+        [&] {
+            try {
+                slewing = driver->get_slewing();
+            } catch (const alpacacore::AlpacaException&) {
+                return true;  // the cap's text: the outcome was kept over the client's stop
+            }
+            return !slewing;
+        },
+        std::chrono::seconds(5)));
+    CHECK_NOTHROW(driver->get_slewing());
+    CHECK_FALSE(slewing);
+    sw::set_move_axis_cap_stop_hook_for_testing(*driver, {});
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - an AbortSlew stop check that resends a stop the board refuses says so",
+          "[skywatcher][async][abort]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->move_axis(1, 1.0);
+    CaseLog log(alpacacore::logging::LogLevel::Warn);
+    mount.hold_running(2, true);  // ':f' keeps reporting Dec running after the stop
+    driver->abort_slew();
+    mount.reject_instant_stop(2, 1);  // the check's repeated ':L2'
+    REQUIRE(
+        run_clock_until(clock, [&] { return log.saw("AbortSlew: repeated stop failed: "); }, std::chrono::seconds(10)));
+    CHECK(log.saw("AbortSlew: the mount still reports motion; sending the stop again"));
+    mount.hold_running(2, false);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a DeclinationRate write that loses the Sidereal drive in the duty join is refused",
+          "[skywatcher][async][duty]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_declination_rate(0.1);  // the duty worker runs
+    std::atomic<bool> changed{false};
+    // On the worker's thread, while the write joins it with the locks released: a Lunar drive lands first.
+    sw::set_duty_before_exit_stop_hook_for_testing(*driver, [&] {
+        if (!changed.exchange(true)) driver->set_tracking_rate(1);
+    });
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_declination_rate(0.2); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
+    CHECK(changed.load());
+    CHECK(message == "DeclinationRate can only be set at the Sidereal drive rate");
+    sw::set_duty_before_exit_stop_hook_for_testing(*driver, {});
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a SiteLatitude crossing keeps a sub-floor DeclinationRate duty-cycling",
+          "[skywatcher][async][duty][hemisphere]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_declination_rate(0.1);
+    REQUIRE(call_on_clock(clock, [&] { driver->set_site_latitude(-33.856784); }, std::chrono::seconds(10)));
+    const int starts = mount.start_count(2);
+    CHECK(run_clock_until(clock, [&] { return mount.start_count(2) > starts; }, std::chrono::milliseconds(7500)));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a SiteLatitude crossing whose RA restart the board refuses keeps the duty cycle",
+          "[skywatcher][async][duty][hemisphere]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_declination_rate(0.1);
+    mount.reject_start_motion(1, 3);
+    int code = 0;
+    REQUIRE(call_on_clock(
+        clock, [&] { code = alpacacore::test::error_code_of([&] { driver->set_site_latitude(-33.856784); }); },
+        std::chrono::seconds(10)));
+    mount.reject_start_motion(1, 0);
+    CHECK(code != 0);
+    const int starts = mount.start_count(2);
+    CHECK(run_clock_until(clock, [&] { return mount.start_count(2) > starts; }, std::chrono::milliseconds(7500)));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - an AbortSlew that restores tracking restarts a sub-floor DeclinationRate duty cycle",
+          "[skywatcher][async][duty][abort]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_declination_rate(0.1);
+    driver->move_axis(0, 2.0);
+    REQUIRE(call_on_clock(clock, [&] { driver->abort_slew(); }, std::chrono::seconds(10)));
+    REQUIRE(driver->get_tracking());
+    const int starts = mount.start_count(2);
+    CHECK(run_clock_until(clock, [&] { return mount.start_count(2) > starts; }, std::chrono::milliseconds(7500)));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a Dec duty burst a pulse re-commanded is still stopped at its end",
+          "[skywatcher][async][duty][pulse]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    const int starts = mount.start_count(2);
+    driver->set_declination_rate(0.1);  // ~1 s bursts every 3 s
+    REQUIRE(run_clock_until(clock, [&] { return mount.start_count(2) > starts; }, std::chrono::milliseconds(7500)));
+    // A short pulse inside the burst takes Dec and gives it back: the burst's claim is lost, with no owner left.
+    driver->pulse_guide(0, 200);
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::seconds(2)));
+    const int stops = mount.stop_count(2);
+    CHECK(run_clock_until(clock, [&] { return mount.stop_count(2) > stops; }, std::chrono::milliseconds(1500)));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a SiteLatitude crossing during an RA pulse turns a sub-floor RA duty around",
+          "[skywatcher][async][duty][hemisphere]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_right_ascension_rate(0.99);  // ~0.15 arcsec/s of RA drive: duty-cycled
+    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(7500)));
+    const char north_dir = mount.axis_dir(1);
+    REQUIRE(run_clock_until(clock, [&] { return !mount.axis_running(1); }, std::chrono::milliseconds(7500)));
+    driver->pulse_guide(2, 1000);  // East: RA is the pulse's
+    REQUIRE(call_on_clock(clock, [&] { driver->set_site_latitude(-33.856784); }, std::chrono::seconds(10)));
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::seconds(5)));
+    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(7500)));
+    CHECK(mount.axis_dir(1) != north_dir);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - a synchronous goto supersedes a running slew body without joining it (#2066)",
           "[skywatcher][async]") {
     FakeSkyWatcherMount mount;
