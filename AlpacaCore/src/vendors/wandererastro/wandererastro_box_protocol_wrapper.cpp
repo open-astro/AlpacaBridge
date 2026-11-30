@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -65,10 +66,8 @@ constexpr int kReadWindowMs = 500;
 
 // Dew point from DHT22 humidity/temperature via the Magnus formula — same
 // expression as the INDI reference (and the vendor's WandererEmpire app).
+// Undefined at 0% RH: the one caller passes a humidity above 0 only.
 double magnus_dew_point(double temp_c, double humidity_pct) {
-    if (humidity_pct <= 0.0) {
-        return -273.15;  // undefined at 0% RH — report an obviously-floor value
-    }
     const double gamma = (17.27 * temp_c) / (237.7 + temp_c) + std::log(humidity_pct / 100.0);
     return (237.7 * gamma) / (17.27 - gamma);
 }
@@ -131,12 +130,10 @@ std::optional<std::string> read_token(int fd, int timeout_ms, std::string& carry
     return std::nullopt;
 }
 
-// Parse the 22 fields that follow the identity token into a BoxState.
+// Parse the 22 fields that follow the identity token into a BoxState. Both
+// callers pass exactly kBoxFrameFieldCount fields.
 // Returns std::nullopt on any malformed numeric field.
 std::optional<BoxState> parse_frame_fields(const std::vector<std::string>& f) {
-    if (f.size() != static_cast<std::size_t>(kBoxFrameFieldCount)) {
-        return std::nullopt;
-    }
     BoxState s;
     try {
         s.firmware_version = std::stoi(f[0]);
@@ -275,22 +272,30 @@ bool probe_box_port(const std::string& port_path, BoxPortInfo& info) {
 // unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
 // ttyUSB namespace -- not just CH340/CH341-class box hardware. Filters the
 // raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_box_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_box_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, wandererbox_usb_tokens());
 }
 
+catalog::AttachedDeviceRoots& scan_roots() {
+    static catalog::AttachedDeviceRoots roots;
+    return roots;
+}
+
 }  // namespace
 
+void set_wandererbox_scan_roots_for_testing(catalog::AttachedDeviceRoots roots) { scan_roots() = std::move(roots); }
+
 std::vector<BoxPortInfo> enumerate_wandererbox_ports() {
+    const catalog::AttachedDeviceRoots& roots = scan_roots();
     std::vector<BoxPortInfo> results;
 
     // Resolved (canonical) paths already probed via by-id, so the raw-node
     // pass below never re-opens a port the by-id pass already tried.
     std::set<std::string> probed;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -333,14 +338,14 @@ std::vector<BoxPortInfo> enumerate_wandererbox_ports() {
     // never sees it. Deduplicated by resolved canonical path so a port
     // already tried via by-id isn't opened (and reset) a second time.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code ec;
         std::string resolved = std::filesystem::canonical(port, ec).string();
         if (ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_box_candidate(resolved)) continue;
+        if (!raw_port_looks_like_box_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
 
         if (!detail::admit_serial_candidate(resolved, std::string(), kSerialOwner, results)) continue;
@@ -468,6 +473,8 @@ public:
 
     void set_dc3_4(bool on) { send_command(on ? "101" : "100"); }
 
+    void set_frame_hook(std::function<void()> hook) { frame_hook_ = std::move(hook); }
+
     void set_dc3_4_voltage(double volts) {
         if (volts < kBoxDc34VoltageMin || volts > kBoxDc34VoltageMax) {
             throw AlpacaException("DC3-4 voltage must be within [5.0, 13.2] V, got " + std::to_string(volts),
@@ -588,13 +595,12 @@ private:
         std::vector<std::string> fields;
         bool in_frame = false;
         while (reader_running_.load()) {
+            // Open for the reader's whole life: connect() opens it first, and
+            // disconnect() and a lost link close it only after the reader stops.
             int fd;
             {
                 std::lock_guard<std::mutex> lock(io_mutex_);
                 fd = serial_link_.fd();
-            }
-            if (fd < 0) {
-                return;  // disconnected under us
             }
             int read_errno = 0;
             auto token = read_token(fd, 600, carry, &read_errno);
@@ -629,6 +635,7 @@ private:
                 in_frame = false;
                 fields.clear();
                 if (state.has_value()) {
+                    if (frame_hook_) frame_hook_();
                     bool restored = false;
                     {
                         std::lock_guard<std::mutex> state_lock(state_mutex_);
@@ -733,6 +740,7 @@ private:
     std::atomic<bool> reader_running_{false};
     std::thread reader_thread_;
 
+    std::function<void()> frame_hook_;  // set_frame_hook_for_testing(); set before connect(), read by the reader
     util::SerialLink serial_link_;  // the claimed, exclusively held port; guarded by io_mutex_
 };
 
@@ -767,6 +775,10 @@ void WandererBoxProtocolWrapper::set_dc8_9(bool on) { impl_->set_dc8_9(on); }
 void WandererBoxProtocolWrapper::set_dc10_11(bool on) { impl_->set_dc10_11(on); }
 
 void WandererBoxProtocolWrapper::set_usb(int group, bool on) { impl_->set_usb(group, on); }
+
+void WandererBoxProtocolWrapper::set_frame_hook_for_testing(std::function<void()> hook) {
+    impl_->set_frame_hook(std::move(hook));
+}
 
 const std::vector<std::string>& wandererbox_usb_tokens() {
     static const std::vector<std::string> tokens{"1a86", "CH340", "CH341", "USB_Serial"};

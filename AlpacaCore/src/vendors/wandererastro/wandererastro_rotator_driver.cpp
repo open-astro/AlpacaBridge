@@ -45,14 +45,12 @@ public:
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
         if (connected_.load()) {
-            try {
-                // Tear down directly rather than via the virtual set_connected(),
-                // which must not be dispatched during destruction.
-                protocol_.disconnect();
-                connected_.store(false);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("WandererAstro", "Error during rotator destruction: " + std::string(e.what()));
-            }
+            // Tear down directly rather than via the virtual set_connected(),
+            // which must not be dispatched during destruction. The wrapper's
+            // disconnect() does not throw: it joins its own thread, takes its
+            // own locks and closes through the noexcept SerialLink::close().
+            protocol_.disconnect();
+            connected_.store(false);
         }
     }
 

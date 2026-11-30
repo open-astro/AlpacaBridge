@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -136,20 +137,16 @@ private:
                     status = merge_optional_fields(pending_, status);
                     return true;
                 }
+                // Fields past the position follow a published one: a model token resets the index with pending_,
+                // and an implausible or malformed position stops the count, so pending_ is valid here.
                 case 3:
-                    if (pending_.valid) {
-                        pending_.letters = token;
-                        status = merge_optional_fields(pending_, status);
-                        return true;
-                    }
-                    return false;
+                    pending_.letters = token;
+                    status = merge_optional_fields(pending_, status);
+                    return true;
                 case 12:
-                    if (pending_.valid) {
-                        pending_.device_id = std::stoi(token);
-                        status = merge_optional_fields(pending_, status);
-                        return true;
-                    }
-                    return false;
+                    pending_.device_id = std::stoi(token);
+                    status = merge_optional_fields(pending_, status);
+                    return true;
                 default:
                     return false;  // per-filter fields (4-11) are not exposed
             }
@@ -162,8 +159,7 @@ private:
     // Carry best-effort fields (letters, device ID) forward from the previous
     // published status when this frame hasn't reached them yet, so a position
     // update mid-frame doesn't blank them.
-    static FilterWheelStatus merge_optional_fields(const FilterWheelStatus& fresh, const FilterWheelStatus& prev) {
-        FilterWheelStatus merged = fresh;
+    static FilterWheelStatus merge_optional_fields(FilterWheelStatus merged, const FilterWheelStatus& prev) {
         if (merged.letters.empty()) {
             merged.letters = prev.letters;
         }
@@ -246,22 +242,33 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
 // unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
 // ttyUSB namespace -- not just CH340/CH341-class filter wheel hardware.
 // Filters the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_filterwheel_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_filterwheel_candidate(const std::string& port_path,
+                                               const std::filesystem::path& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, wanderer_filterwheel_usb_tokens());
 }
 
+catalog::AttachedDeviceRoots& scan_roots() {
+    static catalog::AttachedDeviceRoots roots;
+    return roots;
+}
+
 }  // namespace
 
+void set_wanderer_filterwheel_scan_roots_for_testing(catalog::AttachedDeviceRoots roots) {
+    scan_roots() = std::move(roots);
+}
+
 std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports() {
+    const catalog::AttachedDeviceRoots& roots = scan_roots();
     std::vector<FilterWheelPortInfo> results;
 
     // Resolved (canonical) paths already probed via by-id, so the raw-node
     // pass below never re-opens a port the by-id pass already tried.
     std::set<std::string> probed;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -305,14 +312,14 @@ std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports() {
     // above never sees it. Deduplicated by resolved canonical path so a port
     // already tried via by-id isn't opened (and reset) a second time.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code ec;
         std::string resolved = std::filesystem::canonical(port, ec).string();
         if (ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_filterwheel_candidate(resolved)) continue;
+        if (!raw_port_looks_like_filterwheel_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
 
         if (!detail::admit_serial_candidate(resolved, std::string(), kSerialOwner, results)) continue;
@@ -377,33 +384,25 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
 
-        if (!s.valid || hung_up()) {
+        // One decision under mutex_, which the reader's loss path also takes: either the reader sees connected_
+        // and loses the link, or this sees its hangup and fails the connect, whatever frame it holds.
+        const bool firmware_ok = s.firmware_version >= kFilterWheelMinFirmware;
+        bool hangup_before_publish = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            hangup_before_publish = connect_hangup_;
+            connected_ = s.valid && firmware_ok && !hangup_before_publish;
+        }
+        if (!s.valid || hangup_before_publish) {
             teardown_after_failed_connect();
             throw AlpacaException("No Wanderer filter wheel status detected on " + config.serial_port,
                                   AlpacaError::NotConnected);
         }
-        if (s.firmware_version < kFilterWheelMinFirmware) {
+        if (!firmware_ok) {
             teardown_after_failed_connect();
             throw AlpacaException("Wanderer filter wheel firmware " + std::to_string(s.firmware_version) +
                                       " is too old (minimum " + std::to_string(kFilterWheelMinFirmware) +
                                       "); update it with the vendor's WandererEmpire application",
-                                  AlpacaError::NotConnected);
-        }
-
-        bool hangup_before_publish = false;
-        {
-            // Under mutex_, which the reader's loss path also takes: either the
-            // reader sees connected_ and loses the link, or this sees its
-            // hangup and fails the connect.
-            std::lock_guard<std::mutex> lock(mutex_);
-            hangup_before_publish = connect_hangup_;
-            if (!hangup_before_publish) {
-                connected_ = true;
-            }
-        }
-        if (hangup_before_publish) {
-            teardown_after_failed_connect();
-            throw AlpacaException("No Wanderer filter wheel status detected on " + config.serial_port,
                                   AlpacaError::NotConnected);
         }
         ALPACA_LOG_INFO("WandererAstro", "Connected to " + s.model + " filter wheel (firmware " +
@@ -472,6 +471,8 @@ public:
     }
 
     void calibrate() { send_command("1500002"); }
+
+    void set_byte_hook(std::function<void(char)> hook) { byte_hook_ = std::move(hook); }
 
 private:
     void ensure_connected_locked() const {
@@ -551,18 +552,20 @@ private:
         while (running_.load()) {
             char ch = 0;
             bool got = false;
+            // Open for the reader's whole life: connect() opens it first, and
+            // disconnect() and a lost link close it only after the reader stops.
             int fd;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 fd = serial_link_.fd();
             }
-            if (fd < 0) break;
             // Bounded by poll(), not VTIME: the loop re-checks running_ every
             // read window even if another program retuned the port to a
             // blocking VMIN=1/VTIME=0 (#1202).
             ssize_t r = util::tty_read(fd, &ch, 1, kReadWindowMs);
             if (r == 1) {
                 got = true;
+                if (byte_hook_) byte_hook_(ch);
             } else if (r < 0) {
                 const int err = errno;
                 if (is_hangup_errno(err) &&
@@ -725,6 +728,7 @@ private:
     bool connect_hangup_ = false;  // the reader hung up before connect() published the session; guarded by mutex_
 
     util::SerialLink serial_link_;  // the claimed, exclusively held port; guarded by mutex_
+    std::function<void(char)> byte_hook_;  // set_byte_hook_for_testing(); set before connect(), read by the reader
 };
 
 // --- WandererFilterWheelProtocolWrapper public interface forwarding ---
@@ -755,6 +759,10 @@ std::optional<std::string> WandererFilterWheelProtocolWrapper::get_firmware_date
 void WandererFilterWheelProtocolWrapper::select_filter(int slot) { impl_->select_filter(slot); }
 
 void WandererFilterWheelProtocolWrapper::calibrate() { impl_->calibrate(); }
+
+void WandererFilterWheelProtocolWrapper::set_byte_hook_for_testing(std::function<void(char)> hook) {
+    impl_->set_byte_hook(std::move(hook));
+}
 
 const std::vector<std::string>& wanderer_filterwheel_usb_tokens() {
     static const std::vector<std::string> tokens{"1a86", "CH340", "CH341", "USB_Serial"};
