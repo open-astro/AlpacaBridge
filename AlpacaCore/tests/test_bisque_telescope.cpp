@@ -3271,6 +3271,59 @@ TEST_CASE("Bisque async slew - a complete read before the mount leaves its start
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// #2719 review: the served frame at a retarget can be a sample taken while the earlier slew moved. A "complete"
+// for the retarget, read where the earlier slew came to rest far from the new target, is not a landing either.
+TEST_CASE("Bisque async slew - a retarget's complete read where the earlier slew stopped is not a landing",
+          "[bisque][telescope][hold-window][goto-safety][taskclock]") {
+    ClockedBisque rig;  // the fake starts at RA 5.5 h, Dec 20 deg
+    rig.mount.slew_polls_needed = 1000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 25.0));
+    rig.mount.ra_hours = 5.75;  // the last tick samples the earlier slew mid-flight
+    rig.mount.dec_degrees = 22.5;
+    rig.clock.advance(std::chrono::seconds(1));
+    poll_now(*rig.driver);
+    rig.mount.ra_hours = 6.0;  // the earlier slew comes to rest before the next tick
+    rig.mount.dec_degrees = 25.0;
+    rig.mount.slew_polls_needed = 0;  // every IsSlewComplete reads complete from now on
+    rig.clock.advance(std::chrono::milliseconds(500));
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(4.0, 10.0));
+    for (int i = 0; i < 3; ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK(rig.driver->get_slewing());
+    rig.mount.ra_hours = 4.0;  // the mount arrives on the retarget
+    rig.mount.dec_degrees = 10.0;
+    for (int i = 0; i < 2; ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// #2719 review: a short slew (a 4 arcmin centering re-slew) whose "complete" reads with the mount still at its
+// start is not a landing until the slew is 8 s old.
+TEST_CASE("Bisque async slew - a short slew's complete read at its start position is not a landing",
+          "[bisque][telescope][hold-window][goto-safety][taskclock]") {
+    ClockedBisque rig;  // the fake stays at RA 5.5 h, Dec 20 deg and reports every slew complete at once
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0 + 4.0 / 60.0));
+    for (int i = 0; i < 3; ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK(rig.driver->get_slewing());
+    rig.mount.dec_degrees = 20.0 + 4.0 / 60.0;  // the mount arrives on its target
+    for (int i = 0; i < 2; ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 TEST_CASE("Bisque sync slew - a complete read before the mount leaves its start position is not a landing",
           "[bisque][telescope][goto-safety][taskclock]") {
     ClockedBisque rig;  // the fake stays at RA 5.5 h, Dec 20 deg and reports every slew complete at once

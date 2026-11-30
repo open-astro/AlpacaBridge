@@ -70,9 +70,9 @@ constexpr auto kFailedStopRetry = std::chrono::seconds(10);
 constexpr int kAbortRounds = 3;
 
 // #2719: nobody has recorded what IsSlewComplete reads right after an asynchronous SlewToRaDec. A "complete" read
-// while the mount is still at its start position, far from its target, may come before the motion starts, so it
-// is a landing (a far miss: the GOTO never ran) only once the slew is this old. Any other "complete" lands at once
-// (decision 0022 rule 3). 8 s is the hold the driver kept before #2719.
+// off target while the mount is far from its target, still at its start position, or at an unknown start may come
+// before the motion starts, so it is a landing only once the slew is this old (complete_predates_motion_locked()).
+// Any other "complete" lands at once (decision 0022 rule 3). 8 s is the hold the driver kept before #2719.
 constexpr auto kSlewStartGrace = std::chrono::seconds(8);
 
 // One polled frame of operational state. Small and copyable: the snapshot copies it under its mutex. A field the
@@ -1536,6 +1536,12 @@ private:
     // Every motion start clears AtHome, which only FindHome sets (ITelescopeV4, #2461): the four equatorial slews
     // here, and MoveAxis, Park, PulseGuide and Tracking on at their own sites.
     void note_slew_started_locked() {
+        // #2719: a frame sampled while an earlier slew moved, or before it came to rest, is not this slew's start.
+        const auto held = polled_.read();
+        slew_start_ = held && held->value.equatorial_known && !slewing_cached_ && !rest_unpublished_
+                          ? std::optional<util::MountPosition>({held->value.ra_hours, held->value.dec_degrees})
+                          : std::nullopt;
+        rest_unpublished_ = false;
         leave_home_locked();
         slewing_cached_ = true;
         slew_poll_error_.clear();
@@ -1546,18 +1552,21 @@ private:
             std::to_string(std::chrono::duration_cast<std::chrono::seconds>(kMaxAsyncSlewDuration).count()) + " s";
         landing_ = util::LandingGate(slew_target_, clock_.now());  // each slew lands on its own target
         slew_started_at_ = clock_.now();
-        const auto held = polled_.read();
-        slew_start_ = held && held->value.equatorial_known
-                          ? std::optional<util::MountPosition>({held->value.ra_hours, held->value.dec_degrees})
-                          : std::nullopt;
         drop_poll_in_flight_locked();
     }
 
-    // #2719: true while a "complete" read with the mount at `at` may predate the motion (kSlewStartGrace).
+    // #2719: true while a "complete" read with the mount at `at` may predate the motion (kSlewStartGrace): the
+    // mount is off its target and either far from it, still at the slew's start, or at a start nobody knows.
     bool complete_predates_motion_locked(const util::MountPosition& at, const util::MountPosition& target) const {
-        return slew_start_ && clock_.now() - slew_started_at_ < kSlewStartGrace &&
-               util::axis_miss_arcsec(at, *slew_start_) <= util::kStillToleranceArcsec &&
-               util::axis_miss_arcsec(at, target) > util::kLandingFarMissArcsec;
+        if (clock_.now() - slew_started_at_ >= kSlewStartGrace) {
+            return false;
+        }
+        const double off_target = util::axis_miss_arcsec(at, target);
+        if (off_target <= util::kStillToleranceArcsec) {
+            return false;
+        }
+        return off_target > util::kLandingFarMissArcsec || !slew_start_ ||
+               util::axis_miss_arcsec(at, *slew_start_) <= util::kStillToleranceArcsec;
     }
 
     // The slew state a SlewToRaDec replaces (decision 0022 rule 2). The window and Slewing are armed before the
@@ -1886,6 +1895,7 @@ private:
         // once. Drop the tick in flight; the next poll publishes the position.
         drop_poll_in_flight_locked();
         slewing_cached_ = false;
+        rest_unpublished_ = true;  // no frame shows where it came to rest (#2719)
         slew_hold_.clear();  // landed: decision 0022 rule 2
         slew_poll_error_.clear();
         return false;
@@ -2708,6 +2718,9 @@ private:
     // #2719, under mutex_: where and when the slew in flight started (the served position; nullopt when unknown).
     std::optional<util::MountPosition> slew_start_;
     util::MotionTime slew_started_at_{};
+    // #2719, under mutex_: own_slew_in_flight() landed a slew no published frame has shown at rest yet. A later
+    // frame does not clear it: the next slew start then only treats its start as unknown (the 8 s grace).
+    bool rest_unpublished_ = false;
     uint64_t session_ = 0;  // bumped by every connect and disconnect: a stop's late write checks it
     bool relink_abort_pending_ = false;
     bool relink_move_stop_pending_ = false;
