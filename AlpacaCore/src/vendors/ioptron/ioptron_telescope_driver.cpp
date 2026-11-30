@@ -2100,7 +2100,7 @@ public:
         {
             StateLock lock(lock_gate_);
             double phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
-            double phys_dec = dec - sync_offset_dec_degrees_;
+            double phys_dec = physical_dec_locked(dec, "SlewToCoordinates");
             check_equatorial_slew_allowed_locked("SlewToCoordinates");
             prepare_slew_state_locked(ra, dec, phys_ra, phys_dec, "SlewToCoordinates");
             equatorial_slew_ = true;
@@ -2121,7 +2121,7 @@ public:
         {
             StateLock lock(lock_gate_);
             phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
-            phys_dec = dec - sync_offset_dec_degrees_;
+            phys_dec = physical_dec_locked(dec, "SlewToCoordinatesAsync");
             previous_slew_error = last_slew_error_;
             check_equatorial_slew_allowed_locked("SlewToCoordinatesAsync");
             prepare_slew_state_locked(ra, dec, phys_ra, phys_dec, "SlewToCoordinatesAsync");
@@ -2919,6 +2919,19 @@ private:
     void start_slew_to_coordinates_locked(double ra, double dec) {
         prepare_slew_state_locked(ra, dec, ra, dec, "SlewToCoordinates");
         dispatch_slew_command_locked(ra, dec, nullptr, "SlewToCoordinates");
+    }
+
+    // Issue #2995: the GOTO's Dec in the mount's frame, the client Dec less the Sync offset. One past the pole is
+    // refused before anything is sent: the :Sd write would clamp it, the mount would slew to the pole, and the GOTO
+    // would fail only there.
+    double physical_dec_locked(double dec, const char* label) const {
+        const double phys_dec = dec - sync_offset_dec_degrees_;
+        if (phys_dec < -90.0 || phys_dec > 90.0) {
+            throw AlpacaException(std::string(label) + ": Dec " + std::to_string(dec) + " less the Sync offset of " +
+                                      std::to_string(sync_offset_dec_degrees_) + " degrees is past the pole",
+                                  AlpacaError::InvalidValue);
+        }
+        return phys_dec;
     }
 
     // Issue #2396: a synchronous GOTO that fails after its dispatch (the 300 s bound, a far miss, failed position

@@ -4903,3 +4903,91 @@ TEST_CASE("iOptron DestinationSideOfPier - after a +1 h Sync it names the side t
     CHECK(driver->get_side_of_pier() == landed);
     driver->set_connected(false);
 }
+
+namespace {
+
+// Runs a member that may wait on the task clock (a synchronous GOTO's completion wait) on another thread, stepping
+// the fake clock until it returns. The error it threw, or none.
+std::exception_ptr run_stepping(FakeTaskClock& clock, const std::function<void()>& call) {
+    auto done = std::async(std::launch::async, [&]() -> std::exception_ptr {
+        try {
+            call();
+        } catch (...) {
+            return std::current_exception();
+        }
+        return nullptr;
+    });
+    for (int i = 0; i < 2000 && done.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready; ++i) {
+        clock.advance(std::chrono::milliseconds(500));
+    }
+    return done.get();
+}
+
+int error_code_of(const std::exception_ptr& error, std::string* message) {
+    try {
+        if (error) std::rethrow_exception(error);
+    } catch (const alpacacore::AlpacaException& e) {
+        *message = e.what();
+        return e.error_code();
+    }
+    return 0;
+}
+
+}  // namespace
+
+// Issue #2995: a Sync near one pole leaves a 2 degree Dec offset; a GOTO near the other pole then asks the mount for a
+// physical Dec past +-90. The wrapper clamps the :Sd write to the pole, so the mount moved there and the landing gate
+// failed the GOTO 1.5 degrees short. Every equatorial initiator now refuses it with InvalidValue before the mount moves.
+TEST_CASE("iOptron Telescope Driver - a GOTO whose Sync-corrected Dec is past the pole is refused before the mount moves",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    struct Pole {
+        double mount_dec, sync_dec, goto_dec;
+    };
+    struct Initiator {
+        const char* name;
+        std::function<void(alpacacore::TelescopeDriver&, double)> call;
+    };
+    const std::vector<Initiator> initiators = {
+        {"SlewToCoordinates", [](auto& d, double dec) { d.slew_to_coordinates(12.0, dec); }},
+        {"SlewToCoordinatesAsync", [](auto& d, double dec) { d.slew_to_coordinates_async(12.0, dec); }},
+        {"SlewToTarget",
+         [](auto& d, double dec) {
+             d.set_target_right_ascension(12.0);
+             d.set_target_declination(dec);
+             d.slew_to_target();
+         }},
+        {"SlewToTargetAsync",
+         [](auto& d, double dec) {
+             d.set_target_right_ascension(12.0);
+             d.set_target_declination(dec);
+             d.slew_to_target_async();
+         }},
+    };
+    for (const Pole pole : {Pole{86.0, 88.0, -89.5}, Pole{-86.0, -88.0, 89.5}}) {
+        for (const auto& initiator : initiators) {
+            CAPTURE(pole.mount_dec, pole.sync_dec, pole.goto_dec, initiator.name);
+            FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+            REQUIRE(mount.ok());
+            mount.set_position(12.0, pole.mount_dec);
+            FakeTaskClock clock;
+            auto driver = hold_driver(mount, clock);
+            driver->sync_to_coordinates(12.0, pole.sync_dec);
+
+            std::string message;
+            const int code =
+                error_code_of(run_stepping(clock, [&] { initiator.call(*driver, pole.goto_dec); }), &message);
+            if (code == 0) {
+                static_cast<void>(wait_for_goto_dispatch(mount));  // an accepted async GOTO: let it reach the mount
+            }
+            for (const auto& cmd : mount.commands()) {
+                if (cmd.rfind(":Sd", 0) == 0) UNSCOPED_INFO("sent to the mount: " << cmd);
+            }
+            INFO("error: '" << message << "'");
+            CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+            CHECK(message.find("Sync offset") != std::string::npos);
+            CHECK(mount.count(":MS1#") == 0);
+            CHECK(mount.dec_degrees() == Catch::Approx(pole.mount_dec));
+            driver->set_connected(false);
+        }
+    }
+}
