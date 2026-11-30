@@ -2309,9 +2309,9 @@ private:
         throw AlpacaException(timed_out, AlpacaError::DriverException);
     }
 
-    // #2410: a stop that failed after a slew deadline, an unconfirmed slew or a Park timeout is sent again
-    // kFailedStopRetry later: the status poll starts the slew stop again then (start_armed_slew_stop()). The mount may
-    // be moving, so Slewing keeps reporting it. Under mutex_.
+    // #2410: a stop that failed after a slew deadline, an unconfirmed slew, a Park timeout or a FindHome timeout is
+    // sent again kFailedStopRetry later: the status poll starts the slew stop again then (start_armed_slew_stop()). The
+    // mount may be moving, so Slewing keeps reporting it. Under mutex_.
     void retry_failed_slew_stop_locked(const std::string& reason) {
         slewing_cached_ = true;
         arm_slew_stop_locked(kFailedStopRetry, reason);
@@ -2357,8 +2357,11 @@ private:
             session = session_;
         }
         try {
-            slew_stop_.start(
-                [this, window, reason](util::OperationContext& ctx) { run_slew_stop(ctx, window, reason); });
+            // A disconnect can land between the read above and start(), after its cancel_all_and_join(): the body
+            // refuses a session other than the one that armed it (run_slew_stop()), and the next join reaps it.
+            slew_stop_.start([this, window, reason, session](util::OperationContext& ctx) {
+                run_slew_stop(ctx, window, reason, session);
+            });
         } catch (const std::exception& e) {
             fail_slew_stop_start(window, session, e.what());
         }
@@ -2396,11 +2399,13 @@ private:
     // The body: the window has passed, so util::enforce_motion_deadline() runs the verified stop at once, while the
     // body still owns the slew (stop_at_deadline()). A slew still running at its deadline logs at INFO (decision 0007
     // rule 9, as the poll's bound did).
-    void run_slew_stop(util::OperationContext& ctx, const util::HoldWindow& window, const std::string& reason) {
+    void run_slew_stop(util::OperationContext& ctx, const util::HoldWindow& window, const std::string& reason,
+                       uint64_t session) {
         const auto owns_locked = [&] { return slew_stop_owns_locked(window, ctx); };
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!connected_ || !owns_locked()) return;  // landed, aborted, re-armed or the link lost
+            // Landed, aborted, re-armed, the link lost, or a disconnect since the arm (start_armed_slew_stop()).
+            if (!connected_ || session != session_ || !owns_locked()) return;
         }
         stop_at_deadline(ctx, owns_locked, reason, [this] { slewing_cached_ = false; }, window, true);
     }
