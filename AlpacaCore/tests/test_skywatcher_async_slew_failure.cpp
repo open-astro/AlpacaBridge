@@ -1647,6 +1647,9 @@ TEST_CASE("SkyWatcher async - an AbortSlew whose status read fails still returns
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
+    // The refused ":f" must be AbortSlew's: the status poll is parked on the clock, and paused it reads nothing.
+    sw::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
     std::mutex logged_mutex;
     std::vector<std::string> warnings;
     {
