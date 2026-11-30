@@ -4989,9 +4989,10 @@ TEST_CASE("SkyWatcher async - a MoveAxis stop check whose status read fails poll
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
-    driver->move_axis(1, 1.0);                              // a Dec jog
+    // Parked before the jog: once the jog's cap body waits on the clock too, one waiter no longer proves it.
     sw::set_status_poll_paused_for_testing(*driver, true);  // the stop check's reads are the only ':f' traffic
     REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
+    driver->move_axis(1, 1.0);  // a Dec jog
     mount.answer_next('f', "!0");
     const int reads = mount.frames_seen('f');
     driver->move_axis(1, 0.0);
