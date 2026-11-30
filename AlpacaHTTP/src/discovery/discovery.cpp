@@ -218,20 +218,4 @@ void Discovery::handle_probe(const std::string& probe_data, const std::string& s
     }
 }
 
-std::string Discovery::build_response() const {
-    // Alpaca discovery response format:
-    // alpacadiscovery1\n
-    // {Manufacturer}\n
-    // {Location}\n
-    // {ServerName}\n
-    // {BaseURL}\n
-    std::ostringstream oss;
-    oss << "alpacadiscovery1\n";
-    oss << config_.manufacturer() << "\n";
-    oss << config_.location() << "\n";
-    oss << config_.server_name() << "\n";
-    oss << "/api/v1\n";
-    return oss.str();
-}
-
 } // namespace alpacahttp

@@ -51,7 +51,6 @@ private:
 
     void run_discovery();
     void handle_probe(const std::string& probe_data, const std::string& sender_address, std::uint16_t sender_port);
-    std::string build_response() const;
     static bool is_discovery_probe(const std::string& datagram);
 
     static constexpr const char* ALPACA_DISCOVERY_MULTICAST_GROUP = "239.12.255.254";
