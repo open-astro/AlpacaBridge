@@ -15,11 +15,13 @@
 // FakeToupTekSDK, so these and test_altair_c_api_wrappers.cpp are the only cases that run the binding through a
 // brand's production traits. Built into alpacacore_touptek_c_api_tests, which links no vendor library.
 
+#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/vendor/touptek/touptek_sdk_wrapper.h>
 #include <toupcam.h>
 
 #include <stdexcept>
 
+#include "../src/catalog/builtin_descriptors.h"
 #include "../src/vendors/touptek/toupcam_family_sdk.h"
 #include "catch2_compat.h"
 #include "fake_toupcam_c_api.h"
@@ -143,4 +145,43 @@ TEST_CASE("Toupcam C API - AAF writes, reads and range queries pass their action
 TEST_CASE("Toupcam C API - filter wheel slot count, home and position use the wheel options",
           "[touptek][touptek-c-api]") {
     cases::filter_wheel_slot_home_and_position<ToupcamBrand>();
+}
+
+// attachedcameras?vendor=touptek (#2313): the lister reads Toupcam_EnumV2 only, so it lists a camera another holder
+// has open and exposing without a Toupcam_Open and without disturbing it. Name is the displayname; the serial needs
+// an open handle, so it stays empty. A unit with no model block is skipped and does not hide the camera after it.
+TEST_CASE("Toupcam C API - the camera lister lists every camera by displayname and opens none",
+          "[touptek][touptek-c-api]") {
+    fake::reset();
+    auto& held = cases::add_unit("ToupTek G3M715C", "id-a", TOUPCAM_FLAG_MONO);
+    cases::add_unit("ToupTek AAF", "id-f", TOUPCAM_FLAG_AUTOFOCUSER);  // not a camera
+    cases::add_unit("Unreadable", "id-x", TOUPCAM_FLAG_MONO).has_model = false;
+    cases::add_unit("ToupTek ATR3CMOS26000KMA", "id-b", TOUPCAM_FLAG_MONO);
+    ToupTekSDK& sdk = ToupTekSDKWrapper::instance();
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_touptek_camera_lister(catalog, sdk);
+
+    cases::Held cam(sdk, "id-a");  // a connected camera, exposing
+    int ctx = 0;
+    sdk.start_pull_mode(cam.h, &cases::count_event, &ctx);
+    sdk.trigger(cam.h, 1);
+    const std::size_t opens = fake::lib().count("Open");
+    const std::size_t calls = fake::lib().calls.size();
+
+    const auto cameras = catalog.list_cameras("touptek");
+    REQUIRE(cameras.has_value());
+    REQUIRE(cameras->size() == 2);
+    CHECK((*cameras)[0].index == 0);
+    CHECK((*cameras)[0].name == "ToupTek G3M715C");
+    CHECK((*cameras)[0].serial.empty());
+    CHECK((*cameras)[1].index == 1);
+    CHECK((*cameras)[1].name == "ToupTek ATR3CMOS26000KMA");
+    CHECK((*cameras)[1].serial.empty());
+
+    CHECK(fake::lib().count("Open") == opens);
+    REQUIRE(fake::lib().calls.size() == calls + 1);  // the listing made one SDK call
+    CHECK(fake::lib().calls.back().fn == "EnumV2");
+    CHECK(held.open);
+    CHECK(held.streaming);
+    sdk.stop(cam.h);
 }

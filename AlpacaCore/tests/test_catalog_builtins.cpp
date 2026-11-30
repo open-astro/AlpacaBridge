@@ -27,6 +27,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -3023,6 +3024,27 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
         CHECK(std::string(e.what()).find("ToupTek StellaVita switch not built") != std::string::npos);
     }
 #endif
+#endif
+}
+
+// attachedcameras?vendor=touptek / playerone (#2313): a built vendor registers its camera lister. Only the
+// registration is checked here; the listers run over the vendors' fake C libraries in their *_c_api_tests.
+TEST_CASE("Builtin catalog - ToupTek and Player One register a camera lister only when built",
+          "[catalog][touptek][playerone][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto vendors = catalog.camera_lister_vendors();
+    const auto has = [&vendors](const char* vendor) {
+        return std::find(vendors.begin(), vendors.end(), vendor) != vendors.end();
+    };
+#ifdef ALPACACORE_ENABLE_TOUPTEK
+    CHECK(has("touptek"));
+#else
+    CHECK_FALSE(has("touptek"));
+#endif
+#ifdef ALPACACORE_ENABLE_PLAYERONE
+    CHECK(has("playerone"));
+#else
+    CHECK_FALSE(has("playerone"));
 #endif
 }
 
