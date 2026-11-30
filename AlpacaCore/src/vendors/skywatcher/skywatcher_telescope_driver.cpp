@@ -2628,7 +2628,7 @@ public:
                 throw;
             } catch (const SlewTimedOut&) {
                 timed_out = true;
-            } catch (...) {  // NOLINT(bugprone-empty-catch): only the deadline is told apart; the rethrow below keeps it
+            } catch (...) {  // NOLINT(bugprone-empty-catch): only the deadline is told apart; rethrown below
             }
             bool verify_stop = false;
             // open-astro#2407: a goto that timed out, or whose dispatch, wait or
