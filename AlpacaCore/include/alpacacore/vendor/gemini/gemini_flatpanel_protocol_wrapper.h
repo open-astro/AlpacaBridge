@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/error_handling.h>
 
 #include <chrono>
@@ -132,10 +133,12 @@ bool probe_gemini_flatpanel_port(const std::string& port_path);
 
 /// Test seam for the driver's port search: @p on_probe sees every
 /// probe_gemini_flatpanel_port() call; @p enumerate, when set, replaces
-/// enumerate_gemini_flatpanel_ports(). Empty members restore the real behaviour.
+/// enumerate_gemini_flatpanel_ports(). @p roots is where the real scan looks.
+/// Default members restore the real behaviour.
 struct GeminiFlatPanelScanHooks {
     std::function<void(const std::string&)> on_probe;
     std::function<std::vector<GeminiFlatPanelPortInfo>()> enumerate;
+    catalog::AttachedDeviceRoots roots;
 };
 void set_gemini_flatpanel_scan_hooks_for_testing(GeminiFlatPanelScanHooks hooks);
 

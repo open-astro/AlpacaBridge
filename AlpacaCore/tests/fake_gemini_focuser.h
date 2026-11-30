@@ -42,6 +42,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -151,6 +153,24 @@ public:
     int position() const { return position_.load(); }
     int max_position() const { return max_position_.load(); }
 
+    /// Answer exactly @p cmd (e.g. ":11#") with @p reply from now on, whatever the state says: a frame a parser
+    /// rejects, or more than the wrapper's 32-byte reply cap. An empty @p reply restores the normal answer.
+    void set_reply_override(const std::string& cmd, const std::string& reply) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (reply.empty()) {
+            overrides_.erase(cmd);
+        } else {
+            overrides_[cmd] = reply;
+        }
+    }
+
+    /// One shot, then spent: @p fn runs on the fake's thread when @p cmd next arrives, before its reply goes out.
+    void before_reply_to(const std::string& cmd, std::function<void()> fn) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        before_cmd_ = cmd;
+        before_fn_ = std::move(fn);
+    }
+
     /// Put `bytes` in the driver's receive queue as an unsolicited reply, the
     /// way a late answer to a timed-out command lands.
     void push_unsolicited(const std::string& bytes) { pty_write_bounded(pty_.master_fd(), bytes, stop_); }
@@ -216,9 +236,21 @@ private:
     }
 
     void handle(const std::string& cmd) {
+        std::function<void()> before;
+        std::optional<std::string> forced;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             commands_.push_back(cmd);
+            if (const auto it = overrides_.find(cmd); it != overrides_.end()) forced = it->second;
+            if (before_fn_ && cmd == before_cmd_) {
+                before = std::move(before_fn_);
+                before_fn_ = nullptr;
+            }
+        }
+        if (before) before();
+        if (forced) {
+            pty_write_bounded(pty_.master_fd(), *forced, stop_);
+            return;
         }
         std::string reply;
         if (cmd == ":03#") {
@@ -315,6 +347,9 @@ private:
     std::string hold_cmd_;  // hold_reply_to(), guarded by mutex_
     int hold_cmd_ms_ = 0;
     std::optional<int> arrive_at_;  // arrive_after_position_reply(), guarded by mutex_
+    std::map<std::string, std::string> overrides_;  // set_reply_override(), guarded by mutex_
+    std::string before_cmd_;                        // before_reply_to(), guarded by mutex_
+    std::function<void()> before_fn_;
 
     std::atomic<bool> silent_state_{false};
     std::atomic<bool> garbage_state_{false};

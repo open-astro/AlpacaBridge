@@ -12,6 +12,8 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
+
 #include <memory>
 #include <mutex>
 #include <string>
@@ -55,6 +57,13 @@ struct GeminiPortInfo {
  * @return Vector of detected focuser ports
  */
 std::vector<GeminiPortInfo> enumerate_gemini_ports();
+
+/// Test seam for enumerate_gemini_ports(): @p roots is where the scan looks. A default-constructed
+/// value restores the real paths.
+struct GeminiFocuserScanHooks {
+    catalog::AttachedDeviceRoots roots;
+};
+void set_gemini_focuser_scan_hooks_for_testing(GeminiFocuserScanHooks hooks);
 
 /// The USB descriptor tokens of a Gemini focuser adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

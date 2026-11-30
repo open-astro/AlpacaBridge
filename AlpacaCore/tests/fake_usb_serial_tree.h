@@ -75,6 +75,11 @@ public:
         return node_path.string();
     }
 
+    // Link to a tty directly, including a dangling link for a device unplugged during a scan.
+    void add_by_id_link(const std::string& name, const std::string& target) {
+        std::filesystem::create_symlink(target, by_id() / name);
+    }
+
     std::filesystem::path dev() const { return root_ / "dev"; }
     std::filesystem::path by_id() const { return root_ / "dev" / "serial" / "by-id"; }
 

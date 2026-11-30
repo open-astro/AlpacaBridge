@@ -20,6 +20,7 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/host_clock_trust.h>
+#include <alpacacore/util/logging.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -36,6 +37,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -393,5 +395,30 @@ inline std::string time_stamp_of(const std::vector<alpacacore::DeviceState>& sta
 inline std::string time_stamp_of(const alpacacore::AlpacaDriver& driver) {
     return time_stamp_of(driver.get_device_state());
 }
+
+/// A log sink for one case: @p on_message sees every message at @p level and above, on the thread that logs it, and
+/// may block or throw there (a test seam to hold a thread at a log line). The sink and level in force before are
+/// restored when the case ends, however it ends.
+class CaseLogSink {
+public:
+    CaseLogSink(alpacacore::logging::LogLevel level,
+                std::function<void(alpacacore::logging::LogLevel, std::string_view)> on_message)
+        : previous_sink_(alpacacore::logging::get_log_sink()), previous_level_(alpacacore::logging::get_log_level()) {
+        alpacacore::logging::set_log_level(level);
+        alpacacore::logging::set_log_sink([fn = std::move(on_message)](alpacacore::logging::LogLevel l,
+                                                                       std::string_view,
+                                                                       std::string_view m) { fn(l, m); });
+    }
+    ~CaseLogSink() {
+        alpacacore::logging::set_log_sink(previous_sink_);
+        alpacacore::logging::set_log_level(previous_level_);
+    }
+    CaseLogSink(const CaseLogSink&) = delete;
+    CaseLogSink& operator=(const CaseLogSink&) = delete;
+
+private:
+    alpacacore::logging::LogSink previous_sink_;
+    alpacacore::logging::LogLevel previous_level_;
+};
 
 }  // namespace alpacacore::test

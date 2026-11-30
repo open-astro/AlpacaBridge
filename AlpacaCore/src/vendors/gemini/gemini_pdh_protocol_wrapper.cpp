@@ -120,13 +120,8 @@ PdhDewMode mode_from_int(int m) {
     }
 }
 
-std::string strip_frame(const std::string& frame_in) {
-    std::string frame;
-    frame.reserve(frame_in.size());
-    for (char c : frame_in) {
-        if (c == '\r' || c == '\n' || c == '#') continue;
-        frame += c;
-    }
+std::string strip_frame(std::string frame) {
+    std::erase_if(frame, [](char c) { return c == '\r' || c == '\n' || c == '#'; });
     return frame;
 }
 
@@ -252,8 +247,8 @@ bool probe_pdh_port(const std::string& port_path) {
 
 // The raw /dev/ttyUSBn fallback has no by-id name to filter on, so without
 // this check it would open (and DTR-reset) EVERY serial device on the box.
-bool raw_port_looks_like_pdh_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_pdh_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, gemini_pdh_usb_tokens());
 }
@@ -342,6 +337,26 @@ GeminiPdhScanHooks& scan_hooks() {
 
 void set_gemini_pdh_scan_hooks_for_testing(GeminiPdhScanHooks hooks) { scan_hooks() = std::move(hooks); }
 
+namespace {
+std::mutex g_wrapper_hooks_mutex;
+GeminiPdhWrapperHooks g_wrapper_hooks;  // guarded by g_wrapper_hooks_mutex
+
+// Copies the hook under the mutex and runs it with none held.
+void run_wrapper_hook(std::function<void()> GeminiPdhWrapperHooks::*member) {
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(g_wrapper_hooks_mutex);
+        hook = g_wrapper_hooks.*member;
+    }
+    if (hook) hook();
+}
+}  // namespace
+
+void set_gemini_pdh_wrapper_hooks_for_testing(GeminiPdhWrapperHooks hooks) {
+    std::lock_guard<std::mutex> lock(g_wrapper_hooks_mutex);
+    g_wrapper_hooks = std::move(hooks);
+}
+
 bool probe_gemini_pdh_port(const std::string& port_path) {
     if (const auto& on_probe = scan_hooks().on_probe) on_probe(port_path);
     return probe_pdh_port(port_path);
@@ -349,6 +364,7 @@ bool probe_gemini_pdh_port(const std::string& port_path) {
 
 std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports() {
     if (const auto& enumerate = scan_hooks().enumerate) return enumerate();
+    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
     std::vector<GeminiPdhPortInfo> results;
 
     // Canonical paths already queued from by-id, so the raw-node pass never
@@ -361,7 +377,7 @@ std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports() {
     };
     std::vector<Candidate> candidates;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -384,13 +400,13 @@ std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports() {
     // descriptor strings with no serial number, so udev's by-id naming collides
     // when two are plugged in and only ONE gets a symlink.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
         std::error_code ec;
         std::string resolved = std::filesystem::canonical(port, ec).string();
         if (ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_pdh_candidate(resolved)) continue;
+        if (!raw_port_looks_like_pdh_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         candidates.push_back({resolved, ""});
     }
@@ -436,7 +452,11 @@ class GeminiPdhProtocolWrapper::Impl {
 public:
     explicit Impl(util::TaskClock& clock) : clock_(clock) {}
 
-    ~Impl() { disconnect(); }
+    ~Impl() {
+        // The teardown itself, not disconnect(): the on_disconnect test hook may throw.
+        std::lock_guard<std::mutex> transition(transition_mutex_);
+        teardown_locked_free();
+    }
 
     int connect(const PdhConnectionConfig& config) {
         std::lock_guard<std::mutex> transition(transition_mutex_);
@@ -514,6 +534,7 @@ public:
                     AlpacaError::NotConnected);
             }
 
+            run_wrapper_hook(&GeminiPdhWrapperHooks::before_version_request);
             const std::string version_reply = request(">V#", 'V', kRequestTimeoutMs);
             firmware = parse_int_or(strip_frame(version_reply).substr(2), -1);
             if (firmware < 0) {
@@ -559,6 +580,7 @@ public:
     }
 
     void disconnect() {
+        run_wrapper_hook(&GeminiPdhWrapperHooks::on_disconnect);
         std::lock_guard<std::mutex> transition(transition_mutex_);
         teardown_locked_free();
     }
@@ -818,11 +840,11 @@ private:
                     release_lost_link_locked();  // a command write saw the port gone
                     return;
                 }
+                // Open: only this thread closes the link mid-session (release_lost_link_locked), and teardown joins
+                // this thread before it closes.
                 fd = link_.fd();
             }
-            if (fd < 0) {
-                return;  // closed under us
-            }
+            run_wrapper_hook(&GeminiPdhWrapperHooks::reader_pass);
             int hangup = 0;
             // link_ itself, not a copy of its fd: the read feeds the link's verdict. Only this thread closes it
             // (release_lost_link_locked), and teardown joins this thread before it closes.
