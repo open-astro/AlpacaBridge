@@ -130,13 +130,9 @@ namespace alpacacore::vendor::touptek {
 namespace toupcam_family_detail {
 
 // HRESULT is `int` in every family SDK on Linux; the values are the Windows
-// HRESULT codes, compared as unsigned.
+// HRESULT codes, compared as unsigned. Only failures (hr < 0) reach it.
 inline std::string hresult_to_string(int hr) {
     switch (static_cast<unsigned>(hr)) {
-        case 0x00000000u:
-            return "S_OK";
-        case 0x00000001u:
-            return "S_FALSE";
         case 0x8000ffffu:
             return "E_UNEXPECTED";
         case 0x80004001u:
