@@ -2578,8 +2578,8 @@ public:
         abort_verify_hook_ = std::move(hook);
     }
 
-    // Test seam (#2698): runs with no driver lock held, in the stop check's start gap ("before_start") and before
-    // each status read of its body ("read_status").
+    // Test seam (#2698): runs with no driver lock held, in the stop check's start gap ("before_start"), first on the
+    // body's own thread ("body_start", #2960) and before each status read of its body ("read_status").
     void run_abort_verify_hook(const char* where) const {
         std::function<void(const char*)> hook;
         {
@@ -5169,6 +5169,7 @@ private:
     // is cancelled or its `epoch` is over (decision 0006 rule 6). A body that owns nothing never cancels the slot:
     // cancel() would reach a newer body.
     void run_abort_verify(util::OperationContext& ctx, std::uint64_t epoch) const {
+        run_abort_verify_hook("body_start");
         const auto owns_locked = [&] {
             return connected_ && link_alive() && ctx.stop_reason() == util::StopReason::None &&
                    abort_verify_epoch_ == epoch;

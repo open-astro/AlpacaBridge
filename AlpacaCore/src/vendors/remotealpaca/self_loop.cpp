@@ -60,14 +60,15 @@ std::optional<Address> address_of(const sockaddr* sa) {
     return std::nullopt;
 }
 
-// Every address `host` resolves to; empty when it does not. `numeric` resolves only an IP literal (no lookup).
-std::vector<Address> resolve(const std::string& host, bool numeric) {
+// Every address `host` resolves to; empty when it does not. `numeric` resolves only an IP literal (no lookup). The
+// list is built in the by-value `out`, not a named local: a returned local's closing brace would hold only the
+// exception cleanup of a push_back, which no input runs.
+std::vector<Address> resolve(const std::string& host, bool numeric, std::vector<Address> out = {}) {
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = numeric ? AI_NUMERICHOST : 0;
     addrinfo* found = nullptr;
-    std::vector<Address> out;
     if (::getaddrinfo(host.c_str(), nullptr, &hints, &found) != 0) return out;
     for (const addrinfo* it = found; it != nullptr; it = it->ai_next) {
         if (const auto a = address_of(it->ai_addr); a && std::find(out.begin(), out.end(), *a) == out.end()) {
@@ -91,8 +92,8 @@ bool is_unspecified(const Address& a) {
                        [](unsigned char b) { return b == 0; });
 }
 
-std::vector<Address> local_interface_addresses() {
-    std::vector<Address> out;
+// Built in the by-value `out`, as resolve()'s list.
+std::vector<Address> local_interface_addresses(std::vector<Address> out = {}) {
     ifaddrs* list = nullptr;
     if (::getifaddrs(&list) != 0) return out;
     for (const ifaddrs* it = list; it != nullptr; it = it->ifa_next) {

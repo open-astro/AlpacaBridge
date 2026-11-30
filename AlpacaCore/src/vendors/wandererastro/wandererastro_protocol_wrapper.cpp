@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -179,22 +180,30 @@ bool probe_port(const std::string& port_path, WandererPortInfo& info) {
 // unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
 // ttyUSB namespace -- not just CH340/CH341-class cover hardware. Filters the
 // raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_cover_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_cover_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, wanderer_cover_usb_tokens());
 }
 
+catalog::AttachedDeviceRoots& scan_roots() {
+    static catalog::AttachedDeviceRoots roots;
+    return roots;
+}
+
 }  // namespace
 
+void set_wanderer_cover_scan_roots_for_testing(catalog::AttachedDeviceRoots roots) { scan_roots() = std::move(roots); }
+
 std::vector<WandererPortInfo> enumerate_wanderer_ports() {
+    const catalog::AttachedDeviceRoots& roots = scan_roots();
     std::vector<WandererPortInfo> results;
 
     // Resolved (canonical) paths already probed via by-id, so the raw-node
     // pass below never re-opens a port the by-id pass already tried.
     std::set<std::string> probed;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -238,14 +247,14 @@ std::vector<WandererPortInfo> enumerate_wanderer_ports() {
     // never sees it. Deduplicated by resolved canonical path so a port
     // already tried via by-id isn't opened (and reset) a second time.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code ec;
         std::string resolved = std::filesystem::canonical(port, ec).string();
         if (ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_cover_candidate(resolved)) continue;
+        if (!raw_port_looks_like_cover_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
 
         if (!detail::admit_serial_candidate(resolved, std::string(), kSerialOwner, results)) continue;
@@ -305,32 +314,25 @@ public:
         const int timeout_ms = config.serial_timeout_s * 1000;
         while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() <
                timeout_ms) {
-            WandererStatus s = get_status();
-            if (s.valid && s.model.rfind(kModelPrefix, 0) == 0) {
-                bool hung_up = false;
-                {
-                    // Under mutex_, which the reader's loss path also takes:
-                    // either the reader sees connected_ and loses the link, or
-                    // this sees its hangup and fails the connect.
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    hung_up = connect_hangup_;
-                    if (!hung_up) {
-                        model_ = s.model;
-                        connected_ = true;
-                    }
-                }
-                if (hung_up) {
-                    break;
-                }
-                ALPACA_LOG_INFO("WandererAstro",
-                                "Connected to " + s.model + " (firmware " + std::to_string(s.firmware_version) + ")");
-                return s.model;
-            }
+            const WandererStatus s = get_status();
+            const bool identified = s.valid && s.model.rfind(kModelPrefix, 0) == 0;
             {
+                // Under mutex_, which the reader's loss path also takes:
+                // either the reader sees connected_ and loses the link, or
+                // this sees its hangup and fails the connect, frame or not.
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (connect_hangup_) {
                     break;
                 }
+                if (identified) {
+                    model_ = s.model;
+                    connected_ = true;
+                }
+            }
+            if (identified) {
+                ALPACA_LOG_INFO("WandererAstro",
+                                "Connected to " + s.model + " (firmware " + std::to_string(s.firmware_version) + ")");
+                return s.model;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
@@ -397,6 +399,8 @@ public:
     void open_cover() { send_command("1001"); }
     void close_cover() { send_command("1000"); }
     void turn_off_light() { send_command("9999"); }
+
+    void set_byte_hook(std::function<void(char)> hook) { byte_hook_ = std::move(hook); }
 
     void set_brightness(int brightness) {
         // Wrapper-level precondition: brightness must be >= 0. 0 is the
@@ -489,18 +493,20 @@ private:
         while (running_.load()) {
             char ch = 0;
             bool got = false;
+            // Open for the reader's whole life: connect() opens it first, and
+            // disconnect() and a lost link close it only after the reader stops.
             int fd;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 fd = serial_link_.fd();
             }
-            if (fd < 0) break;
             // Bounded by poll(), not VTIME: the loop re-checks running_ every
             // read window even if another program retuned the port to a
             // blocking VMIN=1/VTIME=0 (#1202).
             ssize_t r = util::tty_read(fd, &ch, 1, kReadWindowMs);
             if (r == 1) {
                 got = true;
+                if (byte_hook_) byte_hook_(ch);
             } else if (r < 0) {
                 const int err = errno;
                 if (is_hangup_errno(err) &&
@@ -654,6 +660,7 @@ private:
     bool connect_hangup_ = false;  // the reader hung up before connect() published the session; guarded by mutex_
 
     util::SerialLink serial_link_;  // the claimed, exclusively held port; guarded by mutex_
+    std::function<void(char)> byte_hook_;  // set_byte_hook_for_testing(); set before connect(), read by the reader
 };
 
 // --- WandererProtocolWrapper public interface forwarding ---
@@ -683,6 +690,10 @@ void WandererProtocolWrapper::close_cover() { impl_->close_cover(); }
 void WandererProtocolWrapper::set_brightness(int brightness) { impl_->set_brightness(brightness); }
 
 void WandererProtocolWrapper::turn_off_light() { impl_->turn_off_light(); }
+
+void WandererProtocolWrapper::set_byte_hook_for_testing(std::function<void(char)> hook) {
+    impl_->set_byte_hook(std::move(hook));
+}
 
 const std::vector<std::string>& wanderer_cover_usb_tokens() {
     static const std::vector<std::string> tokens{"1a86", "CH340", "CH341", "USB_Serial"};

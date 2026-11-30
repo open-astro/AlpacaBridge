@@ -238,6 +238,9 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   the anchor; the coordinate syncs anchor at the synced position while an offset runs; Connect and Disconnect clear
   it. An offset another client sets upstream is not seen until the next Connect (the rates are read at Connect), so
   the model runs on this server's offsets; each fresh frame re-anchors it, which bounds the error to one poll period.
+  While the model runs, `Altitude` and `Azimuth` move with it (#2968): the frame's value plus the change from the
+  frame's position at the frame's `SiderealTime` to the model's position at the served `SiderealTime`, both through
+  `util::alt_az_from_ra_dec` at the site latitude; with no `SiteLatitude` or `SiderealTime` value, the frame as read.
 - **Commands** refuse in the gate's order (`util/telescope_command_gate.h`): the argument ranges every telescope
   shares (`InvalidValue`), connected, the link fault; the upstream judges parked, Tracking and its own ranges, and its
   error passes through. The async slews, `Park`, `FindHome`, a `SideOfPier` write and a non-zero `MoveAxis` write

@@ -783,11 +783,9 @@ TEST_CASE("FakeQHYSDK - a shared open during a live exposure still succeeds", "[
 }
 
 TEST_CASE("FakeQHYSDK - move_cfw enforces the single-digit protocol ceiling", "[qhy][fake][unit]") {
-    // open-astro#324 (absorbed from #327). The CFW wire protocol is one ASCII
-    // digit, so the real wrapper throws InvalidValue above 9. The fake took
-    // any int, so the filter-wheel case "A slot above the protocol ceiling
-    // issues no move" was passing on the DRIVER's own copy of the guard and
-    // would have stayed green if that copy were narrowed.
+    // The real wrapper accepts only slots represented by one ASCII digit
+    // (#324, #2899). Check the fake directly so the driver's own validation
+    // cannot hide a difference between the fake and the wrapper.
     auto fake = FakeQHYSDK::with_one_camera();
     fake.open_camera("fake-qhy-0");
 
@@ -795,16 +793,14 @@ TEST_CASE("FakeQHYSDK - move_cfw enforces the single-digit protocol ceiling", "[
     CHECK(fake.last_cfw_target == 9);
 
     require_alpaca_error([&] { fake.move_cfw("fake-qhy-0", 10); }, alpacacore::AlpacaError::InvalidValue);
-    // Refused without recording a target.
+    require_alpaca_error([&] { fake.move_cfw("fake-qhy-0", -1); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(fake.last_cfw_target == 9);
 
     fake.close_camera("fake-qhy-0");
 
-    // Same order as QHYSDKWrapper::move_cfw(): the ceiling is checked before
-    // the handle lookup, so a CLOSED camera at position 10 answers
-    // InvalidValue, not NotConnected (review round 5 on PR #463 -- with
-    // require_open() first this reads NotConnected and nothing else notices).
+    // Range validation precedes the handle lookup, even with the camera closed.
     require_alpaca_error([&] { fake.move_cfw("fake-qhy-0", 10); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { fake.move_cfw("fake-qhy-0", -1); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&] { fake.move_cfw("fake-qhy-0", 3); }, alpacacore::AlpacaError::NotConnected);
 }
 

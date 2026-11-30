@@ -2596,6 +2596,31 @@ TEST_CASE("Celestron AbortSlew - a lost stop is sent again and the abort verifie
     driver->set_connected(false);
 }
 
+// #2966: the stop check runs on util::run_verified_stop. A stop the hand controller obeys (L reads no GOTO) while the
+// position keeps moving is not verified: the stop is sent again, three stops in all, and Slewing raises
+// util::kStopNotVerifiedText.
+TEST_CASE("Celestron AbortSlew - a stop whose status reads stopped while the position moves is not verified",
+          "[celestron][telescope][async][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->goto_never_ends.store(true);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    st->unsettled.store(true);  // the position moves on every read, the GOTO flag reads stopped after the stop
+    REQUIRE_NOTHROW(driver->abort_slew());
+    CHECK_FALSE(st->goto_in_progress());
+    std::string message;
+    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver, &message) != SlewingRead::True; }));
+    CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
+    CHECK(message == alpacacore::util::kStopNotVerifiedText);
+    CHECK(st->cancel_goto_count.load() == 3);
+    driver->set_connected(false);
+}
+
 // #2409 (handset mount: every Sync bounded, the #2409 Decisions (2026-11-24)): a Sync that would move the pointing more
 // than util::kMaxSyncOffsetDegrees from where the mount reports it is refused with InvalidValue and sends nothing.
 // The fake reports RA 1.75 h, Dec +45 deg.
