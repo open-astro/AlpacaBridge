@@ -3033,6 +3033,26 @@ TEST_CASE("Bisque AbortSlew - PulseGuide is refused while the stop check runs, a
     CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
 }
 
+// #2966 review: a client disconnect during the stop check ends the check with no verdict. The stop is not verified, so
+// the next connect sends Abort() first, as after a lost link (decision 0009).
+TEST_CASE("Bisque AbortSlew - a disconnect during the stop check leaves Abort() first to the next connect",
+          "[bisque][telescope][goto-safety][taskclock][link-lost]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    rig.mount.ignore_aborts = 100;  // the slew goes on: the check cannot verify the stop
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.abort();
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    rig.mount.ignore_aborts = 0;
+    const auto before = rig.mount.ledger().size();
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    pause_poll(*rig.driver);
+    const auto since = ledger_since(rig.mount, before);
+    REQUIRE(since.size() >= 2);
+    CHECK(since[0] == "Abort");
+    CHECK(since[1] == "IsParked");
+}
+
 TEST_CASE("Bisque AbortSlew - a running MoveAxis is stopped too", "[bisque][telescope][goto-safety][taskclock]") {
     ClockedBisque rig;
     REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.5));

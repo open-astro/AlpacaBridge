@@ -385,6 +385,7 @@ public:
             published_connected_ = true;  // the connect is complete (#910)
         } else {
             const bool axis_moving = manual_axis_slewing_[0] || manual_axis_slewing_[1];
+            note_relink_stop_if_check_owed_locked();  // the join below ends the check with no verdict
             ++session_;
             ++pulse_request_;
             pulse_generation_.bump();
@@ -2056,13 +2057,21 @@ private:
     // A session that ends on a lost link while the driver had a slew or a MoveAxis running leaves the matching stop
     // for the next connect to send first: Abort() for a slew, DoCommand(10) for a MoveAxis. Under mutex_.
     void note_relink_stop_if_moving_locked() {
-        // #2966: an AbortSlew whose stop check has not ended has not verified its stop: the mount may still move.
-        const bool owed = abort_verify_owed_.has_value();
-        if (slewing_cached_ || owed) {
+        note_relink_stop_if_check_owed_locked();
+        if (slewing_cached_) {
             relink_abort_pending_ = true;
         }
-        if (manual_axis_slewing_[0] || manual_axis_slewing_[1] ||
-            (owed && (abort_verify_owed_->axes[0] || abort_verify_owed_->axes[1]))) {
+        if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
+            relink_move_stop_pending_ = true;
+        }
+    }
+
+    // #2966: an AbortSlew whose stop check has not ended has not verified its stop: the mount may still move. A lost
+    // link and a client disconnect both leave that stop to the next connect (decision 0009). Under mutex_.
+    void note_relink_stop_if_check_owed_locked() {
+        if (!abort_verify_owed_) return;
+        relink_abort_pending_ = true;
+        if (abort_verify_owed_->axes[0] || abort_verify_owed_->axes[1]) {
             relink_move_stop_pending_ = true;
         }
     }
