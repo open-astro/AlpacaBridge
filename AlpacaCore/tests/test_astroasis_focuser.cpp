@@ -979,6 +979,32 @@ TEST_CASE("Astroasis protocol wrapper - a second connect is refused and keeps th
     CHECK(state->closes == 0);
 }
 
+// Falsified by: astroasis_protocol_wrapper.cpp:314 the not-connected check reads `if (false)` (a member of a closed
+// wrapper writes to the transport).
+TEST_CASE("Astroasis protocol wrapper - every member of a wrapper that is not connected is NotConnected",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    AstroasisProtocolWrapper wrapper(std::make_unique<FakeHidTransport>(state));
+    const auto refuses_all = [&] {
+        require_alpaca_error([&] { (void)wrapper.get_status(); }, alpacacore::AlpacaError::NotConnected);
+        require_alpaca_error([&] { (void)wrapper.get_max_step(); }, alpacacore::AlpacaError::NotConnected);
+        require_alpaca_error([&] { wrapper.move_to(0); }, alpacacore::AlpacaError::NotConnected);
+        require_alpaca_error([&] { wrapper.stop_move(); }, alpacacore::AlpacaError::NotConnected);
+    };
+    refuses_all();  // never connected
+    CHECK(state->opens == 0);
+
+    wrapper.connect("/dev/hidraw-fake");
+    wrapper.disconnect();
+    const int status_reads = state->status_reads;
+    const int config_reads = state->config_reads;
+    refuses_all();  // connected, then closed
+    CHECK(state->status_reads == status_reads);
+    CHECK(state->config_reads == config_reads);
+    CHECK(state->moves == 0);
+    CHECK(state->halts == 0);
+}
+
 // Falsified by: astroasis_protocol_wrapper.cpp:363 delete the truncated-reply check (a 2-byte reply passes the
 // handshake).
 TEST_CASE("Astroasis protocol wrapper - a short reply refuses the handshake and closes the handle",
