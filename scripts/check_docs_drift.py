@@ -1876,6 +1876,7 @@ HELPER_FAKES = {
     "fake_playerone_pw_c_api.h": "fake Player One Phoenix wheel C API for alpacacore_playerone_c_api_tests (#2901)",
     "fake_qhy_c_api.h": "fake QHY C API (qhyccd.h) that alpacacore_qhy_c_api_tests links in place of libqhyccd to test the SDK wrapper (#2899); no driver connects through it",
     "fake_svbony_c_api.h": "fake SVBONY C API (SVBCameraSDK.h) that alpacacore_svbony_c_api_tests links in place of the vendor library to test the SDK wrapper (#2900); no driver connects through it",
+    "fake_toupcam_c_api.h": "fake ToupTek family C API (toupcam.h, and altaircam.h by its prefix) that alpacacore_touptek_c_api_tests and alpacacore_altair_c_api_tests link in place of libtoupcam.so and libaltaircam.so to test the shared SDK binding (#2903); no driver connects through it",
     "fake_zwo_c_api.h": "fake ZWO C API (ASICamera2, EAF, EFW, CAA) that alpacacore_zwo_c_api_tests links in place of the vendor libraries to test the four SDK wrappers (#2878); no driver connects through it",
     "fake_zwo_mount.h": "stateful ZWO mount responder plugged into FakeMountServer, motion derived from the shared FakeTaskClock, or from the shared motion model in its ConformU mode (#2692); the ZWO roster row stays on fake_mount_server.h",
     "fake_onstep_mount.h": "stateful OnStepX mount responder plugged into FakeMountServer, answering from the shared motion model (#2692); the OnStep roster row stays on fake_mount_server.h",
