@@ -43,6 +43,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -394,13 +395,27 @@ constexpr auto kRealLimit = std::chrono::seconds(60);
 // `min_waiters` is the number of parked tasks that counts as "the driver is parked": a case whose paused status poll
 // keeps one wait of its own on the clock passes its count plus one, or every step advances while the driver is on
 // the socket and the virtual time it measures grows with the real time the socket took (#2049).
-bool step_virtual(alpacacore::test::FakeTaskClock& clock, std::size_t min_waiters = 1) {
-    if (!clock.wait_for_waiters(min_waiters, std::chrono::milliseconds(20))) {
+// `idle` (with min_waiters 1) is the threads parked before the operation started, such as the status poll: the step
+// waits for a thread outside it, so virtual time does not run past the GOTO start grace while the operation's thread
+// is off the clock, descheduled before its first `L` (#2982).
+bool step_virtual(alpacacore::test::FakeTaskClock& clock, std::size_t min_waiters = 1,
+                  const std::set<std::thread::id>& idle = {}) {
+    const bool parked = min_waiters == 1 && !idle.empty()
+                            ? clock.wait_for_waiter_other_than(idle, std::chrono::milliseconds(20))
+                            : clock.wait_for_waiters(min_waiters, std::chrono::milliseconds(20));
+    if (!parked) {
         return false;
     }
     clock.advance(kVirtualStep);
     clock.wait_for_woken_settled(std::chrono::seconds(2));
     return true;
+}
+
+// The threads parked on the clock before an operation starts (step_virtual()'s `idle`): the status poll, once it has
+// parked (a poll still on the socket would be missed and counted again). Empty when nothing parks within 2 s.
+std::set<std::thread::id> parked_threads(alpacacore::test::FakeTaskClock& clock) {
+    clock.wait_for_waiters(1, std::chrono::seconds(2));
+    return clock.waiter_threads();
 }
 
 // Moves virtual time by `duration` with nothing in flight (an idle gap between two reads).
@@ -415,6 +430,7 @@ template <typename Fn>
 void run_virtual(alpacacore::test::FakeTaskClock& clock, Fn&& fn, std::size_t min_waiters = 1) {
     std::exception_ptr error;
     std::atomic<bool> done{false};
+    const auto idle = parked_threads(clock);
     std::thread caller([&] {
         try {
             fn();
@@ -425,7 +441,7 @@ void run_virtual(alpacacore::test::FakeTaskClock& clock, Fn&& fn, std::size_t mi
     });
     const auto real_deadline = Clock::now() + std::chrono::seconds(120);
     while (!done.load() && Clock::now() < real_deadline) {
-        step_virtual(clock, min_waiters);
+        step_virtual(clock, min_waiters, idle);
     }
     while (!done.load()) {
         clock.advance(std::chrono::hours(1));  // release a hung caller so the thread can join
@@ -1448,11 +1464,13 @@ namespace {
 constexpr uint32_t kFarMissCounts = 38100;
 
 // Waits for an async slew to end. Returns the DriverException message if a Slewing read throws, else "".
-std::string wait_async_slew(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver) {
+// `idle` is parked_threads() read before the slew started (step_virtual()).
+std::string wait_async_slew(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,
+                            const std::set<std::thread::id>& idle) {
     const auto deadline = Clock::now() + kRealLimit;
     try {
         while (driver.get_slewing() && Clock::now() < deadline) {
-            step_virtual(clock);
+            step_virtual(clock, 1, idle);
         }
     } catch (const alpacacore::AlpacaException& e) {
         CHECK(e.error_code() == alpacacore::AlpacaError::DriverException);
@@ -1560,8 +1578,9 @@ TEST_CASE("SynScan GOTO landing - an async GOTO ending 49 arcmin off is repeated
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     use_fast_guide_rate(*driver);
 
+    const auto idle = parked_threads(clock);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
-    CHECK(wait_async_slew(clock, *driver).empty());
+    CHECK(wait_async_slew(clock, *driver, idle).empty());
 
     // Slewing fell only after the repeat GOTO and its landing moves.
     CHECK_FALSE(driver->get_slewing());
@@ -1585,8 +1604,9 @@ TEST_CASE("SynScan GOTO landing - an async GOTO that misses by 49 arcmin twice i
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     use_fast_guide_rate(*driver);
 
+    const auto idle = parked_threads(clock);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
-    const std::string error = wait_async_slew(clock, *driver);
+    const std::string error = wait_async_slew(clock, *driver, idle);
 
     CHECK(error.find("arcsec") != std::string::npos);
     CHECK(st->goto_count.load() == 2);
@@ -1609,8 +1629,9 @@ TEST_CASE("SynScan GOTO safety - a GOTO the mount never moves for is not repeate
     const uint32_t start_ra = st->ra_now();
     const uint32_t start_dec = st->dec_raw.load();
 
+    const auto idle = parked_threads(clock);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
-    const std::string error = wait_async_slew(clock, *driver);
+    const std::string error = wait_async_slew(clock, *driver, idle);
 
     CHECK(error.find("not repeated") != std::string::npos);
     CHECK(st->goto_count.load() == 1);  // the ledger: one GOTO, no repeat
@@ -1661,8 +1682,9 @@ TEST_CASE("SynScan GOTO safety - a GOTO a limit stops half way is not repeated a
     use_fast_guide_rate(*driver);
     const uint32_t start_ra = st->ra_now();
 
+    const auto idle = parked_threads(clock);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
-    const std::string error = wait_async_slew(clock, *driver);
+    const std::string error = wait_async_slew(clock, *driver, idle);
 
     CHECK(error.find("not repeated") != std::string::npos);
     CHECK(st->goto_count.load() == 1);
@@ -1690,8 +1712,9 @@ TEST_CASE("SynScan GOTO safety - a GOTO a limit stops in the last quarter is not
     use_fast_guide_rate(*driver);
     const uint32_t start_ra = st->ra_now();
 
+    const auto idle = parked_threads(clock);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
-    const std::string error = wait_async_slew(clock, *driver);
+    const std::string error = wait_async_slew(clock, *driver, idle);
 
     CHECK(error.find("not repeated") != std::string::npos);
     CHECK(st->goto_count.load() == 1);
@@ -1720,8 +1743,9 @@ TEST_CASE("SynScan GOTO safety - a Dec-only GOTO a limit stops in the last quart
     const uint32_t start_dec = st->dec_raw.load();
 
     // 10 degrees south from Dec 22.5: the landing misses by 1.5 degrees in Dec and nothing in RA.
+    const auto idle = parked_threads(clock);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(driver->get_right_ascension(), 12.5));
-    const std::string error = wait_async_slew(clock, *driver);
+    const std::string error = wait_async_slew(clock, *driver, idle);
 
     CHECK(error.find("not repeated") != std::string::npos);
     CHECK(st->goto_count.load() == 1);
@@ -1747,8 +1771,9 @@ TEST_CASE("SynScan GOTO safety - an RA-only GOTO a limit stops in the last quart
     const uint32_t start_dec = st->dec_raw.load();
 
     // The landing misses by about 4,000" in RA and nothing in Dec.
+    const auto idle = parked_threads(clock);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, driver->get_declination()));
-    const std::string error = wait_async_slew(clock, *driver);
+    const std::string error = wait_async_slew(clock, *driver, idle);
 
     CHECK(error.find("not repeated") != std::string::npos);
     CHECK(st->goto_count.load() == 1);
@@ -1774,8 +1799,9 @@ TEST_CASE("SynScan GOTO safety - a GOTO ending 95 percent of the way with a smal
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     use_fast_guide_rate(*driver);
 
+    const auto idle = parked_threads(clock);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
-    wait_async_slew(clock, *driver);
+    wait_async_slew(clock, *driver, idle);
 
     CHECK(st->goto_count.load() >= 2);
     CHECK(st->commanded_ra[1].load() == st->commanded_ra[0].load());
