@@ -34,6 +34,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -690,4 +691,178 @@ TEST_CASE("OnStep shared link - no other exchange lands between a rotator move a
     CHECK(checked == kMoves);
     telescope->set_connected(false);
     rotator->set_connected(false);
+}
+
+// ── Coverage of the refusals, the poll's failures and the destructor (#2885) ─────────────────────────────────────
+
+namespace {
+
+using alpacacore::test::onstep_controller::thrown_by;
+using alpacacore::test::onstep_controller::ThrowOnceLog;
+
+void override_reply(Controller& controller, const std::string& prefix, const std::string& reply) {
+    std::lock_guard<std::mutex> lock(controller.state->mutex);
+    controller.state->reply_overrides[prefix] = reply;
+}
+
+}  // namespace
+
+TEST_CASE("OnStep Rotator Driver - each :GE# code of a refused move names its reason", "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    for (const auto& [code, reason] :
+         std::vector<std::pair<std::string, std::string>>{{"02#", "(unknown command)"},
+                                                          {"04#", "(parameter out of range)"},
+                                                          {"05#", "(bad parameter format)"},
+                                                          {"19#", "(a goto is already running)"},
+                                                          {"20#", "(outside the configured limits)"},
+                                                          {"21#", "(hardware fault)"},
+                                                          {"22#", "(the rotator is already moving)"},
+                                                          {"13#", "(error code 13)"}}) {
+        CAPTURE(code);
+        {
+            std::lock_guard<std::mutex> lock(controller.state->mutex);
+            controller.state->rotator_goto_reply = "0";
+            controller.state->ge_code = code;
+        }
+        const auto [error, message] = thrown_by([&] { driver->move_absolute(60.0); });
+        CHECK(error == AlpacaError::InvalidOperation);
+        CHECK(message == "Move refused by the controller " + reason);
+    }
+    driver->set_connected(false);
+}
+
+TEST_CASE("OnStep Rotator Driver - TargetPosition reads back what was written", "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->set_target_position(400.0);  // wrapped into 0-360
+    CHECK(driver->get_target_position() == Catch::Approx(40.0));
+    driver->set_connected(false);
+}
+
+TEST_CASE("OnStep Rotator Driver - a Sync or a move the rotator does not answer is a DriverException",
+          "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_rotator_poll_paused_for_testing(*driver, true);
+
+    override_reply(controller, ":rG", "x#");
+    auto [error, message] = thrown_by([&] { driver->sync(10.0); });
+    CHECK(error == AlpacaError::DriverException);
+    CHECK(message == "The OnStepX rotator did not answer :rG# for the Sync");
+
+    override_reply(controller, ":rT", "x#");
+    std::tie(error, message) = thrown_by([&] { driver->move_absolute(90.0); });
+    CHECK(error == AlpacaError::DriverException);
+    CHECK(message == "The OnStepX rotator did not answer :rT# before the move");
+    CHECK(count_moves(controller) == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE(
+    "OnStep Rotator Driver - Connect refuses a controller that is not OnStep, a travel it cannot read and a "
+    "first poll that fails",
+    "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    for (const auto& [prefix, reply, text] : std::vector<std::tuple<std::string, std::string, std::string>>{
+             {":GVP", "LX200#", "The device on this port is not an OnStep controller (:GVP# answered \"LX200\")"},
+             {":rI", "x#", "The OnStepX rotator did not report its travel (:rI#, :rM#)"},
+             {":rG", "x#", "The OnStepX rotator did not answer the first state poll"}}) {
+        CAPTURE(prefix);
+        Controller controller;
+        override_reply(controller, prefix, reply);
+        auto driver = controller.rotator();
+        const auto [error, message] = thrown_by([&] { driver->set_connected(true); });
+        CHECK(error != 0);
+        CHECK(message == text);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(onstep::detail::registered_link_for_testing(controller.info()) == nullptr);
+    }
+}
+
+TEST_CASE("OnStep Rotator Driver - a serial port that does not open refuses the connect with the reason",
+          "[onstep][rotator][unit]") {
+    onstep::ConnectionInfo conn;
+    conn.type = onstep::ConnectionType::Serial;
+    conn.port_path = "/dev/null";  // a node that is there and is not a serial port
+    auto driver = onstep::create_onstep_rotator(0, conn);
+    const auto [error, message] = thrown_by([&] { driver->set_connected(true); });
+    CHECK(error != 0);
+    CHECK(message.rfind("Failed to connect to the OnStep controller: ", 0) == 0);
+    CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("OnStep Rotator Driver - a poll that loses the link drops Connected, one that fails a read does not",
+          "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_rotator_poll_paused_for_testing(*driver, true);
+
+    override_reply(controller, ":rG", "x#");  // an angle that does not read: a failed poll on a live link
+    onstep::poll_onstep_rotator_now_for_testing(*driver);
+    CHECK(driver->get_connected());
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->reply_overrides.clear();
+    }
+
+    controller.server.hang_up_on(":rT#");  // the controller closes the connection inside the poll's exchange
+    onstep::poll_onstep_rotator_now_for_testing(*driver);
+    CHECK_FALSE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_rotator_poll_paused_for_testing(*driver, true);
+    REQUIRE(controller.server.drop_connections());
+    const int polls_before = controller.state->count(":rT#");
+    onstep::poll_onstep_rotator_now_for_testing(*driver);  // the link is already down: nothing is sent
+    CHECK(controller.state->count(":rT#") == polls_before);
+    CHECK_FALSE(driver->get_connected());
+    driver->set_connected(false);
+}
+
+TEST_CASE("OnStep Rotator Driver - Halt and Sync racing a Disconnect answer NotConnected", "[onstep][rotator][unit]") {
+    using alpacacore::test::onstep_controller::code_with_disconnect_after_check;
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    auto driver = controller.rotator();
+    const std::vector<std::pair<const char*, std::function<void()>>> members{
+        {"Halt", [&] { driver->halt(); }},
+        {"Sync", [&] { driver->sync(10.0); }},
+    };
+    for (const auto& [name, member] : members) {
+        CAPTURE(name);
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        CHECK(code_with_disconnect_after_check(*driver, member) == AlpacaError::NotConnected);
+        CHECK_FALSE(driver->get_connected());
+    }
+    CHECK(controller.state->count(":rQ#") == 0);
+}
+
+TEST_CASE("OnStep Rotator Driver - a destructor whose disconnect throws logs it and lets go of the link",
+          "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    ThrowOnceLog log("OnStep rotator disconnected");
+    driver.reset();
+    CHECK(log.thrown());
+    CHECK(log.saw("Error during OnStep rotator destruction: log sink refused"));
+    CHECK(onstep::detail::registered_link_for_testing(controller.info()) == nullptr);
 }

@@ -491,17 +491,9 @@ public:
     void start_tracking(bool use_enable_command = false);
 
     /**
-     * @brief Stop tracking.
-     *
-     * Sends :ST0# — any frequency below 0.1 Hz stops tracking
-     * (TrackingNone). See start_tracking().
-     */
-    void stop_tracking();
-
-    /**
      * @brief Start or stop tracking and read the mount's answer.
      *
-     * Sends what start_tracking()/stop_tracking() send, but reads the bare
+     * Sends what start_tracking() sends, or :ST0# (any rate below 0.1 Hz is TrackingNone), but reads the bare
      * '0'/'1' reply instead of draining it. Returns true when the mount
      * accepted it; on false, get_last_command_error() says why (OnStep 4.x
      * refuses it while slewing). `use_enable_command` sends :Te# instead of the :ST start (OnStepX, see
@@ -662,13 +654,6 @@ public:
     void set_longitude(double longitude_degrees);
 
     /**
-     * @brief Get local apparent sidereal time in hours.
-     *
-     * Sends :GS#.
-     */
-    double get_sidereal_time_hours();
-
-    /**
      * @brief Get local date/time and UTC offset from the mount.
      *
      * Sends :GL#, :GC#, :GG#.
@@ -702,11 +687,6 @@ public:
      * corrupt the next command's response framing.
      */
     void send_command_blind(const std::string& command);
-
-    /**
-     * @brief Drain any stale bytes from the serial/network input buffer.
-     */
-    void flush_input();
 
     // ── Focuser (OnStepX, #2223). Only the addressed form :F<n>...# with n 1-6 is sent: the controller's active
     // focuser (:FA<n>#), which the handset and the OnStepX web page use, is never changed, and the bare rate preset
@@ -786,6 +766,9 @@ enum class LinkLossHookPoint : std::uint8_t {
     DisconnectBeforeClose,  ///< disconnect_locked(): link marked down, port not yet closed; mutex_ held
     BeforeExchange,         ///< send_command(): before this exchange takes the wire; only a caller's Sequence held
     AfterConnectionCheck,   ///< a focuser, rotator or switch member passed its connection check; no lock held
+    WriteFailed,            ///< fail_write_locked(): a command's write failed, before the loss checks; mutex_ held
+    AcquireFoundLost,       ///< acquire(): the registered link reads lost, before it is closed; registry lock held
+    ReadEndedQuiet,         ///< checked_read(): a serial read ended on silence, before the node check; mutex_ held
 };
 /// Test hook: lets a test land a Disconnect, a reconnect or a sibling's exchange at the points above.
 /// Empty in production.
@@ -796,6 +779,18 @@ void set_link_loss_hook(std::function<void(LinkLossHookPoint)> hook);
 void run_connection_check_hook();
 /// The live registered link on @p info's key, or null; opens nothing. For tests that inspect a driver's link.
 std::shared_ptr<OnStepProtocolWrapper> registered_link_for_testing(const ConnectionInfo& info);
+/// Where the serial auto-detect scan (enumerate_onstep_ports()) looks and how long its probe waits for a board to
+/// boot, so a test can scan a directory of links to pseudo-terminals with a fake sysfs tree beside it (#2885; the
+/// catalog::AttachedDeviceRoots shape). Production keeps these defaults.
+struct SerialScanForTesting {
+    std::string by_id_dir = "/dev/serial/by-id";
+    std::string dev_dir = "/dev";
+    std::string tty_class_dir = "/sys/class/tty";  // the raw-node fallback's USB descriptors
+    std::chrono::milliseconds boot_wait{2000};     // before the first :GVP#, for the DTR reset's boot
+    std::chrono::milliseconds retry_wait{1000};    // before the second
+};
+/// Installs @p scan for every scan until the next call; std::nullopt puts the defaults back.
+void set_serial_scan_for_testing(std::optional<SerialScanForTesting> scan);
 }  // namespace detail
 
 }  // namespace alpacacore::vendor::onstep

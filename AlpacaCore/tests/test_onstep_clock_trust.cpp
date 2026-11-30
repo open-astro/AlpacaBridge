@@ -29,9 +29,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -62,6 +64,8 @@ struct ClockMount {
     std::mutex mutex;
     std::vector<std::string> log;
     std::atomic<bool> goto_running{false};
+    std::atomic<bool> refuse_time{false};  // :SL# answers 0 (#2885)
+    std::atomic<bool> silent{false};       // nothing is answered (#2885)
 
     std::size_t count(const std::string& prefix) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -70,6 +74,8 @@ struct ClockMount {
     }
 
     std::string answer(const std::string& chunk) {
+        if (silent.load()) return "";
+        if (refuse_time.load() && chunk.rfind(":SL", 0) == 0) return "0";
         if (chunk.rfind(":GVP", 0) == 0) return "OnStep#";
         if (chunk.rfind(":GVN", 0) == 0) return "10.23a#";
         if (chunk.rfind(":GXEE", 0) == 0) return "1";
@@ -428,4 +434,84 @@ TEST_CASE("OnStep host clock - a re-sync gives up after the shared motion bound"
     CHECK(
         log.contains("Host clock stepped by 24507000 ms; the mount kept moving, so its clock is left alone: the next "
                      "host clock change or a client UTCDate write sets the mount clock"));
+}
+
+// A re-sync that finds the mount faulted leaves its clock alone, and one whose time write the mount refuses keeps the
+// mount's clock; both say so (#2885).
+TEST_CASE("OnStep host clock - a re-sync against a faulted mount or a refused time write leaves the mount clock",
+          "[onstep][clock]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    OnStepLog log;
+    Rig rig;
+    rig.connect();
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    SECTION("faulted") {
+        rig.mount->silent = true;
+        for (int i = 0; i < 3; ++i) {
+            (void)onstep::poll_status_now_for_testing(*rig.driver);  // three failed probes latch the fault
+        }
+        REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+        rig.driver->on_host_clock_changed(kStepped);
+        REQUIRE(rig.resync_done());
+        CHECK(log.contains("the mount is not answering, so its clock is left alone"));
+        CHECK(rig.time_writes() == 0);
+        rig.mount->silent = false;
+    }
+    SECTION("the time write is refused") {
+        rig.mount->refuse_time = true;
+        rig.driver->on_host_clock_changed(kStepped);
+        REQUIRE(rig.resync_done());
+        CHECK(log.contains("the mount clock re-sync failed, the mount keeps its own clock"));
+        CHECK(rig.driver->get_utc_date() == mount_power_up());
+    }
+}
+
+// A re-sync superseded by a newer host clock change before it takes the operation lock sends nothing (decision 0006
+// rule 6): only the newer one writes the mount clock. The seam holds the first body until the second has started, so
+// the supersede always lands first (#2885).
+TEST_CASE("OnStep host clock - a re-sync superseded before its lock leaves the write to the newer one",
+          "[onstep][clock]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    OnStepLog log;
+    Rig rig;
+    rig.connect();
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    std::atomic<int> entered{0};
+    std::atomic<bool> second_seen{false};
+    onstep::set_clock_resync_before_lock_hook_for_testing(*rig.driver, [&] {
+        if (entered.fetch_add(1) == 0) {
+            rig.driver->on_host_clock_changed(kStepped);  // a second step: its re-sync supersedes this one
+            second_seen = wait_until([&] { return entered.load() >= 2; }, seconds(5));
+        }
+    });
+    rig.driver->on_host_clock_changed(kStepped);
+    REQUIRE(wait_until([&] { return entered.load() >= 2; }, seconds(5)));
+    REQUIRE(rig.resync_done());
+    onstep::set_clock_resync_before_lock_hook_for_testing(*rig.driver, {});
+    CHECK(second_seen.load());
+    CHECK(rig.time_writes() == 1);
+    CHECK_FALSE(log.contains("a client wrote UTCDate since"));  // the newer re-sync wrote, not the superseded one
+}
+
+// A re-sync whose slot refuses to start (no thread) is logged, and the mount clock is left to the next change.
+TEST_CASE("OnStep host clock - a re-sync that cannot start is logged", "[onstep][clock]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    OnStepLog log;
+    Rig rig;
+    rig.connect();
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    std::string expected;
+    SECTION("a std::exception") {
+        onstep::set_clock_resync_spawn_for_testing(
+            *rig.driver, [](std::function<void()>) -> std::thread { throw std::runtime_error("no thread"); });
+        expected = "Could not start the mount clock re-sync: no thread";
+    }
+    SECTION("anything else") {
+        onstep::set_clock_resync_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread { throw 7; });
+        expected = "Could not start the mount clock re-sync";
+    }
+    rig.driver->on_host_clock_changed(kStepped);
+    CHECK(log.contains(expected));
+    CHECK_FALSE(onstep::clock_resync_running_for_testing(*rig.driver));
+    CHECK(rig.time_writes() == 0);
 }

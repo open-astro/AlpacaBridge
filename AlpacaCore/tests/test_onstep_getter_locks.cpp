@@ -382,7 +382,9 @@ TEST_CASE("OnStep getters - none waits behind the MoveAxis re-send tick", "[onst
 
     const auto waits = rig.clock.wait_count();
     rig.driver->move_axis(0, 1.0);
-    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));
+    // Both bodies the move starts, the re-send's and the cap's (#2651), must wait on the clock before it moves: with
+    // only one counted, the re-send body could register after the advance and miss its tick (#2942).
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 2, std::chrono::seconds(5)));
     const std::size_t moves = rig.mount->count(":Me#");
     rig.mount->latency_ms = static_cast<int>(kLatency.count());
     const std::size_t before = rig.mount->served();
@@ -467,7 +469,9 @@ TEST_CASE("OnStep getters - a MoveAxis ended between the re-send tick's reads an
 
     const auto waits = rig.clock.wait_count();
     rig.driver->move_axis(0, 1.0);
-    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));
+    // Both bodies the move starts, the re-send's and the cap's (#2651), must wait on the clock before it moves: with
+    // only one counted, the re-send body could register after the advance and miss its tick (#2942).
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 2, std::chrono::seconds(5)));
     const std::size_t moves = rig.mount->count(":Me#");
     std::atomic<bool> hook_ran{false};
     onstep::set_move_axis_resend_before_send_hook_for_testing(*rig.driver, [&] {
