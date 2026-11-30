@@ -65,6 +65,7 @@
 #include <utility>
 #include <vector>
 
+#include "../src/http/device_call.h"
 #include "route_table_stubs.h"
 #include "router_route_table_fixture.h"
 #include "test_assert.h"
@@ -952,6 +953,27 @@ int main() {
     }
     check_dispatch_reach(router);
     check_rejections(router);
+    {
+        // case: each device dispatcher answers a method it does not serve with NotImplemented (#2897)
+        // Check C proves no routed request falls through a dispatcher; the fallback stays for a
+        // table row added without its dispatcher arm, and this pins its answer.
+        alpacahttp::Request request;
+        EXPECT(request.parse("GET /x?ClientTransactionID=7 HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+        const alpacahttp::DeviceCall call(request, 3);
+        std::vector<std::string> failures;
+        for (const auto& stub : stubs) {
+            const std::string type(alpacacore::device_type_to_string(stub->get_device_type()));
+            const auto response = router.dispatch_device_method_for_test(stub, "nosuchmethod", call);
+            const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+            const std::string expected = "Method 'nosuchmethod' not yet implemented for " + type;
+            if (response.status_code() != 200 || json.is_discarded() ||
+                json.value("ErrorNumber", 0) != alpacacore::AlpacaError::NotImplemented ||
+                json.value("ErrorMessage", "") != expected || json.value("ClientTransactionID", 0) != 7) {
+                failures.push_back(type + " -> HTTP " + std::to_string(response.status_code()) + " " + response.body());
+            }
+        }
+        report("dispatcher fallback", failures);
+    }
     for (const auto& stub : stubs) {
         registry.unregister_device(stub->get_device_type(), kProbeDevice);
     }

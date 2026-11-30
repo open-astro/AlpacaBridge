@@ -237,6 +237,17 @@ int main() {
     case_imagebytes_header_fields();
     case_imagebytes_element_types();
     case_invalid_images_refused();
+    {
+        // case: JSON ImageArray refuses a frame too large to encode before reading its data (#2897)
+        // Both rank 2 and rank 3 at INT_MAX x INT_MAX need more than a size_t of text; the
+        // bound runs before the data-length check, so the empty data never decides it.
+        const int huge = std::numeric_limits<int>::max();
+        for (const int rank : {2, 3}) {
+            const auto overflow = refusal_of([&] { build_payload({{}, huge, huge, rank}, kJson); });
+            EXPECT(overflow.code == alpacacore::AlpacaError::DriverException);
+            EXPECT(overflow.message.find("JSON payload size overflows addressable memory") != std::string::npos);
+        }
+    }
     std::cout << "test_image_payload: all checks passed\n";
     return 0;
 }
