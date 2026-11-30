@@ -259,10 +259,9 @@ Response Router::dispatch_telescope_method(std::shared_ptr<alpacacore::Telescope
                 if (ss.fail()) {
                     throw_bad_request("Invalid UTC date format: " + date_str);
                 }
+                // get_time() takes at most four year digits, so timegm() cannot overflow a 64-bit
+                // time_t; its -1 is 1969-12-31T23:59:59, a valid instant, not a failure (#2897).
                 auto utc_time = timegm(&tm);
-                if (utc_time == static_cast<std::time_t>(-1)) {
-                    throw_bad_request("Failed to convert UTC date: " + date_str);
-                }
                 auto time_point = std::chrono::system_clock::from_time_t(utc_time) +
                     std::chrono::milliseconds(millis);
                 // open-astro#289: on an SBC with no NTP and no RTC this write is
