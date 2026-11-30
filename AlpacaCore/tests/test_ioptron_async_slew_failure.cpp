@@ -921,6 +921,32 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO that times out stops the mou
     driver->set_connected(false);
 }
 
+// Issue #2769: a synchronous GOTO waits for its own deadline, not the flat 300 s. From RA 0 h to RA 6 h at Dec -80
+// under the fake mount's south pole site, the longest axis turn is 90 degrees (the Dec axis turns 20 over the pole),
+// so the deadline is 2 x 90 / 6 + 10 = 40 s; the wait fails then and stops the mount.
+TEST_CASE("iOptron GOTO deadline - a short synchronous GOTO that never arrives fails at its own deadline",
+          "[ioptron][telescope][slewfailure][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_goto_tracks_off(true);  // the accepted GOTO reads status 2 (slewing) until it is stopped
+    mount.set_position(0.0, -80.0);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = safety_driver(mount, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const int stops_before = mount.count(":Q#");
+
+    const auto began = clock.now();
+    const std::exception_ptr error = run_stepping_clock(clock, [&] { driver->slew_to_coordinates(6.0, -80.0); });
+    const auto waited = clock.now() - began;
+    CHECK(contains(message_of(error), "SlewToCoordinates timed out"));
+    CHECK(waited >= std::chrono::seconds(40));
+    CHECK(waited < std::chrono::seconds(45));
+    CHECK(mount.count(":Q#") == stops_before + 1);
+    CHECK(std::abs(mount.ra_hours() - 6.0) < 1e-6);  // the fake landed at once; only its status said slewing
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    driver->set_connected(false);
+}
+
 // Issue #2396: a synchronous wait that another client's GOTO superseded does not own the mount. When it times out,
 // it sends no :Q# and leaves the newer GOTO's state alone: the newer GOTO keeps slewing.
 TEST_CASE("iOptron goto-safety - a superseded synchronous GOTO that times out does not stop the newer GOTO",

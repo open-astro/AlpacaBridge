@@ -4770,7 +4770,9 @@ TEST_CASE("iOptron motion bound - a MoveAxis whose cap cannot start is stopped a
     driver->set_connected(false);
 }
 
-TEST_CASE("iOptron motion bound - an async GOTO still slewing at 300 s is stopped with no client polling",
+// Issue #2769: the GOTO from RA 0 h, Dec 0 to RA 12 h, Dec 20 under the fake's south pole site gets 2 x 200 degrees
+// (the Dec axis over the pole) / 6 degree/s + 10 s = 76.7 s, not the flat 300 s.
+TEST_CASE("iOptron motion bound - an async GOTO still slewing at its deadline is stopped with no client polling",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
@@ -4785,12 +4787,12 @@ TEST_CASE("iOptron motion bound - an async GOTO still slewing at 300 s is stoppe
     REQUIRE(wait_for_goto_dispatch(mount));
     mount.set_system_status(2);  // the mount never reports the GOTO done
     REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
-    advance_polling(clock, std::chrono::seconds(299));
+    advance_polling(clock, std::chrono::seconds(75));
     CHECK(mount.count(":Q#") == 0);
 
     advance_polling(clock, std::chrono::seconds(2));
     CHECK(wait_until([&] { return mount.count(":Q#") == 1; }));
-    CHECK(contains(slewing_failure(*driver), "did not end within 300 s"));
+    CHECK(contains(slewing_failure(*driver), "did not end within 76 s"));
     driver->set_connected(false);
 }
 
@@ -4817,6 +4819,74 @@ TEST_CASE("iOptron motion bound - an async GOTO that landed is left alone at 300
     REQUIRE(wait_until([&] { return !io::motion_bound_watchdog_running_for_testing(*driver); }));
     CHECK(mount.count(":Q#") == 0);
     CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+// Issue #2769: a GOTO gets its own deadline, 2 x its longest axis turn / the top axis rate (6 degree/s) + 10 s, not
+// the flat 300 s. From RA 0 h to RA 6 h at Dec -80 under the fake's south pole site, the longest turn is the RA
+// axis's 90 degrees (either route; over the pole the Dec axis turns only 20), so the deadline is 40 s.
+TEST_CASE("iOptron GOTO deadline - a short async GOTO that never arrives is stopped at its own deadline",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    mount.set_position(0.0, -80.0);
+    mount.ignore_stops(0);  // modelled motion: the GOTO runs (status 2, the RA moves) until a :Q# stops it
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(6.0, -80.0));
+    REQUIRE(wait_for_goto_dispatch(mount));
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(39));
+    CHECK(mount.count(":Q#") == 0);
+    CHECK(mount.moving());
+
+    advance_polling(clock, std::chrono::seconds(2));
+    CHECK(wait_until([&] { return mount.count(":Q#") == 1; }));
+    CHECK_FALSE(mount.moving());
+    const double stopped_ra = mount.ra_hours();
+    CHECK(contains(slewing_failure(*driver), "did not end within 40 s"));
+    advance_polling(clock, std::chrono::seconds(5));
+    // The position stays where the stop left it.
+    CHECK(mount.ra_hours() == stopped_ra);
+    CHECK(contains(slewing_failure(*driver), "did not end within 40 s"));  // kept until the next command
+    driver->set_connected(false);
+}
+
+// Issue #2769: the deadline covers the meridian-flip route. The same GOTO is about 15 degrees on the sky, so a
+// great-circle deadline (2 x 15 / 6 + 10 = 15 s) would stop a mount that flips; the axis-turn deadline is 40 s. A
+// GOTO that lands at 30 s is not stopped.
+TEST_CASE("iOptron GOTO deadline - an async GOTO that arrives within its deadline is not stopped",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    mount.set_position(0.0, -80.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(6.0, -80.0));
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);  // slewing for 30 s
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(30));
+    mount.set_system_status(1);  // landed on the target, tracking
+    // Past the 40 s deadline.
+    advance_polling(clock, std::chrono::seconds(15));
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    REQUIRE(wait_until([&] { return !io::motion_bound_watchdog_running_for_testing(*driver); }));
+    CHECK(mount.count(":Q#") == 0);
+    CHECK(slewing_failure(*driver).empty());
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(std::abs(mount.ra_hours() - 6.0) < 1e-6);
+    CHECK(std::abs(mount.dec_degrees() + 80.0) < 1e-6);
     driver->set_connected(false);
 }
 
@@ -5061,8 +5131,10 @@ TEST_CASE("iOptron async landing gate - a mount that never settles is stopped at
     driver->set_connected(false);
 }
 
-// Issue #2760: the landing gate's own 300 s stop (sent by the state poll, not the watchdog) is verified too.
-TEST_CASE("iOptron async landing gate - a 300 s bound stop the mount ignored once is sent again",
+// Issue #2760: the landing gate's own deadline stop (sent by the state poll, not the watchdog) is verified too.
+// Issue #2769: the GOTO from RA 0 h, Dec 0 to RA 12 h, Dec 20 under the fake's south pole site gets 2 x 200 degrees
+// (the Dec axis over the pole) / 6 degree/s + 10 s = 76.7 s, not the flat 300 s.
+TEST_CASE("iOptron async landing gate - a deadline stop the mount ignored once is sent again",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/300.0);
     REQUIRE(mount.ok());
@@ -5082,8 +5154,8 @@ TEST_CASE("iOptron async landing gate - a 300 s bound stop the mount ignored onc
     CHECK(driver->get_slewing());
     poll_ticks(clock, 3);
     CHECK(driver->get_slewing());
-    advance_polling(clock, std::chrono::seconds(300));  // the state poll runs the landing gate to its bound
-    CHECK(contains(slewing_failure(*driver), "did not settle within 300 s"));
+    advance_polling(clock, std::chrono::seconds(70));  // the state poll runs the landing gate to its bound
+    CHECK(contains(slewing_failure(*driver), "did not settle within 76 s"));
     REQUIRE(mount.count(":Q#") >= 1);  // the stop check may already have sent its resend while the clock ran on
     CHECK(advance_verify_until(clock, [&] { return mount.count(":Q#") >= 2; }));
     // Issue #2762: the equatorial GOTO's verified stop ends with Tracking on.
@@ -5091,7 +5163,9 @@ TEST_CASE("iOptron async landing gate - a 300 s bound stop the mount ignored onc
     driver->set_connected(false);
 }
 
-TEST_CASE("iOptron motion bound - an async Alt/Az GOTO still slewing at 300 s is stopped with no client polling",
+// Issue #2769: Alt 45, Az 90 at this site is Dec -23.2, so the Dec axis over the south pole turns 156.8 degrees from
+// Dec 0, the longest turn: 2 x 156.8 / 6 degree/s + 10 s = 62.3 s.
+TEST_CASE("iOptron motion bound - an async Alt/Az GOTO still slewing at its deadline is stopped with no client polling",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
@@ -5111,12 +5185,12 @@ TEST_CASE("iOptron motion bound - an async Alt/Az GOTO still slewing at 300 s is
     REQUIRE(wait_for_goto_dispatch(mount));
     mount.set_system_status(2);  // the mount never reports the GOTO done
     REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
-    advance_polling(clock, std::chrono::seconds(299));
+    advance_polling(clock, std::chrono::seconds(61));
     CHECK(mount.count(":Q#") == 0);
 
     advance_polling(clock, std::chrono::seconds(2));
     CHECK(wait_until([&] { return mount.count(":Q#") == 1; }));
-    CHECK(contains(slewing_failure(*driver), "The slew did not end within 300 s"));
+    CHECK(contains(slewing_failure(*driver), "The slew did not end within 62 s"));
     CHECK(mount.count(":Q#") == 1);
     driver->set_connected(false);
 }
@@ -5211,7 +5285,9 @@ TEST_CASE("iOptron motion bound - a dead-man stop that the link loss refused is 
     driver->set_connected(false);
 }
 
-TEST_CASE("iOptron motion bound - an async GOTO whose status cannot be read at 300 s is stopped",
+// Issue #2769: the GOTO from RA 0 h, Dec 0 to RA 12 h, Dec 20 under the fake's south pole site gets 2 x 200 degrees
+// (the Dec axis over the pole) / 6 degree/s + 10 s = 76.7 s, not the flat 300 s.
+TEST_CASE("iOptron motion bound - an async GOTO whose status cannot be read at its deadline is stopped",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
@@ -5229,18 +5305,20 @@ TEST_CASE("iOptron motion bound - an async GOTO whose status cannot be read at 3
     REQUIRE(wait_for_goto_dispatch(mount));
     mount.set_system_status(2);
     REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
-    advance_polling(clock, std::chrono::seconds(299));
+    advance_polling(clock, std::chrono::seconds(75));
     mount.fail_next_reads(1);  // the bound's status read fails
     advance_polling(clock, std::chrono::seconds(2));
     CHECK(wait_until([&] { return mount.count(":Q#") == 1; }));
     REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
-    io::poll_state_now_for_testing(*driver);  // the paused poll's frame is 300 s old: one tick refreshes it
-    CHECK(contains(slewing_failure(*driver), "status could not be read at its 300 s bound"));
+    io::poll_state_now_for_testing(*driver);  // the paused poll's frame is 77 s old: one tick refreshes it
+    CHECK(contains(slewing_failure(*driver), "status could not be read at its 76 s bound"));
     CHECK(mount.count(":Q#") == 1);
     driver->set_connected(false);
 }
 
-TEST_CASE("iOptron motion bound - a 300 s cap stop the mount ignored once is sent again and verified",
+// Issue #2769: the GOTO from RA 0 h, Dec 0 to RA 12 h, Dec 20 under the fake's south pole site gets 2 x 200 degrees
+// (the Dec axis over the pole) / 6 degree/s + 10 s = 76.7 s, not the flat 300 s.
+TEST_CASE("iOptron motion bound - a deadline stop the mount ignored once is sent again and verified",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
@@ -5255,13 +5333,13 @@ TEST_CASE("iOptron motion bound - a 300 s cap stop the mount ignored once is sen
     REQUIRE(wait_for_goto_dispatch(mount));
     REQUIRE(mount.moving());
     REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
-    clock.advance(std::chrono::seconds(301));
+    clock.advance(std::chrono::seconds(77));
     REQUIRE(wait_until([&] { return mount.count(":Q#") == 1; }));
     CHECK(advance_verify_until(clock, [&] { return !mount.moving(); }));
     CHECK(advance_verify_until(clock, [&] { return false; }, std::chrono::seconds(4)) == false);
     CHECK(mount.count(":Q#") == 2);
     CHECK_FALSE(mount.moving());
-    CHECK(contains(slewing_failure(*driver), "did not end within 300 s"));
+    CHECK(contains(slewing_failure(*driver), "did not end within 76 s"));
     driver->set_connected(false);
 }
 
@@ -5328,11 +5406,11 @@ TEST_CASE("iOptron motion bound - a slew-bound stop of an equatorial GOTO leaves
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(12.0, 20.0));
     REQUIRE(wait_for_goto_dispatch(mount));  // the fake reports status 2 (slewing, not tracking) until :Q#
     REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
-    clock.advance(std::chrono::seconds(301));
+    clock.advance(std::chrono::seconds(77));
     REQUIRE(wait_until([&] { return mount.count(":Q#") == 1; }));
     CHECK(advance_verify_until(clock, [&] { return mount.count(":ST1#") == restores_before + 1; }));
     CHECK(last_command_index(mount, ":ST1#") > last_command_index(mount, ":Q#"));
-    CHECK(contains(slewing_failure(*driver), "did not end within 300 s"));
+    CHECK(contains(slewing_failure(*driver), "did not end within 76 s"));
     driver->abort_slew();
     CHECK(driver->get_tracking());
     driver->set_connected(false);
