@@ -214,7 +214,7 @@ int main(int argc, char** argv) {
         if (selected == "late") {
             SocketPair sockets;
             send_mode = SendMode::BusyPastDeadline;
-            poll_error = ENOMEM;  // a poll would fail the case with the wrong errno
+            poll_error = ENOMEM;             // a poll would fail the case with the wrong errno
             expires = Clock::now() + 100ms;  // room for the first deadline check, which must pass
             EXPECT(!alpacahttp::util::socket_send_allv(sockets.fd[0], "head", 4, "body", 4, expires, 1s));
             EXPECT(errno == ETIMEDOUT);
