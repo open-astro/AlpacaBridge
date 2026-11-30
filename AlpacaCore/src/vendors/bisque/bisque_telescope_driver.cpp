@@ -70,6 +70,12 @@ constexpr auto kMaxAsyncSlewDuration = std::chrono::seconds(300);
 constexpr auto kFailedStopRetry = std::chrono::seconds(10);
 constexpr int kAbortRounds = 3;
 
+// #2719: nobody has recorded what IsSlewComplete reads right after an asynchronous SlewToRaDec. A "complete" read
+// off target while the mount is far from its target, still at its start position, or at an unknown start may come
+// before the motion starts, so it is a landing only once the slew is this old (complete_predates_motion_locked()).
+// Any other "complete" lands at once (decision 0022 rule 3). 8 s is the hold the driver kept before #2719.
+constexpr auto kSlewStartGrace = std::chrono::seconds(8);
+
 // One polled frame of operational state. Small and copyable: the snapshot copies it under its mutex. A field the
 // last read could not fill keeps its previous value; an explicit unavailable UTC mode clears its anchor.
 struct PolledFrame {
@@ -1537,6 +1543,12 @@ private:
     // Every motion start clears AtHome, which only FindHome sets (ITelescopeV4, #2461): the four equatorial slews
     // here, and MoveAxis, Park, PulseGuide and Tracking on at their own sites.
     void note_slew_started_locked() {
+        // #2719: a frame sampled while an earlier slew moved, or before it came to rest, is not this slew's start.
+        const auto held = polled_.read();
+        slew_start_ = held && held->value.equatorial_known && !slewing_cached_ && !rest_unpublished_
+                          ? std::optional<util::MountPosition>({held->value.ra_hours, held->value.dec_degrees})
+                          : std::nullopt;
+        rest_unpublished_ = false;
         leave_home_locked();
         slewing_cached_ = true;
         slew_poll_error_.clear();
@@ -1546,7 +1558,22 @@ private:
             "The slew did not end within " +
             std::to_string(std::chrono::duration_cast<std::chrono::seconds>(kMaxAsyncSlewDuration).count()) + " s";
         landing_ = util::LandingGate(slew_target_, clock_.now());  // each slew lands on its own target
+        slew_started_at_ = clock_.now();
         drop_poll_in_flight_locked();
+    }
+
+    // #2719: true while a "complete" read with the mount at `at` may predate the motion (kSlewStartGrace): the
+    // mount is off its target and either far from it, still at the slew's start, or at a start nobody knows.
+    bool complete_predates_motion_locked(const util::MountPosition& at, const util::MountPosition& target) const {
+        if (clock_.now() - slew_started_at_ >= kSlewStartGrace) {
+            return false;
+        }
+        const double off_target = util::axis_miss_arcsec(at, target);
+        if (off_target <= util::kStillToleranceArcsec) {
+            return false;
+        }
+        return off_target > util::kLandingFarMissArcsec || !slew_start_ ||
+               util::axis_miss_arcsec(at, *slew_start_) <= util::kStillToleranceArcsec;
     }
 
     // The slew state a SlewToRaDec replaces (decision 0022 rule 2). The window and Slewing are armed before the
@@ -1686,11 +1713,10 @@ private:
         }
     }
 
-    // True when the poll should ask TheSkyX whether an async slew is complete: one is in flight, its force window
-    // is over, and no control-path wait (SlewToCoordinates) is polling it already.
+    // True when the poll should ask TheSkyX whether an async slew is complete: one is in flight and no control-path
+    // wait (SlewToCoordinates) is polling it already. The hold window is not read (decision 0022 rule 3, #2719).
     bool slew_poll_due_locked() const {
-        return slewing_cached_ && !slew_hold_.active(clock_.now()) && slew_waiters_ == 0 &&
-               !(manual_axis_slewing_[0] || manual_axis_slewing_[1]);
+        return slewing_cached_ && slew_waiters_ == 0 && !(manual_axis_slewing_[0] || manual_axis_slewing_[1]);
     }
 
     struct SlewWaitGuard {
@@ -1765,7 +1791,9 @@ private:
                 slew_poll_error_.clear();
                 // A slew the driver had to stop (a stored failure) ends where the stop left it: no landing to check.
                 if (slew_complete && motion_error_.empty()) {
-                    land_async_slew_locked(landing_at);
+                    if (!complete_predates_motion_locked(landing_at, slew_target_)) {
+                        land_async_slew_locked(landing_at);
+                    }
                 } else if (slew_complete) {
                     slewing_cached_ = false;
                 }
@@ -1783,6 +1811,7 @@ private:
             return;
         }
         slewing_cached_ = false;
+        slew_hold_.clear();  // landed: decision 0022 rule 2
         if (landing == util::Landing::FarMiss) {
             motion_error_ = far_miss_text("SlewToCoordinatesAsync", at, slew_target_);
             ALPACA_LOG_WARN("Bisque", motion_error_);
@@ -1843,14 +1872,11 @@ private:
     }
 
     // slewing_cached_ alone is not enough: it stays set until a poll tick or a wait loop sees the slew complete,
-    // so ask TheSkyX past the force window. A failed
+    // so ask TheSkyX, inside the hold window too (decision 0022 rule 3, #2719). A failed
     // poll proves nothing either way; the IsTracking read then decides. Lock handling as check_tracking_for_slew().
     bool own_slew_in_flight(std::unique_lock<std::mutex>& lock) {
         if (!slewing_cached_) {
             return false;
-        }
-        if (slew_hold_.active(clock_.now())) {
-            return true;
         }
         bool complete = false;
         lock.unlock();
@@ -1865,11 +1891,20 @@ private:
         if (!complete) {
             return true;
         }
+        // A "complete" with the served position still at the start may predate the motion (#2719).
+        const auto held = polled_.read();
+        if (held && held->value.equatorial_known &&
+            complete_predates_motion_locked({held->value.ra_hours, held->value.dec_degrees}, slew_target_)) {
+            return true;
+        }
         // No slew start or abort wrote meanwhile: both callers hold initiator_mutex_, as every slew_claim_ writer does.
         // No measurement here: an initiator is timed against the 1 s target, and a retarget starts a new slew at
         // once. Drop the tick in flight; the next poll publishes the position.
         drop_poll_in_flight_locked();
         slewing_cached_ = false;
+        // No frame shows where it came to rest (#2719).
+        rest_unpublished_ = true;
+        slew_hold_.clear();  // landed: decision 0022 rule 2
         slew_poll_error_.clear();
         return false;
     }
@@ -1939,6 +1974,15 @@ private:
             if (complete) {
                 // The position read after the stop is published first; Slewing clears in the next mutex_ hold.
                 const auto reading = publish_measurement();
+                lock.lock();
+                const bool early = reading && complete_predates_motion_locked(reading->position, target);
+                lock.unlock();
+                if (early) {  // #2719: the mount has not left its start position yet
+                    clock_.sleep_for(std::chrono::seconds(1));
+                    lock.lock();
+                    check_connected();
+                    continue;
+                }
                 const auto outcome = landing.feed(reading);
                 if (outcome == util::Landing::Settling) {
                     clock_.sleep_for(util::kStillSampleSpacing);
@@ -2802,6 +2846,12 @@ private:
     util::MountPosition slew_target_{0.0, 0.0};
     std::string slew_stop_reason_;
     util::LandingGate landing_{{0.0, 0.0}, util::MotionTime{}};
+    // #2719, under mutex_: where and when the slew in flight started (the served position; nullopt when unknown).
+    std::optional<util::MountPosition> slew_start_;
+    util::MotionTime slew_started_at_{};
+    // #2719, under mutex_: own_slew_in_flight() landed a slew no published frame has shown at rest yet. A later
+    // frame does not clear it: the next slew start then only treats its start as unknown (the 8 s grace).
+    bool rest_unpublished_ = false;
     uint64_t session_ = 0;  // bumped by every connect and disconnect: a stop's late write checks it
     bool relink_abort_pending_ = false;
     bool relink_move_stop_pending_ = false;
