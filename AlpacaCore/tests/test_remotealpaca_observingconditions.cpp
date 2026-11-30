@@ -27,9 +27,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -657,6 +659,9 @@ TEST_CASE("Remote Alpaca self-loop check - loopback, local and wildcard addresse
     const std::vector<remote::ServerAddress> bound{{"127.0.0.1", 6800}};
     CHECK(remote::self_loop_refusal("127.0.0.1", 6800, bound).has_value());
     CHECK_FALSE(remote::self_loop_refusal("127.0.0.2", 6800, bound).has_value());
+    // An IPv4 address written as IPv6 (v4-mapped) is that IPv4 address.
+    CHECK(remote::self_loop_refusal("::ffff:127.0.0.1", 6800, bound).has_value());
+    CHECK_FALSE(remote::self_loop_refusal("::ffff:127.0.0.2", 6800, bound).has_value());
 }
 
 TEST_CASE("Remote Alpaca ObservingConditions Driver - the poll waits on the task clock and a disconnect ends it",
@@ -737,4 +742,58 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a refused Refresh racing a
     CHECK(rig.driver->get_connected());
     CHECK(rig.driver->get_link_fault().empty());
     CHECK(rig.driver->get_temperature() == 19.0);
+}
+
+TEST_CASE("Remote Alpaca ObservingConditions Driver - Connect fails when the upstream still reports Connected false",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        if (request.method == "GET" && request.url.find("/connected?") != std::string::npos) {
+            return alpacacore::util::HttpResponse{
+                200,
+                R"({"Value":false,"ClientTransactionID":0,"ServerTransactionID":1,"ErrorNumber":0,"ErrorMessage":""})",
+                {}};
+        }
+        return rig.upstream.answer(request);
+    });
+    const std::string text =
+        alpaca_error_message([&] { rig.driver->set_connected(true); }, AlpacaError::DriverException);
+    CHECK(text == "Upstream 127.0.0.1:11111 device 0 still reports Connected false after Connect");
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.upstream.calls("disconnect") == 1);  // the forwarded Connect is taken back
+}
+
+// The upstream's own Platform 7 Connect is bounded at 30 s on the task clock, asked every 100 ms.
+TEST_CASE("Remote Alpaca ObservingConditions Driver - Connect gives up on an upstream still connecting after 30 s",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.upstream.set("connecting", "true");
+    rig.driver->connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, kRendezvous));
+    rig.clock.advance(std::chrono::milliseconds(29900));
+    REQUIRE(rig.clock.wait_for_woken_settled(kRendezvous));
+    CHECK(rig.driver->get_connecting());
+    rig.clock.advance(std::chrono::milliseconds(100));
+    CHECK(alpacacore::test::wait_until([&] { return !rig.driver->get_connecting(); }));
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.driver->get_last_connect_error() == "Upstream 127.0.0.1:11111 device 0 was still connecting after 30 s");
+    CHECK(rig.upstream.calls("disconnect") == 1);
+}
+
+TEST_CASE("Remote Alpaca ObservingConditions Driver - a state poll that cannot start fails the Connect",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    remote::set_poll_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    const std::string text =
+        alpaca_error_message([&] { rig.driver->set_connected(true); }, AlpacaError::DriverException);
+    CHECK(text == "Upstream 127.0.0.1:11111 device 0 state poll did not start");
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.upstream.calls("disconnect") == 1);
+    CHECK_FALSE(rig.upstream.upstream_connected());
+    // A poll thread again: the next Connect works.
+    remote::set_poll_spawn_for_testing(*rig.driver,
+                                       [](std::function<void()> body) { return std::thread(std::move(body)); });
+    rig.connect();
 }

@@ -2996,13 +2996,10 @@ public:
     // reports the acknowledged stop as before rather than fail it.
     void start_stop_check(std::unique_lock<std::mutex>& lock, const char* who) {
         set_slewing_locked(true);
-        const auto first_stop_sent = clock_.now();
         const util::MotionClaim watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
         lock.unlock();
         try {
-            abort_verify_.start([this, watch, first_stop_sent](util::OperationContext& ctx) {
-                verify_abort_stop(ctx, watch, first_stop_sent);
-            });
+            abort_verify_.start([this, watch](util::OperationContext& ctx) { verify_abort_stop(ctx, watch); });
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("Celestron", std::string(who) + ": the stop check did not start: " + e.what());
             lock.lock();
@@ -3012,61 +3009,59 @@ public:
         lock.lock();
     }
 
-    // The body of AbortSlew's verified stop. Reads the mount's motion flag and its position with mutex_ free; a read
-    // that fails proves nothing. Writes only while it still owns the mount: a newer initiator or a disconnect owns the
-    // state otherwise (decision 0006 rule 6).
-    void verify_abort_stop(util::OperationContext& ctx, const util::MotionClaim& watch,
-                           util::TaskClock::clock::time_point first_stop_sent) {
-        util::StopVerifier verifier(first_stop_sent);
+    // The body of AbortSlew's verified stop, on util::run_verified_stop() (#2966). The caller already sent the stops,
+    // so the first send_stop is skipped. Every hook checks under mutex_ that the body still owns the mount (a newer
+    // initiator, a stop or a disconnect owns it otherwise, decision 0006 rule 6), then reads or sends with mutex_
+    // free (decision 0016); a body that owns nothing reads nothing, sends nothing and writes nothing, and never
+    // cancels the slot, which may hold a newer check.
+    void verify_abort_stop(util::OperationContext& ctx, const util::MotionClaim& watch) {
         const auto owns = [this, &ctx, &watch] { return body_owns_locked(ctx) && !lost_locked(watch); };
-        while (ctx.wait_for(util::kStopVerifyPollInterval)) {
+        bool first_stop_already_sent = true;
+        util::StopVerifyHooks hooks;
+        hooks.send_stop = [&] {
+            if (std::exchange(first_stop_already_sent, false)) return;
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (!owns()) return;
+            const std::string stop_error = stop_park_slew(lock, owns);
+            if (!stop_error.empty()) {
+                ALPACA_LOG_WARN("Celestron", "AbortSlew: the resent stop failed: " + stop_error);
+            }
+        };
+        hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
             bool hc = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!owns()) return std::nullopt;
+                hc = hc_available_;
+            }
+            auto& protocol = CelestronProtocolWrapper::instance();
+            // As the slew body polls: the hand controller's GOTO flag, else both motor controllers' slew-done.
+            // The flag alone never verifies: the position must also hold still.
+            const bool moving =
+                hc ? protocol.is_goto_in_progress() : (!protocol.is_slew_done(0) || !protocol.is_slew_done(1));
+            return util::MotionStatusReading{moving, clock_.now()};
+        };
+        hooks.read_position = [&]() -> std::optional<util::PositionReading> {
             SamplePlan plan;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (!owns()) return;
-                hc = hc_available_;
+                if (!owns()) return std::nullopt;
                 plan = sample_plan_locked(false);
                 plan.read_slewing = false;
             }
-            std::optional<util::MotionStatusReading> status;
-            std::optional<util::PositionReading> position;
-            try {
-                auto& protocol = CelestronProtocolWrapper::instance();
-                // As the slew body polls: the hand controller's GOTO flag, else both motor controllers' slew-done.
-                // The flag alone never verifies: the position must also hold still.
-                const bool moving =
-                    hc ? protocol.is_goto_in_progress() : (!protocol.is_slew_done(0) || !protocol.is_slew_done(1));
-                status = util::MotionStatusReading{moving, clock_.now()};
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): an unknown status proves nothing
-            }
-            try {
-                const Sample sample = sample_raw(plan);
-                position = util::PositionReading{{sample.ra_hours, sample.dec_degrees}, clock_.now()};
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a failed read proves nothing
-            }
-            std::unique_lock<std::mutex> lock(mutex_);
+            const Sample sample = sample_raw(plan);
+            return util::PositionReading{{sample.ra_hours, sample.dec_degrees}, clock_.now()};
+        };
+        try {
+            if (!util::run_verified_stop(ctx, clock_, hooks)) return;  // cancelled or superseded: the new owner's
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (owns()) set_slewing_locked(false);
+        } catch (const AlpacaException& ex) {
+            std::lock_guard<std::mutex> lock(mutex_);
             if (!owns()) return;
-            switch (verifier.feed(clock_.now(), status, position)) {
-                case util::StopStep::Verified:
-                    set_slewing_locked(false);
-                    return;
-                case util::StopStep::Failed:
-                    last_home_error_.clear();
-                    last_slew_error_ = util::kStopNotVerifiedText;
-                    ALPACA_LOG_ERROR("Celestron", last_slew_error_);
-                    return;
-                case util::StopStep::Resend: {
-                    const std::string stop_error = stop_park_slew(lock, owns);
-                    if (!stop_error.empty()) {
-                        ALPACA_LOG_WARN("Celestron", "AbortSlew: the resent stop failed: " + stop_error);
-                    }
-                    verifier.stop_resent(clock_.now());
-                    break;
-                }
-                case util::StopStep::Wait:
-                    break;
-            }
+            last_home_error_.clear();
+            last_slew_error_ = ex.what();
+            ALPACA_LOG_ERROR("Celestron", last_slew_error_);
         }
     }
 

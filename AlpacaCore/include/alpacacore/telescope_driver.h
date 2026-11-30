@@ -222,6 +222,14 @@ public:
      */
     bool stop_motion_if_client_silent(std::chrono::steady_clock::time_point now,
                                       std::chrono::milliseconds interval) noexcept {
+        return stop_motion_if_client_silent_impl(now, interval, []() noexcept {});
+    }
+
+protected:
+    // Tests use before_clear to place client activity between the elapsed check and the flag clear.
+    template <typename BeforeClear>
+    bool stop_motion_if_client_silent_impl(std::chrono::steady_clock::time_point now,
+                                           std::chrono::milliseconds interval, BeforeClear before_clear) noexcept {
         if (interval <= std::chrono::milliseconds::zero()) {
             return false;
         }
@@ -255,6 +263,7 @@ public:
         // One probe per silence episode: clear the flag before doing any
         // mount I/O, so a burst of ticks while the check itself is running
         // does not re-enter.
+        before_clear();
         silence_check_pending_.store(false);
         // A client that resumed talking (or a request that went in-flight)
         // between the elapsed check above and the clear just now would have
@@ -360,6 +369,7 @@ public:
         return true;
     }
 
+public:
     /**
      * @brief This telescope's per-client MoveAxis lease book (open-astro#2771).
      *

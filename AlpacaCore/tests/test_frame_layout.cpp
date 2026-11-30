@@ -130,3 +130,8 @@ TEST_CASE("Frame layout - invalid dimensions are refused", "[frame_layout][unit]
     require_refusal([&] { build(src, FrameFormat::Mono8, 1, 2, 2, {0, 0, 2, 2}); }, "invalid dimensions");
     require_refusal([&] { build(src, FrameFormat::Mono8, 2, 2, 2, {-1, 0, 2, 2}); }, "invalid dimensions");
 }
+
+// open-astro#2896
+TEST_CASE("Frame layout - a format outside the enum has no bytes per pixel", "[util][frame_layout]") {
+    CHECK(alpacacore::util::frame_format_bytes_per_pixel(static_cast<alpacacore::util::FrameFormat>(99)) == 0);
+}

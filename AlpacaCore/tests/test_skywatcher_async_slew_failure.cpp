@@ -875,8 +875,9 @@ TEST_CASE("SkyWatcher async - a cancelled slew body whose stop the board refused
     driver->set_connected(false);
 }
 
-// open-astro#2407: a failed status read is not a stopped axis. The AbortSlew check reads both axes back; when the
-// last read it gets fails, Slewing raises "could not be confirmed" and the stop is owed to the next connect.
+// open-astro#2407, #2966: a failed status read is not a stopped axis. Here AbortSlew's ":L" stops Dec, but every
+// status read of the stop check fails, so nothing confirms the stop: after util::kStopResendRounds stops Slewing
+// raises util::kStopNotVerifiedText, and the next connect owes the stop.
 TEST_CASE("SkyWatcher async - an AbortSlew whose status reads fail is not confirmed and stays owed",
           "[skywatcher][async][abort][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;
@@ -885,25 +886,27 @@ TEST_CASE("SkyWatcher async - an AbortSlew whose status reads fail is not confir
     auto driver = connected_driver(mount, clock);
     driver->move_axis(1, 1.0);
     REQUIRE(mount.axis_running(2));
-    // Paused, the poll reads nothing, so the check's own reads are the only ones and the link latch (three failed
-    // exchanges in a row) is not reached: fail, good, fail.
+    // Paused, the poll reads nothing, so the check's own reads are the only ones. Only RA's status reply fails, once
+    // per poll, and the position reads between succeed, so the link latch (three failed exchanges in a row) is not
+    // reached.
     sw::set_status_poll_paused_for_testing(*driver, true);
-    mount.ignore_instant_stops(2, 10);
+    const int stops_before = mount.stop_count(2);
     driver->abort_slew();
-    const auto check_poll = [&](bool fail_read) {
-        if (fail_read) mount.fail_status_replies(1, 1);
+    REQUIRE_FALSE(mount.axis_running(2));
+    std::string message;
+    for (int poll = 0; poll < 20 && read_slewing(*driver, &message) != SlewingRead::Threw; ++poll) {
+        mount.fail_status_replies(1, 1);
         REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // the paused poll and the check
         clock.advance(std::chrono::milliseconds(250));
         REQUIRE(clock.wait_for_woken_settled(kRendezvous));
-    };
-    check_poll(true);
-    check_poll(false);
-    check_poll(true);
-    std::string message;
-    REQUIRE(read_slewing(*driver, &message) != SlewingRead::True);
-    CHECK(message.find("could not be confirmed (status reads failed)") != std::string::npos);
-    REQUIRE(mount.axis_running(2));
+    }
+    REQUIRE(read_slewing(*driver, &message) == SlewingRead::Threw);
+    CHECK(message == alpacacore::util::kStopNotVerifiedText);
+    CHECK(mount.stop_count(2) - stops_before == alpacacore::util::kStopResendRounds);
     sw::set_status_poll_paused_for_testing(*driver, false);
+    // Owed: Dec found running at the next connect is stopped, which a connect with no link-loss stamp otherwise
+    // leaves alone.
+    mount.set_axis_running(2, true);
     reconnect_through_refused_disconnect_stop(*driver, mount);
     CHECK_FALSE(mount.axis_running(2));
     driver->set_connected(false);
@@ -1219,6 +1222,95 @@ TEST_CASE("SkyWatcher async - an AbortSlew whose stop check does not start raise
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
     CHECK(message.find("AbortSlew: the stop could not be confirmed") != std::string::npos);
     CHECK(mount.axis_running(2));  // the fake still runs: only the check would have resent the stop
+    driver->set_connected(false);
+}
+
+// #2966: the AbortSlew stop check runs on util::run_verified_stop(). A status that reads "not running" is not a
+// stopped axis while its position still moves: the check sends ":L" again. Dec's first ":L" is acked and ignored, and
+// ":f" reads Dec at rest all the time.
+TEST_CASE("SkyWatcher AbortSlew - a stop whose status reads stopped while the axis still moves is sent again (#2966)",
+          "[skywatcher][async][abort][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    const int stops_before = mount.stop_count(2);
+    mount.ignore_instant_stops(2, 1);
+    mount.hide_running(2, true);
+    driver->abort_slew();
+    REQUIRE(run_clock_until(clock, [&] { return !mount.axis_running(2); }, std::chrono::milliseconds(3000)));
+    CHECK(mount.stop_count(2) - stops_before == 2);
+    // Slewing reads false at once (":f" hides the motion, so AbortSlew set no braking watch): it does not show the
+    // check's end. Step until only the status poll waits, so the check verified and ended; one jump past its budget
+    // would give it a single read in the round and a correct third stop (#2988).
+    REQUIRE(
+        run_clock_until(clock, [&] { return clock.waiter_count() == kPollerWaiter; }, std::chrono::milliseconds(3000)));
+    clock.advance(std::chrono::seconds(4));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    CHECK(mount.stop_count(2) - stops_before == 2);
+    driver->set_connected(false);
+}
+
+// #2966: a stop that never verifies (":f" reads Dec at rest, the position runs on through every ":L") leaves
+// util::kStopNotVerifiedText for Slewing after util::kStopResendRounds stops, and the next connect owes the stop.
+TEST_CASE("SkyWatcher AbortSlew - a stop that never verifies leaves the not-verified text for Slewing (#2966)",
+          "[skywatcher][async][abort][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    const int stops_before = mount.stop_count(2);
+    mount.ignore_instant_stops(2, 10);
+    mount.hide_running(2, true);
+    driver->abort_slew();
+    std::string message;
+    REQUIRE(run_clock_until(
+        clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; }, std::chrono::milliseconds(5000)));
+    CHECK(message == alpacacore::util::kStopNotVerifiedText);
+    CHECK(mount.stop_count(2) - stops_before == alpacacore::util::kStopResendRounds);
+    REQUIRE(mount.axis_running(2));
+    mount.hide_running(2, false);
+    mount.ignore_instant_stops(2, 0);
+    reconnect_through_refused_disconnect_stop(*driver, mount);
+    CHECK_FALSE(mount.axis_running(2));  // the stop owed since the check failed went out on the connect
+    driver->set_connected(false);
+}
+
+// #2966 (the review of OnStep's #2944): a GoTo that starts in the gap between AbortSlew and its stop check's start
+// owns the axes. The check, started late, sends no stop into the GoTo and leaves no error.
+TEST_CASE("SkyWatcher AbortSlew - a stop check that starts after a newer GoTo sends nothing (#2966)",
+          "[skywatcher][async][abort][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    auto gate = std::make_shared<std::promise<void>>();
+    std::shared_future<void> opened = gate->get_future().share();
+    sw::set_abort_verify_spawn_for_testing(*driver, [opened](std::function<void()> body) {
+        return std::thread([opened, body = std::move(body)] {
+            opened.wait();
+            body();
+        });
+    });
+    mount.ignore_instant_stops(2, 1);  // AbortSlew's ":L": acked, Dec runs on, so an owning check would resend
+    driver->abort_slew();
+    const double lst = driver->get_sidereal_time();
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(std::fmod(lst - 2.0 + 24.0, 24.0), 40.0));
+    const int instant_stops_before = mount.frames_seen('L');  // the GoTo's own stops are ":K"
+    gate->set_value();
+    std::string message;
+    REQUIRE(run_clock_until(
+        clock, [&] { return read_slewing(*driver, &message) != SlewingRead::True; }, std::chrono::milliseconds(60000)));
+    CHECK(read_slewing(*driver, &message) == SlewingRead::False);
+    CHECK(mount.frames_seen('L') == instant_stops_before);
+    CHECK(std::abs(driver->get_declination() - 40.0) < 0.05);
     driver->set_connected(false);
 }
 

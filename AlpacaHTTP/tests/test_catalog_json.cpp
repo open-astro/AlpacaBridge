@@ -33,6 +33,7 @@
 #include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/error_handling.h>
 
+#include <array>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -331,6 +332,34 @@ int main() {
         DeviceCatalog unlabelled;
         unlabelled.add(tc::make_schema());
         EXPECT(!cj::describe_json(unlabelled)[0].contains("vendorLabel"));
+    }
+
+    {
+        // case: unknown catalog field metadata uses the string and plain descriptor defaults
+        using alpacacore::catalog::Field;
+        using alpacacore::catalog::FieldRef;
+        using alpacacore::catalog::Role;
+        const Field<std::string> declared{.key = "label",
+                                          .default_value = "preserved",
+                                          .applies_when = {},
+                                          .record_fields = {},
+                                          .allowed_values = {},
+                                          .min = {},
+                                          .max = {}};
+        FieldRef fallback = declared.ref();
+        fallback.kind = static_cast<FieldRef::Kind>(255);
+        fallback.role = static_cast<Role>(255);
+        const std::array fields{fallback};
+        auto description = tc::make_schema();
+        description.fields = fields;
+        DeviceCatalog catalog;
+        catalog.add(description);
+        const auto described = cj::describe_json(catalog);
+        const auto& label = field_named(described.at(0), "label");
+        EXPECT(label.at("type") == "string");
+        EXPECT(label.at("role") == "Plain");
+        EXPECT(label.at("default") == "preserved");
+        EXPECT(label.at("secret") == false);
     }
 
     // 7. The raw reads of vendor / deviceType / deviceNumber, before a descriptor

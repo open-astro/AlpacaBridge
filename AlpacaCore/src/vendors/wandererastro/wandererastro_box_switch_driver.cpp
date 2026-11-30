@@ -130,14 +130,12 @@ public:
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
         if (connected_.load()) {
-            try {
-                // Tear down directly rather than via the virtual set_connected(),
-                // which must not be dispatched during destruction.
-                protocol_.disconnect();
-                connected_.store(false);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("WandererAstro", "Error during WandererBox destruction: " + std::string(e.what()));
-            }
+            // Tear down directly rather than via the virtual set_connected(),
+            // which must not be dispatched during destruction. The wrapper's
+            // disconnect() does not throw: it joins its own thread, takes its
+            // own locks and closes through the noexcept SerialLink::close().
+            protocol_.disconnect();
+            connected_.store(false);
         }
     }
 
@@ -487,9 +485,8 @@ private:
             case kProbe2Temp:
                 return s.probe_temps[1];
             case kProbe3Temp:
+            default:  // validate_switch_id() gates ids: only kProbe3Temp gets here
                 return s.probe_temps[2];
-            default:
-                return 0.0;  // unreachable — validate_switch_id gates ids
         }
     }
 
@@ -519,11 +516,11 @@ private:
             case kUsb31_3:
             case kUsb20_13:
             case kUsb20_46:
+            default:
+                // set_switch_value() rejects read-only ids before here; any other
+                // id is outside the USB groups, which set_usb() refuses.
                 protocol_.set_usb(id - kUsb31_1, on);
                 break;
-            default:
-                // Read-only ids are rejected in set_switch_value before here.
-                throw AlpacaException("Switch is read-only", AlpacaError::NotImplemented);
         }
     }
 

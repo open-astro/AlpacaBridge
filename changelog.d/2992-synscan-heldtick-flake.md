@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **The SynScan held-tick cases step the clock only while the slew waits on it** (issue #2992). The `HuntOnTheLine` fixture in `test_synscan_goto_landing.cpp` reads which threads wait on the fake clock before the slew starts (the paused status poll). Its stepping loop then advances the clock only while another thread waits on it. Before, the parked poll alone let virtual time grow with the real time a loaded host took. Past 30 s of virtual time the driver correctly called the never-renewed link lost, so "a status tick held past its bound does not renew the served frame" read an empty DeviceState TimeStamp. The asserts did not change.

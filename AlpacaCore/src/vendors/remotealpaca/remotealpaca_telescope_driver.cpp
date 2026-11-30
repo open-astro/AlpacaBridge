@@ -19,6 +19,7 @@
 //   served advanced by the frame's age, UTCDate through util::UtcOffset anchored where it was read (decision 0014).
 //   While this server's RightAscensionRate or DeclinationRate offset runs, RightAscension and Declination serve the
 //   rate-offset model (util/rate_offset_model.h, #2923): the frame's position plus the offsets times its age.
+//   Altitude and Azimuth then move with that position (#2968).
 // - What the Connect reads once (Settings): the capabilities, CanMoveAxis and AxisRates per axis, the alignment, the
 //   optics, the site, the rates, the targets, DoesRefraction and SlewSettleTime. They change only by a write, so this
 //   server's writes write them through; a change another client makes upstream shows at the next Connect.
@@ -69,6 +70,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -507,8 +509,9 @@ public:
     double get_declination() const override {
         return served_position(&Frame::declination, &util::RateOffsetAnchor::dec_degrees);
     }
-    double get_altitude() const override { return served(&Frame::altitude); }
-    double get_azimuth() const override { return served(&Frame::azimuth); }
+    // Altitude and Azimuth: the frame as read, or moved with the model's position while it runs (#2968).
+    double get_altitude() const override { return served_horizontal(&Frame::altitude, true); }
+    double get_azimuth() const override { return served_horizontal(&Frame::azimuth, false); }
     bool get_tracking() const override { return served(&Frame::tracking); }
     bool get_at_park() const override { return served(&Frame::at_park); }
     bool get_at_home() const override { return served(&Frame::at_home); }
@@ -804,6 +807,14 @@ public:
     // Set while no command runs; a caller that waits for an earlier command calls it first.
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
 
+    void set_command_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        proxy_.set_command_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_move_axis_cap_spawn(const std::function<std::thread(std::function<void()>)>& spawn) {
+        for (auto& cap : move_axis_cap_) cap->set_spawn_for_testing(spawn);
+    }
+
 protected:
     // DeviceState's TimeStamp is when the served frame was measured, not the request time (decision 0010).
     std::optional<std::chrono::nanoseconds> device_state_age() const override {
@@ -825,7 +836,7 @@ private:
         }
     }
 
-    void refuse_synchronous_slew(const char* member, const char* async_member) const {
+    [[noreturn]] void refuse_synchronous_slew(const char* member, const char* async_member) const {
         proxy_.require_connected();
         throw AlpacaException(std::string(member) +
                                   " is deprecated in ITelescopeV4 and not proxied (CanSlew is false); "
@@ -866,6 +877,31 @@ private:
             if (!offsets_set_locked()) return measured;
             const auto model = offset_model_position_locked(reading, proxy_.clock().now());
             return model ? (*model).*coordinate : measured;
+        });
+    }
+
+    // Altitude or Azimuth: the frame member's refusals first, then, while the model runs, the frame's value plus the
+    // change from the frame's position at the frame's SiderealTime to the model's position at the served SiderealTime,
+    // both at the site latitude (#2968). The difference keeps what the upstream's own conversion adds (refraction, the
+    // equatorial system), so the value does not jump where the model starts. Else the frame as read.
+    double served_horizontal(Answer<double> Frame::*member, bool altitude) const {
+        return proxy_.with_connected([this, member, altitude](const Proxy::State& state) {
+            const auto reading = state.served();
+            const Frame& frame = reading.value;
+            const double measured = (frame.*member).get();
+            if (!offsets_set_locked() || !frame.sidereal_time.value || !settings_.site_latitude.value) return measured;
+            const auto now = proxy_.clock().now();
+            const auto model = offset_model_position_locked(reading, now);
+            if (!model) return measured;
+            const double latitude = *settings_.site_latitude.value;
+            const double lst = *frame.sidereal_time.value;
+            const double age_s = std::chrono::duration<double>(now - reading.measured_at).count();
+            const auto then =
+                util::alt_az_from_ra_dec(*frame.right_ascension.value, *frame.declination.value, lst, latitude);
+            const auto served = util::alt_az_from_ra_dec(model->ra_hours, model->dec_degrees,
+                                                         lst + age_s * kSiderealPerSolar / 3600.0, latitude);
+            if (altitude) return std::clamp(measured + served.first - then.first, -90.0, 90.0);
+            return util::wrap_degrees(measured + served.second - then.second);
         });
     }
 
@@ -1214,30 +1250,31 @@ private:
     // and the coordinate of each such axis is pinned then.
 
     util::StopVerifyHooks cap_hooks(int axis, util::OperationContext& cap) {
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, &cap] {
-            proxy_.run_command([this, axis, &cap](util::OperationContext&) {
-                // A cap a renewal, a stop, AbortSlew or a disconnect ended sends nothing (decision 0006 rule 6).
-                if (cap.stop_reason() != util::StopReason::None || !axis_moving(axis)) return;
-                proxy_.client().put("moveaxis", {{"Axis", std::to_string(axis)}, {"Rate", "0"}});
-            });
+        return {
+            .send_stop =
+                [this, axis, &cap] {
+                    proxy_.run_command([this, axis, &cap](util::OperationContext&) {
+                        // Ended by a renewal, a stop, AbortSlew or a disconnect: send nothing (decision 0006 rule 6).
+                        if (cap.stop_reason() != util::StopReason::None || !axis_moving(axis)) return;
+                        proxy_.client().put("moveaxis", {{"Axis", std::to_string(axis)}, {"Rate", "0"}});
+                    });
+                },
+            .read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
+                if (!proxy_.connected()) return std::nullopt;
+                if (other_axis_moving(axis)) return util::MotionStatusReading{false, proxy_.clock().now()};
+                const bool moving = proxy_.client().get_bool("slewing");
+                return util::MotionStatusReading{moving, proxy_.clock().now()};
+            },
+            .read_position = [this, axis]() -> std::optional<util::PositionReading> {
+                if (!proxy_.connected()) return std::nullopt;
+                RemoteAlpacaClient& client = proxy_.client();
+                util::MountPosition position{client.get_double("rightascension"), client.get_double("declination")};
+                // Pin the coordinate another axis of this server's moves (0 RA, 1 Dec); axis 2 moves neither.
+                if (axis != 0 && axis_moving(0)) position.ra_hours = 0.0;
+                if (axis != 1 && axis_moving(1)) position.dec_degrees = 0.0;
+                return util::PositionReading{position, proxy_.clock().now()};
+            },
         };
-        hooks.read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
-            if (!proxy_.connected()) return std::nullopt;
-            if (other_axis_moving(axis)) return util::MotionStatusReading{false, proxy_.clock().now()};
-            const bool moving = proxy_.client().get_bool("slewing");
-            return util::MotionStatusReading{moving, proxy_.clock().now()};
-        };
-        hooks.read_position = [this, axis]() -> std::optional<util::PositionReading> {
-            if (!proxy_.connected()) return std::nullopt;
-            RemoteAlpacaClient& client = proxy_.client();
-            util::MountPosition position{client.get_double("rightascension"), client.get_double("declination")};
-            // Pin the coordinate another axis of this server's moves (0 RA, 1 Dec); axis 2 moves neither.
-            if (axis != 0 && axis_moving(0)) position.ra_hours = 0.0;
-            if (axis != 1 && axis_moving(1)) position.dec_degrees = 0.0;
-            return util::PositionReading{position, proxy_.clock().now()};
-        };
-        return hooks;
     }
 
     // ── Connect ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1434,6 +1471,19 @@ void set_command_hook_for_testing(TelescopeDriver& driver, std::function<void()>
 void set_command_waiting_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
         remote->set_command_waiting_hook(std::move(hook));
+    }
+}
+
+void set_command_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
+        remote->set_command_spawn(std::move(spawn));
+    }
+}
+
+void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
+                                         const std::function<std::thread(std::function<void()>)>& spawn) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
+        remote->set_move_axis_cap_spawn(spawn);
     }
 }
 

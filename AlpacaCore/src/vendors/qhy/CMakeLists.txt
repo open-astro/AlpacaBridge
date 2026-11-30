@@ -38,6 +38,12 @@ if(ALPACACORE_ENABLE_QHY)
 
     add_library(alpacacore_qhy STATIC ${QHY_SOURCES})
 
+    # The source that calls the vendor C API and the SDK header, for the fake C library tests, which compile it again
+    # against a fake in place of libqhyccd (testing instructions, #2878, #2899).
+    set_target_properties(alpacacore_qhy PROPERTIES
+        ALPACACORE_SDK_WRAPPER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/qhy_sdk_wrapper.cpp"
+        ALPACACORE_SDK_INCLUDE_DIRS "${QHY_SDK_INCLUDE}")
+
     target_include_directories(alpacacore_qhy PRIVATE
         ${CMAKE_SOURCE_DIR}/include
     )

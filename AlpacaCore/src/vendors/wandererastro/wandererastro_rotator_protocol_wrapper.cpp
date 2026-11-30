@@ -112,6 +112,9 @@ std::optional<std::string> read_section(int fd, int timeout_ms, std::string& car
             }
             // Another persistent read error: the read window bounds only the
             // no-data path, so back off to avoid spinning for the whole window.
+            // The partial token is kept: the bytes after the error continue it.
+            ALPACA_LOG_DEBUG("WandererAstro",
+                             "WandererRotator read failed (" + util::errno_string(read_errno) + "); retrying");
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
     }
@@ -261,7 +264,16 @@ bool probe_rotator_port(const std::string& port_path, RotatorPortInfo& info) {
     return false;
 }
 
+catalog::AttachedDeviceRoots& scan_roots() {
+    static catalog::AttachedDeviceRoots roots;
+    return roots;
+}
+
 }  // namespace
+
+void set_wanderer_rotator_scan_roots_for_testing(catalog::AttachedDeviceRoots roots) {
+    scan_roots() = std::move(roots);
+}
 
 // The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
 // on, so without this check it would open EVERY serial device on the box --
@@ -280,13 +292,14 @@ std::optional<std::string> detail::raw_rotator_skip_reason(const std::optional<u
 }
 
 std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports() {
+    const catalog::AttachedDeviceRoots& roots = scan_roots();
     std::vector<RotatorPortInfo> results;
 
     // Resolved (canonical) paths already probed via by-id, so the raw-node
     // pass below never re-opens a port the by-id pass already tried.
     std::set<std::string> probed;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -329,7 +342,7 @@ std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports() {
     // above never sees it. Deduplicated by resolved canonical path so a port
     // already tried via by-id isn't opened (and reset) a second time.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code ec;
@@ -339,8 +352,8 @@ std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports() {
         // Every existing node the descriptor filter drops gets one DEBUG line
         // (issue #2212), so a log tells a node that was never there from one
         // that was skipped. Missing nodes and by-id-probed ones stay quiet.
-        if (const auto skip =
-                detail::raw_rotator_skip_reason(alpacacore::util::read_raw_tty_usb_descriptor(resolved))) {
+        if (const auto skip = detail::raw_rotator_skip_reason(
+                alpacacore::util::read_raw_tty_usb_descriptor(resolved, roots.tty_class))) {
             ALPACA_LOG_DEBUG("WandererAstro", "WandererRotator scan skipped " + resolved + ": " + *skip);
             continue;
         }
@@ -356,15 +369,6 @@ std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports() {
         }
     }
 
-    return results;
-}
-
-std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports(const std::vector<std::string>& candidate_paths) {
-    std::vector<RotatorPortInfo> results;
-    for (const auto& path : candidate_paths) {
-        RotatorPortInfo info;
-        if (probe_rotator_port(path, info)) results.push_back(info);
-    }
     return results;
 }
 
@@ -680,16 +684,12 @@ private:
         bool hangup = false;  // the port is gone (decision 0009 point 2(a))
         int hangup_errno = 0;
         while (monitor_running_.load() && std::chrono::steady_clock::now() < deadline) {
+            // Open for the monitor's whole life: move_relative() starts it on an open port, a write that meets a
+            // loss leaves the close to it (monitor_reading_), and disconnect() closes only after the join.
             int fd;
             {
                 std::lock_guard<std::mutex> lock(io_mutex_);
                 fd = serial_link_.fd();
-                if (fd < 0) {
-                    monitor_reading_ = false;
-                }
-            }
-            if (fd < 0) {
-                return;  // disconnected under us
             }
             // A bounded window (each read inside it is poll()-bounded too):
             // monitor_running_ is re-checked about once a second, so
