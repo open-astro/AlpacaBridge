@@ -317,11 +317,7 @@ std::string DeviceCall::get_string(const std::string& name) const {
     throw_bad_request("Missing parameter: " + name);
 }
 
-Response DeviceCall::ok_void() const {
-    Response response;
-    response.set_body(AlpacaResponse(client_tx_id_, server_tx_id_));
-    return response;
-}
+Response DeviceCall::ok_void() const { return Response(AlpacaResponse(client_tx_id_, server_tx_id_)); }
 
 std::string DeviceCall::success_head() const {
     return "{\"ClientTransactionID\":" + std::to_string(client_tx_id_) +
@@ -329,9 +325,7 @@ std::string DeviceCall::success_head() const {
 }
 
 Response DeviceCall::error(std::int32_t error_number, const std::string& message) const {
-    Response response;
-    response.set_body(make_error_response(client_tx_id_, server_tx_id_, error_number, message));
-    return response;
+    return Response(make_error_response(client_tx_id_, server_tx_id_, error_number, message));
 }
 
 Response DeviceCall::run(std::string_view label, const std::function<Response()>& body) const {
