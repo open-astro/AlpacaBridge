@@ -890,6 +890,12 @@ public:
             throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
                                   AlpacaError::InvalidOperation);
         }
+        // #2966: AbortSlew clears Slewing before its stop check verifies the stop. A DirectGuide would hold the socket
+        // the check reads on, and a re-sent Abort() would cut the pulse.
+        if (abort_verify_owed_) {
+            throw AlpacaException("PulseGuide is not allowed until the AbortSlew stop check has verified the stop",
+                                  AlpacaError::InvalidOperation);
+        }
         // #2503: a pulse on the axis a non-zero MoveAxis drives is refused, so no DirectGuide goes into the jog; the
         // other axis is not checked. North and South move Dec (axis 1), East and West RA (axis 0), as in move_axis().
         const int pulse_axis = direction < 2 ? 1 : 0;
