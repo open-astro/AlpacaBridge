@@ -10,6 +10,8 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/catalog/builtin_catalog.h>
+#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
@@ -26,6 +28,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <limits>
@@ -59,6 +62,14 @@ alpacacore::vendor::bisque::ConnectionInfo loopback(int port) {
 }
 
 std::string answer_one(const std::string&) { return "1#"; }
+
+// TheSkyX's success framing around a bare 0, for the raw wrapper exchanges.
+std::string answer_theskyx_zero(const std::string&) { return "|No error. Error = 0.0#"; }
+
+struct DisconnectBisqueWrapper {
+    alpacacore::vendor::bisque::BisqueProtocolWrapper& wrapper;
+    ~DisconnectBisqueWrapper() { wrapper.disconnect(); }
+};
 
 // A connected driver on a fake TheSkyX, for the members whose answer depends on being connected (NotConnected
 // precedes ValueNotSet, #2075). The server is declared first, so it outlives the driver.
@@ -184,7 +195,43 @@ void slew_to_coordinates_landing(ClockedBisque& rig, double ra, double dec) {
     REQUIRE_NOTHROW(slewed.get());
 }
 
-} // namespace
+}  // namespace
+
+TEST_CASE("Bisque catalog applies configured optics and elevation", "[bisque][catalog]") {
+    using namespace alpacacore::catalog;
+    alpacacore::test::FakeMountServer server(answer_one);
+    REQUIRE(server.ok());
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    register_builtin_factories(catalog);
+    DeviceConfig config;
+    config.set("host", std::string{"127.0.0.1"});
+    config.set("tcpPort", static_cast<std::int64_t>(server.port()));
+    config.set("apertureDiameter", 0.25);
+    config.set("focalLength", 1.75);
+    config.set("siteElevation", 125.0);
+
+    auto device = catalog.create({"bisque", DeviceType::Telescope}, config, 0);
+    auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(device.get());
+    REQUIRE(telescope != nullptr);
+    telescope->set_connected(true);
+
+    CHECK(telescope->get_aperture_diameter() == 0.25);
+    CHECK(telescope->get_focal_length() == 1.75);
+    CHECK(telescope->get_site_elevation() == 125.0);
+}
+
+TEST_CASE("Bisque catalog refuses an out-of-range configured elevation", "[bisque][catalog]") {
+    using namespace alpacacore::catalog;
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    register_builtin_factories(catalog);
+    DeviceConfig config;
+    config.set("siteElevation", 10001.0);
+
+    require_alpaca_error([&] { (void)catalog.create({"bisque", DeviceType::Telescope}, config, 0); },
+                         alpacacore::AlpacaError::InvalidValue);
+}
 
 TEST_CASE("Bisque UTCDate - disconnected reads and writes are refused", "[bisque][telescope][utcdate]") {
     alpacacore::test::FakeBisqueMount mount;
@@ -945,16 +992,122 @@ TEST_CASE("Bisque protocol wrapper - a reply that arrives after its timeout is n
     REQUIRE(server.ok());
     auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
     REQUIRE(wrapper.connect(loopback(server.port())));
-    struct Disconnect {
-        alpacacore::vendor::bisque::BisqueProtocolWrapper& w;
-        ~Disconnect() { w.disconnect(); }
-    } disconnect_at_exit{wrapper};
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
 
     require_alpaca_error([&] { (void)wrapper.send_command("Out = 'R1#';", 0); },
                          alpacacore::AlpacaError::DriverException);
     std::this_thread::sleep_for(std::chrono::milliseconds(500));  // the late reply is now in the socket
     CHECK(wrapper.send_command("Out = 'R2#';", 0) == "R2");
     CHECK(wrapper.send_command("Out = 'R3#';", 0) == "R3");
+}
+
+TEST_CASE("Bisque protocol wrapper rejects malformed status replies and accepts the next sample",
+          "[bisque][wrapper][unit]") {
+    std::atomic<bool> malformed{true};
+    alpacacore::test::FakeMountServer server([&](const std::string& command) -> std::string {
+        if (malformed.load()) return "|No error. Error = 0.bad-value#";
+        if (command.find("GetRaDec") != std::string::npos) return "|No error. Error = 0.5.5,-20.0#";
+        if (command.find("GetAzAlt") != std::string::npos) return "|No error. Error = 0.100.0,45.0#";
+        if (command.find("IsParked") != std::string::npos) return "|No error. Error = 0.false#";
+        return "|No error. Error = 0.1#";
+    });
+    REQUIRE(server.ok());
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(loopback(server.port())));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+    REQUIRE(wrapper.is_connected());
+
+    using Catch::Matchers::ContainsSubstring;
+    CHECK_THROWS_WITH(wrapper.get_ra_dec(), ContainsSubstring("Failed to parse RA/Dec"));
+    CHECK_THROWS_WITH(wrapper.get_alt_az(), ContainsSubstring("Failed to parse Az/Alt"));
+    CHECK_THROWS_WITH(wrapper.is_parked(), ContainsSubstring("Failed to parse IsParked"));
+    CHECK_THROWS_WITH(wrapper.is_tracking(), ContainsSubstring("Failed to parse IsTracking"));
+
+    malformed.store(false);
+    const auto equatorial = wrapper.get_ra_dec();
+    CHECK(equatorial.ra_hours == 5.5);
+    CHECK(equatorial.dec_degrees == -20.0);
+    const auto horizon = wrapper.get_alt_az();
+    CHECK(horizon.azimuth_degrees == 100.0);
+    CHECK(horizon.altitude_degrees == 45.0);
+    CHECK_FALSE(wrapper.is_parked());
+    CHECK(wrapper.is_tracking());
+}
+
+TEST_CASE("Bisque protocol wrapper parses pier side and rejects a nonnumeric response", "[bisque][wrapper][unit]") {
+    std::atomic<bool> malformed{true};
+    alpacacore::test::FakeMountServer server([&](const std::string& command) -> std::string {
+        if (command.find("DoCommand(11, \"Pier Side\")") == std::string::npos) return "|No error. Error = 0.OK#";
+        return malformed.load() ? "|No error. Error = 0.unknown#" : "|No error. Error = 0.2#";
+    });
+    REQUIRE(server.ok());
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(loopback(server.port())));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+
+    CHECK_THROWS_WITH(wrapper.get_pier_side(), Catch::Matchers::ContainsSubstring("Failed to parse pier side"));
+    malformed.store(false);
+    CHECK(wrapper.get_pier_side() == 2);
+}
+
+TEST_CASE("Bisque protocol wrapper sends the wrapped command and classifies a refusal", "[bisque][wrapper][unit]") {
+    std::atomic<int> matching_commands{0};
+    alpacacore::test::FakeMountServer server([&](const std::string& command) -> std::string {
+        if (command.find("try {var wrapperTest = 1;Out  = 'OK#'; }") == std::string::npos) {
+            return "|No error. Error = 0.OK#";
+        }
+        if (matching_commands.fetch_add(1) == 0) return "|No error. Error = 0.OK#";
+        return "|TheSkyX refused wrapperTest#";
+    });
+    REQUIRE(server.ok());
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(loopback(server.port())));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+
+    CHECK_NOTHROW(wrapper.send_ok_command("var wrapperTest = 1;", 0));
+    try {
+        wrapper.send_ok_command("var wrapperTest = 1;", 0);
+        FAIL("Expected TheSkyX refusal");
+    } catch (const alpacacore::AlpacaException& error) {
+        CHECK(alpacacore::vendor::bisque::is_theskyx_refusal(error));
+    }
+    CHECK(matching_commands.load() == 2);
+}
+
+TEST_CASE("Bisque protocol wrapper refuses a second connection and reports a failed send", "[bisque][wrapper][unit]") {
+    alpacacore::test::FakeMountServer server(answer_theskyx_zero);
+    REQUIRE(server.ok());
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    const auto endpoint = loopback(server.port());
+    REQUIRE(wrapper.connect(endpoint));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+
+    CHECK_THROWS_WITH(wrapper.connect(endpoint), Catch::Matchers::ContainsSubstring("already connected"));
+    REQUIRE(wrapper.send_command("Out = '0#';", 0) == "0");
+    REQUIRE(server.drop_connections());
+    CHECK_THROWS_WITH(wrapper.send_command("Out = '0#';", 0),
+                      Catch::Matchers::ContainsSubstring("Failed to send command to TheSkyX"));
+}
+
+TEST_CASE("Bisque protocol wrapper refuses an exchange while disconnected", "[bisque][wrapper][unit]") {
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    wrapper.disconnect();
+    REQUIRE_FALSE(wrapper.is_connected());
+
+    require_alpaca_error([&] { (void)wrapper.send_command("Out = '0#';", 0); }, alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("Bisque protocol wrapper reports an orderly close in place of a reply", "[bisque][wrapper][unit]") {
+    alpacacore::test::FakeMountServer server(answer_theskyx_zero);
+    REQUIRE(server.ok());
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(loopback(server.port())));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+
+    REQUIRE(wrapper.send_command("Out = '0#';", 0) == "0");
+    server.hang_up_on("/* Java Script */", false);
+    CHECK_THROWS_WITH(wrapper.send_command("Out = '0#';", 0),
+                      Catch::Matchers::ContainsSubstring("TheSkyX connection closed"));
 }
 
 TEST_CASE("Bisque PulseGuide - async status remains readable and negative duration is InvalidValue",
