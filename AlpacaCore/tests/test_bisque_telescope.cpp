@@ -3324,6 +3324,30 @@ TEST_CASE("Bisque async slew - a short slew's complete read at its start positio
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// #2719 review: the retarget guard lands the earlier slew without publishing where it came to rest, so the served
+// frame is a mid-flight sample: a short retarget's start is unknown, and its early "complete" is not a landing.
+TEST_CASE("Bisque async slew - a short retarget after the guard lands the earlier slew is not landed early",
+          "[bisque][telescope][hold-window][goto-safety][taskclock]") {
+    ClockedBisque rig;  // the fake starts at RA 5.5 h, Dec 20 deg
+    rig.mount.slew_polls_needed = 1000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 25.0));
+    rig.mount.ra_hours = 5.75;  // the last tick samples the earlier slew mid-flight, past its 8 s grace
+    rig.mount.dec_degrees = 22.5;
+    rig.clock.advance(std::chrono::seconds(9));
+    poll_now(*rig.driver);
+    rig.mount.ra_hours = 6.0;  // the earlier slew comes to rest before the next tick
+    rig.mount.dec_degrees = 25.0;
+    rig.mount.slew_polls_needed = 0;
+    rig.clock.advance(std::chrono::milliseconds(500));
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 25.0 + 4.0 / 60.0));
+    for (int i = 0; i < 3; ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK(rig.driver->get_slewing());
+}
+
 TEST_CASE("Bisque sync slew - a complete read before the mount leaves its start position is not a landing",
           "[bisque][telescope][goto-safety][taskclock]") {
     ClockedBisque rig;  // the fake stays at RA 5.5 h, Dec 20 deg and reports every slew complete at once
