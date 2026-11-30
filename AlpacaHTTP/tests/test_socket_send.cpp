@@ -10,8 +10,9 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-// Real socket sends with test-only poll fault injection. No signal handlers or
-// worker threads survive a case; CTest bounds each invocation to five seconds.
+// Real socket sends with test-only poll and sendmsg fault injection. No signal
+// handlers or worker threads survive a case; CTest bounds each invocation to
+// five seconds.
 #include <alpacahttp/util/socket_utils.h>
 
 #include <chrono>
@@ -29,6 +30,12 @@ int peer = -1;
 int expire_result = 2;  // 2 means ordinary poll; -1, 0 and 1 inject expiry results.
 int interruptions = 0;
 Clock::time_point expires;
+int poll_error = 0;  // nonzero: poll fails with this errno
+// What sendmsg does: the real call, send nothing (0), or refuse with EAGAIN once
+// the clock has reached `expires`, as a call that blocked past the deadline would.
+enum class SendMode { Real, Nothing, BusyPastDeadline };
+SendMode send_mode = SendMode::Real;
+int send_calls = 0;
 
 struct SocketPair {
     int fd[2]{};
@@ -64,6 +71,10 @@ extern "C" int __wrap_poll(pollfd* fds, nfds_t count, int timeout) {
         errno = EINTR;
         return expire_result;
     }
+    if (poll_error != 0) {
+        errno = poll_error;
+        return -1;
+    }
     if (interruptions > 0 && timeout > 50) {
         // Spend real poll time before a harmless EINTR, without making progress.
         EXPECT(__real_poll(fds, count, 50) == 0);
@@ -72,6 +83,24 @@ extern "C" int __wrap_poll(pollfd* fds, nfds_t count, int timeout) {
         return -1;
     }
     return __real_poll(fds, count, timeout);
+}
+
+extern "C" ssize_t __real_sendmsg(int, const msghdr*, int);
+extern "C" ssize_t __wrap_sendmsg(int handle, const msghdr* message, int flags) {
+    ++send_calls;
+    switch (send_mode) {
+        case SendMode::Nothing:
+            return 0;
+        case SendMode::BusyPastDeadline:
+            while (Clock::now() < expires) {
+                std::this_thread::yield();
+            }
+            errno = EAGAIN;
+            return -1;
+        case SendMode::Real:
+            break;
+    }
+    return __real_sendmsg(handle, message, flags);
 }
 
 int main(int argc, char** argv) {
@@ -180,7 +209,61 @@ int main(int argc, char** argv) {
             EXPECT(std::string(bytes, sizeof(bytes)) == "headtail");
         }
     }
+    {
+        // case: a send whose deadline passes inside sendmsg times out without polling
+        if (selected == "late") {
+            SocketPair sockets;
+            send_mode = SendMode::BusyPastDeadline;
+            poll_error = ENOMEM;  // a poll would fail the case with the wrong errno
+            expires = Clock::now() + 100ms;  // room for the first deadline check, which must pass
+            EXPECT(!alpacahttp::util::socket_send_allv(sockets.fd[0], "head", 4, "body", 4, expires, 1s));
+            EXPECT(errno == ETIMEDOUT);
+            EXPECT(send_calls == 1);
+            send_mode = SendMode::Real;
+            poll_error = 0;
+        }
+    }
+    {
+        // case: a poll that fails ends the send with its error
+        if (selected == "pollerror") {
+            SocketPair sockets;
+            sockets.fill();
+            poll_error = ENOMEM;
+            EXPECT(!alpacahttp::util::socket_send_allv(sockets.fd[0], "head", 4, "body", 4, Clock::now() + 1s, 1s));
+            EXPECT(errno == ENOMEM);
+            poll_error = 0;
+        }
+    }
+    {
+        // case: a sendmsg that sends nothing ends the send
+        if (selected == "nothing") {
+            SocketPair sockets;
+            send_mode = SendMode::Nothing;
+            EXPECT(!alpacahttp::util::socket_send_allv(sockets.fd[0], "head", 4, "body", 4, Clock::now() + 1s, 1s));
+            EXPECT(send_calls == 1);
+            send_mode = SendMode::Real;
+            char byte;
+            EXPECT(::recv(sockets.fd[1], &byte, 1, MSG_DONTWAIT) == -1);
+        }
+    }
+    {
+        // case: closing an invalid socket handle makes no call
+        if (selected == "invalid") {
+            errno = 0;
+            alpacahttp::util::socket_close_graceful(alpacahttp::util::kInvalidSocket);
+            EXPECT(errno == 0);
+        }
+    }
+    {
+        // case: only ENOTSOCK reads as not a socket
+        if (selected == "notsock") {
+            EXPECT(alpacahttp::util::socket_not_socket(ENOTSOCK));
+            EXPECT(!alpacahttp::util::socket_not_socket(EBADF));
+            EXPECT(!alpacahttp::util::socket_not_socket(0));
+        }
+    }
     EXPECT(selected == "expired" || selected == "retry" || selected == "interrupted" || selected == "nonpositive" ||
-           selected == "three");
+           selected == "three" || selected == "late" || selected == "pollerror" || selected == "nothing" ||
+           selected == "invalid" || selected == "notsock");
     std::cout << selected << ": passed\n";
 }
