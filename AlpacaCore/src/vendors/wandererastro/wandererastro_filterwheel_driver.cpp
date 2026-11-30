@@ -51,14 +51,12 @@ public:
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
         if (connected_.load()) {
-            try {
-                // Tear down directly rather than via the virtual set_connected(),
-                // which must not be dispatched during destruction.
-                protocol_.disconnect();
-                connected_.store(false);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("WandererAstro", "Error during filter wheel destruction: " + std::string(e.what()));
-            }
+            // Tear down directly rather than via the virtual set_connected(),
+            // which must not be dispatched during destruction. The wrapper's
+            // disconnect() does not throw: it joins its own thread, takes its
+            // own locks and closes through the noexcept SerialLink::close().
+            protocol_.disconnect();
+            connected_.store(false);
         }
     }
 
@@ -167,6 +165,15 @@ public:
                     AlpacaError::NotConnected);
             }
             const std::string model = protocol_.connect(effective);
+            if (!protocol_.link_alive()) {
+                // The port died before the session was published: fail this
+                // connect. disconnect() also clears the loss reason, so a
+                // connect that never completed leaves get_link_fault() empty.
+                // A loss after this check fails the calibrate below, or reads
+                // as Connected false once published (decision 0009 point 4).
+                protocol_.disconnect();
+                throw AlpacaException("Wanderer filter wheel link lost during connect", AlpacaError::NotConnected);
+            }
             try {
                 // Home the wheel once per connect, matching the vendor's INDI
                 // reference. Fire-and-forget: the wheel spins to re-detect its
@@ -184,13 +191,6 @@ public:
                 protocol_.disconnect();
                 throw;
             }
-            if (!protocol_.link_alive()) {
-                // The port died before the session was published: fail this
-                // connect. disconnect() also clears the loss reason, so a
-                // connect that never completed leaves get_link_fault() empty.
-                protocol_.disconnect();
-                throw AlpacaException("Wanderer filter wheel link lost during connect", AlpacaError::NotConnected);
-            }
             connected_.store(true);
             ALPACA_LOG_INFO("WandererAstro", "Filter wheel connected");
         } else {
@@ -206,16 +206,13 @@ public:
         ensure_link_up();  // -1 would masquerade as "moving" (issue #237)
         const FilterWheelStatus s = protocol_.get_status();
         std::lock_guard<std::mutex> lock(state_mutex_);
-        if (!s.valid) {
-            // Connected but no frame yet (shouldn't happen — connect() waits for
-            // one) — report "moving/unknown" per the IFilterWheel contract
-            // rather than inventing a slot.
+        // ASCOM: Position is -1 while the wheel is moving. So is a frame the
+        // link fault invalidated after ensure_link_up() read the link: report
+        // "moving/unknown" per the IFilterWheel contract rather than invent a slot.
+        if (!s.valid || (moving_ && s.position != target_slot_)) {
             return -1;
         }
         if (moving_) {
-            if (s.position != target_slot_) {
-                return -1;  // ASCOM: Position is -1 while the wheel is moving
-            }
             // Arrived: latch idle so a later out-of-band position change (e.g.
             // a manual recalibration) is reported as the live slot, not as a
             // never-ending move.

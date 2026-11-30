@@ -803,3 +803,47 @@ TEST_CASE("A network port reads as itself from 1 to 65535 and as 0 outside it (#
     }
     CHECK(network_port_fault("udpPort", 11880).empty());
 }
+
+// open-astro#2896
+TEST_CASE("A field of a kind outside the enum matches no value", "[catalog]") {
+    DeviceCatalog catalog;
+    static const Field<std::string> kOdd{.key = "odd", .default_value = ""};
+    static const std::vector<FieldRef> fields = [] {
+        FieldRef r = kOdd.ref();
+        r.kind = static_cast<FieldRef::Kind>(99);
+        return std::vector<FieldRef>{r};
+    }();
+    Schema schema;
+    schema.key = DeviceKey{"odd", DeviceType::Switch};
+    schema.display_name = "Odd";
+    schema.build_option = "ALPACACORE_ENABLE_ODD";
+    schema.fields = fields;
+    catalog.add(std::move(schema));
+    DeviceConfig cfg;
+    cfg.set("odd", std::string("x"));
+    const auto api = catalog.normalize(DeviceKey{"odd", DeviceType::Switch}, cfg, Source::Api);
+    REQUIRE(api.rejection.has_value());
+    CHECK(mentions(*api.rejection, "odd has the wrong type"));
+}
+
+TEST_CASE("Registering a lister or finder again for a vendor replaces the first", "[catalog]") {
+    DeviceCatalog catalog;
+    catalog.add_thermal_camera_lister("v",
+                                      [] { return std::vector<util::ThermalCameraCandidate>{{0, "first", "", true}}; });
+    catalog.add_thermal_camera_lister(
+        "v", [] { return std::vector<util::ThermalCameraCandidate>{{1, "second", "", true}}; });
+    catalog.add_camera_lister("v", [] { return std::vector<AttachedCamera>{{0, "first", "s0"}}; });
+    catalog.add_camera_lister("v", [] { return std::vector<AttachedCamera>{{1, "second", "s1"}}; });
+    const DeviceKey hid{"v", DeviceType::Focuser};
+    catalog.add_hid_lister(hid, [] { return std::vector<AttachedHidDevice>{{"1-1", "first"}}; });
+    catalog.add_hid_lister(hid, [] { return std::vector<AttachedHidDevice>{{"1-2", "second"}}; });
+    catalog.add_network_adapter_finder("v", [] { return std::vector<FoundNetworkAdapter>{{"10.0.0.1", "", ""}}; });
+    catalog.add_network_adapter_finder("v", [] { return std::vector<FoundNetworkAdapter>{{"10.0.0.2", "", ""}}; });
+
+    CHECK(catalog.list_thermal_cameras("v")->at(0).name == "second");
+    CHECK(catalog.list_cameras("v")->at(0).name == "second");
+    CHECK(catalog.camera_lister_vendors() == std::vector<std::string>{"v"});
+    REQUIRE(catalog.hid_listers().size() == 1);
+    CHECK(catalog.hid_listers()[0].second().at(0).name == "second");
+    CHECK(catalog.find_network_adapters("v")->at(0).host == "10.0.0.2");
+}

@@ -29,6 +29,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -497,4 +498,179 @@ TEST_CASE("OnStep shared link - no other exchange lands between a switch write a
     CHECK(ge_pairs_after(log, ":SXX3") == kWrites);
     telescope->set_connected(false);
     aux->set_connected(false);
+}
+
+// ── Coverage of the refusals, the poll's failures, the reconnect races and the destructor (#2885) ───────────────
+
+namespace {
+
+using alpacacore::test::onstep_controller::thrown_by;
+using alpacacore::test::onstep_controller::ThrowOnceLog;
+
+void override_reply(Controller& controller, const std::string& prefix, const std::string& reply) {
+    std::lock_guard<std::mutex> lock(controller.state->mutex);
+    controller.state->reply_overrides[prefix] = reply;
+}
+
+// Runs `member` on this thread with `between` run once at its `nth` connection check (the AfterConnectionCheck hook,
+// this thread only, no driver lock held there). Returns what the member threw.
+template <typename Member>
+std::pair<int, std::string> thrown_with_action_at_check(int nth, const std::function<void()>& between,
+                                                        Member&& member) {
+    const auto me = std::this_thread::get_id();
+    std::atomic<int> checks{0};
+    onstep::detail::set_link_loss_hook([&](onstep::detail::LinkLossHookPoint point) {
+        if (point == onstep::detail::LinkLossHookPoint::AfterConnectionCheck && std::this_thread::get_id() == me &&
+            ++checks == nth) {
+            between();
+        }
+    });
+    auto result = thrown_by(std::forward<Member>(member));
+    onstep::detail::set_link_loss_hook({});
+    CHECK(checks.load() >= nth);
+    return result;
+}
+
+}  // namespace
+
+TEST_CASE("OnStep Switch Driver - each :GE# code of a refused write names its reason", "[onstep][switch][unit]") {
+    Controller controller;
+    auto driver = controller.aux_switch();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    for (const auto& [code, reason] :
+         std::vector<std::pair<std::string, std::string>>{{"02#", "(unknown command)"},
+                                                          {"04#", "(parameter out of range)"},
+                                                          {"05#", "(bad parameter format)"},
+                                                          {"13#", "(error code 13)"}}) {
+        CAPTURE(code);
+        {
+            std::lock_guard<std::mutex> lock(controller.state->mutex);
+            controller.state->feature_set_reply = "0";
+            controller.state->ge_code = code;
+        }
+        const auto [error, message] = thrown_by([&] { driver->set_switch(0, true); });
+        CHECK(error == AlpacaError::InvalidOperation);
+        CHECK(message == "Switch 0 write refused by the controller " + reason);
+    }
+    driver->set_connected(false);
+}
+
+TEST_CASE(
+    "OnStep Switch Driver - Connect refuses a controller that is not OnStep, features it cannot read and a "
+    "first poll that fails",
+    "[onstep][switch][unit]") {
+    for (const auto& [prefix, reply, text] : std::vector<std::tuple<std::string, std::string, std::string>>{
+             {":GVP", "LX200#", "The device on this port is not an OnStep controller (:GVP# answered \"LX200\")"},
+             {":GXY0", "x#", "OnStepX did not report its auxiliary features (:GXY0#)"},
+             {":GXY2", "Dew 1#", "OnStepX auxiliary feature 2 did not report its name and purpose (:GXY2#)"},
+             {":GXX1", "x#", "The OnStepX auxiliary features did not answer the first state poll"}}) {
+        CAPTURE(prefix);
+        Controller controller;
+        override_reply(controller, prefix, reply);
+        auto driver = controller.aux_switch();
+        const auto [error, message] = thrown_by([&] { driver->set_connected(true); });
+        CHECK(error != 0);
+        CHECK(message == text);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(onstep::detail::registered_link_for_testing(controller.info()) == nullptr);
+    }
+}
+
+TEST_CASE("OnStep Switch Driver - a serial port that does not open refuses the connect with the reason",
+          "[onstep][switch][unit]") {
+    onstep::ConnectionInfo conn;
+    conn.type = onstep::ConnectionType::Serial;
+    conn.port_path = "/dev/null";  // a node that is there and is not a serial port
+    auto driver = onstep::create_onstep_switch(0, conn);
+    const auto [error, message] = thrown_by([&] { driver->set_connected(true); });
+    CHECK(error != 0);
+    CHECK(message.rfind("Failed to connect to the OnStep controller: ", 0) == 0);
+    CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("OnStep Switch Driver - a poll that loses the link drops Connected, one that fails a read does not",
+          "[onstep][switch][unit]") {
+    Controller controller;
+    auto driver = controller.aux_switch();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_switch_poll_paused_for_testing(*driver, true);
+
+    override_reply(controller, ":GXX2", "x#");  // a value that does not read: a failed poll on a live link
+    onstep::poll_onstep_switch_now_for_testing(*driver);
+    CHECK(driver->get_connected());
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->reply_overrides.clear();
+    }
+
+    controller.server.hang_up_on(":GXX1#");  // the controller closes the connection inside the poll's exchange
+    onstep::poll_onstep_switch_now_for_testing(*driver);
+    CHECK_FALSE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_switch_poll_paused_for_testing(*driver, true);
+    REQUIRE(controller.server.drop_connections());
+    const int polls_before = controller.state->count(":GXX1#");
+    onstep::poll_onstep_switch_now_for_testing(*driver);  // the link is already down: nothing is sent
+    CHECK(controller.state->count(":GXX1#") == polls_before);
+    CHECK_FALSE(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// A Disconnect and a Connect to a controller whose features changed, landed between a member's slot lookup and its
+// next step: a read finds the id past the new frame (NotConnected), a write finds the id on another slot
+// (InvalidOperation) and sends nothing.
+TEST_CASE("OnStep Switch Driver - a reconnect to other features between a member's steps refuses it",
+          "[onstep][switch][unit]") {
+    Controller controller;
+    auto driver = controller.aux_switch();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const auto reconnect_with_slot_1_off = [&] {
+        driver->set_connected(false);
+        {
+            std::lock_guard<std::mutex> lock(controller.state->mutex);
+            controller.state->features[1].purpose = 0;  // switch id 0 is now slot 2, and there are two ids
+        }
+        driver->set_connected(true);
+    };
+
+    // GetSwitchValue: the slot lookup, then the frame (the second connection check).
+    auto [error, message] =
+        thrown_with_action_at_check(2, reconnect_with_slot_1_off, [&] { (void)driver->get_switch_value(2); });
+    CHECK(error == AlpacaError::NotConnected);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_max_switch() == 2);
+
+    // SetSwitchValue: the slot lookup, the fault check (the second connection check), then the slot again.
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->features[1].purpose = 1;
+    }
+    driver->set_connected(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_max_switch() == 3);
+    std::tie(error, message) =
+        thrown_with_action_at_check(2, reconnect_with_slot_1_off, [&] { driver->set_switch_value(0, 1.0); });
+    CHECK(error == AlpacaError::InvalidOperation);
+    CHECK(message == "OnStep switch reconnected to another feature set; read the switches again");
+    CHECK(count_writes(controller) == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("OnStep Switch Driver - a destructor whose disconnect throws logs it and lets go of the link",
+          "[onstep][switch][unit]") {
+    Controller controller;
+    auto driver = controller.aux_switch();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    ThrowOnceLog log("OnStep switch disconnected");
+    driver.reset();
+    CHECK(log.thrown());
+    CHECK(log.saw("Error during OnStep switch destruction: log sink refused"));
+    CHECK(onstep::detail::registered_link_for_testing(controller.info()) == nullptr);
 }

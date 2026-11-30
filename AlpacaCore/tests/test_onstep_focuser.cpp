@@ -37,6 +37,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -764,9 +765,9 @@ TEST_CASE("OnStep shared link - no other exchange lands between a TempComp write
 }
 
 // #2223 Testing Decisions: a focuser poll on the shared link never pushes a telescope pulse guide past its
-// kPulseGuideSettle / kPulseMeasureBound timing (onstep_telescope_driver.cpp): with focuser exchanges queued on the
-// wire throughout, IsPulseGuiding still reads true through the pulse and ends on the tick 50 ms after its end, which
-// measures the post-pulse position. Falsified by: onstep_protocol_wrapper.cpp send_command() without its
+// kPulseGuideSettle / kPulseMeasureBound timing (onstep_telescope_driver.cpp): with a focuser poll queued at each
+// telescope exchange (#2921), IsPulseGuiding still reads true through the pulse and ends on the tick 50 ms after its
+// end, which measures the post-pulse position. Falsified by: onstep_protocol_wrapper.cpp send_command() without its
 // sequence_mutex_ and mutex_ lock_guards (a focuser reply then answers the telescope's :GRa# or :GU#).
 TEST_CASE("OnStep shared link - a focuser poll keeps a telescope pulse guide inside its settle and measure bounds",
           "[onstep][focuser][shared-link]") {
@@ -782,21 +783,54 @@ TEST_CASE("OnStep shared link - a focuser poll keeps a telescope pulse guide ins
     onstep::set_onstep_focuser_poll_paused_for_testing(*focuser, true);
     REQUIRE(clock.wait_for_waiters(1, seconds(2)));  // the telescope poll waits for its first tick
 
+    // #2921: each telescope exchange that heads for the wire queues one focuser poll, which races it for the link.
+    // A poll in a loop took the link back each time it let go, and under load it kept the ticks off the wire for
+    // more than the 5 s settle bound.
     controller.state->focuser_latency_ms = 15;
-    std::atomic<bool> stop{false};
+    std::mutex polls_mutex;
+    std::condition_variable polls_cv;
+    int polls_owed = 0;
+    bool stop = false;
     std::thread hammer([&] {
-        while (!stop.load()) {
+        std::unique_lock<std::mutex> lock(polls_mutex);
+        for (;;) {
+            polls_cv.wait(lock, [&] { return polls_owed > 0 || stop; });
+            if (stop) return;
+            --polls_owed;
+            lock.unlock();
             onstep::poll_onstep_focuser_now_for_testing(*focuser);
+            lock.lock();
         }
     });
-    struct JoinHammer {
-        std::atomic<bool>& stop;
-        std::thread& thread;
-        ~JoinHammer() {
-            stop.store(true);
-            if (thread.joinable()) thread.join();
+    const auto hammer_id = hammer.get_id();
+    onstep::detail::set_link_loss_hook([&](onstep::detail::LinkLossHookPoint point) {
+        if (point != onstep::detail::LinkLossHookPoint::BeforeExchange || std::this_thread::get_id() == hammer_id) {
+            return;
         }
-    } join_hammer{stop, hammer};
+        {
+            std::lock_guard<std::mutex> lock(polls_mutex);
+            ++polls_owed;
+        }
+        polls_cv.notify_one();
+    });
+    const auto stop_hammer = [&] {
+        // The telescope's threads join first: one may still call a copy of the hook after it is cleared.
+        try {
+            telescope->set_connected(false);
+        } catch (...) {  // NOLINT(bugprone-empty-catch): this also runs from a destructor
+        }
+        onstep::detail::set_link_loss_hook({});
+        {
+            std::lock_guard<std::mutex> lock(polls_mutex);
+            stop = true;
+        }
+        polls_cv.notify_all();
+        if (hammer.joinable()) hammer.join();
+    };
+    struct JoinHammer {
+        const std::function<void()> stop;
+        ~JoinHammer() { stop(); }
+    } join_hammer{stop_hammer};
 
     for (int pulse = 0; pulse < 3; ++pulse) {
         CAPTURE(pulse);
@@ -819,8 +853,161 @@ TEST_CASE("OnStep shared link - a focuser poll keeps a telescope pulse guide ins
         CHECK_FALSE(telescope->get_tracking());
     }
     CHECK(focuser->get_position() == 1000);  // and the focuser's replies stayed its own
-    stop.store(true);
-    hammer.join();
-    telescope->set_connected(false);
+    stop_hammer();                           // and disconnects the telescope
     focuser->set_connected(false);
+}
+
+// ── Coverage of the refusals, the poll's failures and the destructor (#2885) ─────────────────────────────────────
+
+namespace {
+
+using alpacacore::test::onstep_controller::thrown_by;
+using alpacacore::test::onstep_controller::ThrowOnceLog;
+
+void override_reply(Controller& controller, const std::string& prefix, const std::string& reply) {
+    std::lock_guard<std::mutex> lock(controller.state->mutex);
+    controller.state->reply_overrides[prefix] = reply;
+}
+
+}  // namespace
+
+TEST_CASE("OnStep Focuser Driver - each :GE# code of a refused move names its reason", "[onstep][focuser][unit]") {
+    Controller controller;
+    auto driver = controller.focuser();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    for (const auto& [code, reason] :
+         std::vector<std::pair<std::string, std::string>>{{"02#", "(unknown command)"},
+                                                          {"04#", "(parameter out of range)"},
+                                                          {"05#", "(bad parameter format)"},
+                                                          {"13#", "(error code 13)"}}) {
+        CAPTURE(code);
+        {
+            std::lock_guard<std::mutex> lock(controller.state->mutex);
+            controller.state->goto_reply = "0";
+            controller.state->ge_code = code;
+        }
+        const auto [error, message] = thrown_by([&] { driver->move(3000); });
+        CHECK(error == AlpacaError::InvalidOperation);
+        CHECK(message == "Move refused by the controller " + reason);
+    }
+    driver->set_connected(false);
+}
+
+TEST_CASE(
+    "OnStep Focuser Driver - Connect refuses a controller that is not OnStep, a travel it cannot read and a "
+    "first poll that fails",
+    "[onstep][focuser][unit]") {
+    for (const auto& [prefix, reply, text] : std::vector<std::tuple<std::string, std::string, std::string>>{
+             {":GVP", "LX200#", "The device on this port is not an OnStep controller (:GVP# answered \"LX200\")"},
+             {":F1i", "x#", "OnStepX focuser 1 did not report its travel (:F1i#, :F1m#)"},
+             {":F1g", "x#", "OnStepX focuser 1 did not answer the first state poll"}}) {
+        CAPTURE(prefix);
+        Controller controller;
+        override_reply(controller, prefix, reply);
+        auto driver = controller.focuser();
+        const auto [error, message] = thrown_by([&] { driver->set_connected(true); });
+        CHECK(error != 0);
+        CHECK(message == text);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(onstep::detail::registered_link_for_testing(controller.info()) == nullptr);  // the hold went
+    }
+}
+
+TEST_CASE("OnStep Focuser Driver - a serial port that does not open refuses the connect with the reason",
+          "[onstep][focuser][unit]") {
+    auto driver = make_offline_focuser(0);  // /dev/null: a node that is there and is not a serial port
+    const auto [error, message] = thrown_by([&] { driver->set_connected(true); });
+    CHECK(error != 0);
+    CHECK(message.rfind("Failed to connect to the OnStep controller: ", 0) == 0);
+    CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("OnStep Focuser Driver - Temperature is a DriverException once the probe stops reading",
+          "[onstep][focuser][unit]") {
+    Controller controller;
+    auto driver = controller.focuser();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_focuser_poll_paused_for_testing(*driver, true);
+    REQUIRE(driver->get_temperature() == 21.5);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->temperature = "nan";
+    }
+    const int reads_before = controller.state->count(":F1t#");
+    for (int i = 0; i < 4 && controller.state->count(":F1t#") == reads_before; ++i) {
+        onstep::poll_onstep_focuser_now_for_testing(*driver);  // :F1t# rides every fourth poll
+    }
+    REQUIRE(controller.state->count(":F1t#") > reads_before);
+    const auto [error, message] = thrown_by([&] { (void)driver->get_temperature(); });
+    CHECK(error == AlpacaError::DriverException);
+    CHECK(message == "The OnStepX focuser temperature probe gave no reading");
+    driver->set_connected(false);
+}
+
+// A poll that meets a link already down, or a hangup in its exchange, loses the link; one that only times out is a
+// failed poll (the fault latch's business), and Connected stays true.
+TEST_CASE("OnStep Focuser Driver - a poll that loses the link drops Connected, one that times out does not",
+          "[onstep][focuser][unit]") {
+    Controller controller;
+    auto driver = controller.focuser();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_focuser_poll_paused_for_testing(*driver, true);
+
+    override_reply(controller, ":F1g", "");  // silence: the read times out on a link that is still there
+    onstep::poll_onstep_focuser_now_for_testing(*driver);
+    CHECK(driver->get_connected());
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->reply_overrides.clear();
+    }
+
+    controller.server.hang_up_on(":F1T#");  // the controller closes the connection inside the poll's exchange
+    onstep::poll_onstep_focuser_now_for_testing(*driver);
+    CHECK_FALSE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_focuser_poll_paused_for_testing(*driver, true);
+    REQUIRE(controller.server.drop_connections());
+    const int polls_before = controller.state->count(":F1T#");
+    onstep::poll_onstep_focuser_now_for_testing(*driver);  // the link is already down: nothing is sent
+    CHECK(controller.state->count(":F1T#") == polls_before);
+    CHECK_FALSE(driver->get_connected());
+    driver->set_connected(false);
+}
+
+TEST_CASE("OnStep Focuser Driver - Halt racing a Disconnect answers NotConnected", "[onstep][focuser][unit]") {
+    using alpacacore::test::onstep_controller::code_with_disconnect_after_check;
+    Controller controller;
+    auto driver = controller.focuser();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(code_with_disconnect_after_check(*driver, [&] { driver->halt(); }) == AlpacaError::NotConnected);
+    CHECK(controller.state->count(":F1Q#") == 0);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// The destructor disconnects a connected driver; a throw from that disconnect is logged and the link still goes.
+TEST_CASE("OnStep Focuser Driver - a destructor whose disconnect throws logs it and lets go of the link",
+          "[onstep][focuser][unit]") {
+    Controller controller;
+    auto driver = controller.focuser();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    ThrowOnceLog log("OnStep focuser 1 disconnected");
+    driver.reset();
+    CHECK(log.thrown());
+    CHECK(log.saw("Error during OnStep focuser destruction: log sink refused"));
+    CHECK(onstep::detail::registered_link_for_testing(controller.info()) == nullptr);
+}
+
+TEST_CASE("OnStep Focuser, Rotator and Switch - a deferred factory without a resolver is InvalidValue",
+          "[onstep][focuser][rotator][switch][unit]") {
+    require_alpaca_error([] { (void)onstep::create_onstep_focuser_deferred(0, {}, 1); }, AlpacaError::InvalidValue);
+    require_alpaca_error([] { (void)onstep::create_onstep_rotator_deferred(0, {}); }, AlpacaError::InvalidValue);
+    require_alpaca_error([] { (void)onstep::create_onstep_switch_deferred(0, {}); }, AlpacaError::InvalidValue);
 }

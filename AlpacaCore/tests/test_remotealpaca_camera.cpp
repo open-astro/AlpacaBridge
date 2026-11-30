@@ -27,6 +27,7 @@
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -197,7 +198,10 @@ TEST_CASE("Remote Alpaca Camera Driver - the getters serve the snapshot and the 
     CHECK(c.get_camera_y_size() == 6);
     CHECK(c.get_max_bin_x() == 2);
     CHECK(c.get_pixel_size_x() == 3.76);
+    CHECK(c.get_pixel_size_y() == 3.76);
     CHECK(c.get_exposure_min() == 0.001);
+    CHECK(c.get_exposure_resolution() == 0.001);
+    CHECK_FALSE(c.get_has_shutter());
     CHECK(c.get_exposure_max() == 3600.0);
     CHECK(c.get_gain_min() == 0);
     CHECK(c.get_gain_max() == 100);
@@ -619,6 +623,160 @@ TEST_CASE("Remote Alpaca Camera Driver - the setters are forwarded, written thro
     CHECK(c.get_gain() == 50);
 }
 
+TEST_CASE("Remote Alpaca Camera Driver - StartY, FastReadout and SubExposureDuration are forwarded and written through",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    // The scripted camera has neither FastReadout nor SubExposureDuration: this upstream takes both writes.
+    rig.http.set_responder([&](const FakeHttpClient::Request& request) {
+        if (request.method == "PUT" && (request.url.find("/fastreadout") != std::string::npos ||
+                                        request.url.find("/subexposureduration") != std::string::npos)) {
+            return alpacacore::util::HttpResponse{
+                200, R"({"ClientTransactionID":0,"ServerTransactionID":1,"ErrorNumber":0,"ErrorMessage":""})", {}};
+        }
+        return rig.upstream.answer(request);
+    });
+    rig.connect();
+    auto& c = *rig.driver;
+    c.set_start_y(1);
+    CHECK(c.get_start_y() == 1);
+    c.set_fast_readout(true);
+    CHECK(c.get_fast_readout());
+    c.set_sub_exposure_duration(2.5);
+    CHECK(c.get_sub_exposure_duration() == 2.5);
+    const auto puts = rig.puts();
+    CHECK(std::count(puts.begin(), puts.end(), "starty") == 1);
+    CHECK(std::count(puts.begin(), puts.end(), "fastreadout") == 1);
+    CHECK(std::count(puts.begin(), puts.end(), "subexposureduration") == 1);
+}
+
+// A read-back after a command the upstream took gets no usable reply: the command does not fail, the value held stays
+// until the next poll (CameraState) or the next Connect (the settings and the gain figures read there).
+TEST_CASE(
+    "Remote Alpaca Camera Driver - an AbortExposure whose CameraState read-back gets no reply leaves it to the poll",
+    "[remotealpaca][camera][unit]") {
+    Rig rig;
+    std::atomic<bool> silent{false};
+    rig.http.set_responder([&](const FakeHttpClient::Request& request) {
+        if (silent.load() && request.method == "GET" && request.url.find("/camerastate") != std::string::npos) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        }
+        return rig.upstream.answer(request);
+    });
+    rig.connect();
+    auto& c = *rig.driver;
+    c.start_exposure(30.0, true);
+    silent.store(true);
+    CHECK(error_code_of([&] { c.abort_exposure(); }) == 0);
+    CHECK(rig.upstream.calls("abortexposure") == 1);
+    CHECK(c.get_camera_state() == CameraState::Exposing);  // the start's write-through: the read-back got nothing
+    CHECK(c.get_link_fault().empty());
+    silent.store(false);
+    rig.poll();
+    CHECK(c.get_camera_state() == CameraState::Idle);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a bin write whose geometry read-back gets no reply keeps the values held",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    std::atomic<bool> silent{false};
+    rig.http.set_responder([&](const FakeHttpClient::Request& request) {
+        if (silent.load() && request.method == "GET" && request.url.find("/biny") != std::string::npos) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        }
+        return rig.upstream.answer(request);
+    });
+    rig.connect();
+    auto& c = *rig.driver;
+    silent.store(true);
+    CHECK(error_code_of([&] { c.set_bin_x(2); }) == 0);
+    CHECK(c.get_bin_x() == 2);
+    CHECK(c.get_bin_y() == 1);  // the upstream set it to 2 with BinX; the read-back got nothing
+    CHECK(c.get_link_fault().empty());
+    silent.store(false);
+    c.set_connected(false);
+    rig.connect();
+    CHECK(c.get_bin_y() == 2);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a gain write whose ElectronsPerADU read-back gets no reply keeps the figure",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    std::atomic<bool> silent{false};
+    rig.http.set_responder([&](const FakeHttpClient::Request& request) {
+        if (silent.load() && request.method == "GET" && request.url.find("/electronsperadu") != std::string::npos) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        }
+        return rig.upstream.answer(request);
+    });
+    rig.connect();
+    auto& c = *rig.driver;
+    silent.store(true);
+    CHECK(error_code_of([&] { c.set_gain(50); }) == 0);
+    CHECK(c.get_gain() == 50);
+    CHECK(c.get_electrons_per_adu() == 2.9);  // the upstream's figure for gain 50 is 2.5; the read-back got nothing
+    CHECK(c.get_link_fault().empty());
+}
+
+TEST_CASE(
+    "Remote Alpaca Camera Driver - a SensorType or CameraState outside the ASCOM enumeration is a DriverException",
+    "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("sensortype", "9");
+    rig.upstream.set("camerastate", "9");
+    rig.connect();
+    auto& c = *rig.driver;
+    CHECK(alpaca_error_message([&] { (void)c.get_sensor_type(); }, AlpacaError::DriverException) ==
+          "Upstream SensorType 9 is not an ASCOM SensorType");
+    CHECK(alpaca_error_message([&] { (void)c.get_camera_state(); }, AlpacaError::DriverException) ==
+          "Upstream CameraState 9 is not an ASCOM CameraState");
+}
+
+// A poll that reads ImageReady false while an image downloads (another client of the shared upstream started an
+// exposure) starts a new exposure here: the download still answers its reader, but is not held, so the next read
+// downloads the new exposure's image.
+TEST_CASE("Remote Alpaca Camera Driver - an image downloaded across another client's exposure is answered, not held",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    alpacacore::test::Latch download;
+    std::atomic<bool> hold{true};  // only the first download holds, after the upstream read the image out
+    rig.http.set_responder([&](const FakeHttpClient::Request& request) {
+        auto response = rig.upstream.answer(request);
+        if (request.url.find("/imagearray") != std::string::npos && hold.exchange(false)) download.block();
+        return response;
+    });
+    const auto other_put = [&](const std::string& member, const std::string& body) {
+        FakeHttpClient::Request request;
+        request.method = "PUT";
+        request.url = "http://127.0.0.1:11111/api/v1/camera/0/" + member;
+        request.form_body = body + "&ClientID=99&ClientTransactionID=1";
+        (void)rig.upstream.answer(request);
+    };
+    rig.connect();
+    auto& c = *rig.driver;
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();
+    REQUIRE(c.get_image_ready());
+    alpacacore::ImageArray first;
+    int code = -2;
+    std::thread reader([&] { code = alpacacore::test::worker_code_of([&] { first = c.get_image_array(); }); });
+    CHECK(download.wait_entered());  // CHECK, not REQUIRE: the thread is joined below either way
+    other_put("numx", "NumX=4");
+    other_put("startexposure", "Duration=1&Light=True");
+    rig.clock.advance(std::chrono::seconds(1));
+    (void)rig.clock.wait_for_woken_settled(kRendezvous);
+    download.release();
+    reader.join();
+    CHECK(code == 0);
+    check_image(first, 8, 6);  // the image its reader asked for
+    CHECK_FALSE(c.get_image_ready());
+    rig.upstream.finish_exposure();
+    rig.poll();
+    REQUIRE(c.get_image_ready());
+    check_image(c.get_image_array(), 4, 6);  // the new exposure's, not the one downloaded across it
+    CHECK(rig.upstream.calls("imagearray") == 2);
+}
+
 TEST_CASE("Remote Alpaca Camera Driver - Value range validation", "[remotealpaca][camera][unit]") {
     SECTION("an argument invalid whatever the camera is: InvalidValue before NotConnected, and sends nothing") {
         Rig rig;
@@ -878,6 +1036,8 @@ TEST_CASE("Remote Alpaca client - get_image_array decodes ImageBytes and refuses
     CHECK(get().data == std::vector<std::int32_t>{65534});
     body = image_bytes(0, 6, 2, 1, 1, 0, std::string("\xC8", 1));
     CHECK(get().data == std::vector<std::int32_t>{200});
+    body = image_bytes(0, 9, 2, 1, 1, 0, std::string("\xFF\xFF\xFF\x7F", 4));  // UInt32 at INT32_MAX
+    CHECK(get().data == std::vector<std::int32_t>{2147483647});
 
     const auto refused = [&](const char* why) {
         INFO(why);
@@ -906,6 +1066,45 @@ TEST_CASE("Remote Alpaca client - get_image_array decodes ImageBytes and refuses
     CHECK(requests.back().timeout == std::chrono::seconds(10));
 }
 
+TEST_CASE("Remote Alpaca client - get_image_array refuses a reply it cannot read before decoding it",
+          "[remotealpaca][client][unit]") {
+    FakeHttpClient http;
+    alpacacore::util::HttpResponse reply{200, {}, "application/imagebytes"};
+    http.set_responder([&](const FakeHttpClient::Request&) { return reply; });
+    remote::RemoteAlpacaClient client(http.client(), {"127.0.0.1", kUpstreamPort, "camera", 0}, 7);
+    const auto refused = [&](const char* why) {
+        INFO(why);
+        return alpaca_error_message(
+            [&] { (void)client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10)); },
+            AlpacaError::DriverException);
+    };
+    const auto with_field = [](std::string body, std::size_t at, std::uint32_t value) {
+        for (std::size_t i = 0; i < 4; ++i) body[at + i] = static_cast<char>((value >> (8 * i)) & 0xFF);
+        return body;
+    };
+    const std::string good = image_bytes(0, 6, 2, 1, 1, 0, std::string("\x01", 1));
+
+    http.fail_next(1);  // a timeout or a dropped connection
+    CHECK(refused("no reply").rfind(kPrefix + "no reply to imagearray: ", 0) == 0);
+    reply = {500, good, "application/imagebytes"};
+    CHECK(refused("status") == kPrefix + "HTTP status 500 for imagearray");
+    // A body too large to be an Alpaca error, named by its Content-Type.
+    reply = {200, std::string(alpacacore::util::kHttpMaxResponseBytes + 1, ' '), "text/html"};
+    CHECK(refused("large").find("bytes of text/html, not ImageBytes") != std::string::npos);
+    reply.content_type.clear();
+    CHECK(refused("large, untyped").find("bytes of no Content-Type, not ImageBytes") != std::string::npos);
+    reply = {200, with_field(good, 0, 2), "application/imagebytes"};
+    CHECK(refused("version").find("has metadata version 2, not 1") != std::string::npos);
+    reply.body = with_field(good, 16, 43);
+    CHECK(refused("DataStart inside the metadata").find("has a DataStart outside the reply") != std::string::npos);
+    reply.body = with_field(good, 16, static_cast<std::uint32_t>(good.size() + 1));
+    CHECK(refused("DataStart past the end").find("has a DataStart outside the reply") != std::string::npos);
+    reply.body = with_field(good, 4, 0x80000000u);
+    CHECK(refused("ErrorNumber").find("has an ErrorNumber outside int") != std::string::npos);
+    reply.body = good;
+    CHECK(client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10)).data == std::vector<std::int32_t>{1});
+}
+
 TEST_CASE("Remote Alpaca client - get_utc_time reads the ASCOM UTC form and refuses any other",
           "[remotealpaca][client][unit]") {
     FakeHttpClient http;
@@ -922,8 +1121,8 @@ TEST_CASE("Remote Alpaca client - get_utc_time reads the ASCOM UTC form and refu
     CHECK(noon == alpacacore::test::parse_timestamp("2026-11-26T12:00:00.000Z"));
     value = "2026-11-26T12:00:00.25Z";
     CHECK(client.get_utc_time("lastexposurestarttime") - noon == std::chrono::milliseconds(250));
-    for (const char* bad : {"2026-11-26 12:00:00", "2026-13-26T12:00:00", "2026-02-30T12:00:00", "2026-11-26T12:00:00.",
-                            "2026-11-26T12:00:00+01:00", "yesterday"}) {
+    for (const char* bad : {"2026-11-26 12:00:00", "2026-11-26T1a:00:00", "2026-13-26T12:00:00", "2026-02-30T12:00:00",
+                            "2026-11-26T12:00:00.", "2026-11-26T12:00:00+01:00", "yesterday"}) {
         INFO(bad);
         value = bad;
         require_alpaca_error([&] { (void)client.get_utc_time("lastexposurestarttime"); }, AlpacaError::DriverException);

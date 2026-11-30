@@ -90,20 +90,14 @@ inline bool is_c1_or_bidi_control(std::string_view s, std::size_t i, std::size_t
     return false;
 }
 
-}  // namespace detail
-
-// Makes a client-supplied string safe to put in a log line. Bytes below 0x20,
-// 0x7f, bytes that are not well-formed UTF-8, and the C1, bidi and other
-// invisible format controls above (each UTF-8 byte of those) become `\xNN`, so a client cannot forge
-// or garble log lines. Output stops before the first code point
-// that would end past `max_bytes` input bytes (never mid-sequence), and a cut
-// appends `... (<original length> bytes)`.
-inline std::string escape_for_log(std::string_view s, std::size_t max_bytes = 256) {
+// escape_for_log() into `out`, which it takes by value and returns: a named
+// local returned from two places leaves its exception cleanup on the closing
+// brace, a line no input runs (issue #2897).
+inline std::string escape_into(std::string out, std::string_view s, std::size_t max_bytes) {
     static constexpr char kHex[] = "0123456789abcdef";
-    std::string out;
     std::size_t i = 0;
     while (i < s.size()) {
-        const std::size_t len = detail::utf8_sequence_length(s, i);
+        const std::size_t len = utf8_sequence_length(s, i);
         const std::size_t step = len == 0 ? 1 : len;
         if (i + step > max_bytes) {
             out += "... (" + std::to_string(s.size()) + " bytes)";
@@ -114,7 +108,7 @@ inline std::string escape_for_log(std::string_view s, std::size_t max_bytes = 25
             out += "\\x";
             out += kHex[b >> 4];
             out += kHex[b & 0x0f];
-        } else if (detail::is_c1_or_bidi_control(s, i, len)) {
+        } else if (is_c1_or_bidi_control(s, i, len)) {
             for (std::size_t k = 0; k < len; ++k) {
                 const auto bk = static_cast<unsigned char>(s[i + k]);
                 out += "\\x";
@@ -127,6 +121,18 @@ inline std::string escape_for_log(std::string_view s, std::size_t max_bytes = 25
         i += step;
     }
     return out;
+}
+
+}  // namespace detail
+
+// Makes a client-supplied string safe to put in a log line. Bytes below 0x20,
+// 0x7f, bytes that are not well-formed UTF-8, and the C1, bidi and other
+// invisible format controls above (each UTF-8 byte of those) become `\xNN`, so a client cannot forge
+// or garble log lines. Output stops before the first code point
+// that would end past `max_bytes` input bytes (never mid-sequence), and a cut
+// appends `... (<original length> bytes)`.
+inline std::string escape_for_log(std::string_view s, std::size_t max_bytes = 256) {
+    return detail::escape_into({}, s, max_bytes);
 }
 
 }  // namespace alpacahttp::util

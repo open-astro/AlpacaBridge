@@ -15,6 +15,7 @@
 
 #include <alpacacore/util/link_health.h>
 
+#include <cerrno>
 #include <chrono>
 
 #include "catch2_compat.h"
@@ -90,4 +91,23 @@ TEST_CASE("Stream link health - a reset clears the fault and its stamp", "[util]
     REQUIRE(link.check_silence(second, kLimit).has_value());
     CHECK_FALSE(link.fault_stale(first + kLinkStalenessBound + seconds(5)));
     CHECK(link.fault_stale(second + kLinkStalenessBound));
+}
+
+// open-astro#2896
+TEST_CASE(
+    "Stream link health - silence up to the limit or over a standing fault latches nothing, and the fault names "
+    "the last read error",
+    "[util][link_health][unit]") {
+    StreamLinkHealth link;
+    const auto start = StreamLinkHealth::clock::time_point{} + seconds(1000);
+    link.reset(start);
+    CHECK_FALSE(link.check_silence(start + kLimit, kLimit).has_value());  // exactly at the limit: not yet
+    link.note_read_error(EIO);
+    const auto latched_at = start + kLimit + milliseconds(1);
+    const auto fault = link.check_silence(latched_at, kLimit);
+    REQUIRE(fault.has_value());
+    CHECK(*fault == "no status frame for 10 s (last read error: " + alpacacore::util::errno_string(EIO) + ")");
+    // A standing fault is not latched again: no second reason, and its stamp stays the first one.
+    CHECK_FALSE(link.check_silence(latched_at + seconds(30), kLimit).has_value());
+    CHECK(link.fault_stale(latched_at + kLinkStalenessBound));
 }

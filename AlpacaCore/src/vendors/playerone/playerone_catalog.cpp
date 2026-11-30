@@ -17,6 +17,7 @@
 
 #include <alpacacore/vendor/playerone/playerone_camera_driver.h>
 #include <alpacacore/vendor/playerone/playerone_filterwheel_driver.h>
+#include <alpacacore/vendor/playerone/playerone_sdk_wrapper.h>
 #include <alpacacore/vendor/playerone/playerone_switch_driver.h>
 
 #include <algorithm>
@@ -58,6 +59,7 @@ void register_playerone_factory(DeviceCatalog& catalog) {
     catalog.add(std::move(sw));
 
     catalog.add_thermal_camera_lister("playerone", [] { return vendor::playerone::list_playerone_thermal_cameras(); });
+    register_playerone_camera_lister(catalog, vendor::playerone::PlayerOneSDKWrapper::instance());
 }
 
 // The iOptron iCAM cameras (e.g. iCAM178M) are rebadged Player One cameras (USB

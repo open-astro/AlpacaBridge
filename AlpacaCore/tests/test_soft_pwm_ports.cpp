@@ -21,10 +21,13 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/soft_pwm_ports.h>
 
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -565,4 +568,83 @@ TEST_CASE("FakeGpioLineBackend refuses a second open and a write while closed or
     CHECK(events[2].ok);
     CHECK_FALSE(events[3].ok);
     CHECK_FALSE(events[5].ok);
+}
+
+// open-astro#2896
+TEST_CASE("FakeGpioLineBackend - fail_close throws once after the release and short_read reads one level fewer",
+          "[util][soft-pwm][unit]") {
+    FakeTaskClock clock;
+    FakeGpioLineBackend backend{clock};
+    backend.short_read();
+    CHECK(backend.open("/dev/gpiochip-fake", {5, 6}).size() == 1);
+    backend.fail_close();
+    CHECK_THROWS_AS(backend.close(), alpacacore::AlpacaException);
+    CHECK_FALSE(backend.is_open());
+    backend.short_read(false);
+    CHECK(backend.open("/dev/gpiochip-fake", {5, 6}).size() == 2);
+    CHECK_NOTHROW(backend.close());  // one-shot
+}
+
+TEST_CASE("SoftPwmPorts - a close error in the destructor is logged, not thrown", "[util][soft-pwm][unit]") {
+    const alpacacore::test::ThrowingLogSink log(alpacacore::test::ThrowingLogSink::Kind::NonStd, 0);  // records
+    {
+        Rig rig(board(50, {{"Dew", 5u, true, false}}));
+        rig.ports.open();
+        rig.backend.fail_close();
+    }
+    const auto messages = log.messages();
+    REQUIRE(messages.size() == 1);
+    CHECK(messages[0].find("Error during Fake Board GPIO close: fake GPIO lines could not be released") !=
+          std::string::npos);
+}
+
+TEST_CASE("SoftPwmPorts - a backend that reads fewer levels than lines is refused and released",
+          "[util][soft-pwm][unit]") {
+    Rig rig(board(50, {{"Dew", 5u, true, false}, {"Cam", 6u, true, false}}));
+    rig.backend.short_read();
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { rig.ports.open(); }, &message) == AlpacaError::DriverException);
+    CHECK(message.find("Fake Board GPIO backend read 1 levels for 2 lines") != std::string::npos);
+    CHECK_FALSE(rig.ports.is_open());
+    CHECK_FALSE(rig.backend.is_open());
+}
+
+TEST_CASE("SoftPwmPorts - a worker thread the OS refuses closes the lines and rethrows", "[util][soft-pwm][unit]") {
+    Rig rig(board(50, {{"Dew", 5u, true, true}, {"Dew2", 6u, true, true}}));
+    int spawns = 0;
+    rig.ports.set_worker_spawn_for_testing([&spawns](std::function<void()> body) {
+        if (++spawns == 2) {
+            throw std::system_error(EAGAIN, std::generic_category());
+        }
+        return std::thread(std::move(body));
+    });
+    CHECK_THROWS_AS(rig.ports.open(), std::system_error);
+    CHECK_FALSE(rig.ports.is_open());  // the first worker was joined and the lines released
+    CHECK_FALSE(rig.backend.is_open());
+    rig.ports.set_worker_spawn_for_testing(nullptr);
+    rig.ports.open();
+    CHECK(rig.ports.is_open());
+}
+
+TEST_CASE("SoftPwmPorts - a failed low edge stops the worker before the next period", "[util][soft-pwm][unit]") {
+    ErrorCapture log;
+    Rig rig(board(50, {{"Dew", 5u, true, true}}));
+    int writes = 0;
+    rig.backend.set_before_write([&rig, &writes] {
+        if (++writes == 2) {
+            rig.backend.fail_write(0);  // the high edge goes out; the low edge 10 ms later fails
+        }
+    });
+    rig.ports.open();
+    const auto base = rig.clock.wait_count();
+    rig.ports.set_value(0, 50);
+    wait_for_waits(rig, base + 1);  // high written, parked until the low edge
+    rig.clock.advance(10ms);
+    REQUIRE(log.wait_for_errors(1));
+    rig.clock.advance(100ms);
+    CHECK_FALSE(rig.backend.wait_for_writes(3, 100ms));  // no high edge of a next period
+    const auto edges = rig.backend.writes_to(0);
+    REQUIRE(edges.size() == 2);
+    CHECK(edges[0].ok);
+    CHECK_FALSE(edges[1].ok);
 }

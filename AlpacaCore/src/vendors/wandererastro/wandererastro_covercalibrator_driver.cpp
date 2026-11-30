@@ -57,14 +57,12 @@ public:
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
         if (connected_.load()) {
-            try {
-                // Tear down directly rather than via the virtual set_connected(),
-                // which must not be dispatched during destruction.
-                protocol_.disconnect();
-                connected_.store(false);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("WandererAstro", "Error during cover destruction: " + std::string(e.what()));
-            }
+            // Tear down directly rather than via the virtual set_connected(),
+            // which must not be dispatched during destruction. The wrapper's
+            // disconnect() does not throw: it joins its own thread, takes its
+            // own locks and closes through the noexcept SerialLink::close().
+            protocol_.disconnect();
+            connected_.store(false);
         }
     }
 
@@ -180,10 +178,8 @@ public:
             }
             // Seed the calibrator state from the first streamed frame so the
             // initial CalibratorState/Brightness reflect reality if the panel
-            // was already lit from a previous session. If seeding throws, undo
-            // the protocol connect so the open port and reader thread aren't
-            // leaked while the driver still reports disconnected.
-            try {
+            // was already lit from a previous session.
+            {
                 const WandererStatus s = protocol_.get_status();
                 std::lock_guard<std::mutex> lock(state_mutex_);
                 commanded_ = CoverTarget::None;
@@ -203,9 +199,6 @@ public:
                         calibrator_engaged_ = true;
                     }
                 }
-            } catch (...) {
-                protocol_.disconnect();
-                throw;
             }
             if (!protocol_.link_alive()) {
                 // The port died before the session was published: fail this

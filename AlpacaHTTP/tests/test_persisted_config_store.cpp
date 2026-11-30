@@ -14,7 +14,11 @@
 // directory, no Router, no catalog and no devices.
 
 #include <alpacacore/util/logging.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -137,6 +141,29 @@ int main() {
         EXPECT(reloaded.entries[1]["uniqueId"] == minted);
     }
     {
+        // case: a GUID that could not be saved stays in memory without enabling offset migration
+        TempDir dir;
+        PersistedConfigStore store(dir.path);
+        const auto original = nlohmann::json::array({entry("test", "rotator", 0)});
+        write_text(store.file(), original.dump());
+        const auto backup = dir.path / "original.json";
+        const auto loaded = store.load([&](const nlohmann::json& raw) {
+            fs::rename(store.file(), backup);
+            fs::create_directory(store.file());
+            return raw;
+        });
+
+        EXPECT(loaded.first && loaded.parsed);
+        EXPECT(loaded.entries.size() == 1);
+        const auto unique_id = loaded.entries.at(0).at("uniqueId").get<std::string>();
+        EXPECT(!unique_id.empty());
+        EXPECT(loaded.live_unique_ids == std::set<std::string>{unique_id});
+        EXPECT(store.snapshot().at(0).at("uniqueId") == unique_id);
+        EXPECT(loaded.first_unique_ids.empty());
+        EXPECT(fs::is_directory(store.file()));
+        EXPECT(read_json(backup) == original);
+    }
+    {
         // case: load keeps what the sanitize step returns, not the raw entry
         TempDir dir;
         nlohmann::json raw = entry("zwo", "camera", 0);
@@ -182,6 +209,35 @@ int main() {
         PersistedConfigStore store(dir.path);
         EXPECT(!store.load(identity).parsed);
         EXPECT(corrupt_copies(dir.path).size() == 1);
+    }
+    {
+        // case: an existing unreadable device file stays in place and loads only once
+        TempDir dir;
+        PersistedConfigStore store(dir.path);
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        const auto socket_path = store.file().string();
+        EXPECT(socket_path.size() < sizeof(address.sun_path));
+        std::copy(socket_path.begin(), socket_path.end(), address.sun_path);
+        const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        EXPECT(fd >= 0);
+        const int result = ::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+        EXPECT(::close(fd) == 0);
+        EXPECT(result == 0);
+
+        const auto first = store.load(identity);
+        EXPECT(first.first);
+        EXPECT(!first.parsed);
+        EXPECT(store.snapshot().empty());
+        EXPECT(fs::is_socket(store.file()));
+        EXPECT(corrupt_copies(dir.path).empty());
+        EXPECT(!store.load(identity).first);
+    }
+    {
+        // case: a non-object entry has no persisted device key
+        EXPECT(!alpacahttp::persisted_key(nullptr));
+        EXPECT(!alpacahttp::persisted_key("camera"));
+        EXPECT(!alpacahttp::persisted_key(nlohmann::json::array({"camera", 0})));
     }
     {
         // case: save writes the list, a new store reads it back, and add_or_replace replaces by type and number

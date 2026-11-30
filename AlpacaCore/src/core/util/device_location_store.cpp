@@ -113,13 +113,13 @@ std::map<std::string, std::string> read_all(const std::string& path) {
     return m;
 }
 
-std::string escape(const std::string& s) {
-    std::string r;
-    for (const char c : s) {
-        if (c == '"' || c == '\\') r += '\\';
-        r += c;
+// Escapes `"` and `\` in @p s, edited in place: a local returned by NRVO leaves its exception cleanup alone on the
+// closing brace, which gcov counts as a line no test runs (#2896).
+std::string escape(std::string s) {
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '"' || s[i] == '\\') s.insert(i++, 1, '\\');
     }
-    return r;
+    return s;
 }
 
 // Writes @p m to @p path (write_file_atomic). Throws on failure. Caller holds store_mutex().
