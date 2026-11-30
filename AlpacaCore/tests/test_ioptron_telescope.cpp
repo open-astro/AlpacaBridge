@@ -5986,6 +5986,42 @@ TEST_CASE("iOptron MoveAxis - a jog that falls below the :GAL# altitude limit is
     driver->set_connected(false);
 }
 
+// A jog the floor stopped must not start again the same way: each restart would carry the tube a further two polls
+// below the limit before the floor stops it again. The other direction stays open so the tube can be brought back up.
+TEST_CASE("iOptron MoveAxis - after a floor stop the same direction is refused and the other direction runs",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_altitude_limit_reply("+10#");
+    at_north_pole(mount, 15.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
+    const double rate = driver->get_axis_rate_range(1).second;
+
+    jog(*driver, clock, cap, 1, -rate);  // Dec falls: the altitude falls
+    poll_ticks(clock, 2);
+    mount.set_position(6.0, 9.0);  // the jog carried the tube below the 10 degree limit
+    poll_until_sent(clock, mount, ":qD#");
+    poll_ticks(clock, 4);
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    REQUIRE(mount.count(":qD#") == 1);
+    REQUIRE(mount.count(":ms#") + mount.count(":mn#") == 1);
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, -rate); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
+    CHECK(contains(message, "altitude limit 10"));
+    CHECK(mount.count(":ms#") + mount.count(":mn#") == 1);  // no arrow command for the refused restart
+
+    jog(*driver, clock, cap, 1, rate);  // Dec rises: the altitude rises, away from the limit
+    CHECK(mount.count(":ms#") + mount.count(":mn#") == 2);
+    driver->move_axis(1, 0.0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron MoveAxis - a floor stop the mount ignores is sent 3 times and Slewing names the altitude limit",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
