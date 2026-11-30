@@ -8681,6 +8681,7 @@ TEST_CASE("SkyWatcher async - a guarded MoveAxis whose pre-dispatch sample fails
     auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, limits, clock);
     driver->set_connected(true);
     sw::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));  // parked: the refused ':j' is the sample's
     driver->move_axis(1, 0.0);  // a no-op that leaves the position cache to be read again
     CaseLog log(alpacacore::logging::LogLevel::Debug);
     mount.answer_next('j', "!0");
