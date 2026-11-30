@@ -1275,11 +1275,9 @@ public:
     int get_side_of_pier() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         const PolledFrame frame = require_position(served_frame_locked());
-        // No site cached: the pier digit the mount reported, normalized (the site is not read here: it is not part of
-        // the frame, #2491 rule 9).
-        if (!site_info_valid_) {
-            return normalize_side_of_pier_value(frame.side_of_pier);
-        }
+        // No site cached: refused, never guessed from the raw pier digit (#2764; the site is not read here: it is not
+        // part of the frame, #2491 rule 9).
+        if (!site_info_valid_) throw_site_unknown("SideOfPier");
         const double lst = util::local_sidereal_hours(current_utc_time_locked(), site_longitude_cached_);
         // The mount's own frame: the pier side follows where the mount points, not the Sync-shifted RA clients see
         // (#2761).
@@ -1287,18 +1285,28 @@ public:
         return util::pier_side_for_hour_angle(hour_angle);
     }
 
+    // A member whose answer needs the site refuses while it is not known; the client can set it (decision 0019).
+    [[noreturn]] static void throw_site_unknown(const char* member) {
+        throw AlpacaException(std::string(member) +
+                                  " is not known: the mount's site could not be read; write SiteLatitude and "
+                                  "SiteLongitude, or set the site in the device config",
+                              AlpacaError::InvalidOperation);
+    }
+
     int get_destination_side_of_pier(double ra, double dec) const override {
         util::check_destination_side_of_pier_arguments(ra, dec);
         return serve_cached_or_refill([&] { return site_info_valid_; },
                                       [&] {
                                           if (!site_info_valid_) {
-                                              ensure_site_info_cached_locked();
-                                              // ensure_site_info_cached_locked() sets site_info_valid_ on success;
-                                              // this re-check detects a failed cache populate, not a dead condition.
-                                              // cppcheck-suppress identicalInnerCondition
-                                              if (!site_info_valid_) {
-                                                  return normalize_side_of_pier_value(held_side_of_pier_locked());
+                                              // A failed site read is "the site is not known", as for MoveAxis
+                                              // (#2770): refused, never guessed from the pier digit (#2764).
+                                              try {
+                                                  ensure_site_info_cached_locked();
+                                              } catch (const std::exception&) {
+                                                  throw_if_link_lost();
                                               }
+                                              // cppcheck-suppress identicalInnerCondition
+                                              if (!site_info_valid_) throw_site_unknown("DestinationSideOfPier");
                                           }
 
                                           const double lst = util::local_sidereal_hours(current_utc_time_locked(),
@@ -2298,12 +2306,13 @@ public:
         StateLock lock(lock_gate_);
         util::check_sync_state(kCommandLimits, GateChecks{*this, "SyncToCoordinates"});
 
+        const Position position = read_position_direct_locked();
+        check_sync_bound_locked("SyncToCoordinates", position, ra, dec);  // before the target is written
         target_ra_hours_ = ra;
         target_dec_degrees_ = dec;
         target_ra_set_ = true;
         target_dec_set_ = true;
 
-        const Position position = read_position_direct_locked();
         sync_offset_ra_hours_ = ra - position.ra_hours;
         sync_offset_dec_degrees_ = dec - position.dec_degrees;
         if (sync_offset_ra_hours_ > 12.0) sync_offset_ra_hours_ -= 24.0;
@@ -2319,10 +2328,21 @@ public:
         ensure_not_parked_locked("SyncToTarget");
 
         const Position position = read_position_direct_locked();
+        check_sync_bound_locked("SyncToTarget", position, target_ra_hours_, target_dec_degrees_);
         sync_offset_ra_hours_ = target_ra_hours_ - position.ra_hours;
         sync_offset_dec_degrees_ = target_dec_degrees_ - position.dec_degrees;
         if (sync_offset_ra_hours_ > 12.0) sync_offset_ra_hours_ -= 24.0;
         if (sync_offset_ra_hours_ < -12.0) sync_offset_ra_hours_ += 24.0;
+    }
+
+    // Issue #2764: a Sync may move the reported pointing (the mount's position plus the current offset, as the
+    // getters serve it) by util::kMaxSyncOffsetDegrees at most, else InvalidValue. The mount keeps its reference
+    // across power-ups, so the first Sync of a session is bounded too.
+    void check_sync_bound_locked(const char* label, const Position& mount, double ra, double dec) const {
+        util::check_sync_bound(label,
+                               {util::wrap_hours(mount.ra_hours + sync_offset_ra_hours_),
+                                std::clamp(mount.dec_degrees + sync_offset_dec_degrees_, -90.0, 90.0)},
+                               {ra, dec}, util::kMaxSyncOffsetDegrees);
     }
 
     void slew_to_alt_az_async(double altitude, double azimuth) override {
@@ -2729,11 +2749,6 @@ private:
             return overlay_status_locked(held->value.status);
         }
         return read_status_direct_locked();
-    }
-
-    int held_side_of_pier_locked() const {
-        const PolledFrame frame = held_frame_locked();
-        return frame.position_known ? frame.side_of_pier : -1;
     }
 
     // Issue #2395 (AB-3): true only when a status that was read says parked (the frame, or a fresh read). A failed
@@ -4771,10 +4786,6 @@ private:
         const double ra_hours = util::wrap_hours(lst_hours - ha_hours);
         const double dec_degrees = dec_rad * rad_to_deg;
         return {ra_hours, dec_degrees};
-    }
-
-    static int normalize_side_of_pier_value(int side) {
-        return (side == 0 || side == 1 || side == 2) ? side : 2;
     }
 
     static const std::vector<double>& axis_rate_steps_deg_per_sec() {
