@@ -3235,6 +3235,9 @@ TEST_CASE("SynScan V3 - a 16-bit GOTO that never comes to rest after the handset
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
     st->drift_counts.store(4);  // about 79 arcsec per 16-bit read: the mount never holds still
+    // The slew body's first 'L' read must land inside the GOTO's 1.5 s, as in the far-miss case above (#2852): a body
+    // still off the clock while the parked poll let the steps run saw a GOTO that never started (#3000).
+    REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
     REQUIRE(advance_until(
         clock, [&] { return read_slewing(*driver) != SlewingRead::True; }, std::chrono::milliseconds(250), 200));
 
