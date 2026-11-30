@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "power_port_test_dir.h"
 
 // The shared power-port Switch driver over a test-local port wrapper, so these cases run in
 // every build, vendors on or off. The per-board behaviour is covered in each vendor's switch tests.
@@ -37,8 +38,8 @@ using alpacacore::util::PowerPortSwitchDriver;
 // An in-memory port wrapper with a stated port count; close() throws when asked to.
 class ScriptedPorts {
 public:
-    explicit ScriptedPorts(std::size_t count, bool throw_on_close = false)
-        : count_(count), throw_on_close_(throw_on_close), values_(count, 1) {}
+    explicit ScriptedPorts(std::size_t count, bool throw_on_close = false, bool throw_on_set = false)
+        : count_(count), throw_on_close_(throw_on_close), throw_on_set_(throw_on_set), values_(count, 1) {}
 
     void open() { open_ = true; }
     void close() {
@@ -48,11 +49,15 @@ public:
     bool is_open() const { return open_; }
     std::size_t port_count() const { return count_; }
     int get_value(std::size_t index) const { return values_.at(index); }
-    void set_value(std::size_t index, int value) { values_.at(index) = value; }
+    void set_value(std::size_t index, int value) {
+        if (throw_on_set_) throw AlpacaException("scripted set failure", AlpacaError::DriverException);
+        values_.at(index) = value;
+    }
 
 private:
     std::size_t count_;
     bool throw_on_close_;
+    bool throw_on_set_;
     bool open_{false};
     std::vector<int> values_;
 };
@@ -138,4 +143,21 @@ TEST_CASE("PowerPortSwitchDriver - a close that throws in the destructor logs th
     REQUIRE(capture.warns.size() == 1);
     CHECK(capture.warns[0].first == "PP_TEST");
     CHECK(capture.warns[0].second == "Error during test destruction: scripted close failure");
+}
+
+// open-astro#2896
+TEST_CASE("PowerPortSwitchDriver - a power-on write that throws is logged and the start goes on",
+          "[util][switch][power-port][unit]") {
+    alpacacore::test::TempPowerPortDir dir;
+    PowerPortProfile profile = make_profile(2);
+    profile.power_on_state = alpacacore::util::PowerOnState::Off;
+    for (auto& port : profile.ports) {
+        port.writable = true;
+        port.has_line = true;
+    }
+    ScriptedDriver driver(0, profile, std::size_t{2}, /*throw_on_close=*/false, /*throw_on_set=*/true);
+    WarnCapture capture;
+    CHECK_NOTHROW(driver.apply_power_on_state(true));
+    REQUIRE(capture.warns.size() == 1);
+    CHECK(capture.warns[0].second == "Could not apply the power-on state: scripted set failure");
 }

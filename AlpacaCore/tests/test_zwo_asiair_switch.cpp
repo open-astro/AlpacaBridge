@@ -11,6 +11,8 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/gpiod_line_backend.h>
+#include <alpacacore/util/gpiod_output_claim.h>
 #include <alpacacore/util/power_port_state_store.h>
 #include <alpacacore/vendor/zwo/zwo_asiair_switch_driver.h>
 #include <alpacacore/version.h>
@@ -450,4 +452,57 @@ TEST_CASE("ZWO ASIAIR Pro Switch Driver - every ISwitchV3 member answers while c
     for (const unsigned int line : {12u, 13u, 26u, 18u}) {
         CHECK(stub_level_at_release(line) == 0);
     }
+}
+
+// open-astro#2896: every libgpiod call the claim makes can fail; each failure names its call, keeps the error code the
+// header documents and leaves nothing claimed.
+TEST_CASE("claim_outputs_at_current_level - a libgpiod call that fails names the call and leaves nothing claimed",
+          "[zwo][switch][asiair][unit]") {
+    using alpacacore::test::StubGpiodFault;
+    struct Step {
+        StubGpiodFault fault;
+        const char* text;
+        int code;
+    };
+    const int driver_error = alpacacore::AlpacaError::DriverException;
+    for (const Step& step : {
+             Step{StubGpiodFault::SettingsNew, "gpiod_line_settings_new failed", driver_error},
+             Step{StubGpiodFault::SetDirection, "gpiod_line_settings_set_direction failed: ", driver_error},
+             Step{StubGpiodFault::LineConfigNew, "gpiod_line_config_new failed", driver_error},
+             Step{StubGpiodFault::AddLineSettings, "gpiod_line_config_add_line_settings failed: ", driver_error},
+             Step{StubGpiodFault::RequestConfigNew, "gpiod_request_config_new failed", driver_error},
+             Step{StubGpiodFault::RequestLines,
+                  "gpiod_chip_request_lines failed: ", alpacacore::AlpacaError::NotConnected},
+             Step{StubGpiodFault::GetValues, "gpiod_line_request_get_values failed: ", driver_error},
+             Step{StubGpiodFault::ErrorLevel, "gpiod_line_request_get_values returned an error level", driver_error},
+             Step{StubGpiodFault::SetOutputValues, "gpiod_line_config_set_output_values failed: ", driver_error},
+             Step{StubGpiodFault::Reconfigure, "gpiod_line_request_reconfigure_lines failed: ", driver_error},
+         }) {
+        CAPTURE(static_cast<int>(step.fault));
+        stub_reset_levels(0);
+        alpacacore::test::stub_fail_next(step.fault);
+        std::string message;
+        CHECK(alpacacore::test::error_code_of(
+                  [] { (void)alpacacore::util::claim_outputs_at_current_level(kStubChip, {12u, 13u}, "test"); },
+                  &message) == step.code);
+        CHECK(message.find(step.text) != std::string::npos);
+        CHECK_FALSE(stub_claimed());
+    }
+    alpacacore::test::stub_fail_next(StubGpiodFault::None);
+}
+
+TEST_CASE("GpiodLineBackend - a write with no request, past its lines or that libgpiod refuses fails",
+          "[zwo][switch][asiair][unit]") {
+    stub_reset_levels(0);
+    alpacacore::util::GpiodLineBackend backend("test");
+    CHECK_FALSE(backend.write(0, true));  // nothing opened yet
+    REQUIRE(backend.open(kStubChip, {12u, 13u}).size() == 2);
+    CHECK_FALSE(backend.write(2, true));  // only two lines were claimed
+    alpacacore::test::stub_fail_next(alpacacore::test::StubGpiodFault::SetValue);
+    CHECK_FALSE(backend.write(0, true));
+    CHECK(stub_level(12) == 0);
+    CHECK(backend.write(0, true));  // one-shot
+    CHECK(stub_level(12) == 1);
+    backend.close();
+    CHECK_FALSE(stub_claimed());
 }

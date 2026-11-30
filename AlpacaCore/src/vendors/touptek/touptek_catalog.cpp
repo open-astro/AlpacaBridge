@@ -21,6 +21,7 @@
 #include <alpacacore/vendor/touptek/touptek_camera_driver.h>
 #include <alpacacore/vendor/touptek/touptek_filterwheel_driver.h>
 #include <alpacacore/vendor/touptek/touptek_focuser_driver.h>
+#include <alpacacore/vendor/touptek/touptek_sdk_wrapper.h>
 #include <alpacacore/vendor/touptek/touptek_thermal_switch_driver.h>
 #ifdef ALPACACORE_TOUPTEK_STELLAVITA
 #include <alpacacore/vendor/touptek/touptek_switch_driver.h>
@@ -109,6 +110,8 @@ void register_touptek_factory(DeviceCatalog& catalog) {
     sw.key = DeviceKey{"touptek", DeviceType::Switch};
     sw.create = create_switch;
     catalog.add(std::move(sw));
+
+    register_touptek_camera_lister(catalog, vendor::touptek::ToupTekSDKWrapper::instance());
 }
 
 }  // namespace alpacacore::catalog

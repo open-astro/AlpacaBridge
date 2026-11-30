@@ -17,7 +17,7 @@
 //
 // Cross-field rules: protocol selection (NexStar default or CGX AUX), alignment
 // mode (#860), connection type (the CGX: USB or SkyPortal WiFi), endpoint (the
-// CGX WiFi host: a numeric address), and the direct backend's required site
+// CGX WiFi host: an address or a host name, with no NUL), and the direct backend's required site
 // coordinates. The API is refused; a saved config is registered so
 // it stays listed and editable in the web UI (#380): an unknown connection type
 // is read as "serial", never "auto", so it cannot auto-probe, and an empty
@@ -25,8 +25,6 @@
 // either source and reads as "auto" (#860).
 
 #include <alpacacore/util/alignment_mode.h>
-#include <arpa/inet.h>
-#include <netinet/in.h>
 
 #include <string>
 #include <utility>
@@ -37,14 +35,6 @@
 namespace alpacacore::catalog {
 
 namespace {
-
-// A numeric IPv4 or IPv6 address, the CGX catalog rule (celestron.instructions.md, CGX configuration). inet_pton stops
-// at a NUL, so one is refused.
-bool is_numeric_ip(const std::string& host) {
-    if (host.find('\0') != std::string::npos) return false;
-    in6_addr address{};
-    return ::inet_pton(AF_INET, host.c_str(), &address) == 1 || ::inet_pton(AF_INET6, host.c_str(), &address) == 1;
-}
 
 NormalizeResult normalize_celestron(const DeviceConfig& in, Source source) {
     NormalizeResult result;
@@ -102,11 +92,9 @@ NormalizeResult normalize_celestron(const DeviceConfig& in, Source source) {
         endpoint_missing = "Serial port path is required";
     } else if (type == "network" && in.get(kCelestronHost).empty()) {
         endpoint_missing = "Host IP address is required";
-    } else if (type == "network" && protocol == "cgx-aux" && !is_numeric_ip(in.get(kCelestronHost))) {
-        // The catalog keeps the numeric-host rule; the wrapper looks a name up since #2712 (celestron.instructions.md).
-        endpoint_missing =
-            "Celestron CGX over WiFi needs the SkyPortal adapter's numeric IPv4 or IPv6 address "
-            "(1.2.3.4 on the adapter's own network)";
+    } else if (type == "network" && protocol == "cgx-aux" && in.get(kCelestronHost).find('\0') != std::string::npos) {
+        // A name or an address is looked up (#2712); the lookup reads up to a NUL, so "1.2.3.4\0x" reaches 1.2.3.4.
+        endpoint_missing = "Celestron CGX over WiFi: the host must not contain a NUL character";
     } else if (type == "network") {
         endpoint_missing = network_port_fault(kCelestronTcpPort.key, result.config.get(kCelestronTcpPort));
     }
