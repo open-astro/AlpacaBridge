@@ -356,15 +356,7 @@ LogLevel Config::parse_log_level(const std::string& level_str) {
     return alpacahttp::LogLevel::INFO;
 }
 
-bool Config::is_device_enabled(const std::string& device_type, std::uint32_t device_number) const {
-    std::string key = device_type + ":" + std::to_string(device_number);
-    auto it = device_enable_map_.find(key);
-    if (it != device_enable_map_.end()) {
-        return it->second;
-    }
-    // Default to enabled if not specified
-    return true;
-}
+bool Config::is_device_enabled(const std::string&, std::uint32_t) const { return true; }
 
 void Config::apply_environment_overrides() {
     const char* port_env = std::getenv("ALPACAHTTP_PORT");

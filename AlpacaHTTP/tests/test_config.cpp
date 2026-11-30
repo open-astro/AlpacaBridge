@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -585,7 +586,185 @@ int main() {
         EXPECT(location_of("  location: 'Obs' # comment") == "Obs");
         EXPECT(location_of("  location: Bob's #2") == "Bob's");
         EXPECT(location_of("  location: Plain Site") == "Plain Site");
+
+        // case: quoted site metadata restores escaped whitespace
+        EXPECT(location_of(R"(  location: "north\nrow\rsouth\tpad")") == "north\nrow\rsouth\tpad");
         ::unlink(path.c_str());
+    }
+
+    {
+        // case: environment values override all four server identity fields
+        char path_template[] = "/tmp/alpacahttp_test_identity_XXXXXX";
+        int fd = ::mkstemp(path_template);
+        EXPECT(fd >= 0);
+        ::close(fd);
+        {
+            std::ofstream out(path_template);
+            out << "server:\n"
+                   "  name: File Name\n"
+                   "  manufacturer: File Maker\n"
+                   "  location: File Site\n"
+                   "  profile_name: File Profile\n";
+        }
+
+        EXPECT(::setenv("ALPACAHTTP_SERVER_NAME", "Environment Name", 1) == 0);
+        EXPECT(::setenv("ALPACAHTTP_MANUFACTURER", "Environment Maker", 1) == 0);
+        EXPECT(::setenv("ALPACAHTTP_LOCATION", "Environment Site", 1) == 0);
+        EXPECT(::setenv("ALPACAHTTP_PROFILE_NAME", "Environment Profile", 1) == 0);
+        alpacahttp::Config configured;
+        EXPECT(configured.load(path_template));
+        EXPECT(configured.server_name() == "Environment Name");
+        EXPECT(configured.manufacturer() == "Environment Maker");
+        EXPECT(configured.location() == "Environment Site");
+        EXPECT(configured.profile_name() == "Environment Profile");
+        ::unsetenv("ALPACAHTTP_SERVER_NAME");
+        ::unsetenv("ALPACAHTTP_MANUFACTURER");
+        ::unsetenv("ALPACAHTTP_LOCATION");
+        ::unsetenv("ALPACAHTTP_PROFILE_NAME");
+        ::unlink(path_template);
+    }
+
+    {
+        // case: default config lookup prefers the working directory and falls back to the source layout
+        namespace fs = std::filesystem;
+        char directory_template[] = "/tmp/alpacahttp_test_config_lookup_XXXXXX";
+        const char* directory_name = ::mkdtemp(directory_template);
+        EXPECT(directory_name != nullptr);
+        const fs::path directory(directory_name);
+        const fs::path original = fs::current_path();
+        fs::current_path(directory);
+
+        const fs::path primary = "config/default.yaml";
+        const fs::path fallback = "AlpacaHTTP/config/default.yaml";
+        fs::create_directories(primary.parent_path());
+        fs::create_directories(fallback.parent_path());
+        std::ofstream(primary) << "server:\n  name: Working directory\n";
+        std::ofstream(fallback) << "server:\n  name: Source directory\n";
+        ::unsetenv("ALPACAHTTP_SERVER_NAME");
+        alpacahttp::Config local;
+        EXPECT(local.load_default());
+        EXPECT(local.server_name() == "Working directory");
+        EXPECT(fs::remove(primary));
+        alpacahttp::Config from_source;
+        EXPECT(from_source.load_default());
+        EXPECT(from_source.server_name() == "Source directory");
+        EXPECT(fs::remove(fallback));
+        alpacahttp::Config absent;
+        EXPECT(absent.load_default());
+        EXPECT(absent.server_name() == alpacahttp::Config().server_name());
+
+        fs::current_path(original);
+        fs::remove_all(directory);
+    }
+
+    {
+        // case: logging overrides keep prior settings when a number is malformed or a cap is negative
+        char path_template[] = "/tmp/alpacahttp_test_logging_XXXXXX";
+        const int fd = ::mkstemp(path_template);
+        EXPECT(fd >= 0);
+        ::close(fd);
+        std::ofstream(path_template) << "logging:\n"
+                                        "  directory: /file/logs\n"
+                                        "  retention_days: 12\n"
+                                        "  retention_days: invalid\n"
+                                        "  max_file_size_mb: 18\n"
+                                        "  max_total_size_mb: 90\n"
+                                        "  max_file_size_mb: -2\n"
+                                        "  max_total_size_mb: invalid\n";
+        EXPECT(::setenv("ALPACAHTTP_LOG_DIRECTORY", "/environment/logs", 1) == 0);
+        EXPECT(::setenv("ALPACAHTTP_LOG_RETENTION_DAYS", "invalid", 1) == 0);
+        EXPECT(::setenv("ALPACAHTTP_LOG_MAX_FILE_SIZE_MB", "-10", 1) == 0);
+        EXPECT(::setenv("ALPACAHTTP_LOG_MAX_TOTAL_SIZE_MB", "invalid", 1) == 0);
+        alpacahttp::Config configured;
+        EXPECT(configured.load(path_template));
+        EXPECT(configured.log_directory() == "/environment/logs");
+        EXPECT(configured.log_retention_days() == 12);
+        EXPECT(configured.log_max_file_size_mb() == 18);
+        EXPECT(configured.log_max_total_size_mb() == 90);
+
+        EXPECT(::setenv("ALPACAHTTP_LOG_RETENTION_DAYS", "-2", 1) == 0);
+        EXPECT(::setenv("ALPACAHTTP_LOG_MAX_FILE_SIZE_MB", "0", 1) == 0);
+        EXPECT(::setenv("ALPACAHTTP_LOG_MAX_TOTAL_SIZE_MB", "121", 1) == 0);
+        EXPECT(configured.load(path_template));
+        EXPECT(configured.log_retention_days() == 0);
+        EXPECT(configured.log_max_file_size_mb() == 0);
+        EXPECT(configured.log_max_total_size_mb() == 121);
+        ::unsetenv("ALPACAHTTP_LOG_DIRECTORY");
+        ::unsetenv("ALPACAHTTP_LOG_RETENTION_DAYS");
+        ::unsetenv("ALPACAHTTP_LOG_MAX_FILE_SIZE_MB");
+        ::unsetenv("ALPACAHTTP_LOG_MAX_TOTAL_SIZE_MB");
+        ::unlink(path_template);
+    }
+
+    {
+        // case: a top-level scalar ends the previous section and a malformed setting leaves it intact
+        char path_template[] = "/tmp/alpacahttp_test_sections_XXXXXX";
+        const int fd = ::mkstemp(path_template);
+        EXPECT(fd >= 0);
+        ::close(fd);
+        std::ofstream(path_template) << "server:\n"
+                                        "  name: Telescope Site\n"
+                                        "  malformed line\n"
+                                        "  manufacturer: Local Observatory\n"
+                                        "metadata: ignored\n"
+                                        "  name: This is outside server\n";
+        alpacahttp::Config configured;
+        EXPECT(configured.load(path_template));
+        EXPECT(configured.server_name() == "Telescope Site");
+        EXPECT(configured.manufacturer() == "Local Observatory");
+        ::unlink(path_template);
+    }
+
+    {
+        // case: invalid environment values preserve file settings and log levels are mapped consistently
+        char path_template[] = "/tmp/alpacahttp_test_env_fallbacks_XXXXXX";
+        const int fd = ::mkstemp(path_template);
+        EXPECT(fd >= 0);
+        ::close(fd);
+        std::ofstream(path_template) << "http:\n"
+                                        "  port: 6811\n"
+                                        "server:\n"
+                                        "  motion_watchdog_seconds: 42\n"
+                                        "discovery:\n"
+                                        "  enabled: true\n"
+                                        "logging:\n"
+                                        "  level: trace\n"
+                                        "  file_enabled: false\n";
+        EXPECT(::setenv("ALPACAHTTP_PORT", "invalid", 1) == 0);
+        EXPECT(::setenv("ALPACAHTTP_DISCOVERY", "FALSE", 1) == 0);
+        EXPECT(::setenv("ALPACAHTTP_MOTION_WATCHDOG_SECONDS", "invalid", 1) == 0);
+        EXPECT(::setenv("ALPACAHTTP_FILE_LOGGING", "invalid", 1) == 0);
+        ::unsetenv("ALPACAHTTP_LOG_LEVEL");
+        alpacahttp::Config configured;
+        EXPECT(configured.load(path_template));
+        EXPECT(configured.http_port() == 6811);
+        EXPECT(!configured.discovery_enabled());
+        EXPECT(configured.motion_watchdog_seconds() == 42);
+        EXPECT(!configured.file_logging_enabled());
+        EXPECT(configured.log_level() == alpacahttp::LogLevel::DEBUG);
+
+        const auto log_level_for = [&](const char* name) {
+            EXPECT(::setenv("ALPACAHTTP_LOG_LEVEL", name, 1) == 0);
+            EXPECT(configured.load(path_template));
+            return configured.log_level();
+        };
+        EXPECT(log_level_for("TRACE") == alpacahttp::LogLevel::DEBUG);
+        EXPECT(log_level_for("debug") == alpacahttp::LogLevel::DEBUG);
+        EXPECT(log_level_for("warn") == alpacahttp::LogLevel::WARNING);
+        EXPECT(log_level_for("error") == alpacahttp::LogLevel::ERROR);
+        EXPECT(log_level_for("critical") == alpacahttp::LogLevel::ERROR);
+        EXPECT(log_level_for("info") == alpacahttp::LogLevel::INFO);
+        EXPECT(log_level_for("unknown") == alpacahttp::LogLevel::INFO);
+
+        EXPECT(::setenv("ALPACAHTTP_FILE_LOGGING", "true", 1) == 0);
+        EXPECT(configured.load(path_template));
+        EXPECT(configured.file_logging_enabled());
+        ::unsetenv("ALPACAHTTP_PORT");
+        ::unsetenv("ALPACAHTTP_DISCOVERY");
+        ::unsetenv("ALPACAHTTP_MOTION_WATCHDOG_SECONDS");
+        ::unsetenv("ALPACAHTTP_FILE_LOGGING");
+        ::unsetenv("ALPACAHTTP_LOG_LEVEL");
+        ::unlink(path_template);
     }
 
     std::cout << "All configuration tests passed!\n";
