@@ -84,6 +84,8 @@ enum class Call {
     FileDelete,
 };
 
+// KNOWN PARITY GAPS: devices and events are supplied by the test. Resource counts track object
+// lifetime across devices but do not record individual USB transactions or shutter timing.
 struct Resources {
     int contexts = 0;
     int detection_lists = 0;
