@@ -764,9 +764,9 @@ TEST_CASE("OnStep shared link - no other exchange lands between a TempComp write
 }
 
 // #2223 Testing Decisions: a focuser poll on the shared link never pushes a telescope pulse guide past its
-// kPulseGuideSettle / kPulseMeasureBound timing (onstep_telescope_driver.cpp): with focuser exchanges queued on the
-// wire throughout, IsPulseGuiding still reads true through the pulse and ends on the tick 50 ms after its end, which
-// measures the post-pulse position. Falsified by: onstep_protocol_wrapper.cpp send_command() without its
+// kPulseGuideSettle / kPulseMeasureBound timing (onstep_telescope_driver.cpp): with a focuser poll queued at each
+// telescope exchange (#2921), IsPulseGuiding still reads true through the pulse and ends on the tick 50 ms after its
+// end, which measures the post-pulse position. Falsified by: onstep_protocol_wrapper.cpp send_command() without its
 // sequence_mutex_ and mutex_ lock_guards (a focuser reply then answers the telescope's :GRa# or :GU#).
 TEST_CASE("OnStep shared link - a focuser poll keeps a telescope pulse guide inside its settle and measure bounds",
           "[onstep][focuser][shared-link]") {
@@ -813,6 +813,11 @@ TEST_CASE("OnStep shared link - a focuser poll keeps a telescope pulse guide ins
         polls_cv.notify_one();
     });
     const auto stop_hammer = [&] {
+        // The telescope's threads join first: one may still call a copy of the hook after it is cleared.
+        try {
+            telescope->set_connected(false);
+        } catch (...) {  // NOLINT(bugprone-empty-catch): this also runs from a destructor
+        }
         onstep::detail::set_link_loss_hook({});
         {
             std::lock_guard<std::mutex> lock(polls_mutex);
@@ -847,7 +852,6 @@ TEST_CASE("OnStep shared link - a focuser poll keeps a telescope pulse guide ins
         CHECK_FALSE(telescope->get_tracking());
     }
     CHECK(focuser->get_position() == 1000);  // and the focuser's replies stayed its own
-    stop_hammer();
-    telescope->set_connected(false);
+    stop_hammer();                           // and disconnects the telescope
     focuser->set_connected(false);
 }
