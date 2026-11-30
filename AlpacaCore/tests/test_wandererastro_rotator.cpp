@@ -1327,11 +1327,16 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a read error mid-report keep
         return chunk.find("1500001") != std::string::npos ? handshake_reply() : "";  // the case sends the report
     });
     const std::string port = tty.slave_path();
+    alpacacore::test::ConnectHoldGate reader_gate;
     std::atomic<bool> retried{false};
-    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Debug,
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
-                                           if (message.rfind("WandererRotator read failed", 0) == 0)
+                                           if (message == "Rotator move report token: ready") {
+                                               alpacacore::test::connect_hold(std::chrono::seconds(1));
+                                           }
+                                           if (message.rfind("WandererRotator read failed", 0) == 0) {
                                                retried.store(true);
+                                           }
                                        });
     const auto before = alpacacore::test::fds_open_on(port);
     wanderer::WandererRotatorProtocolWrapper wrapper;
@@ -1340,7 +1345,13 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a read error mid-report keep
     REQUIRE(fd >= 0);
     wrapper.move_relative(12.0);
     REQUIRE(wait_until([&] { return tty.received().size() > 7; }, std::chrono::seconds(5)));
-    tty.push("12");  // the report's first two digits
+    tty.push("readyA");
+    REQUIRE(reader_gate.wait_entered(std::chrono::seconds(5)));
+    tty.push("12");
+    // The tty can initially report zero while the kernel delivers the bytes.
+    // Confirm they are queued with the monitor held before waiting for it to read them.
+    REQUIRE(wait_until([&] { return queued_input(tty.keepalive_fd()) == 2; }, std::chrono::seconds(5)));
+    reader_gate.release();
     REQUIRE(wait_until([&] { return queued_input(tty.keepalive_fd()) == 0; }, std::chrono::seconds(5)));
 
     // A read that fails with EINVAL: an eventfd with a count stands in for the port until the monitor has met it.
