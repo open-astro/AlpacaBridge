@@ -532,7 +532,7 @@ if(TARGET alpacacore_playerone)
     alpacacore_add_fake_c_api_tests(alpacacore_playerone
         fake_playerone_camera_c_api.cpp test_playerone_camera_c_api_wrapper.cpp
         fake_playerone_pw_c_api.cpp test_playerone_pw_c_api_wrapper.cpp
-        ${CMAKE_SOURCE_DIR}/src/vendors/playerone/playerone_camera_listing.cpp)
+        ${AlpacaCore_SOURCE_DIR}/src/vendors/playerone/playerone_camera_listing.cpp)
 endif()
 
 if(TARGET alpacacore_svbony)
@@ -548,7 +548,7 @@ endif()
 
 if(TARGET alpacacore_touptek)
     alpacacore_add_fake_c_api_tests(alpacacore_touptek fake_toupcam_c_api.cpp test_touptek_c_api_wrappers.cpp
-        ${CMAKE_SOURCE_DIR}/src/vendors/touptek/touptek_camera_listing.cpp)
+        ${AlpacaCore_SOURCE_DIR}/src/vendors/touptek/touptek_camera_listing.cpp)
 endif()
 
 if(TARGET alpacacore_altair)
