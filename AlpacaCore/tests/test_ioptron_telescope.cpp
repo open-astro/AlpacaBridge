@@ -6028,6 +6028,43 @@ TEST_CASE("iOptron MoveAxis - after a floor stop the same direction is refused a
     driver->set_connected(false);
 }
 
+// The floor mark outlives a disconnect. A reconnect whose first position read fails holds no altitude, so the
+// restart cannot be checked: that is a value only the mount supplies (DriverException, decision 0010 rule 8).
+TEST_CASE("iOptron MoveAxis - an unknown altitude after a floor stop refuses the restart with DriverException",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_altitude_limit_reply("+10#");
+    at_north_pole(mount, 15.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
+    const double rate = driver->get_axis_rate_range(1).second;
+
+    jog(*driver, clock, cap, 1, -rate);
+    poll_ticks(clock, 2);
+    mount.set_position(6.0, 9.0);
+    poll_until_sent(clock, mount, ":qD#");
+    poll_ticks(clock, 4);
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    REQUIRE(mount.count(":qD#") == 1);
+
+    driver->set_connected(false);
+    mount.fail_next_position_reads(1);  // the connect seed's :GEP# read fails
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock);
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, -rate); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(contains(message, "altitude"));
+    CHECK(mount.count(":ms#") + mount.count(":mn#") == 1);  // no arrow command for the refused restart
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron MoveAxis - a floor stop the mount ignores is sent 3 times and Slewing names the altitude limit",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);

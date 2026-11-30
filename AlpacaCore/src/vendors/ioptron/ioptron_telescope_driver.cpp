@@ -4152,6 +4152,12 @@ private:
             jog_floor_stopped_[axis] = 0;
             return;
         }
+        if (!altitude) {  // a value only the mount supplies (decision 0010 rule 8)
+            const std::string message =
+                "MoveAxis refused: this direction was stopped at the altitude limit and the position is unknown";
+            ALPACA_LOG_INFO("iOptron", message);
+            throw AlpacaException(message, AlpacaError::DriverException);
+        }
         const std::string message =
             "MoveAxis refused: a jog in this direction was stopped at the mount's altitude limit " +
             std::to_string(*limit) + "°; move the axis the other way";
