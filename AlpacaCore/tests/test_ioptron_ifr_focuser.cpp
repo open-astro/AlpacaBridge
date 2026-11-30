@@ -14,10 +14,14 @@
 // (fake_ioptron_ifr.h). Cases 3 and 4 and the disconnected out-of-range probe of case 6 come from the
 // contract sweep entry (contract_sweep.h, ifr_focuser).
 
+#include <alpacacore/catalog/builtin_catalog.h>
+#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/rotator_driver.h>
+#include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_focuser_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_rotator_driver.h>
@@ -25,13 +29,17 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_ioptron_ifr.h"
 #include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
 
 namespace {
 
@@ -364,4 +372,215 @@ TEST_CASE("iOptron iFR Focuser Driver - a unit with no rotator or another produc
     auto driver = ifr::create_ifr_focuser(0, fake.slave_path());
     CHECK_THROWS_AS(driver->set_connected(true), alpacacore::AlpacaException);
     CHECK(driver->get_connected() == false);
+}
+
+// The "ifr" catalog descriptors (ioptron_fields.h, ioptron_catalog.cpp): construction is hardware-free.
+TEST_CASE("iOptron iFR catalog - an unknown connection type and a negative ifrIndex are refused",
+          "[ioptron][ifr][catalog][unit]") {
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_builtin_schemas(catalog);
+    const alpacacore::catalog::DeviceKey key{"ifr", alpacacore::DeviceType::Focuser};
+    alpacacore::catalog::DeviceConfig usb;
+    usb.set("connectionType", std::string("usb"));
+    CHECK(catalog.normalize(key, usb, alpacacore::catalog::Source::Api).rejection ==
+          std::optional<std::string>("Invalid connection type. Use 'auto' or 'serial'."));
+    alpacacore::catalog::DeviceConfig negative;
+    negative.set("connectionType", std::string("auto"));
+    negative.set("ifrIndex", std::int64_t{-1});
+    CHECK(catalog.normalize(key, negative, alpacacore::catalog::Source::Api).rejection ==
+          std::optional<std::string>("ifrIndex must be >= 0."));
+}
+
+TEST_CASE("iOptron iFR catalog - auto builds the focuser by index and serial builds the rotator on its port",
+          "[ioptron][ifr][catalog][unit]") {
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_builtin_schemas(catalog);
+    alpacacore::catalog::register_builtin_factories(catalog);
+    alpacacore::catalog::DeviceConfig by_index;
+    by_index.set("connectionType", std::string("auto"));
+    by_index.set("model", std::string("ifr2"));
+    auto focuser = catalog.create({"ifr", alpacacore::DeviceType::Focuser}, by_index, 4);
+    REQUIRE(focuser != nullptr);
+    CHECK(focuser->get_name() == "iOptron iFR 2\" Focuser");
+    CHECK_FALSE(focuser->get_connected());  // the scan waits for the connect (#659)
+
+    alpacacore::catalog::DeviceConfig serial;
+    serial.set("connectionType", std::string("serial"));
+    serial.set("portPath", std::string("/dev/ttyUSB7"));
+    auto rotator = catalog.create({"ifr", alpacacore::DeviceType::Rotator}, serial, 5);
+    REQUIRE(rotator != nullptr);
+    CHECK(rotator->get_device_type() == alpacacore::DeviceType::Rotator);
+    CHECK(rotator->get_device_number() == 5);
+}
+
+// --- Auto-detect scan over a fake /dev tree (enumerate_ifr_ports(roots)) ---
+
+TEST_CASE("iOptron iFR scan - finds units by by-id name and raw node and counts a session's port without a probe",
+          "[ioptron][ifr][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeIoptronIfr by_id_unit;
+    FakeIoptronIfr raw_unit;
+    FakeIoptronIfr focuser_only;  // model 4: an iAFS without the rotator half, refused
+    focuser_only.set_model(4);
+    FakeIoptronIfr session;  // an open iFR session holds it: counted, never probed
+    FakeIoptronIfr held;     // another device's link: never opened
+    FakeIoptronIfr other;    // an FTDI adapter: never opened
+    const char* by_id = "usb-Prolific_Technology_Inc._ATEN_Serial_Bridge_ABC-if00-port0";
+    tree.add_linked_port("ttyUSB4", by_id_unit.slave_path(), "067b", "Prolific Technology Inc.", "ATEN Serial Bridge",
+                         by_id);
+    tree.add_linked_port("ttyUSB1", raw_unit.slave_path(), "067b", "Prolific Technology Inc.", "ATEN Serial Bridge");
+    tree.add_linked_port("ttyUSB2", focuser_only.slave_path(), "067b", "Prolific Technology Inc.",
+                         "ATEN Serial Bridge");
+    tree.add_linked_port("ttyUSB3", session.slave_path(), "067b", "Prolific Technology Inc.", "ATEN Serial Bridge");
+    tree.add_linked_port("ttyUSB5", held.slave_path(), "067b", "Prolific Technology Inc.", "ATEN Serial Bridge");
+    tree.add_linked_port("ttyUSB0", other.slave_path(), "0403", "FTDI", "FT232R USB UART",
+                         "usb-FTDI_FT232R_UART_A1-if00-port0");  // a by-id name no Prolific token matches
+    tree.add_port("ttyUSB7", "067b", "Prolific Technology Inc.", "ATEN Serial Bridge",
+                  "usb-Prolific_Technology_Inc._ATEN_Serial_Bridge_F-if00-port0");  // a plain file: open fails
+
+    auto link = ifr::IfrLink::acquire({session.slave_path()});
+    REQUIRE(session.handshakes() == 1);
+    auto other_claim = alpacacore::util::SerialPortClaim::acquire(
+        held.slave_path(), alpacacore::util::SerialClaimKind::Link, "Other device");
+    REQUIRE(other_claim.held());
+
+    const auto ports = ifr::enumerate_ifr_ports(tree.roots());
+
+    const auto canonical = [](const std::string& path) { return std::filesystem::canonical(path).string(); };
+    REQUIRE(ports.size() == 3);
+    CHECK(ports[0].port_path == canonical(by_id_unit.slave_path()));
+    CHECK(ports[0].device_id == by_id);
+    CHECK(ports[0].info.model == 5);
+    CHECK(ports[1].port_path == canonical(raw_unit.slave_path()));
+    CHECK(ports[1].device_id.empty());
+    CHECK(ports[2].port_path == canonical(session.slave_path()));
+    CHECK(ports[2].info.model == 0);  // counted without a probe
+    CHECK(session.handshakes() == 1);
+    CHECK(focuser_only.handshakes() >= 1);
+    CHECK(held.commands().empty());
+    CHECK(other.commands().empty());
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
+TEST_CASE("iOptron iFR scan - resolve by index picks the port and refuses an index or a tree with none",
+          "[ioptron][ifr][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeIoptronIfr unit;
+    tree.add_linked_port("ttyUSB0", unit.slave_path(), "067b", "Prolific Technology Inc.", "ATEN Serial Bridge");
+
+    CHECK(ifr::resolve_ifr_by_index(0, tree.roots()).serial_port ==
+          std::filesystem::canonical(unit.slave_path()).string());
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)ifr::resolve_ifr_by_index(1, tree.roots()); }, &message) ==
+          static_cast<int>(AlpacaError::InvalidValue));
+    CHECK(message == "iFR index 1 out of range (detected 1)");
+    alpacacore::test::FakeUsbSerialTree empty;
+    CHECK(alpacacore::test::error_code_of([&] { (void)ifr::resolve_ifr_by_index(0, empty.roots()); }, &message) ==
+          static_cast<int>(AlpacaError::NotConnected));
+    CHECK(message == alpacacore::util::serial_auto_detect_failed_message("iOptron iFR"));
+}
+
+TEST_CASE("iOptron iFR session - an unparsable or overlong status and a garbled ack are refused and the link is kept",
+          "[ioptron][ifr][unit]") {
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    std::string message;
+    const auto driver_error = static_cast<int>(AlpacaError::DriverException);
+
+    fake.override_reply(":FI#", "+0001000X29858#");
+    CHECK(alpacacore::test::error_code_of([&] { (void)link->focuser_status(); }, &message) == driver_error);
+    CHECK(message == "Failed to parse iFR focuser status: +0001000X29858");
+    fake.override_reply(":RI#", "+000000000000350000001#");  // 22 characters: one short of the frame
+    CHECK(alpacacore::test::error_code_of([&] { (void)link->rotator_status(); }, &message) == driver_error);
+    CHECK(message == "Failed to parse iFR rotator status: +000000000000350000001");
+    fake.override_reply(":FI#", std::string(60, '1'));
+    CHECK(alpacacore::test::error_code_of([&] { (void)link->focuser_status(); }, &message) == driver_error);
+    CHECK(message == "iFR response too long to :FI#");
+    fake.override_reply(":FQ#", "x");
+    CHECK(link->focuser_halt() == ifr::IfrAck::Silent);
+    CHECK(link->link_alive());
+    CHECK(link->focuser_status().position == 1000);  // the next exchange reads cleanly
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
+TEST_CASE("iOptron iFR Focuser Driver - a refused Halt is logged and a Halt to a pulled unit is NotConnected",
+          "[ioptron][ifr][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto d = connected_focuser(fake, clock);
+    fake.override_reply(":FQ#", "0");
+    REQUIRE_NOTHROW(d->halt());
+    CHECK(fake.count(":FQ#") == 1);
+    fake.unplug();
+    require_alpaca_error([&] { d->halt(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(d->get_connected());
+    d->set_connected(false);
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
+TEST_CASE(
+    "iOptron iFR Focuser Driver - an unreadable first frame fails the Connect and the deferred factory needs a "
+    "resolver",
+    "[ioptron][ifr][unit]") {
+    CHECK(alpacacore::test::error_code_of([] { (void)ifr::create_ifr_focuser_deferred(0, {}); }) ==
+          static_cast<int>(AlpacaError::InvalidValue));
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto d = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
+    fake.override_reply(":FI#", "garbage#");
+    CHECK(alpacacore::test::error_code_of([&] { d->set_connected(true); }) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK_FALSE(d->get_connected());
+    CHECK(d->get_last_connect_error().empty());  // a sync Connect throws its reason instead of keeping it
+    REQUIRE_NOTHROW(d->set_connected(true));     // the failed Connect released its session: a fresh one opens
+    CHECK(fake.handshakes() == 2);
+    d->set_connected(false);
+}
+
+TEST_CASE("iOptron iFR session - a garbled handshake is retried and an unreadable firmware reply is only logged",
+          "[ioptron][ifr][unit]") {
+    FakeIoptronIfr fake;
+    fake.override_reply(":DeviceInfo#", std::string(60, '0'));  // overflows the reply buffer: attempt 1 fails
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    CHECK(fake.handshakes() == 2);
+    CHECK(link->info().model == 5);
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+
+    FakeIoptronIfr no_firmware;
+    no_firmware.override_reply(":FW1#", std::string(60, '0'));
+    auto second = ifr::IfrLink::acquire({no_firmware.slave_path()});
+    CHECK(second->info().focuser_firmware.empty());
+    CHECK(second->link_alive());
+    second.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
+TEST_CASE("iOptron iFR session - a silent unit fails the open after its retries and an ack it never sends is Silent",
+          "[ioptron][ifr][unit]") {
+    FakeIoptronIfr silent;
+    silent.set_silent(true);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)ifr::IfrLink::acquire({silent.slave_path()}); }, &message) ==
+          static_cast<int>(AlpacaError::NotConnected));
+    CHECK(message.find("no :DeviceInfo# reply after 3 attempts") != std::string::npos);
+    CHECK(silent.handshakes() == 3);
+    ifr::reset_ifr_link_registry_for_testing();
+
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    fake.set_silent(true);
+    CHECK(link->focuser_halt() == ifr::IfrAck::Silent);
+    CHECK(link->link_alive());
+    fake.set_silent(false);
+    fake.unplug();
+    CHECK(alpacacore::test::error_code_of([&] { (void)link->focuser_status(); }) ==
+          static_cast<int>(AlpacaError::NotConnected));
+    CHECK(alpacacore::test::error_code_of([&] { (void)link->focuser_status(); }, &message) ==
+          static_cast<int>(AlpacaError::NotConnected));  // refused before the wire
+    CHECK(message == "iFR link lost; Connect again once the unit is back");
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
 }
