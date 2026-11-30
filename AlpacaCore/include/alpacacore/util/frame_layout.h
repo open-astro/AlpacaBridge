@@ -70,9 +70,12 @@ inline std::size_t frame_format_bytes_per_pixel(FrameFormat format) {
     return 0;
 }
 
-// `vendor` prefixes every refusal ("ZWO frame buffer is shorter than ...").
+// `vendor` prefixes every refusal ("ZWO frame buffer is shorter than ..."). `image` is the result, a by-value
+// parameter callers leave at its default: a local returned by NRVO leaves its exception cleanup alone on the closing
+// brace, which gcov counts as a line no test runs (#2896).
 inline ImageArray build_frame_image(const std::vector<std::uint8_t>& buffer, const FrameLayout& layout,
-                                    const FrameWindow& window, FrameEdgeRule edge, std::string_view vendor) {
+                                    const FrameWindow& window, FrameEdgeRule edge, std::string_view vendor,
+                                    ImageArray image = {}) {
     const auto refuse = [&vendor](const char* what) {
         throw_invalid_camera_image((std::string(vendor) + " " + what).c_str());
     };
@@ -103,7 +106,6 @@ inline ImageArray build_frame_image(const std::vector<std::uint8_t>& buffer, con
         refuse("frame is more than one pixel smaller than the requested ROI");
     }
 
-    ImageArray image;
     image.width = window.out_width;
     image.height = window.out_height;
     image.rank = channels == 3 ? 3 : 2;
