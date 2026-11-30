@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -174,15 +175,17 @@ public:
      * @brief Get singleton instance.
      */
     static iOptronProtocolWrapper& instance();
-    
+
     /**
      * @brief Connect to the mount.
      *
      * @param info Connection information (serial port or network)
+     * @param cancel Over TCP the lookup and the connect go through util::connect_tcp() (#2712): they end within
+     *        7000 ms, or within 50 ms of this flag being set (the driver's AsyncConnectable::connect_cancel()).
      * @return true if connection successful, false otherwise
      */
-    bool connect(const ConnectionInfo& info);
-    
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel = nullptr);
+
     /**
      * @brief Disconnect from the mount.
      */

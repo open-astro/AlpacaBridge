@@ -475,8 +475,10 @@ TEST_CASE("Remote Alpaca Telescope rate offsets - a sync anchors the model at th
     }
     CHECK(t.get_right_ascension() == 8.0);
     CHECK(t.get_declination() == 40.0);
-    rig.clock.advance(std::chrono::seconds(1));
-    CHECK(std::abs(t.get_declination() - 40.01) < 1e-9);
+    // Half a second on, short of the next poll (due 1 s after the sync): a poll would measure the scripted mount, which
+    // does not take the sync, so a read that raced it would see the unsynced position.
+    rig.clock.advance(std::chrono::milliseconds(500));
+    CHECK(std::abs(t.get_declination() - 40.005) < 1e-9);
 }
 
 // #2923: AbortSlew, a MoveAxis stop, a Tracking write and SyncToAltAz drop the model. The rate write anchored it at

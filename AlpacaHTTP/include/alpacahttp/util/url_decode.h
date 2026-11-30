@@ -37,22 +37,23 @@ inline int hex_digit_value(char c) {
 // form body): "%XX" with two hex digits becomes that byte, '+' becomes a space.
 // A '%' not followed by two hex digits (bad digit or truncated) stays a literal
 // '%' and the characters after it are kept as they are.
-inline std::string url_decode(const std::string& value) {
-    std::string result;
-    result.reserve(value.size());
+inline std::string url_decode(std::string value) {
+    // A decoded byte consumes at least one source byte, so writes stay behind the input cursor.
+    std::size_t written = 0;
     for (std::size_t i = 0; i < value.size(); ++i) {
         if (value[i] == '%' && i + 2 < value.size()) {
             const int hi = detail::hex_digit_value(value[i + 1]);
             const int lo = detail::hex_digit_value(value[i + 2]);
             if (hi >= 0 && lo >= 0) {
-                result.push_back(static_cast<char>(hi * 16 + lo));
+                value[written++] = static_cast<char>(hi * 16 + lo);
                 i += 2;
                 continue;
             }
         }
-        result.push_back(value[i] == '+' ? ' ' : value[i]);
+        value[written++] = value[i] == '+' ? ' ' : value[i];
     }
-    return result;
+    value.resize(written);
+    return value;
 }
 
 }  // namespace alpacahttp::util

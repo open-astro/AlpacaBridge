@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -74,7 +75,9 @@ class SynScanProtocolWrapper {
 public:
     static SynScanProtocolWrapper& instance();
 
-    bool connect(const ConnectionInfo& info);
+    /// Over TCP the lookup and the connect go through util::connect_tcp() (#2712): they end within 7000 ms,
+    /// or within 50 ms of @p cancel being set (the driver's AsyncConnectable::connect_cancel()).
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel = nullptr);
     void disconnect();
     bool is_connected() const;
     /// A disconnect is coming (issue #2070): while set, a reply read in flight ends at once and every exchange that

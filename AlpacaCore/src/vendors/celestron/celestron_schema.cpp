@@ -37,7 +37,8 @@ namespace alpacacore::catalog {
 
 namespace {
 
-// A numeric IPv4 or IPv6 address, as the CGX TCP connect parses it. inet_pton stops at a NUL, so one is refused.
+// A numeric IPv4 or IPv6 address, the CGX catalog rule (celestron.instructions.md, CGX configuration). inet_pton stops
+// at a NUL, so one is refused.
 bool is_numeric_ip(const std::string& host) {
     if (host.find('\0') != std::string::npos) return false;
     in6_addr address{};
@@ -101,7 +102,7 @@ NormalizeResult normalize_celestron(const DeviceConfig& in, Source source) {
     } else if (type == "network" && in.get(kCelestronHost).empty()) {
         endpoint_missing = "Host IP address is required";
     } else if (type == "network" && protocol == "cgx-aux" && !is_numeric_ip(in.get(kCelestronHost))) {
-        // The CGX link names no host it would have to resolve under its I/O lock (celestron_cgx_protocol_wrapper.cpp).
+        // The catalog keeps the numeric-host rule; the wrapper looks a name up since #2712 (celestron.instructions.md).
         endpoint_missing =
             "Celestron CGX over WiFi needs the SkyPortal adapter's numeric IPv4 or IPv6 address "
             "(1.2.3.4 on the adapter's own network)";

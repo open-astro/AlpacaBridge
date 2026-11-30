@@ -187,8 +187,8 @@ private:
         std::string last_connect_error() const { return iOptronProtocolWrapper::instance().last_connect_error(); }
         std::string link_fault() const { return iOptronProtocolWrapper::instance().link_fault(); }
 
-        bool connect(const ConnectionInfo& info) const {
-            return call([&](auto& p) { return p.connect(info); });
+        bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) const {
+            return call([&](auto& p) { return p.connect(info, cancel); });
         }
         void disconnect() const {
             call([](auto& p) { p.disconnect(); });
@@ -578,7 +578,11 @@ public:
                     connection_info_, connection_resolved_, connection_resolver_,
                     [this, &protocol](const ConnectionInfo& info) {
                         ALPACA_LOG_INFO("iOptron", "Calling protocol.connect()...");
-                        if (!protocol.connect(info)) {
+                        if (!protocol.connect(info, connect_cancel())) {
+                            if (const std::string cancelled = connect_cancel_message("iOptron mount");
+                                !cancelled.empty()) {
+                                throw AlpacaException(cancelled);
+                            }
                             ALPACA_LOG_ERROR("iOptron", "protocol.connect() returned false");
                             // The wrapper's reason (a port another connected device
                             // holds, a busy or missing port) reaches the client (#1202).
@@ -4507,6 +4511,7 @@ public:
         clock_sync_before_utc_exchange_hook_ = std::move(hook);
     }
     void set_connected_exit_hook_for_testing(std::function<void()> hook) { set_connected_exit_hook_ = std::move(hook); }
+    bool clock_sync_running_for_testing() const { return clock_sync_.running(); }
     std::optional<std::string> clock_sync_failure_for_testing() const { return clock_sync_.last_failure(); }
 
 private:
@@ -5148,6 +5153,13 @@ void set_clock_sync_before_utc_exchange_hook_for_testing(TelescopeDriver& driver
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_clock_sync_before_utc_exchange_hook_for_testing(std::move(hook));
     }
+}
+
+bool clock_sync_running_for_testing(TelescopeDriver& driver) {
+    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
+        return ioptron->clock_sync_running_for_testing();
+    }
+    return false;
 }
 
 std::optional<std::string> clock_sync_failure_for_testing(const TelescopeDriver& driver) {

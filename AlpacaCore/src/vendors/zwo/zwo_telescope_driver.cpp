@@ -709,7 +709,10 @@ public:
             move_axis_cap_[1].cancel_all_and_join();
             clock_resync_slot_.cancel_all_and_join();  // a re-sync of the lost session never reaches this one
             reset_session_state_for_connect();
-            if (!protocol.connect(connection_info_)) {
+            if (!protocol.connect(connection_info_, connect_cancel())) {
+                if (const std::string cancelled = connect_cancel_message("ZWO mount"); !cancelled.empty()) {
+                    throw AlpacaException(cancelled, AlpacaError::NotConnected);
+                }
                 // The wrapper's reason (a port another device holds, #1202)
                 // goes to the operator.
                 const std::string reason = protocol.last_connect_error();

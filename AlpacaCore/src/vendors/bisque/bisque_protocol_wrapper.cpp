@@ -13,11 +13,9 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/vendor/bisque/bisque_protocol_wrapper.h>
-#include <arpa/inet.h>
 #include <errno.h>
-#include <netdb.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -64,7 +62,7 @@ public:
         disconnect();
     }
 
-    bool connect(const ConnectionInfo& info) {
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
         constexpr int kConnectTimeoutMs = 7000;
         std::lock_guard<std::mutex> lock(mutex_);
         if (connected_) {
@@ -76,65 +74,19 @@ public:
                 "protocol wrapper is already connected");
         }
         connection_info_ = info;
+        last_connect_error_.clear();
 
-        socket_fd_ = socket(AF_INET, SOCK_STREAM, 0);
-        if (socket_fd_ < 0) {
-            ALPACA_LOG_ERROR("Bisque", "Failed to create socket");
+        // Bounded by one deadline, lookup included, and by @p cancel (#2711, #2712): this holds the wrapper lock, and
+        // a bare blocking connect() to an unreachable host would stall every exchange for the kernel's ~127 s.
+        const std::string endpoint = info.host + ":" + std::to_string(info.tcp_port);
+        const util::TcpConnectResult connected = util::connect_tcp(info.host, info.tcp_port, kConnectTimeoutMs, cancel);
+        if (connected.fd < 0) {
+            last_connect_error_ = "could not connect to TheSkyX at " + endpoint + ": " + connected.error;
+            // Client-triggerable, so below WARNING (decision 0007 rule 9); the client gets the reason.
+            ALPACA_LOG_INFO("Bisque", "Network connect failed: " + last_connect_error_);
             return false;
         }
-
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<unsigned short>(info.tcp_port));
-
-        if (inet_pton(AF_INET, info.host.c_str(), &addr.sin_addr) <= 0) {
-            // getaddrinfo is the reentrant replacement for gethostbyname.
-            addrinfo hints{};
-            hints.ai_family = AF_INET;
-            hints.ai_socktype = SOCK_STREAM;
-            addrinfo* result = nullptr;
-            if (getaddrinfo(info.host.c_str(), nullptr, &hints, &result) != 0 || !result) {
-                ALPACA_LOG_ERROR("Bisque", "Failed to resolve host: " + info.host);
-                close(socket_fd_);
-                socket_fd_ = -1;
-                return false;
-            }
-            addr.sin_addr = reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr;
-            freeaddrinfo(result);
-        }
-
-        // Non-blocking connect with a bounded poll timeout: this holds the wrapper
-        // lock, and a bare blocking connect() to an unreachable host would stall
-        // every exchange (and disconnect) for the full OS TCP timeout (~127 s). Same pattern as the iOptron network
-        // prober.
-        bool conn_ok = util::set_nonblocking(socket_fd_);
-        if (conn_ok) {
-            int rc = ::connect(socket_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-            if (rc < 0 && errno != EINPROGRESS) {
-                conn_ok = false;
-            } else if (rc < 0) {
-                struct pollfd pfd {};
-                pfd.fd = socket_fd_;
-                pfd.events = POLLOUT;
-                int poll_rc = poll(&pfd, 1, kConnectTimeoutMs);
-                int sock_err = 0;
-                socklen_t len = sizeof(sock_err);
-                conn_ok =
-                    poll_rc > 0 && getsockopt(socket_fd_, SOL_SOCKET, SO_ERROR, &sock_err, &len) == 0 && sock_err == 0;
-            }
-        }
-        // Restore blocking mode for the synchronous request/response I/O below;
-        // a stuck-non-blocking fd would make every recv spin with EAGAIN.
-        if (conn_ok) {
-            conn_ok = util::clear_nonblocking(socket_fd_);
-        }
-        if (!conn_ok) {
-            ALPACA_LOG_ERROR("Bisque", "Failed to connect to " + info.host +
-                             ":" + std::to_string(info.tcp_port));
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
+        socket_fd_ = connected.fd;
 
         configure_timeouts();
         connected_ = true;
@@ -151,6 +103,11 @@ public:
     bool is_connected() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return connected_;
+    }
+
+    std::string last_connect_error() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return last_connect_error_;
     }
 
     bool handshake() {
@@ -533,6 +490,7 @@ private:
     int socket_fd_ = -1;
     bool connected_ = false;
     ConnectionInfo connection_info_;
+    std::string last_connect_error_;  // under mutex_
 };
 
 bool is_theskyx_refusal(const std::exception& e) { return dynamic_cast<const TheSkyXRefusal*>(&e) != nullptr; }
@@ -546,7 +504,10 @@ BisqueProtocolWrapper& BisqueProtocolWrapper::instance() {
 BisqueProtocolWrapper::BisqueProtocolWrapper() : pimpl_(std::make_unique<Impl>()) {}
 BisqueProtocolWrapper::~BisqueProtocolWrapper() = default;
 
-bool BisqueProtocolWrapper::connect(const ConnectionInfo& info) { return pimpl_->connect(info); }
+bool BisqueProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
+    return pimpl_->connect(info, cancel);
+}
+std::string BisqueProtocolWrapper::last_connect_error() const { return pimpl_->last_connect_error(); }
 void BisqueProtocolWrapper::disconnect() { pimpl_->disconnect(); }
 bool BisqueProtocolWrapper::is_connected() const { return pimpl_->is_connected(); }
 bool BisqueProtocolWrapper::handshake() { return pimpl_->handshake(); }

@@ -171,6 +171,11 @@ void set_connected_exit_hook_for_testing(TelescopeDriver& driver, std::function<
 /// runs. A driver not from the factories is ignored.
 void set_clock_sync_before_utc_exchange_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
+/// Test seam: whether the clock-sync slot has a body that has not returned. The body calls the UTC hook with true
+/// before it publishes the pass, so a case that waits on that hook waits on this too before a re-sync supersedes it.
+/// False for a driver not from the factories.
+bool clock_sync_running_for_testing(TelescopeDriver& driver);
+
 /// Test seam: the kept failure of the clock-sync slot, until its next start.
 std::optional<std::string> clock_sync_failure_for_testing(const TelescopeDriver& driver);
 

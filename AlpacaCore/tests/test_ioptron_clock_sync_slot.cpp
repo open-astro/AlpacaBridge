@@ -169,6 +169,8 @@ struct UntrustedConnect {
         REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
         clock.advance(std::chrono::milliseconds(250));
         REQUIRE(wait_until([&] { return passes.load() == 1; }));
+        // The pass counts before it publishes: a re-sync that supersedes it first would run as the connect pass.
+        REQUIRE(wait_until([&] { return !ioptron::clock_sync_running_for_testing(*driver); }));
         refuse_motion_bound_watchdog();
     }
     void set_host(std::chrono::system_clock::time_point utc) {

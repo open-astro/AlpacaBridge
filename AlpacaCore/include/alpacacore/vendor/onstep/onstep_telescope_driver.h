@@ -134,6 +134,11 @@ void set_move_axis_send_hook_for_testing(TelescopeDriver& driver, std::function<
 /// factories above; anything else is ignored.
 void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
+/// Test seam (issue #2698): runs with no driver lock held, in the AbortSlew stop check's start gap (`where` is
+/// "before_start": the request is taken, the body not yet started) and before each status read of its body
+/// ("read_status"). Pass an empty function to clear it. `driver` must come from the factories above.
+void set_abort_verify_hook_for_testing(TelescopeDriver& driver, std::function<void(const char*)> hook);
+
 /// Test seams of the host clock re-sync (open-astro#2419). `hook` runs at the start of each re-sync body, with no
 /// driver lock held, so a case can land a client command between the host clock change and the re-sync's write.
 /// Pass an empty function to clear it. `driver` must come from the factories above; anything else is ignored.

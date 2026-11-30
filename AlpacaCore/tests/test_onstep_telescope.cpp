@@ -4593,6 +4593,13 @@ struct BoundedOnStep {
             REQUIRE(healthy);
         }
     }
+    // 5 s of 250 ms steps: past the 3 s of a stop check (#2698), even when the check's first wait registers after
+    // the first step.
+    void run_stop_check() {
+        for (int step = 0; step < 20; ++step) {
+            poll_after(std::chrono::milliseconds(250));
+        }
+    }
 };
 
 }  // namespace
@@ -4613,6 +4620,30 @@ TEST_CASE("OnStep Telescope Driver - an async GOTO still running past its bound 
     REQUIRE_NOTHROW(rig.driver->abort_slew());  // a new motion command clears the stored failure
     rig.poll_after(std::chrono::seconds(1));
     CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// #2698: the stops the 120 s bound sends are checked by the same verified stop as AbortSlew's. The poll tick starts
+// the check once its locks are released; a mount that keeps the GOTO running gets 3 stops in all, and Slewing raises
+// the bound text with util::kStopNotVerifiedText appended.
+TEST_CASE("OnStep Telescope Driver - a GOTO bound stop the mount ignores is sent again, then Slewing raises",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(12.0, 45.0));
+    rig.mount->set_status("pEW180#");  // slewing, tracking: the GOTO never ends, and no stop takes
+    observe_slewing(*rig.driver, *rig.mount, rig.clock);
+
+    rig.poll_after(std::chrono::seconds(120));
+    CHECK(rig.mount->count(":Q#") == 1);
+    rig.run_stop_check();
+    CHECK(rig.mount->count(":Q#") == 3);
+    std::string message;
+    try {
+        (void)rig.driver->get_slewing();
+    } catch (const alpacacore::AlpacaException& ex) {
+        message = ex.what();
+    }
+    CHECK(message.find("The GOTO did not end within 120 s; the driver stopped it") != std::string::npos);
+    CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
 }
 
 TEST_CASE("OnStep Telescope Driver - a synchronous GOTO that times out stops the mount first",
@@ -4642,6 +4673,41 @@ TEST_CASE("OnStep Telescope Driver - a synchronous GOTO that times out stops the
     CHECK(rig.mount->count(":Q#") == 1);
 }
 
+// #2698: the stops the synchronous slew's own timeout sends are checked too, started as the slew call returns (the
+// status poll stays paused here, so no poll tick starts it).
+TEST_CASE("OnStep Telescope Driver - a synchronous GOTO timeout stop the mount ignores is sent again",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    alpacacore::vendor::onstep::set_status_poll_paused_for_testing(*rig.driver, true);  // the wait reads :GU#
+    rig.mount->set_ms_reply("0");
+    CHECK_THROWS_AS(run_synchronous_slew(
+                        rig.clock, [&] { rig.driver->slew_to_coordinates(12.0, 45.0); },
+                        [&] {
+                            rig.mount->set_status("pEW180#");  // the GOTO never ends, and no stop takes
+                            for (int i = 0; i < 4; ++i) {      // fresh frames inside the 120 s bound (#2495)
+                                rig.clock.advance(std::chrono::seconds(29));
+                                (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));
+                                REQUIRE(alpacacore::vendor::onstep::poll_status_now_for_testing(*rig.driver));
+                            }
+                            rig.clock.advance(std::chrono::seconds(5));  // 121 s: past the wait's own timeout
+                        }),
+                    alpacacore::AlpacaException);
+    CHECK(rig.mount->count(":Q#") == 1);
+    for (int step = 0; step < 20; ++step) {  // 5 s, no poll tick
+        rig.clock.advance(std::chrono::milliseconds(250));
+        (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));
+    }
+    CHECK(rig.mount->count(":Q#") == 3);
+    std::string message;
+    try {
+        (void)rig.driver->get_slewing();
+    } catch (const alpacacore::AlpacaException& ex) {
+        message = ex.what();
+    }
+    CHECK(message.find("The GOTO did not end within 120 s; the driver stopped it") != std::string::npos);
+    CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
+}
+
 TEST_CASE("OnStep Telescope Driver - a GOTO whose :MS# reply is lost is stopped",
           "[onstep][telescope][unit][goto-safety]") {
     BoundedOnStep rig;
@@ -4659,12 +4725,8 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew the mount ignores is sent agai
 
     rig.driver->abort_slew();
     CHECK(rig.mount->count(":Q#") == 1);
-    rig.poll_after(std::chrono::seconds(2));
-    CHECK(rig.mount->count(":Q#") == 2);
-    rig.poll_after(std::chrono::seconds(2));
-    CHECK(rig.mount->count(":Q#") == 3);
-    rig.poll_after(std::chrono::seconds(2));
-    CHECK(rig.mount->count(":Q#") == 3);  // three rounds in all
+    rig.run_stop_check();
+    CHECK(rig.mount->count(":Q#") == 3);  // three stops in all
     require_alpaca_error([&] { (void)rig.driver->get_slewing(); }, alpacacore::AlpacaError::DriverException);
 }
 
@@ -4676,13 +4738,100 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew the mount obeys is not sent ag
     observe_slewing(*rig.driver, *rig.mount, rig.clock);
 
     rig.driver->abort_slew();
-    rig.poll_after(std::chrono::seconds(2));  // still braking: one more round
+    for (int step = 0; step < 12 && rig.mount->count(":Q#") < 2; ++step) {
+        rig.poll_after(std::chrono::milliseconds(250));  // still braking: one more round
+    }
     CHECK(rig.mount->count(":Q#") == 2);
     rig.mount->set_status("NpEW180#");  // stopped
-    rig.poll_after(std::chrono::seconds(2));
-    rig.poll_after(std::chrono::seconds(2));
+    for (int step = 0; step < 16; ++step) {
+        rig.poll_after(std::chrono::milliseconds(250));  // verified once two position reads 500 ms apart agree
+    }
     CHECK(rig.mount->count(":Q#") == 2);
     CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// #2698: AbortSlew runs util::run_verified_stop(): a :GU# that reads "no motion" while the position still moves is not
+// a verified stop. The stops go out again, and after the third Slewing raises util::kStopNotVerifiedText.
+TEST_CASE("OnStep Telescope Driver - an AbortSlew whose status reads stopped while the position moves is not verified",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(12.0, 45.0));
+    rig.mount->set_status("pEW180#");
+    observe_slewing(*rig.driver, *rig.mount, rig.clock);
+
+    rig.driver->abort_slew();
+    CHECK(rig.mount->count(":Q#") == 1);
+    rig.mount->set_status("NpEW180#");  // :GU# shows no motion at once
+    for (int step = 1; step <= 20; ++step) {
+        char dec[32];
+        std::snprintf(dec, sizeof(dec), "+45*%02d:00.000#", step);  // 60 arcsec of Dec per 250 ms: still moving
+        rig.mount->set_position("12:00:00.0000#", dec);
+        rig.poll_after(std::chrono::milliseconds(250));
+    }
+    CHECK(rig.mount->count(":Q#") == 3);
+    std::string message;
+    try {
+        (void)rig.driver->get_slewing();
+    } catch (const alpacacore::AlpacaException& ex) {
+        message = ex.what();
+    }
+    CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
+}
+
+// #2698 review: a second AbortSlew lands while the first stop check waits to read. Its own check must run: the first
+// body, cancelled by it, must not cancel the second body (AsyncOperation::cancel() reaches the slot's current body).
+TEST_CASE("OnStep Telescope Driver - a second AbortSlew during the first stop check's read keeps its own check",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(12.0, 45.0));
+    rig.mount->set_status("pEW180#");  // still slewing after every stop
+    observe_slewing(*rig.driver, *rig.mount, rig.clock);
+
+    std::atomic<bool> fired{false};
+    alpacacore::vendor::onstep::set_abort_verify_hook_for_testing(*rig.driver, [&](const char* where) {
+        if (std::string(where) == "read_status" && !fired.exchange(true)) {
+            try {
+                rig.driver->abort_slew();  // on the first body's thread, with no driver lock held
+            } catch (...) {                // NOLINT(bugprone-empty-catch): the counts below decide
+            }
+        }
+    });
+    rig.driver->abort_slew();
+    rig.run_stop_check();
+    alpacacore::vendor::onstep::set_abort_verify_hook_for_testing(*rig.driver, {});
+    CHECK(fired.load());
+    CHECK(rig.mount->count(":Q#") == 4);  // two AbortSlews, then the second check's two resends
+    std::string message;
+    try {
+        (void)rig.driver->get_slewing();
+    } catch (const alpacacore::AlpacaException& ex) {
+        message = ex.what();
+    }
+    CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
+}
+
+// #2698 review: a GOTO that starts after a stop asked for its check, but before the check's body starts, is a newer
+// motion command. The check must not judge (and stop) that GOTO.
+TEST_CASE("OnStep Telescope Driver - a GOTO started in the stop check's start gap is not stopped by the check",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    std::atomic<bool> fired{false};
+    alpacacore::vendor::onstep::set_abort_verify_hook_for_testing(*rig.driver, [&](const char* where) {
+        if (std::string(where) == "before_start" && !fired.exchange(true)) {
+            try {
+                rig.driver->slew_to_coordinates_async(12.0, 45.0);
+            } catch (...) {  // NOLINT(bugprone-empty-catch): the counts below decide
+            }
+            rig.mount->set_status("pEW180#");  // the new GOTO runs
+        }
+    });
+    rig.driver->abort_slew();
+    CHECK(rig.mount->count(":Q#") == 1);
+    rig.run_stop_check();
+    alpacacore::vendor::onstep::set_abort_verify_hook_for_testing(*rig.driver, {});
+    CHECK(fired.load());
+    CHECK(rig.mount->count(":Q#") == 1);  // the GOTO is never stopped
+    CHECK_NOTHROW((void)rig.driver->get_slewing());
 }
 
 TEST_CASE("OnStep Telescope Driver - a MoveAxis past its cap is stopped and Slewing raises",
@@ -5165,18 +5314,15 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew during a home search is checke
     CHECK(rig.mount->count(":Q#") == 1);
 
     SECTION("the mount ignores the stop: sent again, then Slewing raises") {
-        rig.poll_after(std::chrono::seconds(2));
-        CHECK(rig.mount->count(":Q#") == 2);
-        rig.poll_after(std::chrono::seconds(2));
-        CHECK(rig.mount->count(":Q#") == 3);
-        rig.poll_after(std::chrono::seconds(2));
+        rig.run_stop_check();
         CHECK(rig.mount->count(":Q#") == 3);
         require_alpaca_error([&] { (void)rig.driver->get_slewing(); }, alpacacore::AlpacaError::DriverException);
     }
     SECTION("the home search stops: nothing is sent again") {
         rig.mount->set_status("NpEW180#");
-        rig.poll_after(std::chrono::seconds(2));
-        rig.poll_after(std::chrono::seconds(2));
+        for (int step = 0; step < 16; ++step) {
+            rig.poll_after(std::chrono::milliseconds(250));  // verified once two position reads 500 ms apart agree
+        }
         CHECK(rig.mount->count(":Q#") == 1);
         CHECK_FALSE(rig.driver->get_slewing());
     }
