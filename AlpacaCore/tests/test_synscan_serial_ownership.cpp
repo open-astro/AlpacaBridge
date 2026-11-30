@@ -200,10 +200,9 @@ TEST_CASE("SynScan wrapper - a fixed-rate move sends its direction and rate, a v
     wrapper.move_axis_variable_rate(0, 0.00001);
     // 10 deg/s is 144000 quarter-arcseconds: past the 16-bit field, so it goes out as 65535.
     wrapper.move_axis_variable_rate(1, -10.0);
-    CHECK(handset.sent() == std::vector<std::string>{bytes({'P', 2, 16, 36, 4, 0, 0, 0}),
-                                                     bytes({'P', 2, 17, 37, 9, 0, 0, 0}),
-                                                     bytes({'P', 3, 16, 6, 0, 1, 0, 0}),
-                                                     bytes({'P', 3, 17, 7, 0xFF, 0xFF, 0, 0})});
+    CHECK(handset.sent() ==
+          std::vector<std::string>{bytes({'P', 2, 16, 36, 4, 0, 0, 0}), bytes({'P', 2, 17, 37, 9, 0, 0, 0}),
+                                   bytes({'P', 3, 16, 6, 0, 1, 0, 0}), bytes({'P', 3, 17, 7, 0xFF, 0xFF, 0, 0})});
 }
 
 TEST_CASE("SynScan wrapper - a west longitude and a zone west of UTC read back negative and write as 256 less",
@@ -212,7 +211,7 @@ TEST_CASE("SynScan wrapper - a west longitude and a zone west of UTC read back n
     RecordingHandset handset;
     WrapperSession session(handset.info());
     handset.set_answer([](const std::string& chunk) {
-        if (chunk == "w") return bytes({33, 30, 0, 1, 70, 15, 0, 1}) + "#";  // 33 deg 30' S, 70 deg 15' W
+        if (chunk == "w") return bytes({33, 30, 0, 1, 70, 15, 0, 1}) + "#";    // 33 deg 30' S, 70 deg 15' W
         if (chunk == "h") return bytes({22, 5, 9, 11, 29, 26, 251, 0}) + "#";  // 22:05:09 29 Nov 2026, UTC-5
         return std::string("#");
     });
@@ -282,11 +281,11 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
           "[synscan][wrapper][serial][scan]") {
     namespace sc = alpacacore::vendor::synscan;
     alpacacore::test::FakeUsbSerialTree tree;
-    auto found = probe_handset("042A00#");          // by-id, and again as a raw node (probed once)
-    auto not_hex = probe_handset("0G2A00#");        // six bytes, not hex: a handset of unknown firmware
+    auto found = probe_handset("042A00#");               // by-id, and again as a raw node (probed once)
+    auto not_hex = probe_handset("0G2A00#");             // six bytes, not hex: a handset of unknown firmware
     auto nexstar = probe_handset(bytes({4, 42}) + "#");  // a NexStar's binary version: listed, firmware unknown
-    auto short_reply = probe_handset("#");          // answers V with one byte: not a handset
-    auto no_echo = probe_handset("042A00#");        // pulled on the echo
+    auto short_reply = probe_handset("#");               // answers V with one byte: not a handset
+    auto no_echo = probe_handset("042A00#");             // pulled on the echo
     no_echo->unplug_on([](const std::string& chunk) { return !chunk.empty() && chunk[0] == 'K'; });
     // The echo is answered, then its output is stopped, so the V write times out.
     std::unique_ptr<alpacacore::test::PtyResponder> stalled;
@@ -296,11 +295,11 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
             return alpacacore::test::answer_handset_echo(chunk);
         },
         "SynScan handset");
-    auto sibling = probe_handset("042A00#");      // the connected SynScan mount holds it
-    auto other = probe_handset("042A00#");        // another kind of device holds it
-    auto found_raw = probe_handset("030900#");    // a raw node whose sysfs descriptor is a Prolific
-    auto raw_other = probe_handset("042A00#");    // a raw node another device holds
-    auto raw_plain = probe_handset("042A00#");    // a raw node with no USB descriptor
+    auto sibling = probe_handset("042A00#");    // the connected SynScan mount holds it
+    auto other = probe_handset("042A00#");      // another kind of device holds it
+    auto found_raw = probe_handset("030900#");  // a raw node whose sysfs descriptor is a Prolific
+    auto raw_other = probe_handset("042A00#");  // a raw node another device holds
+    auto raw_plain = probe_handset("042A00#");  // a raw node with no USB descriptor
 
     tree.add_by_id_link("usb-Prolific_Technology_Inc._USB-Serial_A-if00-port0", found->slave_path());
     tree.add_by_id_link("usb-FTDI_FT232R_B-if00-port0", not_hex->slave_path());
@@ -346,9 +345,9 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
     CHECK(ports[4].port_path == found_raw->slave_path());
     CHECK(ports[4].device_id.empty());
     CHECK(ports[4].firmware_version == "03.09.00");
-    CHECK(found->received() == "KBV");      // the raw node of the same port was not probed again
+    CHECK(found->received() == "KBV");  // the raw node of the same port was not probed again
     CHECK(short_reply->received() == "KBV");
-    CHECK(stalled->received() == "KB");      // the V never left the stopped line
+    CHECK(stalled->received() == "KB");  // the V never left the stopped line
     CHECK(sibling->received().empty());
     CHECK(other->received().empty());
     CHECK(raw_other->received().empty());
@@ -376,8 +375,7 @@ TEST_CASE("SynScan auto-detect - resolves the mount at its index, refuses none a
             (void)sc::resolve_synscan_serial_auto(index);
             FAIL("an index outside the scan resolved a mount");
         } catch (const alpacacore::AlpacaException& e) {
-            CHECK(std::string(e.what()) ==
-                  "Mount index " + std::to_string(index) + " out of range (found 1 mount(s))");
+            CHECK(std::string(e.what()) == "Mount index " + std::to_string(index) + " out of range (found 1 mount(s))");
         }
     }
     const auto conn = sc::resolve_synscan_serial_auto(0);

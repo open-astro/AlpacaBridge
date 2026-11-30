@@ -804,7 +804,8 @@ TEST_CASE("SynScan host clock - a re-sync gives up once the mount has moved for 
     REQUIRE(rig.clock.wait_for_waiter_thread(*body, kBound));
     // The MoveAxis is renewed inside its 60 s cap, so the mount moves for the whole bound; one-second steps let the
     // re-sync look at every poll.
-    const auto bound_s = std::chrono::duration_cast<std::chrono::seconds>(alpacacore::util::kHostClockResyncMotionBound);
+    const auto bound_s =
+        std::chrono::duration_cast<std::chrono::seconds>(alpacacore::util::kHostClockResyncMotionBound);
     for (long s = 1; s <= bound_s.count() + 5 && rig.done.size() == 0; ++s) {
         if (s % 30 == 0) rig.driver->move_axis(0, 0.5);
         rig.clock.advance(std::chrono::seconds(1));
@@ -828,7 +829,8 @@ TEST_CASE("SynScan host clock - a done hook that throws does not escape the re-s
     rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
     REQUIRE(alpacacore::test::wait_until([&] { return calls.load() == 1; }, kBound));
     // The body ended normally: the next host clock change starts another one, which writes the clock again.
-    sc::set_clock_resync_done_hook_for_testing(*rig.driver, [this_rig = &rig](bool wrote) { this_rig->done.record(wrote); });
+    sc::set_clock_resync_done_hook_for_testing(*rig.driver,
+                                               [this_rig = &rig](bool wrote) { this_rig->done.record(wrote); });
     rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
     CHECK(rig.handset.count('H') == 3);

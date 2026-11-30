@@ -4466,9 +4466,7 @@ private:
     }
 
     // After refresh_tracking_mode_locked(), which leaves the cache valid or throws.
-    bool tracking_on_locked() const {
-        return tracking_mode_cached_ != 0 && !ra_stop_unconfirmed_;
-    }
+    bool tracking_on_locked() const { return tracking_mode_cached_ != 0 && !ra_stop_unconfirmed_; }
 
     AlignmentMode alignment_mode_locked() const {
         const int model_id = mount_model_id_.load();
