@@ -1452,15 +1452,11 @@ public:
             publish_site_latitude(latitude);
             if (still_crossing) {
                 anchor_model_locked();  // the counts are unchanged; only their reading flips
+                // A busy RA is re-derived by its owner's release (the pulse end and the MoveAxis stop both
+                // re-apply effective_ra_rate_locked(), a sub-floor duty rate included), so only a free one is
+                // re-applied here.
                 if (!ra_busy) {
                     apply_ra_tracking_rate_locked(lock, previous);
-                } else if (ra_duty_rate_deg_s_ != 0.0) {
-                    // Sub-floor RA drive: the axis is stopped between bursts,
-                    // so the owner's restore only has to stop it -- the duty
-                    // worker resumes from this stored rate, which no restore
-                    // path re-derives. Pre-arm it (no hardware touch) the way
-                    // set_right_ascension_rate()'s busy branch does.
-                    ra_duty_rate_deg_s_ = effective_ra_rate_locked();
                 }
                 if (!dec_busy) {
                     apply_dec_rate_offset_locked(lock);
@@ -3196,7 +3192,6 @@ public:
         // Keep this read-back eager (open-astro#2068): its refresh runs the board-restart check, which latches a
         // restarted board before the restore gate below; set_tracking_locked reads no position before its start.
         invalidate_position_cache_locked();
-        bool need_duty = false;
         bool restarted = false;
         if (restore_tracking && !link_faulted_locked()) {  // the restore is a start (open-astro#2068)
             try {
@@ -3204,7 +3199,6 @@ public:
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN("SkyWatcher", std::string("AbortSlew: failed to restore tracking: ") + e.what());
             }
-            need_duty = tracking_ && (ra_duty_rate_deg_s_ != 0.0 || dec_duty_rate_deg_s_ != 0.0);
             restarted = tracking_;
         }
         // The stop check ends once any newer motion command or stop reaches an axis (open-astro#2407).
@@ -3230,11 +3224,8 @@ public:
         start_abort_verify(abort_watch);
         // As in set_tracking(): the restore's RA stop-wait releases mutex_
         // while tracking_ reads false, and a limit guard polling in that window
-        // exits, so start it (and the duty worker) again for the restored
-        // tracking.
-        if (need_duty) {
-            start_duty_worker();
-        }
+        // exits, so start it again for the restored tracking. The duty worker
+        // runs on through AbortSlew (only a cancel or zeroed duty rates end it).
         if (restarted) {
             start_limit_guard();
         }

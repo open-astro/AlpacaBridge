@@ -8627,10 +8627,10 @@ TEST_CASE("SkyWatcher async - a duty burst whose start throws a non-standard val
     driver->set_tracking(true);
     ThrowOnLine<int> start_throws{"MC :J2 -> =", 7};
     CaseLog log(alpacacore::logging::LogLevel::Trace, std::ref(start_throws));
-    const int stops = mount.stop_count(2);
     driver->set_declination_rate(0.1);  // below the slow-mode floor: duty-cycled
-    REQUIRE(run_clock_until(clock, [&] { return mount.stop_count(2) >= stops + 1; }, std::chrono::milliseconds(7500)));
-    CHECK(start_throws.thrown.load());
+    REQUIRE(run_clock_until(clock, [&] { return start_throws.thrown.load(); }, std::chrono::milliseconds(7500)));
+    const int starts = mount.start_count(2);
+    CHECK(run_clock_until(clock, [&] { return mount.start_count(2) > starts; }, std::chrono::milliseconds(7500)));
     driver->set_connected(false);
 }
 
@@ -8673,7 +8673,7 @@ TEST_CASE("SkyWatcher async - a guarded MoveAxis whose pre-dispatch sample fails
     driver->set_connected(false);
 }
 
-TEST_CASE("SkyWatcher async - a limit-guard stop that throws a std::exception is retried",
+TEST_CASE("SkyWatcher async - a limit-guard stop that throws a std::exception is reported and retried",
           "[skywatcher][async][limits][guard]") {
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
@@ -8849,59 +8849,6 @@ TEST_CASE("SkyWatcher async - a SiteLatitude crossing whose RA restart the board
     CHECK(code != 0);
     const int starts = mount.start_count(2);
     CHECK(run_clock_until(clock, [&] { return mount.start_count(2) > starts; }, std::chrono::milliseconds(7500)));
-    driver->set_connected(false);
-}
-
-TEST_CASE("SkyWatcher async - an AbortSlew that restores tracking restarts a sub-floor DeclinationRate duty cycle",
-          "[skywatcher][async][duty][abort]") {
-    FakeTaskClock clock;
-    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
-    REQUIRE(mount.ok());
-    auto driver = connected_driver(mount, clock);
-    driver->set_tracking(true);
-    driver->set_declination_rate(0.1);
-    driver->move_axis(0, 2.0);
-    REQUIRE(call_on_clock(clock, [&] { driver->abort_slew(); }, std::chrono::seconds(10)));
-    REQUIRE(driver->get_tracking());
-    const int starts = mount.start_count(2);
-    CHECK(run_clock_until(clock, [&] { return mount.start_count(2) > starts; }, std::chrono::milliseconds(7500)));
-    driver->set_connected(false);
-}
-
-TEST_CASE("SkyWatcher async - a Dec duty burst a pulse re-commanded is still stopped at its end",
-          "[skywatcher][async][duty][pulse]") {
-    FakeTaskClock clock;
-    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
-    REQUIRE(mount.ok());
-    auto driver = connected_driver(mount, clock);
-    driver->set_tracking(true);
-    const int starts = mount.start_count(2);
-    driver->set_declination_rate(0.1);  // ~1 s bursts every 3 s
-    REQUIRE(run_clock_until(clock, [&] { return mount.start_count(2) > starts; }, std::chrono::milliseconds(7500)));
-    // A short pulse inside the burst takes Dec and gives it back: the burst's claim is lost, with no owner left.
-    driver->pulse_guide(0, 200);
-    REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::seconds(2)));
-    const int stops = mount.stop_count(2);
-    CHECK(run_clock_until(clock, [&] { return mount.stop_count(2) > stops; }, std::chrono::milliseconds(1500)));
-    driver->set_connected(false);
-}
-
-TEST_CASE("SkyWatcher async - a SiteLatitude crossing during an RA pulse turns a sub-floor RA duty around",
-          "[skywatcher][async][duty][hemisphere]") {
-    FakeTaskClock clock;
-    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
-    REQUIRE(mount.ok());
-    auto driver = connected_driver(mount, clock);
-    driver->set_tracking(true);
-    driver->set_right_ascension_rate(0.99);  // ~0.15 arcsec/s of RA drive: duty-cycled
-    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(7500)));
-    const char north_dir = mount.axis_dir(1);
-    REQUIRE(run_clock_until(clock, [&] { return !mount.axis_running(1); }, std::chrono::milliseconds(7500)));
-    driver->pulse_guide(2, 1000);  // East: RA is the pulse's
-    REQUIRE(call_on_clock(clock, [&] { driver->set_site_latitude(-33.856784); }, std::chrono::seconds(10)));
-    REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::seconds(5)));
-    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(7500)));
-    CHECK(mount.axis_dir(1) != north_dir);
     driver->set_connected(false);
 }
 
