@@ -249,7 +249,7 @@ TEST_CASE("Celestron catalog - a saved CGX entry without its site is kept with a
     CHECK(saved.warnings[0] == "Direct Celestron CGX USB requires SiteLatitude and SiteLongitude");
 }
 
-TEST_CASE("Celestron focuser fake - a truncated reply matches one command once", "[celestron][focuser][fake]") {
+TEST_CASE("FakeCelestronFocuser - a truncated reply matches one command once", "[celestron][focuser][fake]") {
     using namespace alpacacore::vendor::celestron;
     FakeCelestronFocuser fake;
     REQUIRE(fake.ok());
