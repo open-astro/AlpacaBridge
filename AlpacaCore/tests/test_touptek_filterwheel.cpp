@@ -531,6 +531,37 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a sync Disconnect before an async c
     CHECK(fake.call_count("open_filter_wheel_by_id") == 0);  // the newer Disconnect superseded the connect
 }
 
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a Disconnect during the sync connect's homing poll keeps the wheel down",
+          "[touptek][filterwheel][unit][taskclock][coverage]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.wheels.push_back(fake_wheel());
+    fake.wheel_position_script = {-1, 0, 0, 0};  // moving, then three settled reads
+    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
+
+    auto connect = std::async(std::launch::async, [&] { return worker_code_of([&] { driver->set_connected(true); }); });
+    // The first homing poll is parked on the clock: the wheel is open, connected_ is still false and
+    // connecting_homing_ is set, so only the driver's own gate can see the connect.
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    auto disconnect =
+        std::async(std::launch::async, [&] { return worker_code_of([&] { driver->set_connected(false); }); });
+    // Recorded at once, without waiting out the homing that holds transition_mutex_.
+    CHECK(disconnect.wait_for(5s) == std::future_status::ready);
+    CHECK(fake.call_count("get_filter_wheel_position") == 0);  // still inside the first homing poll
+
+    // Step the homing to its end (also on failure, so neither worker is left waiting on the clock).
+    REQUIRE(wait_until([&] {
+        clock.advance(100ms);
+        return connect.wait_for(1ms) == std::future_status::ready &&
+               disconnect.wait_for(0ms) == std::future_status::ready;
+    }));
+    CHECK(disconnect.get() == 0);
+    CHECK(connect.get() == 0);  // superseded, not failed
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("close_filter_wheel") == 1);
+    CHECK(fake.ref_count("fake-afw-0") == 0);
+}
+
 TEST_CASE("ToupTek AFW Filter Wheel Driver - a wheel that reports no slots fails the connect and closes",
           "[touptek][filterwheel][unit][coverage]") {
     alpacacore::test::FakeTaskClock clock;

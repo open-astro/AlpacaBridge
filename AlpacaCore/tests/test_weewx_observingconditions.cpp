@@ -13,6 +13,7 @@
 #include <alpacacore/alpaca_defs.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/weewx/weewx_observingconditions_driver.h>
 #include <alpacacore/version.h>
 
@@ -27,8 +28,10 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -1168,4 +1171,184 @@ TEST_CASE("WeeWX ObservingConditions Driver - a fetch that throws a non-std exce
     CHECK(driver->get_link_fault() == "WeeWX fetch failed (3 consecutive failures)");
     failing.store(false);
     driver->set_connected(false);
+}
+
+// #2959 (Mull trial): a sibling key after `current` stays outside the current block, and a dew point away from
+// 32 F (where every scale factor gives 0 C) converts by 5/9. A feed with no sqmTemp leaves the sky temperature unset.
+TEST_CASE("WeeWX current parsing - the current block ends at its own brace", "[weewx]") {
+    const auto values = alpacacore::vendor::weewx::parse_weewx_current(
+        R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"dewpoint":{"value":50.0}},"sqm":{"value":9.0}}})");
+    REQUIRE(values.has_value());
+    CHECK(std::isnan(values->sky_quality));
+    CHECK(std::abs(values->dewpoint_c - 10.0) < 1e-6);
+    CHECK(std::isnan(values->sky_temperature_c));
+}
+
+// #2959 (Mull trial): a sensor the feed never served is NotImplemented on its value, description and age.
+TEST_CASE("WeeWX ObservingConditions Driver - a sensor the feed never served is NotImplemented on every member",
+          "[weewx]") {
+    const int not_impl = alpacacore::AlpacaError::PropertyNotImplemented;
+    const auto absent_over = [&](const std::string& current, const std::string& sensor,
+                                 const std::function<double(alpacacore::ObservingConditionsDriver&)>& read) {
+        INFO("sensor=" << sensor);
+        alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+        const std::string body = R"({"lcd_datasheet":{"current":{)" + current + "}}}";
+        alpacacore::test::FakeHttpClient fake{[body] { return body; }};
+        auto driver = make_fake_driver(fake, clock);
+        connect_parked(*driver, clock);
+        CHECK(error_code_of([&] { (void)read(*driver); }) == not_impl);
+        CHECK(error_code_of([&] { (void)driver->get_sensor_description(sensor); }) == not_impl);
+        CHECK(error_code_of([&] { (void)driver->get_time_since_last_update(sensor); }) == not_impl);
+        driver->set_connected(false);
+    };
+    absent_over(R"("outHumidity":{"value":40.0})", "Temperature", [](auto& d) { return d.get_temperature(); });
+    absent_over(R"("outTemp":{"value":50.0})", "Humidity", [](auto& d) { return d.get_humidity(); });
+    absent_over(R"("outTemp":{"value":50.0})", "SkyTemperature", [](auto& d) { return d.get_sky_temperature(); });
+}
+
+// #2959 (Mull trial): every served sensor has its own age, not only the ones the empty name reaches first.
+TEST_CASE("WeeWX ObservingConditions Driver - TimeSinceLastUpdate answers for every served sensor", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{[] { return full_payload(); }};
+    auto driver = make_fake_driver(fake, clock);
+    connect_parked(*driver, clock);
+    for (const char* name :
+         {"Temperature", "Humidity", "DewPoint", "WindSpeed", "Pressure", "SkyQuality", "SkyTemperature"}) {
+        INFO(name);
+        const double age = driver->get_time_since_last_update(name);
+        CHECK(age >= 0.0);
+        CHECK(age < 30.0);
+    }
+    driver->set_connected(false);
+}
+
+// #2959 (Mull trial): with no dateTime and no generation_time the reading is stamped at the fetch, never with a
+// number read from some other key.
+TEST_CASE("WeeWX ObservingConditions Driver - a feed with no observation time is stamped at the fetch", "[weewx]") {
+    const double age = temperature_age_over(
+        R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"outHumidity":{"value":40.0},"sqm":{"value":21.3}}}})");
+    INFO("age=" << age);
+    CHECK(age >= 0.0);
+    CHECK(age < 5.0);
+}
+
+// #2959 (Mull trial): a dateTime beside `current` is the fallback, and only when `current` has none.
+TEST_CASE("WeeWX ObservingConditions Driver - the lcd_datasheet dateTime is read only when current has none",
+          "[weewx]") {
+    const double beside = temperature_age_over(R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0}},)"
+                                               R"("dateTime":{"value":)" +
+                                               std::to_string(now_s() - 600) + "}}}");
+    INFO("beside=" << beside);
+    CHECK(beside >= 599.0);
+    CHECK(beside < 640.0);
+
+    const double both = temperature_age_over(
+        R"({"lcd_datasheet":{"dateTime":{"value":)" + std::to_string(now_s() - 3600) +
+        R"(},"current":{"outTemp":{"value":50.0},"dateTime":{"value":)" + std::to_string(now_s() - 600) + "}}}}");
+    INFO("both=" << both);
+    CHECK(both >= 599.0);
+    CHECK(both < 640.0);
+}
+
+// #2959 (Mull trial): with no fault standing, NotConnected says so plainly, before a Connect and after a Disconnect.
+TEST_CASE("WeeWX ObservingConditions Driver - NotConnected without a fault says Device not connected", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    auto driver = make_fake_driver(fake, clock);
+    CHECK(alpaca_message_of([&] { (void)driver->get_temperature(); }) == "Device not connected");
+    connect_parked(*driver, clock);
+    driver->set_connected(false);
+    CHECK(alpaca_message_of([&] { (void)driver->get_temperature(); }) == "Device not connected");
+}
+
+// #2959 (Mull trial): status 400 is the first failed status.
+TEST_CASE("WeeWX ObservingConditions Driver - connect refuses an HTTP 400 reply", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    fake.set_status(400);
+    auto driver = make_fake_driver(fake, clock);
+    std::string message;
+    CHECK(error_code_of([&] { driver->set_connected(true); }, &message) == alpacacore::AlpacaError::DriverException);
+    CHECK(message == "HTTP request returned status 400");
+    CHECK_FALSE(driver->get_connected());
+}
+
+namespace {
+
+// The WeeWX log lines one case sees, from the test thread and the poll thread.
+struct WeeWxLogLines {
+    std::mutex mutex;
+    std::vector<std::pair<alpacacore::logging::LogLevel, std::string>> lines;
+
+    void add(alpacacore::logging::LogLevel level, std::string_view message) {
+        if (message.rfind("WeeWX feed", 0) == 0 || message.rfind("Polling failed", 0) == 0) {
+            std::lock_guard<std::mutex> lock(mutex);
+            lines.emplace_back(level, std::string(message));
+        }
+    }
+    std::vector<std::pair<alpacacore::logging::LogLevel, std::string>> snapshot() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return lines;
+    }
+};
+
+}  // namespace
+
+// #2959 (Mull trial): "feed restored" is logged once when a good poll or Refresh clears a fault, never on a good
+// fetch with no fault standing.
+TEST_CASE("WeeWX ObservingConditions Driver - feed restored is logged only when a fault clears", "[weewx]") {
+    using alpacacore::logging::LogLevel;
+    alpacacore::test::FakeTaskClock clock;  // first: it, the fake client and the sink outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    WeeWxLogLines log;
+    alpacacore::test::CaseLogSink sink(LogLevel::Info, [&](LogLevel l, std::string_view m) { log.add(l, m); });
+    auto driver = make_fake_driver(fake, clock);
+    connect_parked(*driver, clock);
+    poll_once(clock);
+    driver->refresh();
+    CHECK(log.snapshot().empty());
+
+    fake.fail_next(3);
+    latch_fault(clock);
+    poll_once(clock);
+    fake.fail_next(3);
+    latch_fault(clock);
+    driver->refresh();
+    std::vector<std::string> restored;
+    for (const auto& [level, text] : log.snapshot()) {
+        if (text.rfind("WeeWX feed restored", 0) == 0) {
+            CHECK(level == LogLevel::Info);
+            restored.push_back(text);
+        }
+    }
+    CHECK(restored == std::vector<std::string>{"WeeWX feed restored: the poll answered again",
+                                               "WeeWX feed restored: Refresh answered"});
+    driver->set_connected(false);
+}
+
+// #2959 (Mull trial): each failed poll logs its count at Warn, the latching one logs the fault at Error instead, and
+// the loss names the staleness bound.
+TEST_CASE("WeeWX ObservingConditions Driver - the poll logs each failure, the latch and the loss", "[weewx]") {
+    using alpacacore::logging::LogLevel;
+    alpacacore::test::FakeTaskClock clock;  // first: it, the fake client and the sink outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    WeeWxLogLines log;
+    alpacacore::test::CaseLogSink sink(LogLevel::Info, [&](LogLevel l, std::string_view m) { log.add(l, m); });
+    auto driver = make_fake_driver(fake, clock);
+    connect_parked(*driver, clock);
+
+    fake.fail_next(1000);
+    lose_feed(clock);
+    CHECK_FALSE(driver->get_connected());
+    const auto lines = log.snapshot();
+    REQUIRE(lines.size() == 4);
+    CHECK(lines[0] ==
+          std::pair{LogLevel::Warn, std::string("Polling failed (1 in a row): scripted HTTP request failure")});
+    CHECK(lines[1] ==
+          std::pair{LogLevel::Warn, std::string("Polling failed (2 in a row): scripted HTTP request failure")});
+    CHECK(lines[2] == std::pair{LogLevel::Error, std::string("WeeWX feed faulted: scripted HTTP request failure "
+                                                             "(3 consecutive failures)")});
+    CHECK(lines[3].first == LogLevel::Error);
+    CHECK(lines[3].second.rfind("WeeWX feed lost: no good fetch for 30 s after the fault latched (", 0) == 0);
+    fake.fail_next(0);
 }

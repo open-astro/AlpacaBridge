@@ -19,6 +19,11 @@
 // Features.command.cpp at af1d26bf.
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
+
+#include <stdexcept>
+#include <string_view>
+#include <utility>
 
 #include "catch2_compat.h"
 #include "onstep_controller_model.h"
@@ -26,6 +31,7 @@
 namespace alpacacore::test::onstep_controller {
 
 namespace onstep = alpacacore::vendor::onstep;
+namespace logging = alpacacore::logging;
 using std::chrono::milliseconds;
 
 // The controller and its server; the devices a case builds on it are declared after it, so they go first.
@@ -117,6 +123,54 @@ int code_with_disconnect_after_check(alpacacore::AlpacaDriver& driver, Member&& 
     onstep::detail::set_link_loss_hook({});
     CHECK(fired.load());
     return code;
+}
+
+// A one-shot throwing knob for a destructor's catch block: the log sink throws std::runtime_error("log sink
+// refused") at the first message that contains `needle` (a driver's "disconnected" INFO line, the last thing its
+// set_connected(false) does), and records every other message. Restores the previous sink when it goes.
+class ThrowOnceLog {
+public:
+    explicit ThrowOnceLog(std::string needle) : needle_(std::move(needle)), previous_(logging::get_log_sink()) {
+        logging::set_log_sink([this](logging::LogLevel, std::string_view, std::string_view message) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!thrown_ && message.find(needle_) != std::string_view::npos) {
+                thrown_ = true;
+                throw std::runtime_error("log sink refused");
+            }
+            messages_.emplace_back(message);
+        });
+    }
+    ~ThrowOnceLog() { logging::set_log_sink(previous_); }
+    ThrowOnceLog(const ThrowOnceLog&) = delete;
+    ThrowOnceLog& operator=(const ThrowOnceLog&) = delete;
+
+    bool thrown() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return thrown_;
+    }
+    bool saw(const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return std::any_of(messages_.begin(), messages_.end(),
+                           [&](const std::string& m) { return m.find(text) != std::string::npos; });
+    }
+
+private:
+    std::string needle_;
+    logging::LogSink previous_;
+    std::mutex mutex_;
+    bool thrown_ = false;                // under mutex_
+    std::vector<std::string> messages_;  // under mutex_
+};
+
+// The code and message of the AlpacaException `fn` throws; {0, ""} when it returns.
+template <typename Fn>
+std::pair<int, std::string> thrown_by(Fn&& fn) {
+    try {
+        fn();
+    } catch (const alpacacore::AlpacaException& e) {
+        return {e.error_code(), e.what()};
+    }
+    return {0, ""};
 }
 
 // Checks that every :GE# in `log` follows a command starting with `prefix`, and counts them.

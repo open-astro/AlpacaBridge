@@ -182,5 +182,9 @@ the operation needs, never add a fourth without changing
     the operation restarts the daemon itself; a child process would die with it.
   - **Inject the privileged half behind a seam** (`SoftwareUpdateBackend`) so
     the policy (what may start, when, what the status means) is unit-tested
-    over a scripted backend; the sd-bus and libcurl code is validated on the
-    rig, where `polkitd` and the packaged rule exist.
+    over a scripted backend. The system backend reaches libcurl and sd-bus only
+    through `SoftwareUpdateSystemCalls` (one field per C function, production
+    passes the functions themselves), so its own code runs in
+    `test_software_update` over a fake network and a fake systemd and no test
+    downloads anything or starts a unit (issue #2897). Polkit and the packaged
+    rule are validated on the rig, where `polkitd` exists.

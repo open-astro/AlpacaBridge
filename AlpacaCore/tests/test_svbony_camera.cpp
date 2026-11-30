@@ -12,6 +12,7 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/svbony/svbony_camera_driver.h>
 #include <alpacacore/version.h>
 
@@ -24,6 +25,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -724,6 +726,58 @@ TEST_CASE("SVBONY Camera Driver - an unconfirmed capture stop keeps the stop mes
 
     sdk.set_persistent_failure("stop_video_capture", false);
     camera->abort_exposure();  // retries the stop the camera could not confirm
+    camera->start_exposure(0.001, true);
+    wait_ready(*camera);
+    CHECK(camera->get_image_array().data.size() == 128);
+}
+
+// Decision 0020 rules 3, 5 and 8: a Disconnect whose capture stop fails keeps that failure for ImageReady while it
+// joins the body, then goes on and closes the camera; the next Connect starts clean (#2942).
+TEST_CASE("SVBONY Camera Driver - a Disconnect whose capture stop fails keeps it while joining and still closes",
+          "[svbony][camera][unit][fake-sdk][capture-session]") {
+    alpacacore::test::FakeSVBSDK sdk;
+    auto camera = svbony_connected_camera(sdk);
+    ReleaseReadOnExit release{sdk};
+    sdk.set_max_read_wait(5s);  // real-time bound for the held read, released below
+    sdk.block_video_data();
+    camera->start_exposure(0.001, true);
+    REQUIRE(sdk.wait_for_video_data(2s));
+    sdk.set_persistent_failure("stop_video_capture");
+    std::atomic<bool> stop_warned{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.find("stop_video_capture before the exposure join failed") != std::string_view::npos) {
+                stop_warned = true;
+            }
+        });
+
+    std::atomic<int> disconnect_code{-1};
+    std::thread disconnector(
+        [&] { disconnect_code = alpacacore::test::worker_code_of([&] { camera->set_connected(false); }); });
+    struct JoinDisconnector {
+        alpacacore::test::FakeSVBSDK& sdk;
+        std::thread& thread;
+        ~JoinDisconnector() {
+            sdk.release_video_data();
+            if (thread.joinable()) thread.join();
+        }
+    } join_disconnector{sdk, disconnector};
+    REQUIRE(wait_until([&] { return stop_warned.load(); }));
+    // The Disconnect is joining the body, still in its held read: Connected and the kept stop failure both stand.
+    const auto [code, text] = wait_for_raise(*camera);
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(text.find("capture stop was not confirmed") != std::string::npos);
+    CHECK(disconnect_code.load() == -1);
+
+    sdk.release_video_data();
+    disconnector.join();
+    CHECK(disconnect_code.load() == 0);
+    CHECK_FALSE(camera->get_connected());
+    CHECK(sdk.open_count() == 0);
+
+    sdk.set_persistent_failure("stop_video_capture", false);
+    camera->set_connected(true);
+    CHECK_FALSE(camera->get_image_ready());
     camera->start_exposure(0.001, true);
     wait_ready(*camera);
     CHECK(camera->get_image_array().data.size() == 128);
@@ -2025,6 +2079,23 @@ TEST_CASE("SVBONY Camera Driver - PulseGuide refuses a bad direction or duration
     CHECK(pulses[1].direction == SVBGuideDirection::South);
     CHECK(pulses[2].direction == SVBGuideDirection::East);
     CHECK(pulses[3].direction == SVBGuideDirection::West);
+}
+
+// A camera whose SVBGetCameraPropertyEx reports no pulse guide (bSupportPulseGuide false, as on the SC571CC):
+// CanPulseGuide reads false, PulseGuide is NotImplemented before it checks its arguments, and nothing reaches the SDK
+// (#2942).
+TEST_CASE("SVBONY Camera Driver - PulseGuide on a camera without guiding support is NotImplemented",
+          "[svbony][camera][unit][fake-sdk]") {
+    alpacacore::test::FakeSVBSDK sdk;
+    sdk.edit_camera([](auto& info) { info.supports_pulse_guide = false; });
+    auto camera = svbony_connected_camera(sdk);
+    CHECK_FALSE(camera->get_can_pulse_guide());
+    const auto [code, text] = error_of([&] { camera->pulse_guide(0, 100); });
+    CHECK(code == alpacacore::AlpacaError::NotImplemented);
+    CHECK(text == "Pulse guide not supported");
+    require_alpaca_error([&] { camera->pulse_guide(4, 0); }, alpacacore::AlpacaError::NotImplemented);
+    CHECK_FALSE(camera->get_is_pulse_guiding());
+    CHECK(sdk.call_count("pulse_guide") == 0);
 }
 
 TEST_CASE("SVBONY Camera Driver - a pulse failure that is no AlpacaException is raised as a DriverException",

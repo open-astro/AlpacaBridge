@@ -93,5 +93,26 @@ int main() {
     EXPECT(escape_for_log(std::string(256, 'a')) == std::string(256, 'a'));
     // Custom limit.
     EXPECT(escape_for_log("abcdef", 3) == "abc... (6 bytes)");
+    {
+        // case: escape_for_log takes the shortest form only, for 3- and 4-byte sequences too
+        // E0 and F0 need a second byte from A0 and 90 (shorter forms are overlong); F4 stops at 8F (past U+10FFFF).
+        EXPECT(escape_for_log("\xE0\xA0\x80") == "\xE0\xA0\x80");              // U+0800
+        EXPECT(escape_for_log("\xE0\x9F\xBF") == "\\xe0\\x9f\\xbf");           // overlong U+07FF
+        EXPECT(escape_for_log("\xF0\x90\x80\x80") == "\xF0\x90\x80\x80");      // U+10000
+        EXPECT(escape_for_log("\xF0\x8F\xBF\xBF") == "\\xf0\\x8f\\xbf\\xbf");  // overlong U+FFFF
+        EXPECT(escape_for_log("\xF1\x80\x80\x80") == "\xF1\x80\x80\x80");      // U+40000
+        EXPECT(escape_for_log("\xF4\x8F\xBF\xBF") == "\xF4\x8F\xBF\xBF");      // U+10FFFF
+        EXPECT(escape_for_log("\xF4\x90\x80\x80") == "\\xf4\\x90\\x80\\x80");  // past U+10FFFF
+        EXPECT(escape_for_log("\xF5\x80\x80\x80") == "\\xf5\\x80\\x80\\x80");  // no such lead byte
+    }
+    {
+        // case: escape_for_log escapes a long sequence whose later continuation byte is not one
+        EXPECT(escape_for_log("\xE4\xB8"
+                              "A") == "\\xe4\\xb8A");
+        EXPECT(escape_for_log("\xF0\x9F\x98"
+                              "A") == "\\xf0\\x9f\\x98A");
+        EXPECT(escape_for_log("\xF0\x9F\x98\xC0") == "\\xf0\\x9f\\x98\\xc0");
+        EXPECT(escape_for_log("\xF0\x9F\x98\x80") == "\xF0\x9F\x98\x80");  // U+1F600 passes
+    }
     return 0;
 }

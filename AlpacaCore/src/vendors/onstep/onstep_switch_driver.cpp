@@ -333,7 +333,9 @@ private:
             throw AlpacaException("OnStep switch reconnected to another feature set; read the switches again",
                                   AlpacaError::InvalidOperation);
         }
-        const auto link = live_link();
+        // Set: slot_at() just found this driver connected under io_mutex_, and only a Disconnect or a failed connect
+        // clears link_, both under io_mutex_.
+        const auto link = link_.load();
         bool accepted = false;
         int code = -1;
         {
@@ -513,15 +515,6 @@ private:
         if (slots_.empty()) {
             throw AlpacaException("OnStep switch not connected", AlpacaError::NotConnected);
         }
-    }
-
-    // The held link, or NotConnected when it is gone (a Disconnect that won the race).
-    std::shared_ptr<OnStepProtocolWrapper> live_link() const {
-        auto link = link_.load();
-        if (!link) {
-            throw AlpacaException("OnStep switch not connected", AlpacaError::NotConnected);
-        }
-        return link;
     }
 
     // The frame the getters serve (decisions 0009 and 0010): stale is served, a faulted link throws DriverException,
