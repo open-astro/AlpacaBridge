@@ -6493,3 +6493,51 @@ TEST_CASE("iOptron MoveAxis - a cap body superseded before its floor check leave
     driver->abort_slew();
     driver->set_connected(false);
 }
+
+// SlewToAltAz after a Sync: the Alt/Az is a sky point, so the GOTO it sends must carry the Sync offset like the
+// equatorial GOTOs do (RA/Dec less the offset). Two rigs at the same pinned UTC: one with no Sync gives the RA/Dec of
+// the Alt/Az; the other, after a +0.3 h / +0.5 deg Sync, must send that RA/Dec less the offset.
+namespace {
+
+// The Dec, in degrees, of the last ":Sd" the mount received.
+double last_sent_dec_degrees(const FakeIoptronMount& mount) {
+    const auto sent = mount.commands();
+    for (auto it = sent.rbegin(); it != sent.rend(); ++it) {
+        if (it->rfind(":Sd", 0) == 0) return std::atoll(it->substr(3, 9).c_str()) / (3600.0 * 100.0);
+    }
+    return -999.0;
+}
+
+// Made-up site; the RA/Dec, in the mount's frame, of the GOTO SlewToAltAzAsync(45, 90) sends after a Sync that leaves
+// the given offset (none when both are zero).
+std::pair<double, double> altaz_goto_after_sync(double ra_offset_hours, double dec_offset_degrees) {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, -40.0, 170.0);
+    mount.set_system_status(0);  // stopped, Tracking off: an Alt/Az slew needs it
+    mount.set_position(6.0, -30.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_utc_date(kPierUtc);
+    if (ra_offset_hours != 0.0 || dec_offset_degrees != 0.0) {
+        driver->sync_to_coordinates(6.0 + ra_offset_hours, -30.0 + dec_offset_degrees);
+    }
+    driver->slew_to_alt_az_async(45.0, 90.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    const std::pair<double, double> sent{last_sent_ra_hours(mount), last_sent_dec_degrees(mount)};
+    driver->abort_slew();
+    driver->set_connected(false);
+    return sent;
+}
+
+}  // namespace
+
+TEST_CASE("iOptron SlewToAltAzAsync - after a Sync the GOTO it sends carries the Sync offset",
+          "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
+    const auto sky = altaz_goto_after_sync(0.0, 0.0);  // no offset: the RA/Dec of Alt 45 Az 90 itself
+    const auto synced = altaz_goto_after_sync(0.3, 0.5);
+    INFO("RA/Dec of the Alt/Az: " << sky.first << " h, " << sky.second << " deg; sent after the Sync: "
+                                  << synced.first << " h, " << synced.second << " deg");
+    CHECK(synced.first == Catch::Approx(alpacacore::util::wrap_hours(sky.first - 0.3)).margin(1e-3));
+    CHECK(synced.second == Catch::Approx(sky.second - 0.5).margin(1e-3));
+}
