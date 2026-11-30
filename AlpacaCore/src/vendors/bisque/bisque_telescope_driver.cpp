@@ -1416,6 +1416,10 @@ public:
         move_axis_cap_[1].set_spawn_for_testing(std::move(spawn));
     }
 
+    void set_slew_stop_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        slew_stop_.set_spawn_for_testing(std::move(spawn));
+    }
+
     bool slew_hold_active_for_testing() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return slew_hold_.active(clock_.now());
@@ -2978,6 +2982,12 @@ void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
                                          std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
         bisque->set_move_axis_cap_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_slew_stop_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
+        bisque->set_slew_stop_spawn_for_testing(std::move(spawn));
     }
 }
 

@@ -2608,6 +2608,23 @@ TEST_CASE("Bisque slew - an unconfirmed slew's stop whose position still moves i
     rig.mount.drift_ra_step_hours = 0.0;
 }
 
+// #2699: an unconfirmed slew whose stop the slot cannot start gets Abort() once (fail closed), and Slewing raises the
+// refusal.
+TEST_CASE("Bisque slew - an unconfirmed slew whose stop cannot start sends Abort once and Slewing raises it",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    alpacacore::vendor::bisque::set_slew_stop_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    rig.mount.slew_polls_needed = 100000;
+    rig.mount.drop_slew_reply = true;
+    require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); },
+                         alpacacore::AlpacaError::DriverException);
+    rig.mount.drop_slew_reply = false;
+    CHECK(rig.mount.abort_commands.load() == 1);
+    CHECK(contains(slewing_failure(*rig.driver), "The slew stop could not start"));
+}
+
 TEST_CASE("Bisque MoveAxis - a move not renewed within 60 s is stopped, and Slewing raises it",
           "[bisque][telescope][goto-safety][taskclock]") {
     ClockedBisque rig;
