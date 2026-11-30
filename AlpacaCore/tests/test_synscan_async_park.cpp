@@ -1212,6 +1212,33 @@ void move_mount_away(alpacacore::test::FakeTaskClock& clock, alpacacore::Telesco
     REQUIRE(advance_until(clock, [&] { return std::abs(driver.get_right_ascension() - 3.0) < 0.01; }));
 }
 
+TEST_CASE("SynScan - Connected=false cancels a queued Connect before the handshake", "[synscan][telescope][async]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto handset = make_handset(clock);
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    alpacacore::test::Latch closing;
+    auto driver = mk(server.port(), clock);
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [&] { closing.block(); });
+    int disconnect_error = -1;
+    std::jthread disconnect(
+        [&] { disconnect_error = alpacacore::test::worker_code_of([&] { driver->set_connected(false); }); });
+    const bool disconnect_entered = closing.wait_entered();
+    // The setter holds transition_mutex_, so Connect publishes its request and then waits at that mutex.
+    driver->connect();
+    const bool connect_queued = driver->get_connecting();
+    closing.release();
+    disconnect.join();
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, {});
+
+    REQUIRE(disconnect_entered);
+    REQUIRE(connect_queued);
+    CHECK(disconnect_error == 0);
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 5s));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(handset->command_count('K') == 0);
+}
+
 TEST_CASE("SynScan - a failed Park status read after AbortSlew leaves no Park warning", "[park][synscan][send-fault]") {
     using alpacacore::logging::LogLevel;
     std::atomic<int> park_poll_warnings{0};
