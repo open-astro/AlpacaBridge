@@ -2484,6 +2484,7 @@ TEST_CASE("OnStep auto-detect - the scan probes each candidate once and lists th
     tree.by_id("usb-1a86_CH340_not_a_tty-if00", "/dev/null");      // opens, but is no serial port
     tree.by_id("usb-Garmin_GPS_18x-if00", "/dev/null");            // not a candidate name
     tree.dev("ttyUSB0", onstep_by_id.slave_path());                // the by-id pass probed it
+    tree.usb_descriptor(onstep_by_id.slave_path(), "1a86", "USB Serial");
     tree.dev("ttyACM0", onstep_raw.slave_path());
     tree.usb_descriptor(onstep_raw.slave_path(), "1a86", "USB Serial");
     tree.dev("ttyUSB1", no_descriptor_pty.slave_path());  // no USB descriptor: never opened
