@@ -215,8 +215,6 @@ private:
     int log_max_total_size_mb_ = 1024;  // 0 = no total cap; about 34 h of TRACE on an iOptron rig
     std::string config_path_;
 
-    // Device enable/disable map: "devicetype:number" -> enabled
-
     LogLevel parse_log_level(const std::string& level_str);
     void apply_environment_overrides();
     void load_config_from_yaml(const std::string& config_path);
