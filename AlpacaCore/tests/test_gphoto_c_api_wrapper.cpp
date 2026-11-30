@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <new>
 #include <string_view>
 #include <vector>
 
@@ -221,6 +222,33 @@ TEST_CASE("GPhoto SDK wrapper returns captured bytes and removes stale bulb file
     wrapper.drain_events(handle, 0ms);
     CHECK(device.image.present);
     CHECK(fixture::resources().files == 0);
+}
+
+TEST_CASE("GPhoto SDK wrapper frees the choices widget if building the result throws", "[gphoto][c-api]") {
+    fixture::reset({{"Fake Nikon", "usb:001,002", "Nikon summary"}});
+    auto& device = fixture::device("usb:001,002");
+    device.widgets["choice"] = {GP_WIDGET_RADIO, std::optional<std::string>{"100"}, {"100", "800"}};
+    auto& wrapper = GPhotoSDKWrapper::instance();
+    const int handle = wrapper.open_camera("Fake Nikon", "usb:001,002");
+    const CloseCamera close_at_exit{wrapper, handle};
+
+    fixture::fail_allocation_after(fixture::Call::WidgetChoice);
+    CHECK_THROWS_AS(wrapper.get_choices(handle, "choice"), std::bad_alloc);
+    CHECK(fixture::resources().widgets == 0);
+}
+
+TEST_CASE("GPhoto SDK wrapper releases the camera file if building the result throws", "[gphoto][c-api]") {
+    fixture::reset({{"Fake Nikon", "usb:001,002", "Nikon summary"}});
+    auto& device = fixture::device("usb:001,002");
+    device.image.name = "long-enough-to-allocate-a-capture-filename.raw";
+    auto& wrapper = GPhotoSDKWrapper::instance();
+    const int handle = wrapper.open_camera("Fake Nikon", "usb:001,002");
+    const CloseCamera close_at_exit{wrapper, handle};
+
+    fixture::fail_allocation_after(fixture::Call::FileRead);
+    CHECK_THROWS_AS(wrapper.capture_and_download(handle), std::bad_alloc);
+    CHECK(fixture::resources().files == 0);
+    CHECK(device.image.present);
 }
 
 TEST_CASE("GPhoto SDK wrapper bounds event timeouts and preserves the hold after a poll error", "[gphoto][c-api]") {

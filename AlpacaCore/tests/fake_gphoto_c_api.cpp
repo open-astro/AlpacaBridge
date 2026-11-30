@@ -24,6 +24,7 @@
 #include <ctime>
 #include <map>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -61,6 +62,7 @@ struct FakeGPhoto {
     std::vector<fixture::Device> devices;
     std::map<fixture::Call, int> errors;
     fixture::Resources resources;
+    std::optional<fixture::Call> allocation_failure_after;
     bool skip_sleep = false;
     int sleep_calls = 0;
 };
@@ -68,6 +70,16 @@ struct FakeGPhoto {
 FakeGPhoto& fake() {
     static FakeGPhoto state;
     return state;
+}
+
+thread_local bool fail_next_allocation = false;
+
+void arm_allocation_failure(fixture::Call call) {
+    auto& after = fake().allocation_failure_after;
+    if (after == call) {
+        after.reset();
+        fail_next_allocation = true;
+    }
 }
 
 int next_result(fixture::Call call) {
@@ -111,11 +123,14 @@ void reset(std::vector<Device> devices) {
     }
     fake().devices = std::move(devices);
     fake().errors.clear();
+    fake().allocation_failure_after.reset();
+    fail_next_allocation = false;
     fake().skip_sleep = false;
     fake().sleep_calls = 0;
 }
 
 void fail_next(Call call, int result) { fake().errors.insert_or_assign(call, result); }
+void fail_allocation_after(Call read) { fake().allocation_failure_after = read; }
 Resources resources() { return fake().resources; }
 
 Device& device(std::string_view port) {
@@ -128,6 +143,14 @@ void intercept_sleep() { fake().skip_sleep = true; }
 int sleep_calls() { return fake().sleep_calls; }
 
 }  // namespace alpacacore::test::gphoto_c_api
+
+extern "C" void* __real__Znwm(std::size_t);
+extern "C" void* __wrap__Znwm(std::size_t size) {
+    if (std::exchange(fail_next_allocation, false)) {
+        throw std::bad_alloc();
+    }
+    return __real__Znwm(size);
+}
 
 extern "C" int __real_nanosleep(const timespec*, timespec*);
 extern "C" int __wrap_nanosleep(const timespec* request, timespec* remaining) {
@@ -362,6 +385,9 @@ extern "C" int gp_widget_get_choice(CameraWidget* widget, int index, const char*
     if (!valid_index(choices, index)) return GP_ERROR_BAD_PARAMETERS;
     const auto& value = choices[static_cast<std::size_t>(index)];
     *choice = value ? value->c_str() : nullptr;
+    if (*choice != nullptr) {
+        arm_allocation_failure(fixture::Call::WidgetChoice);
+    }
     return GP_OK;
 }
 
@@ -405,6 +431,7 @@ extern "C" int gp_file_get_data_and_size(CameraFile* file, const char** data, un
     if (result == GP_OK) {
         *data = file->image.bytes.empty() ? "" : file->image.bytes.data();
         *size = static_cast<unsigned long>(file->image.bytes.size());
+        arm_allocation_failure(fixture::Call::FileRead);
     }
     return result;
 }

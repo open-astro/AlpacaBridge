@@ -97,6 +97,8 @@ struct Resources {
 
 void reset(std::vector<Device> devices);
 void fail_next(Call call, int result);
+// Once a selected successful read returns, fail the wrapper's next C++ allocation on that thread.
+void fail_allocation_after(Call read);
 Resources resources();
 Device& device(std::string_view port);
 void intercept_sleep();
