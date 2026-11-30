@@ -12,13 +12,19 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
+
+struct ifaddrs;
 
 namespace alpacacore::vendor::ioptron {
 
@@ -34,7 +40,7 @@ struct iOptronNetworkHostInfo {
     std::string model_code;
 };
 
-std::vector<iOptronPortInfo> enumerate_ioptron_ports();
+std::vector<iOptronPortInfo> enumerate_ioptron_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a iOptron mount adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
@@ -57,12 +63,31 @@ std::string probe_ioptron_network_host(const std::string& host, int tcp_port);
 /// endpoint as the path, or "host:port"); @p enumerate_ports and
 /// @p enumerate_hosts, when set, replace the full scans. Empty members restore
 /// the real behaviour.
+///
+/// The rest set the environment the real network sweep reads, so a case runs it over loopback:
+/// @p known_addresses replaces the iOptron default addresses of its first phase, @p probe_ports the two
+/// TCP ports it probes (8899, 4030), @p local_subnets the host's IPv4 interfaces (getifaddrs) and
+/// @p route_table the routing table it reads each interface's gateway from (/proc/net/route).
+struct iOptronScanSubnet {
+    std::uint32_t base = 0;  // host byte order
+    std::uint32_t mask = 0;
+    std::uint32_t self = 0;
+    std::string iface_name;
+};
 struct iOptronScanHooks {
     std::function<void(const std::string&)> on_probe;
     std::function<std::vector<iOptronPortInfo>()> enumerate_ports;
     std::function<std::vector<iOptronNetworkHostInfo>()> enumerate_hosts;
+    std::optional<std::vector<std::pair<std::string, int>>> known_addresses;
+    std::optional<std::vector<int>> probe_ports;
+    std::function<std::vector<iOptronScanSubnet>()> local_subnets;
+    std::string route_table;
 };
 void set_ioptron_scan_hooks_for_testing(iOptronScanHooks hooks);
+
+/// The sweep's subnets from a getifaddrs() list: each up, non-loopback IPv4 interface with a netmask, one entry per
+/// distinct subnet, appended to @p subnets.
+void ioptron_subnets_from_interfaces(const struct ::ifaddrs* list, std::vector<iOptronScanSubnet>& subnets);
 
 std::string model_code_to_name(const std::string& code);
 

@@ -19,8 +19,17 @@
 #include <alpacacore/util/device_location_store.h>
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -175,4 +184,144 @@ TEST_CASE("iOptron - a configured address never reads or writes the location sto
     CHECK(counts.sweeps == 0);
     CHECK(DeviceLocationStore::load(kKey) == "127.0.0.1:1");  // unchanged
     driver->set_connected(false);
+}
+
+// --- The real network sweep over loopback (iOptronScanHooks' environment members) ---
+
+namespace {
+
+// A loopback port nothing listens on: bound, then closed, so a connect is refused at once.
+int closed_loopback_port() {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    socklen_t len = sizeof(addr);
+    ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len);
+    ::close(fd);
+    return ntohs(addr.sin_port);
+}
+
+std::uint32_t ipv4(const char* text) {
+    in_addr a{};
+    inet_pton(AF_INET, text, &a);
+    return ntohl(a.s_addr);
+}
+
+// Clears the hooks when the case ends.
+struct SweepEnvironment {
+    explicit SweepEnvironment(ioptron::iOptronScanHooks hooks) {
+        ioptron::set_ioptron_scan_hooks_for_testing(std::move(hooks));
+    }
+    ~SweepEnvironment() { ioptron::set_ioptron_scan_hooks_for_testing({}); }
+    SweepEnvironment(const SweepEnvironment&) = delete;
+    SweepEnvironment& operator=(const SweepEnvironment&) = delete;
+};
+
+}  // namespace
+
+TEST_CASE("iOptron network sweep - known addresses then gateway then subnet find a loopback mount once",
+          "[ioptron][telescope][unit]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    const int closed = closed_loopback_port();
+    const auto route = std::filesystem::temp_directory_path() / ("2884-route-" + std::to_string(::getpid()));
+    {
+        std::ofstream table(route);
+        table << "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n";
+        table << "fake0\t00000000\t0100007F\t0003\t0\t0\t0\t00000000\t0\t0\t0\n";  // default via 127.0.0.1
+        table << "fake0\t0000007F\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";  // on-link, no gateway
+    }
+    ioptron::iOptronScanHooks hooks;
+    hooks.known_addresses =
+        std::vector<std::pair<std::string, int>>{{"127.0.0.1", mount.port()}, {"127.0.0.1", closed}};
+    hooks.probe_ports = std::vector<int>{mount.port(), closed};
+    hooks.route_table = route.string();
+    hooks.local_subnets = [] {
+        return std::vector<ioptron::iOptronScanSubnet>{
+            {ipv4("127.0.0.0"), ipv4("255.255.255.252"), ipv4("127.0.0.2"), "fake0"},  // scans 127.0.0.1
+            {ipv4("127.0.0.9"), ipv4("255.255.255.255"), ipv4("127.0.0.9"), "fake1"},  // a /32: nothing to scan
+            {ipv4("10.0.0.0"), ipv4("255.255.0.0"), ipv4("10.0.0.5"), "fake2"},        // too large: skipped
+        };
+    };
+    SweepEnvironment environment(std::move(hooks));
+
+    const auto hosts = ioptron::enumerate_ioptron_network_hosts();
+    std::filesystem::remove(route);
+
+    // Found by the known address, the gateway and the subnet scan, kept once.
+    REQUIRE(hosts.size() == 1);
+    CHECK(hosts[0].host == "127.0.0.1");
+    CHECK(hosts[0].tcp_port == mount.port());
+    CHECK(hosts[0].model_code == "0012");
+}
+
+TEST_CASE("iOptron network sweep - no interface ends the sweep after the known addresses",
+          "[ioptron][telescope][unit]") {
+    const int closed = closed_loopback_port();
+    ioptron::iOptronScanHooks hooks;
+    hooks.known_addresses = std::vector<std::pair<std::string, int>>{{"127.0.0.1", closed}};
+    hooks.local_subnets = [] { return std::vector<ioptron::iOptronScanSubnet>{}; };
+    hooks.route_table = "/nonexistent/2884-route";
+    SweepEnvironment environment(std::move(hooks));
+    CHECK(ioptron::enumerate_ioptron_network_hosts().empty());
+}
+
+TEST_CASE("iOptron network sweep - subnets come from up IPv4 interfaces with a netmask once per subnet",
+          "[ioptron][telescope][unit]") {
+    // A getifaddrs() list built by hand, in the order the kernel could give it.
+    auto inet = [](const char* text) {
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        inet_pton(AF_INET, text, &a.sin_addr);
+        return a;
+    };
+    sockaddr_in eth_addr = inet("192.168.7.20"), eth_mask = inet("255.255.255.0");
+    sockaddr_in twin_addr = inet("192.168.7.30");  // a second address on the same /24
+    sockaddr_in wlan_addr = inet("10.10.100.5");
+    sockaddr_in lo_addr = inet("127.0.0.1"), lo_mask = inet("255.0.0.0");
+    sockaddr_in6 v6{};
+    v6.sin6_family = AF_INET6;
+    char eth[] = "eth0", twin[] = "eth1", down[] = "eth2", lo[] = "lo", v6name[] = "eth0", nomask[] = "usb0";
+    auto entry = [](char* name, sockaddr* addr, sockaddr* mask, unsigned flags) {
+        ifaddrs e{};
+        e.ifa_name = name;
+        e.ifa_addr = addr;
+        e.ifa_netmask = mask;
+        e.ifa_flags = flags;
+        return e;
+    };
+    std::vector<ifaddrs> list{
+        entry(eth, nullptr, nullptr, IFF_UP),  // no address
+        entry(v6name, reinterpret_cast<sockaddr*>(&v6), nullptr, IFF_UP),
+        entry(lo, reinterpret_cast<sockaddr*>(&lo_addr), reinterpret_cast<sockaddr*>(&lo_mask), IFF_UP | IFF_LOOPBACK),
+        entry(down, reinterpret_cast<sockaddr*>(&eth_addr), reinterpret_cast<sockaddr*>(&eth_mask), 0),
+        entry(nomask, reinterpret_cast<sockaddr*>(&eth_addr), nullptr, IFF_UP),
+        entry(eth, reinterpret_cast<sockaddr*>(&eth_addr), reinterpret_cast<sockaddr*>(&eth_mask), IFF_UP),
+        entry(twin, reinterpret_cast<sockaddr*>(&twin_addr), reinterpret_cast<sockaddr*>(&eth_mask), IFF_UP),
+        entry(nullptr, reinterpret_cast<sockaddr*>(&wlan_addr), reinterpret_cast<sockaddr*>(&eth_mask), IFF_UP),
+    };
+    for (std::size_t i = 0; i + 1 < list.size(); ++i) list[i].ifa_next = &list[i + 1];
+
+    std::vector<ioptron::iOptronScanSubnet> subnets;
+    ioptron::ioptron_subnets_from_interfaces(list.data(), subnets);
+
+    REQUIRE(subnets.size() == 2);
+    CHECK(subnets[0].base == ipv4("192.168.7.0"));
+    CHECK(subnets[0].mask == ipv4("255.255.255.0"));
+    CHECK(subnets[0].self == ipv4("192.168.7.20"));
+    CHECK(subnets[0].iface_name == "eth0");
+    CHECK(subnets[1].base == ipv4("10.10.100.0"));
+    CHECK(subnets[1].iface_name.empty());
+}
+
+TEST_CASE("iOptron network probe - a reply that is not four digits or arrives short is no mount",
+          "[ioptron][telescope][unit]") {
+    alpacacore::test::FakeMountServer letters([](const std::string&) { return std::string("ab12"); });
+    alpacacore::test::FakeMountServer short_reply([](const std::string&) { return std::string("12"); });
+    REQUIRE(letters.ok());
+    REQUIRE(short_reply.ok());
+    CHECK(ioptron::probe_ioptron_network_host("127.0.0.1", letters.port()).empty());
+    CHECK(ioptron::probe_ioptron_network_host("127.0.0.1", short_reply.port()).empty());  // waits out the 2.5 s probe
+    CHECK(ioptron::probe_ioptron_network_host("127.0.0.1", closed_loopback_port()).empty());
 }
