@@ -4769,6 +4769,7 @@ TEST_CASE("SkyWatcher async - a getter before the first polled frame is refused"
     mount.answer_next('j', "!0");  // the connect's warm-up read: no frame is published
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));  // the paused poll is parked
     std::string message;
     CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_right_ascension(); }, &message) ==
           static_cast<int>(alpacacore::AlpacaError::DriverException));
@@ -7033,7 +7034,8 @@ TEST_CASE("SkyWatcher async - a landing settle check that cannot read the positi
     FakeSkyWatcherMount mount(FakeMountProfile::eqm35_pro(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
-    sw::set_status_poll_paused_for_testing(*driver, true);  // the landing's reads are the only ':j' traffic
+    sw::set_status_poll_paused_for_testing(*driver, true);        // the landing's reads are the only ':j' traffic
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));  // parked: it reads nothing more
     mount.jump_axis_degrees(2, 20.0);
     SlewLog log;
     alpacacore::test::CaseLogSink sink(
@@ -7057,8 +7059,9 @@ TEST_CASE("SkyWatcher async - a synchronous slew aborted in its landing settle c
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
     driver->set_slew_settle_time(30);
-    driver->set_tracking(true);                             // a goto needs Tracking
-    sw::set_status_poll_paused_for_testing(*driver, true);  // the slew's reads are the only ':j' traffic
+    driver->set_tracking(true);                                   // a goto needs Tracking
+    sw::set_status_poll_paused_for_testing(*driver, true);        // the slew's reads are the only ':j' traffic
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));  // parked: it reads nothing more
     std::atomic<int> code{-1};
     const double ra = std::fmod(driver->get_sidereal_time() - 1.0 + 24.0, 24.0);
     JoinOnExit slewer([&] { code = alpacacore::test::error_code_of([&] { driver->slew_to_coordinates(ra, 40.0); }); },
@@ -7161,7 +7164,8 @@ TEST_CASE("SkyWatcher async - a Park or FindHome superseded during its slew sett
     FakeSkyWatcherMount mount(FakeMountProfile::eqm35_pro(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
-    sw::set_status_poll_paused_for_testing(*driver, true);  // the body's reads are the only traffic
+    sw::set_status_poll_paused_for_testing(*driver, true);        // the body's reads are the only traffic
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));  // parked: it reads nothing more
     driver->set_slew_settle_time(30);
     mount.jump_axis_degrees(1, 10.0);
     mount.jump_axis_degrees(2, 20.0);
@@ -7219,7 +7223,8 @@ TEST_CASE("SkyWatcher async - a Park failure or deadline a disconnect cancels is
     FakeSkyWatcherMount mount(FakeMountProfile::eqm35_pro(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
-    sw::set_status_poll_paused_for_testing(*driver, true);  // the body's exchanges are the only traffic
+    sw::set_status_poll_paused_for_testing(*driver, true);        // the body's exchanges are the only traffic
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));  // parked: it reads nothing more
     mount.jump_axis_degrees(2, 20.0);
     // The body's thread parks in the trace of `held` until the disconnect has cancelled every slot.
     std::mutex m;
@@ -7274,6 +7279,7 @@ TEST_CASE("SkyWatcher async - a Park failure or deadline a disconnect cancels is
                 std::chrono::seconds(1),
             std::chrono::milliseconds(250));
         sw::set_status_poll_paused_for_testing(*driver, true);
+        REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));  // parked: it reads nothing more
         INFO(log.dump());
         REQUIRE(near);
         REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));
@@ -7293,6 +7299,7 @@ TEST_CASE("SkyWatcher async - a Park failure or deadline a disconnect cancels is
                 std::chrono::seconds(1),
             std::chrono::milliseconds(250));
         sw::set_status_poll_paused_for_testing(*driver, true);
+        REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));  // parked: it reads nothing more
         INFO(log.dump());
         REQUIRE(near);
         REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));
