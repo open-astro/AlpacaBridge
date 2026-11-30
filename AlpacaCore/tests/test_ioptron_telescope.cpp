@@ -578,10 +578,11 @@ namespace {
 constexpr const char* kReadFailure = "Failed to refresh mount position";
 constexpr const char* kLatched = "communications compromised";
 
-// The DriverException message of one forced position read, or "" on success.
+// The DriverException message of one forced position read, or "" on success. It syncs to the fake's power-up
+// position (RA 0, Dec 0), so the Sync bound (#2764) never refuses it.
 std::string sync_failure(alpacacore::TelescopeDriver& driver) {
     try {
-        driver.sync_to_coordinates(12.0, 20.0);
+        driver.sync_to_coordinates(0.0, 0.0);
         return "";
     } catch (const alpacacore::AlpacaException& ex) {
         REQUIRE(ex.error_code() == alpacacore::AlpacaError::DriverException);
@@ -1178,7 +1179,7 @@ TEST_CASE("iOptron Link - Connect over a lost link reopens without a Disconnect,
     REQUIRE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
     CHECK(second.model().count(":GUT#") >= 1);  // the connect re-ran its reads on the new port
-    CHECK_NOTHROW(driver->sync_to_coordinates(12.0, 20.0));
+    CHECK_NOTHROW(driver->sync_to_coordinates(0.0, 0.0));  // the fake's power-up position, inside the Sync bound
     driver->set_connected(false);
 }
 
@@ -5480,7 +5481,8 @@ TEST_CASE(
 
 // Issue #2761: after a Sync the mount's physical frame is what decides the pier side it uses. SideOfPier names the
 // side of the mount's own position, and DestinationSideOfPier the side of the RA the GOTO sends (the client RA less
-// the Sync offset). Both used to mix the two frames, so a +1 h Sync near the meridian named the wrong side.
+// the Sync offset). Both used to mix the two frames, so a +1 h Sync near the meridian named the wrong side. The cases
+// sync +0.3 h (4.2 degrees at Dec 20), inside the Sync bound (#2764).
 namespace {
 
 constexpr double kPierSiteLatitude = -33.856784;
@@ -5504,19 +5506,19 @@ int physical_side_for_ra(double ra_hours) {
 
 }  // namespace
 
-TEST_CASE("iOptron SideOfPier - after a +1 h Sync it names the side of the mount's own position",
+TEST_CASE("iOptron SideOfPier - after a +0.3 h Sync it names the side of the mount's own position",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
     mount.set_gps(0, kPierSiteLatitude, kPierSiteLongitude);
     const double lst = alpacacore::util::local_sidereal_hours(kPierUtc, kPierSiteLongitude);
-    const double physical_ra = alpacacore::util::wrap_hours(lst - 0.5);  // hour angle +0.5 h: pier east (0)
+    const double physical_ra = alpacacore::util::wrap_hours(lst - 0.15);  // hour angle +0.15 h: pier east (0)
     mount.set_position(physical_ra, 20.0);
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     driver->set_utc_date(kPierUtc);
 
-    driver->sync_to_coordinates(alpacacore::util::wrap_hours(physical_ra + 1.0), 20.0);  // synced frame: HA -0.5
+    driver->sync_to_coordinates(alpacacore::util::wrap_hours(physical_ra + 0.3), 20.0);  // synced frame: HA -0.15
     age_past_connect_grace(clock);
     poll_ticks(clock, 2);
 
@@ -5526,7 +5528,7 @@ TEST_CASE("iOptron SideOfPier - after a +1 h Sync it names the side of the mount
     driver->set_connected(false);
 }
 
-TEST_CASE("iOptron DestinationSideOfPier - after a +1 h Sync it names the side the GOTO lands on",
+TEST_CASE("iOptron DestinationSideOfPier - after a +0.3 h Sync it names the side the GOTO lands on",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
@@ -5537,16 +5539,16 @@ TEST_CASE("iOptron DestinationSideOfPier - after a +1 h Sync it names the side t
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     driver->set_utc_date(kPierUtc);
-    driver->sync_to_coordinates(alpacacore::util::wrap_hours(start_ra + 1.0), 20.0);  // offset +1 h
+    driver->sync_to_coordinates(alpacacore::util::wrap_hours(start_ra + 0.3), 20.0);  // offset +0.3 h
 
-    // Client RA at hour angle -0.5 h (west, 1) in the synced frame; the mount's frame is 1 h earlier: HA +0.5 (0).
-    const double client_ra = alpacacore::util::wrap_hours(lst + 0.5);
+    // Client RA at hour angle -0.15 h (west, 1) in the synced frame; the mount's frame is 0.3 h earlier: HA +0.15 (0).
+    const double client_ra = alpacacore::util::wrap_hours(lst + 0.15);
     const int destination = driver->get_destination_side_of_pier(client_ra, 20.0);
 
     driver->slew_to_coordinates_async(client_ra, 20.0);
     REQUIRE(wait_for_goto_dispatch(mount));
     const double sent_ra = last_sent_ra_hours(mount);  // the ledger: the RA the GOTO sent
-    CHECK(sent_ra == Catch::Approx(alpacacore::util::wrap_hours(client_ra - 1.0)).margin(1e-4));
+    CHECK(sent_ra == Catch::Approx(alpacacore::util::wrap_hours(client_ra - 0.3)).margin(1e-4));
     advance_polling(clock, std::chrono::seconds(31));
     REQUIRE_FALSE(driver->get_slewing());
     advance_polling(clock, std::chrono::seconds(31));
@@ -5556,6 +5558,73 @@ TEST_CASE("iOptron DestinationSideOfPier - after a +1 h Sync it names the side t
     CHECK(landed == 0);
     CHECK(destination == landed);
     CHECK(driver->get_side_of_pier() == landed);
+    driver->set_connected(false);
+}
+
+// Issue #2764: the driver keeps a Sync as an RA/Dec offset, and nothing bounded it, so a 6 h Sync (a wrong plate solve
+// or a client typo) was accepted and every later GOTO went to the wrong sky. A Sync that would move the reported
+// pointing by more than util::kMaxSyncOffsetDegrees is refused with InvalidValue before anything changes: the mount
+// gets no command but the position read, stays where it is, the offset and the target stay as they were.
+namespace {
+
+// Every command the mount received after the first `from`, less the position reads.
+std::vector<std::string> sent_after(const FakeIoptronMount& mount, std::size_t from) {
+    std::vector<std::string> out;
+    const auto all = mount.commands();
+    for (std::size_t i = from; i < all.size(); ++i) {
+        if (all[i] != ":GEP#") out.push_back(all[i]);
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("iOptron SyncToCoordinates - a 6 h Sync is refused with InvalidValue and changes nothing",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_position(3.0, 20.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+
+    const std::size_t before = mount.commands().size();
+    require_alpaca_error([&] { driver->sync_to_coordinates(9.0, 20.0); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sent_after(mount, before).empty());
+    CHECK(mount.ra_hours() == Catch::Approx(3.0).margin(1e-6));
+    CHECK(mount.dec_degrees() == Catch::Approx(20.0).margin(1e-6));
+    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
+    age_past_connect_grace(clock);
+    poll_ticks(clock, 2);
+    CHECK(driver->get_right_ascension() == Catch::Approx(3.0).margin(1e-4));  // no offset was stored
+
+    // Within the bound (0.25 h at Dec 20 is 3.5 degrees on the sky) the Sync is accepted and served.
+    driver->sync_to_coordinates(3.25, 20.0);
+    CHECK(driver->get_right_ascension() == Catch::Approx(3.25).margin(1e-4));
+    CHECK(mount.ra_hours() == Catch::Approx(3.0).margin(1e-6));
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron SyncToTarget - a 6 h Sync is refused with InvalidValue and changes nothing",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_position(3.0, 20.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+
+    driver->set_target_right_ascension(9.0);
+    driver->set_target_declination(20.0);
+    const std::size_t before = mount.commands().size();
+    require_alpaca_error([&] { driver->sync_to_target(); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sent_after(mount, before).empty());
+    CHECK(mount.ra_hours() == Catch::Approx(3.0).margin(1e-6));
+    age_past_connect_grace(clock);
+    poll_ticks(clock, 2);
+    CHECK(driver->get_right_ascension() == Catch::Approx(3.0).margin(1e-4));
+
+    driver->set_target_right_ascension(3.25);
+    driver->sync_to_target();
+    CHECK(driver->get_right_ascension() == Catch::Approx(3.25).margin(1e-4));
     driver->set_connected(false);
 }
 
