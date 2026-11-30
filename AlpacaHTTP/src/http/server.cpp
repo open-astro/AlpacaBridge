@@ -161,6 +161,7 @@ void Server::start() {
     }
 
     shutdown_requested_ = false;
+    listener_failed_ = false;
     reset_queues_for_start();
     router_.set_stopping(false);
     running_ = true;
@@ -180,6 +181,7 @@ void Server::start_async() {
     join_server_thread(std::this_thread::get_id());
 
     shutdown_requested_ = false;
+    listener_failed_ = false;
     reset_queues_for_start();
     router_.set_stopping(false);
     running_ = true;
@@ -882,6 +884,11 @@ void Server::run_server() {
             live_connections_.fetch_add(1, std::memory_order_relaxed);
             park_connection(std::move(conn));
         }
+    }
+
+    if (running_) {
+        // The loop ended on its own; stop() ends it by clearing running_ first.
+        listener_failed_ = true;
     }
 
     // Clean up socket if not already closed

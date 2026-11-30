@@ -70,9 +70,10 @@ public:
     // instead of retrying. It is view-only:
     // start(), start_async() and stop() keep testing the raw running_, so the
     // !running_ reap-only path and the idempotency early-returns are unchanged.
+    // listener_failed_ drops it when the accept loop ended on its own.
     bool is_running() const {
         const std::uint64_t epoch = restart_epoch_.load();
-        const bool running = running_.load();
+        const bool running = running_.load() && !listener_failed_.load();
         return (epoch & 1U) != 0 || restart_epoch_.load() != epoch || running;
     }
 
@@ -177,6 +178,13 @@ private:
     Config config_;
     Router router_;
     std::atomic<bool> running_{false};
+    // Set when the accept loop ended with running_ still set: a select error,
+    // or a lost listener no rebind could replace. Nothing listens any more,
+    // so is_running() reads false and the embedder exits 1 for systemd to
+    // restart the service. running_ itself stays set, because the reactor,
+    // the workers and the RTC timer still run and stop() must join them.
+    // Cleared by start() and start_async().
+    std::atomic<bool> listener_failed_{false};
     std::atomic<util::SocketHandle> server_fd_{util::kInvalidSocket};
     std::thread server_thread_;
     // Guards ownership of server_thread_ only (not the lifecycle phases).
