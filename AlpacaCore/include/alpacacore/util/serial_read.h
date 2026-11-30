@@ -57,6 +57,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace alpacacore::util {
 
@@ -277,11 +278,10 @@ ReadResult read_until_impl(ReadByte read_byte, IsHangup is_hangup, const ReadSpe
     }
 }
 
-// @p res from the read on @p link's fd, its LinkDead outcome fed to the link's verdict. By value for the reason
-// read_until_impl() gives.
-inline ReadResult noted_on_link(SerialLink& link, ReadResult res) {
+// Record a lost link and return the result of the read on its fd.
+inline ReadResult noted_on_link(SerialLink& link, ReadResult&& res) {
     if (res.outcome == ReadOutcome::LinkDead) link.note_error(res.err);
-    return res;
+    return std::move(res);
 }
 
 }  // namespace detail
