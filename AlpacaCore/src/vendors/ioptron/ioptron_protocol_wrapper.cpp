@@ -17,6 +17,7 @@
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/util/units.h>
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <arpa/inet.h>
@@ -128,61 +129,15 @@ std::string probe_ioptron_port(const std::string& port_path) {
     return "";
 }
 
-// Probe a TCP host:port for an iOptron mount by sending :MountInfo# over a
-// non-blocking socket with a short timeout. Returns the 4-digit model code on
-// success, empty string on failure.
+// Probe a TCP host:port for an iOptron mount by sending :MountInfo# with a
+// short timeout. The connect is util::connect_tcp() (#2712), bounded by the same
+// timeout. Returns the 4-digit model code on success, empty string on failure.
 std::string probe_ioptron_network(const std::string& host, int port, int timeout_ms = 1500) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
+    const util::TcpConnectResult connected = util::connect_tcp(host, port, timeout_ms);
+    if (connected.fd < 0) {
         return "";
     }
-
-    if (!util::set_nonblocking(fd)) {
-        close(fd);
-        return "";
-    }
-
-    sockaddr_in addr{};
-    std::memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(static_cast<uint16_t>(port));
-
-    if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) != 1) {
-        close(fd);
-        return "";
-    }
-
-    int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-    if (rc < 0 && errno != EINPROGRESS) {
-        close(fd);
-        return "";
-    }
-
-    if (rc < 0) {
-        struct pollfd pfd{};
-        pfd.fd = fd;
-        pfd.events = POLLOUT;
-        int poll_rc = poll(&pfd, 1, timeout_ms);
-        if (poll_rc <= 0) {
-            close(fd);
-            return "";
-        }
-        int sock_err = 0;
-        socklen_t len = sizeof(sock_err);
-        getsockopt(fd, SOL_SOCKET, SO_ERROR, &sock_err, &len);
-        if (sock_err != 0) {
-            close(fd);
-            return "";
-        }
-    }
-
-    // Restore blocking mode for the synchronous request/response below. If this
-    // fails the socket stays non-blocking and write_all()/read would spuriously
-    // report the mount absent, so treat it as a probe failure.
-    if (!util::clear_nonblocking(fd)) {
-        close(fd);
-        return "";
-    }
+    const int fd = connected.fd;
 
     struct timeval tv{};
     tv.tv_sec = timeout_ms / 1000;
@@ -874,8 +829,8 @@ public:
     ~Impl() {
         disconnect();
     }
-    
-    bool connect(const ConnectionInfo& info) {
+
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
         ALPACA_LOG_INFO("iOptron", "Impl::connect() called");
         
         // Validate connection info before proceeding
@@ -923,7 +878,7 @@ public:
             // Make a copy of host to ensure it's valid
             std::string host_copy = info.host;
             ALPACA_LOG_INFO("iOptron", "Made copy of host, calling connect_network()...");
-            success = connect_network(host_copy, info.tcp_port);
+            success = connect_network(host_copy, info.tcp_port, cancel);
             ALPACA_LOG_INFO("iOptron", "connect_network() returned: " + std::string(success ? "true" : "false"));
         }
         
@@ -1227,72 +1182,19 @@ private:
         }
     }
 
-    bool connect_network(const std::string& host, int port) {
-        ALPACA_LOG_INFO("iOptron", "connect_network() called with host: [" + host + "], port: " + std::to_string(port));
+    // One deadline for the lookup and the connect, and @p cancel (#2711, #2712): this runs under the wrapper lock,
+    // and a bare blocking connect() to an unreachable host would hold it for the kernel's ~127 s.
+    bool connect_network(const std::string& host, int port, const std::atomic<bool>* cancel) {
         constexpr int kConnectTimeoutMs = 7000;
-        socket_fd_ = socket(AF_INET, SOCK_STREAM, 0);
-        if (socket_fd_ < 0) {
+        const util::TcpConnectResult connected = util::connect_tcp(host, port, kConnectTimeoutMs, cancel);
+        if (connected.fd < 0) {
+            last_connect_error_ = "could not connect to " + host + ":" + std::to_string(port) + ": " + connected.error;
+            // Client-triggerable, so below WARNING (decision 0007 rule 9); the client gets the reason.
+            ALPACA_LOG_INFO("iOptron", "Network connect failed: " + last_connect_error_);
             return false;
         }
-
-        sockaddr_in addr{};
-        std::memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(port);
-
-        // Resolve hostname — getaddrinfo is the reentrant replacement for
-        // gethostbyname.
-        addrinfo hints{};
-        std::memset(&hints, 0, sizeof(hints));
-        hints.ai_family = AF_INET;
-        hints.ai_socktype = SOCK_STREAM;
-        addrinfo* result = nullptr;
-        if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 || !result) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-        addr.sin_addr = reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr;
-        freeaddrinfo(result);
-
-        // Non-blocking connect with a bounded poll timeout: this runs under the
-        // driver mutex, and a bare blocking connect() to an unreachable host
-        // would stall every GET (and disconnect) for the full OS TCP timeout
-        // (~127 s). Same pattern as the network prober above.
-        if (!util::set_nonblocking(socket_fd_)) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-        int rc = ::connect(socket_fd_, (struct sockaddr*)&addr, sizeof(addr));
-        if (rc < 0 && errno != EINPROGRESS) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-        if (rc < 0) {
-            struct pollfd pfd {};
-            pfd.fd = socket_fd_;
-            pfd.events = POLLOUT;
-            int poll_rc = poll(&pfd, 1, kConnectTimeoutMs);
-            int sock_err = 0;
-            socklen_t len = sizeof(sock_err);
-            if (poll_rc <= 0 || getsockopt(socket_fd_, SOL_SOCKET, SO_ERROR, &sock_err, &len) != 0 || sock_err != 0) {
-                close(socket_fd_);
-                socket_fd_ = -1;
-                return false;
-            }
-        }
-        // Restore blocking mode for the synchronous request/response I/O below;
-        // a stuck-non-blocking fd would make every recv spin with EAGAIN.
-        if (!util::clear_nonblocking(socket_fd_)) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-
+        socket_fd_ = connected.fd;
         configure_network_timeouts();
-
         return true;
     }
 
@@ -1532,8 +1434,8 @@ iOptronProtocolWrapper::iOptronProtocolWrapper()
 
 iOptronProtocolWrapper::~iOptronProtocolWrapper() = default;
 
-bool iOptronProtocolWrapper::connect(const ConnectionInfo& info) {
-    return pimpl_->connect(info);
+bool iOptronProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
+    return pimpl_->connect(info, cancel);
 }
 
 void iOptronProtocolWrapper::disconnect() {

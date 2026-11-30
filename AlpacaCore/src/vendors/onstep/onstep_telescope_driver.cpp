@@ -962,12 +962,16 @@ public:
                     connection_info_, connection_resolved_, connection_resolver_,
                     [this](const ConnectionInfo& info) {
                         std::string reason;
-                        auto link = OnStepProtocolWrapper::acquire(info, &reason);
+                        auto link = OnStepProtocolWrapper::acquire(info, &reason, connect_cancel());
                         if (link) {
                             // The link's loss stamps read this driver's clock (decision 0005).
                             link->set_task_clock(clock_);
                             link_.store(std::move(link));
                         } else {
+                            if (const std::string cancelled = connect_cancel_message("OnStep mount");
+                                !cancelled.empty()) {
+                                throw AlpacaException(cancelled);
+                            }
                             // The wrapper's reason (a port another device holds, #1202)
                             // goes to the operator.
                             const std::string message = reason.empty() ? "Failed to connect to OnStep mount"

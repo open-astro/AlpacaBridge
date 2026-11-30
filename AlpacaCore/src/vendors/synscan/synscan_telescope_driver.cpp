@@ -2486,7 +2486,10 @@ private:
         util::connect_resolved(
             connection_info_, connection_resolved_, connection_resolver_,
             [this, &protocol](const ConnectionInfo& info) {
-                if (!protocol.connect(info)) {
+                if (!protocol.connect(info, connect_cancel())) {
+                    if (const std::string cancelled = connect_cancel_message("SynScan mount"); !cancelled.empty()) {
+                        throw AlpacaException(cancelled);
+                    }
                     // The wrapper's reason (a port another device holds, #1202)
                     // goes to the operator.
                     const std::string reason = protocol.last_connect_error();

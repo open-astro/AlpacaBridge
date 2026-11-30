@@ -14,6 +14,7 @@
 
 #include <alpacacore/util/task_clock.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -218,14 +219,17 @@ public:
      * so two connects at once open the port once. Returns null, with the
      * operator-facing reason in @p error, when the open fails.
      */
-    static std::shared_ptr<OnStepProtocolWrapper> acquire(const ConnectionInfo& info, std::string* error = nullptr);
+    static std::shared_ptr<OnStepProtocolWrapper> acquire(const ConnectionInfo& info, std::string* error = nullptr,
+                                                          const std::atomic<bool>* cancel = nullptr);
 
     /// A link outside the registry, closed until connect(): what acquire() builds. Tests drive one directly.
     OnStepProtocolWrapper();
     ~OnStepProtocolWrapper();
 
     /// Opens this link. False, with last_connect_error(), when it cannot; a lost link still open is closed first.
-    bool connect(const ConnectionInfo& info);
+    /// Over TCP @p cancel (the driver's AsyncConnectable::connect_cancel(), #2712) stops the lookup and the
+    /// connect within 50 ms.
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel = nullptr);
     /// Closes this link and forgets its loss reason (the loss stamps stay for consume_*()).
     void disconnect();
     bool is_connected() const;

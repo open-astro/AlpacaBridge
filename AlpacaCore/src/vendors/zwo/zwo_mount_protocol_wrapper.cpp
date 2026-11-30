@@ -546,10 +546,17 @@ public:
 
     ~Impl() { disconnect(); }
 
-    bool connect(const ConnectionInfo& info) {
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
         std::lock_guard<std::mutex> lock(mutex_);
         // Cancellation stays latched until this fresh attempt; connect_locked must never clear it.
         closing_.store(false);
+        // The network connect's stop flag for this attempt only (#2712).
+        connect_cancel_ = cancel != nullptr ? cancel : &closing_;
+        struct ResetCancel {
+            const std::atomic<bool>*& flag;
+            const std::atomic<bool>* closing;
+            ~ResetCancel() { flag = closing; }
+        } reset_cancel{connect_cancel_, &closing_};
         if (info.type == ConnectionType::Auto) {
             // Auto-detect the transport: probe USB serial ports and the mount's
             // WiFi AP, then connect to the first ZWO mount that answers. The
@@ -1000,12 +1007,15 @@ private:
         // One deadline for the lookup, the claim wait and the TCP connect (#2711).
         const auto deadline = util::TcpDeadline::in(kNetworkConnectTimeoutMs);
         sockaddr_in addr{};
-        const std::string lookup_error = resolve_network_endpoint(host, port, addr, deadline, &closing_, resolver_);
+        // shortcut: a driver's cancel flag replaces closing_ for the lookup, the claim and the TCP connect (one flag
+        // per wait); nothing sets closing_ during a driver's connect. Upgrade if a caller ever needs both.
+        const std::atomic<bool>* stop = connect_cancel_;
+        const std::string lookup_error = resolve_network_endpoint(host, port, addr, deadline, stop, resolver_);
         if (!lookup_error.empty()) return fail(lookup_error);
         auto claim = std::make_unique<NetworkEndpointClaim>();
         const auto result = claim->claim(
-            addr, automatic ? NetworkEndpointClaim::Kind::AutoLink : NetworkEndpointClaim::Kind::ExplicitLink,
-            &closing_, deadline.at);
+            addr, automatic ? NetworkEndpointClaim::Kind::AutoLink : NetworkEndpointClaim::Kind::ExplicitLink, stop,
+            deadline.at);
         const bool out_of_time = std::chrono::steady_clock::now() >= deadline.at;
         if (result != NetworkEndpointClaim::Result::Acquired) {
             last_connect_error_ = "ZWO mount network endpoint is held by another ZWO entry or discovery probe";
@@ -1032,7 +1042,7 @@ private:
         util::TcpAddress address;
         std::memcpy(&address.storage, &addr, sizeof(addr));
         address.length = sizeof(addr);
-        const util::TcpConnectResult connected = util::connect_tcp_address(address, deadline, &closing_);
+        const util::TcpConnectResult connected = util::connect_tcp_address(address, deadline, stop);
         if (connected.fd < 0) return fail(connected.error);
         socket_fd_ = connected.fd;
 
@@ -1178,6 +1188,7 @@ private:
     bool connected_;
     std::atomic<bool> link_lost_{false};
     std::atomic<bool> closing_{false};
+    const std::atomic<bool>* connect_cancel_ = &closing_;  // under mutex_: the stop flag of the connect in progress
     ConnectionType connection_type_;
     ConnectionInfo connection_info_;
     bool reply_owed_ = false;  // a query timed out with no reply; guarded by mutex_
@@ -1209,8 +1220,8 @@ bool ZWOMountProtocolWrapper::link_lost() const { return pimpl_->link_lost(); }
 void ZWOMountProtocolWrapper::cancel_pending_io() { pimpl_->cancel_pending_io(); }
 void ZWOMountProtocolWrapper::try_disconnect() { pimpl_->try_disconnect(); }
 
-bool ZWOMountProtocolWrapper::connect(const ConnectionInfo& info) {
-    return pimpl_->connect(info);
+bool ZWOMountProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
+    return pimpl_->connect(info, cancel);
 }
 
 void ZWOMountProtocolWrapper::disconnect() {

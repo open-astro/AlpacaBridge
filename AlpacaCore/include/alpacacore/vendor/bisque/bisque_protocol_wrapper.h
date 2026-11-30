@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <exception>
 #include <memory>
@@ -39,9 +40,13 @@ class BisqueProtocolWrapper {
 public:
     static BisqueProtocolWrapper& instance();
 
-    bool connect(const ConnectionInfo& info);
+    /// Opens the TCP link through util::connect_tcp() (#2712): the lookup and the connect end within 7000 ms, or
+    /// within 50 ms of @p cancel being set. False, with last_connect_error(), when it cannot.
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel = nullptr);
     void disconnect();
     bool is_connected() const;
+    /// Why the last connect() returned false (the host, the port and the reason); empty when it gave none.
+    std::string last_connect_error() const;
 
     // TheSkyX mount connection handshake.
     // Sends ConnectAndDoNotUnpark, checks IsConnected.

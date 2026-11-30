@@ -1093,10 +1093,18 @@ void CelestronCgxTelescopeDriver::set_connected(bool connected) {
     if (connected_.load()) teardown_locked();
     (void)link_lost_at_.consume();  // the relink consumes the loss stamp; nothing times motion by it yet
     // The one transport call site: a later beacon re-find of a silent adapter (station mode) wraps it.
-    if (tcp_)
-        protocol_.connect_tcp(info_.host, info_.tcp_port);
-    else
+    if (tcp_) {
+        try {
+            protocol_.connect_tcp(info_.host, info_.tcp_port, std::chrono::seconds(3), connect_cancel());
+        } catch (const AlpacaException&) {
+            if (const std::string cancelled = connect_cancel_message("Celestron CGX mount"); !cancelled.empty()) {
+                throw AlpacaException(cancelled);
+            }
+            throw;
+        }
+    } else {
         protocol_.connect_serial(info_.port_path);
+    }
     try {
         // The exchanges here and below take the transport's timeout: 500 ms over USB, 1000 ms over TCP.
         const AuxFrame ra_version =
