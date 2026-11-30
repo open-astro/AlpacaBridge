@@ -547,6 +547,49 @@ TEST_CASE("Remote Alpaca Telescope rate offsets - a command that moves the mount
     CHECK(std::abs(t.get_declination() - 30.0 - moved) < 1e-9);  // the frame measured at Connect read 30
 }
 
+// The test's own RA/Dec to Alt/Az (azimuth from north through east), so the case does not lean on the driver's.
+std::pair<double, double> horizontal(double ra_hours, double dec_degrees, double lst_hours, double latitude_degrees) {
+    constexpr double kRad = 3.14159265358979323846 / 180.0;
+    const double h = (lst_hours - ra_hours) * 15.0 * kRad;
+    const double d = dec_degrees * kRad;
+    const double p = latitude_degrees * kRad;
+    const double alt = std::asin(std::sin(d) * std::sin(p) + std::cos(d) * std::cos(p) * std::cos(h)) / kRad;
+    const double az =
+        std::atan2(-std::cos(d) * std::sin(h), std::sin(d) * std::cos(p) - std::cos(d) * std::cos(h) * std::sin(p)) /
+        kRad;
+    return {alt, az};
+}
+
+// While the rate-offset model serves RightAscension and Declination, Altitude and Azimuth (and DeviceState with them)
+// move with them: the frame's value plus the change from the frame's position at the frame's SiderealTime to the served
+// position at the served SiderealTime, both at the site latitude. Where the model does not run, the frame as read.
+TEST_CASE("Remote Alpaca Telescope rate offsets - Altitude and Azimuth follow the served position",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig(std::chrono::seconds(5));
+    rig.connect();
+    auto& t = *rig.driver;
+    t.set_declination_rate(36.0);
+    t.set_right_ascension_rate(0.6);
+    // The frame measured at Connect, from the script: RA 6 h, Dec 30, SiderealTime 12.5 h, Altitude 45, Azimuth 90, at
+    // SiteLatitude 51.5.
+    const auto then = horizontal(6.0, 30.0, 12.5, 51.5);
+    rig.clock.advance(std::chrono::seconds(2));  // short of the next poll: the frame is 2 s old
+    SECTION("the model runs") {
+        const auto now = horizontal(t.get_right_ascension(), t.get_declination(), t.get_sidereal_time(), 51.5);
+        const double d_alt = now.first - then.first;
+        const double d_az = now.second - then.second;
+        CAPTURE(d_alt, d_az);
+        REQUIRE(std::abs(d_alt) > 1e-3);
+        CHECK(std::abs(t.get_altitude() - (45.0 + d_alt)) < 1e-9);
+        CHECK(std::abs(std::remainder(t.get_azimuth() - (90.0 + d_az), 360.0)) < 1e-9);
+    }
+    SECTION("a TrackingRate that is not sidereal: the frame as read") {
+        t.set_tracking_rate(1);
+        CHECK(t.get_altitude() == 45.0);
+        CHECK(t.get_azimuth() == 90.0);
+    }
+}
+
 TEST_CASE(
     "Remote Alpaca Telescope Driver - SlewToCoordinatesAsync is forwarded and Slewing and the targets read at once",
     "[remotealpaca][telescope][unit]") {

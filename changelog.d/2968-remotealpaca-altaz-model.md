@@ -1,0 +1,3 @@
+### Changed
+
+- **remotealpaca Telescope Altitude and Azimuth follow the rate-offset model**, remotealpaca driver, issue #2968. While this server's `RightAscensionRate` or `DeclinationRate` offset runs and the rate-offset model serves `RightAscension` and `Declination` (#2923), `Altitude` and `Azimuth` (and `DeviceState` with them) are now the frame's value moved by the change from the frame's position at its `SiderealTime` to the served position at the served `SiderealTime`, so they no longer lag by up to one poll period. Where the model does not run, the frame is served as read. The RA/Dec to Alt/Az conversion moves from the Sky-Watcher driver to `util::alt_az_from_ra_dec` (`util/pointing.h`), unchanged. Covered by `AlpacaCore/tests/test_remotealpaca_telescope.cpp`.
