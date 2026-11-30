@@ -1300,6 +1300,10 @@ Server::ServeResult Server::serve_one_request(Connection& conn) {
 
     // Route request
     Response response = router_.route(request, server_tx_id);
+#ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+    // Lets a test hand the persistence checks below a response no handler builds today.
+    detail::run_routed_response_hook(response);
+#endif
 
     // Persistence is opt-in: whatever the client asked for, only keep the
     // connection open if this exchange is one we framed correctly.
