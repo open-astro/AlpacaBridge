@@ -2858,6 +2858,71 @@ TEST_CASE("Celestron GOTO - a mount that never comes to rest after its GOTO fail
     driver->set_connected(false);
 }
 
+// #2699: the 120 s slew deadline's stop is verified (start_stop_check(), util::run_verified_stop()). A cancel the
+// hand controller answers while the GOTO runs on is sent again, three stops in all, and Slewing then raises
+// util::kStopNotVerifiedText instead of the timeout of a mount reported stopped.
+TEST_CASE("Celestron async - a slew deadline stop the mount ignores raises the not-verified text",
+          "[celestron][telescope][async][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->goto_never_ends.store(true);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    st->ignore_cancels.store(100);  // every cancel is answered, and the GOTO runs on
+    const auto started = clock.now();
+    REQUIRE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 0; }));
+    CHECK(clock.now() - started <= std::chrono::seconds(125));  // the 120 s deadline, not a longer one
+    std::string message;
+    CHECK(advance_until(
+        clock,
+        [&] {
+            return read_slewing(*driver, &message) == SlewingRead::Threw &&
+                   message == alpacacore::util::kStopNotVerifiedText;
+        },
+        std::chrono::milliseconds(250), std::chrono::seconds(10)));
+    CHECK(message == alpacacore::util::kStopNotVerifiedText);
+    CHECK(st->cancel_goto_count.load() == 3);  // the guard's three stops, no endless retry
+    st->ignore_cancels.store(0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron sync slew - a 120 s deadline stop the mount ignores raises the not-verified text",
+          "[celestron][telescope][async][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->goto_never_ends.store(true);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    st->ignore_cancels.store(100);  // every cancel is answered, and the GOTO runs on
+    std::string thrown;
+    try {
+        run_virtual(
+            clock, [&] { driver->slew_to_coordinates(no_flip_ra_hours(), 20.0); },
+            [&] { return st->goto_count.load() > 0; });
+    } catch (const alpacacore::AlpacaException& ex) {
+        thrown = ex.what();
+    }
+    CHECK(thrown.find("Slew timed out") != std::string::npos);
+    std::string message;
+    CHECK(advance_until(
+        clock,
+        [&] {
+            return read_slewing(*driver, &message) == SlewingRead::Threw &&
+                   message == alpacacore::util::kStopNotVerifiedText;
+        },
+        std::chrono::milliseconds(250), std::chrono::seconds(10)));
+    CHECK(message == alpacacore::util::kStopNotVerifiedText);
+    CHECK(st->cancel_goto_count.load() == 3);  // the guard's three stops, no endless retry
+    st->ignore_cancels.store(0);
+    driver->set_connected(false);
+}
+
 // #2409: a blocking slew whose landing reads fail reports that failure, keeps it for Slewing and stops the mount.
 TEST_CASE("Celestron sync slew - a failed landing read fails the slew and Slewing raises it",
           "[celestron][telescope][async][goto-safety]") {
