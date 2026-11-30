@@ -2549,7 +2549,7 @@ public:
         polled_.set_spawn_for_testing(std::move(spawn));
     }
 
-    void set_connection_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+    void set_connect_task_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         AsyncConnectable::set_connection_spawn_for_testing(std::move(spawn));
     }
 
@@ -3765,6 +3765,7 @@ private:
     // the lock that started it.
     std::optional<bool> watched_goto_landed_locked(const MountStatus& status, std::optional<Position> position) const {
         const int target_side = watched_motion_->target_side;
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access): written with the watch (see above); value() throws if not
         const std::pair<double, double> target = watched_motion_->target.value();
         const bool fixed_hour_angle = watched_motion_->fixed_hour_angle;
         const auto commanded_at = watched_motion_->commanded_at;
@@ -6124,7 +6125,7 @@ void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
 void set_connection_spawn_for_testing(TelescopeDriver& driver,
                                       std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_connection_spawn_for_testing(std::move(spawn));
+        onstep->set_connect_task_spawn_for_testing(std::move(spawn));
     }
 }
 
