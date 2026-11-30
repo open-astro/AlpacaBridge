@@ -2222,6 +2222,11 @@ public:
             }
             ensure_not_parked_locked("SlewToAltAzAsync");
             refuse_alt_az_slew_while_tracking_locked("SlewToAltAzAsync");
+            // Refused here, before anything moves (#2995); the Dec of an Alt/Az does not depend on the time.
+            static_cast<void>(physical_dec_locked(alt_az_to_ra_dec(altitude, azimuth, site_latitude_cached_,
+                                                                   site_longitude_cached_, current_utc_time_locked())
+                                                      .second,
+                                                  "SlewToAltAzAsync"));
             previous_slew_error = last_slew_error_;
             supersede_slew_dispatch_locked();
             generation = slew_operation_generation_;
@@ -2239,20 +2244,20 @@ public:
                             run_slew_body(ctx, generation, "SlewToAltAzAsync", [&] {
                                 auto converted = alt_az_to_ra_dec(altitude, azimuth, site_latitude_cached_,
                                                                   site_longitude_cached_, current_utc_time_locked());
-                                double ra_hours = converted.first;
-                                double dec_degrees = converted.second;
+                                // The converted RA/Dec is the client's frame; the GOTO goes out in the mount's
+                                // (#3004), as the equatorial GOTOs do.
+                                const double phys_ra = util::wrap_hours(converted.first - sync_offset_ra_hours_);
+                                const double phys_dec = physical_dec_locked(converted.second, "SlewToAltAzAsync");
                                 // The initiator already claimed and published this generation.
-                                prepare_slew_state_locked(ra_hours, dec_degrees, ra_hours, dec_degrees,
+                                prepare_slew_state_locked(converted.first, converted.second, phys_ra, phys_dec,
                                                           "SlewToAltAzAsync", false);
-                                dispatch_slew_command_locked(ra_hours, dec_degrees, &ctx, "SlewToAltAzAsync");
+                                dispatch_slew_command_locked(phys_ra, phys_dec, &ctx, "SlewToAltAzAsync");
                             });
                         });
         start_motion_bound_watchdog();
     }
 
     void slew_to_alt_az(double altitude, double azimuth) override {
-        double ra_hours = 0.0;
-        double dec_degrees = 0.0;
         std::uint64_t generation = 0;
         validate_alt_az(altitude, azimuth, "SlewToAltAz");
         {
@@ -2267,9 +2272,11 @@ public:
             refuse_alt_az_slew_while_tracking_locked("SlewToAltAz");
             auto converted = alt_az_to_ra_dec(
                 altitude, azimuth, site_latitude_cached_, site_longitude_cached_, current_utc_time_locked());
-            ra_hours = converted.first;
-            dec_degrees = converted.second;
-            start_slew_to_coordinates_locked(ra_hours, dec_degrees);
+            // The converted RA/Dec is the client's frame; the GOTO goes out in the mount's (#3004).
+            const double phys_ra = util::wrap_hours(converted.first - sync_offset_ra_hours_);
+            const double phys_dec = physical_dec_locked(converted.second, "SlewToAltAz");
+            prepare_slew_state_locked(converted.first, converted.second, phys_ra, phys_dec, "SlewToAltAz");
+            dispatch_slew_command_locked(phys_ra, phys_dec, nullptr, "SlewToAltAz");
             generation = slew_operation_generation_;
         }
         wait_for_slew_completion("SlewToAltAz", generation);
@@ -2914,11 +2921,6 @@ private:
         }
         status_cache_valid_ = false;
         return false;
-    }
-
-    void start_slew_to_coordinates_locked(double ra, double dec) {
-        prepare_slew_state_locked(ra, dec, ra, dec, "SlewToCoordinates");
-        dispatch_slew_command_locked(ra, dec, nullptr, "SlewToCoordinates");
     }
 
     // Issue #2995: the GOTO's Dec in the mount's frame, the client Dec less the Sync offset. One past the pole is

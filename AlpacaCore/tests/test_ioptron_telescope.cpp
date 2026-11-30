@@ -4991,3 +4991,56 @@ TEST_CASE("iOptron Telescope Driver - a GOTO whose Sync-corrected Dec is past th
         }
     }
 }
+
+// Issue #3004: SlewToAltAz and SlewToAltAzAsync converted the Alt/Az to RA/Dec and sent it with no Sync offset taken
+// off, while the equatorial GOTOs take it off, so after a Sync an Alt/Az GOTO landed off by the offset. Two rigs at
+// the same pinned UTC and a made-up site: the GOTO sent after a +0.3 h / +0.5 deg Sync is the one sent with no Sync,
+// less the offset.
+namespace {
+
+// The RA (hours) and Dec (degrees), in the mount's frame, that the Alt/Az GOTO to Alt 45 Az 90 lands the fake on
+// after a Sync that leaves the given offset (none when both are zero).
+std::pair<double, double> altaz_goto_after_sync(bool async, double ra_offset_hours, double dec_offset_degrees) {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, -40.0, 170.0);  // made-up site
+    mount.set_system_status(0);      // stopped, Tracking off: an Alt/Az slew needs it (#1377)
+    mount.set_position(6.0, -30.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_utc_date(kPierUtc);
+    if (ra_offset_hours != 0.0 || dec_offset_degrees != 0.0) {
+        driver->sync_to_coordinates(6.0 + ra_offset_hours, -30.0 + dec_offset_degrees);
+    }
+    std::string message;
+    const int code = error_code_of(run_stepping(clock,
+                                                [&] {
+                                                    if (async) {
+                                                        driver->slew_to_alt_az_async(45.0, 90.0);
+                                                    } else {
+                                                        driver->slew_to_alt_az(45.0, 90.0);
+                                                    }
+                                                }),
+                                   &message);
+    INFO("error: '" << message << "'");
+    CHECK(code == 0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    const std::pair<double, double> sent{mount.ra_hours(), mount.dec_degrees()};  // the fake lands on the GOTO
+    driver->abort_slew();
+    driver->set_connected(false);
+    return sent;
+}
+
+}  // namespace
+
+TEST_CASE("iOptron SlewToAltAz - after a Sync the GOTO it sends carries the Sync offset",
+          "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
+    const bool async = GENERATE(false, true);
+    CAPTURE(async);
+    const auto sky = altaz_goto_after_sync(async, 0.0, 0.0);  // no offset: the RA/Dec of Alt 45 Az 90 itself
+    const auto synced = altaz_goto_after_sync(async, 0.3, 0.5);
+    INFO("RA/Dec of the Alt/Az: " << sky.first << " h, " << sky.second << " deg; sent after the Sync: " << synced.first
+                                  << " h, " << synced.second << " deg");
+    CHECK(synced.first == Catch::Approx(alpacacore::util::wrap_hours(sky.first - 0.3)).margin(1e-3));
+    CHECK(synced.second == Catch::Approx(sky.second - 0.5).margin(1e-3));
+}
