@@ -13059,8 +13059,7 @@ int main() {
     }
 
     {
-        // case: Telescope TrackingRates lists the driver's rates and DestinationSideOfPier needs both coordinates
-        // (#2897)
+        // case: Telescope TrackingRates lists the driver's rates and DestinationSideOfPier needs RA and Dec (#2897)
         struct ListingTelescope : route_table_stubs::TelescopeStub {
             using TelescopeStub::TelescopeStub;
             mutable std::vector<std::pair<double, double>> asked;
