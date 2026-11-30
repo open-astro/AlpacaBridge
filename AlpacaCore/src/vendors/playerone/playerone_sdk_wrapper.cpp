@@ -12,6 +12,7 @@
 
 #include <PlayerOneCamera.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/playerone/playerone_sdk_wrapper.h>
 
 #include <map>
@@ -92,27 +93,30 @@ POAImgFormat to_poa_format(PlayerOneImageFormat f) {
 
 POAConfig guide_to_config(PlayerOneGuideDirection dir) {
     switch (dir) {
-    case PlayerOneGuideDirection::North: return POA_GUIDE_NORTH;
-    case PlayerOneGuideDirection::South: return POA_GUIDE_SOUTH;
-    case PlayerOneGuideDirection::East:  return POA_GUIDE_EAST;
-    case PlayerOneGuideDirection::West:  return POA_GUIDE_WEST;
+        case PlayerOneGuideDirection::South:
+            return POA_GUIDE_SOUTH;
+        case PlayerOneGuideDirection::East:
+            return POA_GUIDE_EAST;
+        case PlayerOneGuideDirection::West:
+            return POA_GUIDE_WEST;
+        case PlayerOneGuideDirection::North:
+        default:
+            return POA_GUIDE_NORTH;
     }
-    return POA_GUIDE_NORTH;
 }
 
-PlayerOneCameraInfo props_to_info(int index, const POACameraProperties& p) {
-    PlayerOneCameraInfo info;
+PlayerOneCameraInfo props_to_info(int index, const POACameraProperties& p, PlayerOneCameraInfo info = {}) {
     info.index = index;
     info.camera_id = p.cameraID;
     // Name = model + optional custom id, matches the Player One stock UI ("Mars-C [Juno]").
-    info.name = p.cameraModelName;
+    info.name = util::sdk_text(p.cameraModelName);
     if (p.userCustomID[0] != '\0') {
         info.name += " [";
-        info.name += p.userCustomID;
+        info.name += util::sdk_text(p.userCustomID);
         info.name += "]";
     }
-    info.sensor_model = p.sensorModelName;
-    info.serial_number = p.SN;
+    info.sensor_model = util::sdk_text(p.sensorModelName);
+    info.serial_number = util::sdk_text(p.SN);
     info.max_width = p.maxWidth;
     info.max_height = p.maxHeight;
     info.bit_depth = p.bitDepth;
@@ -423,11 +427,14 @@ PlayerOneCameraState PlayerOneSDKWrapper::get_camera_state(int camera_id) {
     POACameraState s = STATE_CLOSED;
     throw_on_error(POAGetCameraState(camera_id, &s), "POAGetCameraState");
     switch (s) {
-    case STATE_CLOSED:   return PlayerOneCameraState::Closed;
-    case STATE_OPENED:   return PlayerOneCameraState::Opened;
-    case STATE_EXPOSING: return PlayerOneCameraState::Exposing;
+        case STATE_OPENED:
+            return PlayerOneCameraState::Opened;
+        case STATE_EXPOSING:
+            return PlayerOneCameraState::Exposing;
+        case STATE_CLOSED:
+        default:
+            return PlayerOneCameraState::Closed;
     }
-    return PlayerOneCameraState::Closed;
 }
 
 bool PlayerOneSDKWrapper::image_ready(int camera_id) {

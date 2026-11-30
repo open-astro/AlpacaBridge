@@ -451,16 +451,20 @@ datagrams before each send so replies cannot get off-by-one.
     (`refuse_time_base_write_while_moving_locked()`): it sets the LST the slew aims by. Pulses and tracking do
     not block it. UTCDate is not refused: [decision 0001](../../docs/decisions/0001-skywatcher-pointing-clock.md)
     rule 2 accepts every write on an undisciplined host.
-  - *Verified AbortSlew.* After the `:L` pair, `abort_verify_` reads both axes every 250 ms; an axis that
-    should be at rest (RA unless the abort restored tracking, Dec unless it restarted a DeclinationRate) and
-    still runs gets `:L` again, three stops in all within 3 s. Not verified by then, Slewing raises "the mount
-    still reports motion after 3 stops" and the next connect owes a stop. A newer motion command or stop ends the
-    check: it watches `motion_owner_.observe(kBothAxes)` (a claim that takes nothing, #2263).
-    An axis that covered less ground than in the previous poll is braking, not ignoring the stop: it gets no new
-    `:L` and uses no round (the rig's MC 3.47 board ramps down on `:L` exactly as on `:K`, over ~0.6 s from
-    1 deg/s and longer from goto speed; measured 2026-11-29, `FakeMountProfile::rig_mc347()`). AbortSlew reads
+  - *Verified AbortSlew.* After the `:L` pair, `abort_verify_` runs `util::run_verified_stop()` (#2966) on the axes
+    that should be at rest (RA unless the abort restored tracking, Dec unless it restarted a DeclinationRate): every
+    250 ms it reads their running bits and their axis angles (an axis left running reads as pinned). The stop is
+    verified when `:f` reads them stopped and two angle reads 500 ms apart agree; a status that reads stopped while
+    the angle still moves, or a failed read, is not. A 1 s round that ends unverified sends `:L` to them again, three
+    stops in all within 3 s. Not verified by then, Slewing raises `util::kStopNotVerifiedText` and the next connect
+    owes a stop. A newer motion command or stop ends the check: it watches `motion_owner_.observe(kBothAxes)` (a
+    claim that takes nothing, #2263), and a check that lost it sends and reads nothing and never cancels its slot.
+    The rig's MC 3.47 board ramps down on `:L` exactly as on `:K`, over ~0.6 s from 1 deg/s and longer from goto
+    speed (measured 2026-11-29, `FakeMountProfile::rig_mc347()`); a braking axis gets `:L` again at a round's end,
+    which leaves its ramp running. Until #2966 the driver had its own loop that sent no stop to a braking axis and
+    took a stopped status alone as verified. AbortSlew reads
     both statuses right after its stops: an axis that should be at rest and still runs sets
-    `abort_braking_watch_` (the check's watch), and Slewing reads true until the check sees the axes at rest or a
+    `abort_braking_watch_` (the check's watch), and Slewing reads true until the check ends or a
     newer motion command or stop reaches them, so a client never reads a stopped mount that is still moving. A
     board that stops at once reads stopped there, and Slewing is false as AbortSlew returns, as before.
   - Tests: the `[goto-safety]` cases in `test_skywatcher_async.cpp`, `test_skywatcher_async_slew_failure.cpp`
