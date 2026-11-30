@@ -7328,9 +7328,7 @@ public:
         rate_verify_.set_spawn_for_testing(std::move(spawn));
     }
 
-    void set_connection_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        AsyncConnectable::set_connection_spawn_for_testing(std::move(spawn));
-    }
+    using AsyncConnectable::set_connection_spawn_for_testing;
 
     void set_status_poll_paused_for_testing(bool paused) { status_poll_paused_for_testing_.store(paused); }
 

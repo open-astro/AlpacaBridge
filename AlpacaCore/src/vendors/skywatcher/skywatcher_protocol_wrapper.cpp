@@ -1876,13 +1876,13 @@ std::string SkyWatcherProtocolWrapper::send_command(char command, int axis, cons
 
 namespace {
 
-// The reply is taken by value and handed back, so no local outlives a throwing trace (no cleanup-only brace).
-std::string traced_raw_reply(const std::string& frame, std::string reply) {
+// The reply is the caller's temporary, handed back, so no local outlives a throwing trace (no cleanup-only brace).
+std::string traced_raw_reply(const std::string& frame, std::string&& reply) {
     if (trace_enabled()) {
         ALPACA_LOG_TRACE("SkyWatcher",
                          "MC raw " + frame.substr(0, frame.empty() ? 0 : frame.size() - 1) + " -> " + reply);
     }
-    return reply;
+    return std::move(reply);
 }
 
 }  // namespace
