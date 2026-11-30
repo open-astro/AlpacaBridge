@@ -594,13 +594,14 @@ TEST_CASE("ZWO Camera Driver - a pulled cable during an exposure loses the link 
     rig.clock.advance(std::chrono::milliseconds(50));  // the body's next status poll
 
     REQUIRE(alpacacore::test::zwo_eventually([&] { return !rig.camera->get_connected(); }));
-    REQUIRE(alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the body ended
+    REQUIRE(alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the status-poll wait ended
     require_alpaca_error([&] { (void)rig.camera->get_image_ready(); }, NotConnected);
     CHECK(rig.sdk.call_count("start_exposure") == starts);  // no retry re-triggered the exposure
     CHECK(rig.sdk.call_count("set_control_value") == writes);
     require_alpaca_error([&] { (void)rig.camera->get_camera_state(); }, NotConnected);
     require_alpaca_error([&] { (void)rig.camera->get_ccd_temperature(); }, NotConnected);
     CHECK(rig.camera->get_device_state().empty());
+    rig.camera.reset();  // Join the exposure worker before inspecting its log messages.
     std::vector<std::string> lost;
     for (const auto& message : log.messages) {
         if (message.find(" lost (") != std::string::npos) lost.push_back(message);
@@ -709,13 +710,14 @@ TEST_CASE("ZWO Camera Driver - a bare cable pull during an exposure loses the li
     rig.clock.advance(std::chrono::milliseconds(50));
 
     REQUIRE(alpacacore::test::zwo_eventually([&] { return !rig.camera->get_connected(); }));
-    REQUIRE(alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the body ended
+    REQUIRE(alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the status-poll wait ended
     require_alpaca_error([&] { (void)rig.camera->get_image_ready(); }, NotConnected);
     CHECK(rig.sdk.call_count("stop_exposure") == stops);
     CHECK(rig.sdk.call_count("start_exposure") == starts);
     CHECK(rig.sdk.call_count("set_control_value") == writes);
     CHECK(rig.camera->get_device_state().empty());
     CHECK(rig.camera->get_link_fault().find("was removed from USB") != std::string::npos);
+    rig.camera.reset();  // Join the exposure worker before inspecting its log messages.
     const auto lost = lost_warnings(log);
     REQUIRE(lost.size() == 1);
     CHECK(lost.front().find(kSerial) != std::string::npos);
@@ -982,10 +984,11 @@ TEST_CASE("ZWO Camera Driver - a link loss during the status poll ends the body 
     rig.clock.advance(std::chrono::milliseconds(50));
 
     CHECK(alpacacore::test::zwo_eventually([&] { return !rig.camera->get_connected(); }));
-    CHECK(alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the body ended
+    CHECK(alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the status-poll wait ended
     CHECK(rig.sdk.call_count("start_exposure") == starts);
     CHECK(rig.sdk.call_count("set_control_value") == writes);
     require_alpaca_error([&] { (void)rig.camera->get_image_ready(); }, NotConnected);
+    rig.camera.reset();  // Join the exposure worker before inspecting its log messages.
     const auto lost = lost_warnings(log);
     REQUIRE(lost.size() == 1);
     CHECK(lost.front().find(kSerial) != std::string::npos);
