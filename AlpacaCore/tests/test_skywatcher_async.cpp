@@ -22,8 +22,11 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/host_clock.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 
 #include <algorithm>
 #include <atomic>
@@ -34,15 +37,18 @@
 #include <functional>
 #include <future>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_skywatcher_mount.h"
 #include "fake_skywatcher_serial_board.h"
 #include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
 #include "skywatcher_fake_clock.h"
 
 namespace {
@@ -5343,6 +5349,31 @@ TEST_CASE(
     }
 }
 
+// #2889: a zero resample interval turns the #405 re-sample off: a host that becomes disciplined after the write
+// leaves the client's offset in force, with no probe call.
+TEST_CASE("SkyWatcher async - a zero discipline resample interval keeps the client's offset (#405)",
+          "[skywatcher][async]") {
+    std::atomic<bool> disciplined{false};
+    std::atomic<int> probes{0};
+    const ProbeGuard probe_guard(
+        [&] {
+            ++probes;
+            return disciplined.load();
+        },
+        std::chrono::milliseconds(0));
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    driver->set_utc_date(std::chrono::system_clock::now() + std::chrono::hours(1));
+    const int probes_at_write = probes.load();
+    disciplined = true;
+    const auto offset =
+        std::chrono::duration_cast<std::chrono::minutes>(driver->get_utc_date() - std::chrono::system_clock::now());
+    CHECK(offset.count() >= 59);
+    CHECK(probes.load() == probes_at_write);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - syncing by coordinates sets both target flags (#304)", "[skywatcher][async]") {
     // The split half of #304 that the unit cases do not reach: the three
     // writers that set BOTH coordinates at once must keep doing so. A future
@@ -7360,5 +7391,434 @@ TEST_CASE(
     driver->abort_slew();
     gate.release();
     sw::set_slew_spawn_for_testing(*driver, nullptr);
+    driver->set_connected(false);
+}
+
+// ── Wi-Fi discovery and the UDP transport's failure paths (#2889) ──────────────────────────────────────────────────
+
+namespace {
+
+sw::SkyWatcherDiscoveryTargets loopback_targets(const FakeSkyWatcherMount& mount, std::string ap_host,
+                                                std::vector<std::string> broadcast) {
+    sw::SkyWatcherDiscoveryTargets targets;
+    targets.ap_host = std::move(ap_host);
+    targets.port = mount.port();
+    targets.broadcast = std::move(broadcast);
+    return targets;
+}
+
+sw::ConnectionInfo udp_endpoint(const FakeSkyWatcherMount& mount, std::string host = "127.0.0.1") {
+    sw::ConnectionInfo info;
+    info.type = sw::ConnectionType::Network;
+    info.host = std::move(host);
+    info.udp_port = mount.port();
+    info.response_timeout_ms = 250;
+    return info;
+}
+
+// Lowers the soft descriptor limit to zero for its scope, so every socket() fails with EMFILE. Nothing that needs a
+// descriptor, a Catch2 assertion included, may run inside it.
+class NoFreeDescriptors {
+public:
+    NoFreeDescriptors() {
+        ok_ = ::getrlimit(RLIMIT_NOFILE, &saved_) == 0;
+        if (ok_) {
+            rlimit none = saved_;
+            none.rlim_cur = 0;
+            ok_ = ::setrlimit(RLIMIT_NOFILE, &none) == 0;
+        }
+    }
+    ~NoFreeDescriptors() {
+        if (ok_) ::setrlimit(RLIMIT_NOFILE, &saved_);
+    }
+    NoFreeDescriptors(const NoFreeDescriptors&) = delete;
+    NoFreeDescriptors& operator=(const NoFreeDescriptors&) = delete;
+    bool ok() const { return ok_; }
+
+private:
+    rlimit saved_{};
+    bool ok_ = false;
+};
+
+}  // namespace
+
+TEST_CASE("SkyWatcher Wi-Fi discovery - the AP address answers and its broadcast reply is not listed twice",
+          "[skywatcher][async][discovery]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    const auto hosts = sw::discover_skywatcher_hosts(300, loopback_targets(mount, "127.0.0.1", {"127.0.0.1"}));
+    REQUIRE(hosts.size() == 1);
+    CHECK(hosts[0].host == "127.0.0.1");
+    CHECK(hosts[0].udp_port == mount.port());
+    CHECK(hosts[0].firmware_version == "3.58");
+    CHECK(mount.frames_seen('e') == 2);  // the AP probe and the loopback broadcast
+}
+
+TEST_CASE("SkyWatcher Wi-Fi discovery - a broadcast responder is listed and an unusable address is skipped",
+          "[skywatcher][async][discovery]") {
+    FakeSkyWatcherMount mount(FakeMountProfile::eqm35_pro());
+    REQUIRE(mount.ok());
+    const auto hosts =
+        sw::discover_skywatcher_hosts(300, loopback_targets(mount, "not-an-address", {"not-an-address", "127.0.0.1"}));
+    REQUIRE(hosts.size() == 1);
+    CHECK(hosts[0].host == "127.0.0.1");
+    CHECK(hosts[0].firmware_version == "3.39");
+    CHECK(mount.frames_seen('e') == 1);
+}
+
+TEST_CASE("SkyWatcher Wi-Fi discovery - a reply that is not a version reads as unknown, a refusal is no mount",
+          "[skywatcher][async][discovery]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    SECTION("the AP probe") {
+        mount.answer_next('e', "=1234\r");  // seven bytes on the wire, five hex digits once the frame ends are cut
+        const auto hosts = sw::discover_skywatcher_hosts(300, loopback_targets(mount, "127.0.0.1", {}));
+        REQUIRE(hosts.size() == 1);
+        CHECK(hosts[0].firmware_version == "unknown");
+    }
+    SECTION("the broadcast") {
+        mount.answer_next('e', "=1234\r");
+        const auto hosts = sw::discover_skywatcher_hosts(300, loopback_targets(mount, "not-an-address", {"127.0.0.1"}));
+        REQUIRE(hosts.size() == 1);
+        CHECK(hosts[0].firmware_version == "unknown");
+    }
+    SECTION("a refusal to both") {
+        mount.answer_next('e', "!0", 2);
+        CHECK(sw::discover_skywatcher_hosts(300, loopback_targets(mount, "127.0.0.1", {"127.0.0.1"})).empty());
+        CHECK(mount.frames_seen('e') == 2);
+    }
+}
+
+TEST_CASE("SkyWatcher Wi-Fi discovery - no socket, no probe and no wait", "[skywatcher][async][discovery]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    const auto targets = loopback_targets(mount, "127.0.0.1", {"127.0.0.1"});
+    std::vector<sw::SkyWatcherHostInfo> hosts;
+    bool limited = false;
+    std::chrono::steady_clock::duration elapsed{};
+    {
+        NoFreeDescriptors none;
+        limited = none.ok();
+        const auto start = std::chrono::steady_clock::now();
+        if (limited) hosts = sw::discover_skywatcher_hosts(300, targets);
+        elapsed = std::chrono::steady_clock::now() - start;
+    }
+    REQUIRE(limited);
+    CHECK(hosts.empty());
+    CHECK(mount.frames_seen('e') == 0);
+    CHECK(elapsed < std::chrono::milliseconds(250));  // the broadcast window is not waited out with no socket
+}
+
+TEST_CASE("SkyWatcher Wi-Fi discovery - an AP address the socket may not send to is not waited on",
+          "[skywatcher][async][discovery]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    const auto start = std::chrono::steady_clock::now();
+    // A datagram to the limited broadcast address without SO_BROADCAST is refused by sendto().
+    const auto hosts = sw::discover_skywatcher_hosts(300, loopback_targets(mount, "255.255.255.255", {"127.0.0.1"}));
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    REQUIRE(hosts.size() == 1);
+    CHECK(hosts[0].host == "127.0.0.1");
+    CHECK(elapsed < std::chrono::milliseconds(700));  // the 300 ms broadcast window, not a 500 ms AP wait on top
+}
+
+TEST_CASE("SkyWatcher Wi-Fi discovery - the resolver falls back to Wi-Fi when no serial port answers",
+          "[skywatcher][async][discovery]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeUsbSerialTree tree;  // no serial port at all
+    std::string message;
+    SECTION("the mount found is the one connected") {
+        const auto info = sw::resolve_skywatcher_auto(0, tree.roots(), loopback_targets(mount, "127.0.0.1", {}));
+        CHECK(info.type == sw::ConnectionType::Network);
+        CHECK(info.host == "127.0.0.1");
+        CHECK(info.udp_port == mount.port());
+    }
+    SECTION("an index past the mounts found") {
+        CHECK(alpacacore::test::error_code_of(
+                  [&] { sw::resolve_skywatcher_auto(1, tree.roots(), loopback_targets(mount, "127.0.0.1", {})); },
+                  &message) != 0);
+        CHECK(message == "Mount index 1 out of range (found 1 mount(s))");
+    }
+    SECTION("nothing answers") {
+        CHECK(alpacacore::test::error_code_of(
+                  [&] { sw::resolve_skywatcher_auto(0, tree.roots(), loopback_targets(mount, "not-an-address", {})); },
+                  &message) != 0);
+        CHECK(message.find("No Sky-Watcher motor controller found") == 0);
+    }
+}
+
+TEST_CASE("SkyWatcher UDP - a Wi-Fi connect names why it failed", "[skywatcher][async][udp]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    sw::SkyWatcherProtocolWrapper proto;
+    SECTION("a host name is resolved") {
+        REQUIRE(proto.connect(udp_endpoint(mount, "localhost")));
+        CHECK(proto.get_motor_board_version() == "3.58");
+    }
+    SECTION("a host name that does not resolve") {
+        CHECK_FALSE(proto.connect(udp_endpoint(mount, "skywatcher.invalid")));
+        CHECK(proto.connect_failure() == "the host name could not be resolved");
+    }
+    SECTION("a broadcast address cannot be connected") {
+        CHECK_FALSE(proto.connect(udp_endpoint(mount, "255.255.255.255")));
+        CHECK(proto.connect_failure().find("the network address is unreachable (") == 0);
+    }
+    SECTION("a refused handshake") {
+        mount.answer_next('e', "!0");
+        CHECK_FALSE(proto.connect(udp_endpoint(mount)));
+        CHECK(proto.connect_failure() == "the mount did not reply to the handshake");
+    }
+    SECTION("no socket") {
+        bool connected = true;
+        bool limited = false;
+        {
+            NoFreeDescriptors none;
+            limited = none.ok();
+            if (limited) connected = proto.connect(udp_endpoint(mount));
+        }
+        REQUIRE(limited);
+        CHECK_FALSE(connected);
+        CHECK(proto.connect_failure().find("no network socket could be created (") == 0);
+    }
+    proto.disconnect();
+}
+
+TEST_CASE("SkyWatcher UDP - a refusal after a timeout, a wrong-shape or an empty datagram is not the reply",
+          "[skywatcher][async][udp]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    sw::SkyWatcherProtocolWrapper proto;
+    REQUIRE(proto.connect(udp_endpoint(mount)));
+    mount.set_counts(1, 0x812345);
+    const int j_frames = mount.frames_seen('j');
+    SECTION("a refusal straight after a timeout is the timed-out command's, and is retransmitted") {
+        mount.set_silent(true);
+        require_alpaca_error([&] { (void)proto.inquire_position(2); }, alpacacore::AlpacaError::DriverException);
+        mount.set_silent(false);
+        const int after_timeout = mount.frames_seen('j');
+        mount.answer_next('j', "!3");
+        CHECK(proto.inquire_position(1) == 0x812345);
+        CHECK(mount.frames_seen('j') == after_timeout + 2);
+    }
+    SECTION("an OK reply of the wrong length waits out the attempt and retransmits") {
+        mount.answer_next('j', "=00");
+        CHECK(proto.inquire_position(1) == 0x812345);
+        CHECK(mount.frames_seen('j') == j_frames + 2);
+    }
+    SECTION("an empty datagram is skipped") {
+        mount.send_empty_datagram_first();
+        CHECK(proto.inquire_position(1) == 0x812345);
+        CHECK(mount.frames_seen('j') == j_frames + 1);
+    }
+    proto.disconnect();
+}
+
+TEST_CASE("SkyWatcher UDP - a send the kernel refuses rebuilds a stale socket and fails on any other error",
+          "[skywatcher][async][udp]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    // The errno the next send fails with, once; 0 sends. probe_only fails only the ":e1" resync probe.
+    std::atomic<int> fail_with{0};
+    std::atomic<bool> probe_only{false};
+    auto send = [&](int fd, const char* data, std::size_t n) -> std::ptrdiff_t {
+        const bool probe = std::string_view(data, n) == ":e1\r";
+        if (fail_with.load() != 0 && (!probe_only.load() || probe)) {
+            errno = fail_with.exchange(0);
+            return -1;
+        }
+        return ::send(fd, data, n, MSG_NOSIGNAL);
+    };
+    sw::SkyWatcherProtocolWrapper proto{{}, {}, send};
+    std::string message;
+    SECTION("a stale socket is rebuilt against the host name and the frame resent") {
+        REQUIRE(proto.connect(udp_endpoint(mount, "localhost")));
+        mount.set_counts(1, 0x812345);
+        const int j_frames = mount.frames_seen('j');
+        fail_with = ENETUNREACH;
+        CHECK(proto.inquire_position(1) == 0x812345);
+        CHECK(mount.frames_seen('j') == j_frames + 1);
+        CHECK(proto.is_connected());
+    }
+    SECTION("an error that says nothing about the socket fails the command and keeps the link") {
+        REQUIRE(proto.connect(udp_endpoint(mount)));
+        fail_with = EPERM;
+        CHECK(alpacacore::test::error_code_of([&] { (void)proto.inquire_position(1); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(message == "UDP send failed: " + alpacacore::util::errno_string(EPERM));
+        CHECK(proto.is_connected());
+    }
+    SECTION("an unusable socket loses the link") {
+        REQUIRE(proto.connect(udp_endpoint(mount)));
+        fail_with = ENOTCONN;
+        CHECK(alpacacore::test::error_code_of([&] { (void)proto.inquire_position(1); }, &message) ==
+              alpacacore::AlpacaError::NotConnected);
+        CHECK(message.find("network link to the motor controller lost") != std::string::npos);
+        CHECK_FALSE(proto.is_connected());
+    }
+    SECTION("an unusable socket during the handshake is a refused connect") {
+        fail_with = ENOTCONN;
+        CHECK_FALSE(proto.connect(udp_endpoint(mount)));
+        CHECK(proto.connect_failure() == "the mount did not reply to the handshake");
+        CHECK(mount.frames_seen('e') == 0);
+    }
+    SECTION("a resync probe that cannot be sent burns its attempt") {
+        REQUIRE(proto.connect(udp_endpoint(mount)));
+        mount.set_counts(1, 0x812345);
+        mount.set_silent(true);
+        require_alpaca_error([&] { (void)proto.inquire_position(1); }, alpacacore::AlpacaError::DriverException);
+        mount.set_silent(false);
+        const int e_frames = mount.frames_seen('e');
+        probe_only = true;
+        fail_with = EPERM;
+        CHECK(proto.inquire_position(1) == 0x812345);
+        CHECK(fail_with.load() == 0);
+        CHECK(mount.frames_seen('e') == e_frames + 1);  // the second attempt's probe
+    }
+    proto.disconnect();
+}
+
+TEST_CASE("SkyWatcher async - SyncToTarget and the synchronous SlewToTarget use the target pair",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;  // the mount runs on it; the driver stays on the wall clock
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    driver->set_tracking(true);
+    const double ra = std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0);
+    driver->set_target_right_ascension(ra);
+    driver->set_target_declination(40.0);
+    driver->sync_to_target();
+    CHECK(std::abs(driver->get_declination() - 40.0) < 0.01);
+    CHECK(mount.frames_seen('E') >= 1);
+
+    driver->set_target_declination(45.0);
+    std::atomic<bool> returned{false};
+    std::atomic<int> code{-2};
+    std::thread slewer([&] {
+        code = alpacacore::test::worker_code_of([&] { driver->slew_to_target(); });
+        returned = true;
+    });
+    const bool landed = pump_until(clock, mount, [&] { return returned.load(); }, std::chrono::seconds(30));
+    if (!landed) driver->abort_slew();
+    slewer.join();
+    REQUIRE(landed);
+    CHECK(code.load() == 0);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(std::abs(driver->get_declination() - 45.0) < 0.05);
+    driver->set_connected(false);
+}
+
+// #2889 (#2942): a Park body that starts after an AbortSlew cancelled it sends nothing: the abort owned the end of
+// the park. The body is held at its thread start until the abort has returned.
+TEST_CASE("SkyWatcher slot - a Park body cancelled before it starts sends no goto", "[skywatcher][async][slot]") {
+    SlotGate gate;
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.jump_axis_degrees(2, 20.0);  // away from the park position, so a park that ran would goto
+    gate.close();
+    sw::set_slew_spawn_for_testing(*driver, gate.spawn());
+    driver->park();
+    driver->abort_slew();
+    const std::size_t sent = mount.motion_log().size();
+    gate.release();
+    driver->set_connected(false);  // joins the released body
+    const auto log = mount.motion_log();
+    CHECK(std::none_of(log.begin() + static_cast<std::ptrdiff_t>(sent), log.end(), [](const std::string& frame) {
+        return frame.rfind(":S", 0) == 0 || frame.rfind(":G", 0) == 0;
+    }));
+    driver->set_connected(true);
+    CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
+
+// #2889 (#2942): a pulse superseded by a newer pulse on its axis before its body ran sends nothing; only the newer
+// pulse dispatches. Both bodies are held at their thread start, then run in either order.
+TEST_CASE("SkyWatcher slot - a pulse superseded before its body runs dispatches nothing",
+          "[skywatcher][async][slot][pulse]") {
+    SlotGate gate;
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    gate.close();
+    sw::set_pulse_spawn_for_testing(*driver, 2, gate.spawn());
+    const std::size_t sent = mount.motion_log().size();
+    const int starts = mount.frames_seen('J');
+    driver->pulse_guide(0, 2000);  // North: Dec
+    driver->pulse_guide(0, 2000);  // supersedes the first before either body has run
+    gate.release();
+    REQUIRE(mount.wait_for_frames('J', starts + 1, std::chrono::seconds(5)));
+    driver->set_connected(false);  // joins both bodies
+    const auto log = mount.motion_log();
+    CHECK(std::count_if(log.begin() + static_cast<std::ptrdiff_t>(sent), log.end(),
+                        [](const std::string& frame) { return frame.rfind(":J2", 0) == 0; }) == 1);
+}
+
+// #2889: the rate-applied check after a live RightAscensionRate write samples the RA position twice. A sample the
+// board refuses ends the check with a warning, and nothing is resent.
+TEST_CASE("SkyWatcher async - a rate-applied check that cannot read the position gives up and says so",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    sw::set_status_poll_paused_for_testing(*driver, true);  // the check's reads are the only ':j' traffic
+    driver->set_tracking(true);
+    REQUIRE(mount.axis_running(1));
+    std::atomic<bool> gave_up{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn &&
+                message.find("Rate-applied check on axis 1 could not read position: ") == 0) {
+                gave_up = true;
+            }
+        });
+    driver->set_right_ascension_rate(0.5);  // a live ':I' on the tracking axis, checked in the background
+    const int period_writes = mount.frames_seen('I');
+    mount.answer_next('j', "!0", 100);
+    REQUIRE(run_clock_until(clock, [&] { return gave_up.load(); }, std::chrono::seconds(5)));
+    mount.answer_next('j', "!0", 0);
+    CHECK(mount.frames_seen('I') == period_writes);
+    driver->set_connected(false);
+}
+
+// #2889: FindHome while homing, or at home, and Park while parking, or parked, are the documented no-ops: nothing is
+// sent and the operation in flight is not restarted.
+TEST_CASE("SkyWatcher async - a second FindHome or Park changes nothing", "[skywatcher][async]") {
+    FakeTaskClock clock;  // the mount runs on it; the driver stays on the wall clock
+    FakeSkyWatcherMount mount(FakeMountProfile::eqm35_pro(), clock);  // no index sensor: FindHome is a goto
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    mount.jump_axis_degrees(2, 30.0);
+    const auto sent_after = [&](std::size_t from) { return mount.motion_log().size() - from; };
+    SECTION("FindHome") {
+        driver->find_home();
+        // The goto is dispatched (the fake's axis moves only on its clock, so it is still in flight).
+        REQUIRE(wait_until([&] { return mount.axis_in_goto(2) && mount.axis_running(2); }));
+        std::size_t sent = mount.motion_log().size();
+        driver->find_home();  // while homing
+        CHECK(sent_after(sent) == 0);
+        REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
+        REQUIRE(driver->get_at_home());
+        sent = mount.motion_log().size();
+        driver->find_home();  // at home
+        CHECK(sent_after(sent) == 0);
+        CHECK_FALSE(driver->get_slewing());
+    }
+    SECTION("Park") {
+        driver->park();
+        REQUIRE(wait_until([&] { return mount.axis_in_goto(2) && mount.axis_running(2); }));
+        std::size_t sent = mount.motion_log().size();
+        driver->park();  // while parking
+        CHECK(sent_after(sent) == 0);
+        REQUIRE(pump_until(clock, mount, [&] { return driver->get_at_park(); }, std::chrono::seconds(30)));
+        sent = mount.motion_log().size();
+        driver->park();  // parked
+        CHECK(sent_after(sent) == 0);
+        CHECK(driver->get_at_park());
+    }
     driver->set_connected(false);
 }

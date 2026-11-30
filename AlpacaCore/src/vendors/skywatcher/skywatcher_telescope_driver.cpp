@@ -642,10 +642,8 @@ public:
                     connection_info_, connection_resolved_, connection_resolver_,
                     [&protocol](const ConnectionInfo& info) {
                         if (!protocol.connect(info)) {
-                            std::string reason = protocol.connect_failure();
-                            if (reason.empty()) {
-                                reason = "unknown error";
-                            }
+                            // Every refused connect() names its reason (SkyWatcherProtocolWrapper::connect_failure()).
+                            const std::string reason = protocol.connect_failure();
                             const bool serial = info.type == ConnectionType::Serial;
                             const std::string where =
                                 serial ? info.port_path : info.host + ":" + std::to_string(info.udp_port);
@@ -760,24 +758,23 @@ public:
                 // so an axis still turning after a cable pull was neither
                 // stopped nor reported.
                 adopt_surviving_motion_locked(entry_status);
-            } catch (const AlpacaException& e) {
-                session_open_.store(false);
-                connected_ = false;  // before the close, as in the disconnect branch below
-                protocol.disconnect();
-                reset_runtime_state_locked();
-                if (connection_info_.type == ConnectionType::Serial) {
-                    throw AlpacaException(std::string("The Sky-Watcher mount on ") + connection_info_.port_path +
-                                              " did not reply (" + e.what() +
-                                              "). Check the Serial Port setting and that the mount is on.",
-                                          e.error_code());
-                }
-                throw;
             } catch (...) {
                 session_open_.store(false);
                 connected_ = false;  // before the close, as in the disconnect branch below
                 protocol.disconnect();
                 reset_runtime_state_locked();
-                throw;
+                // Every exchange above throws AlpacaException; a serial one names the port.
+                try {
+                    throw;
+                } catch (const AlpacaException& e) {
+                    if (connection_info_.type == ConnectionType::Serial) {
+                        throw AlpacaException(std::string("The Sky-Watcher mount on ") + connection_info_.port_path +
+                                                  " did not reply (" + e.what() +
+                                                  "). Check the Serial Port setting and that the mount is on.",
+                                              e.error_code());
+                    }
+                    throw;
+                }
             }
 
             // Warm the position cache so first property reads stay inside
@@ -1634,22 +1631,11 @@ public:
     // the same locked step when the goto lands.
     void find_home() override {
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
-        {
-            // Validate before claiming the slot: a refused FindHome during
-            // Park must not cancel the park task.
-            StateLock lock(lock_gate_);
-            check_writable_locked();
-            check_not_parked_locked("FindHome");
-            if (homing_) {
-                return;
-            }
-            if (at_home_ && !get_hardware_slewing_locked(true)) {
-                return;
-            }
-        }
         bool displaced = false;
         util::MotionClaim claim;
         {
+            // Validate before claiming the slot: a refused FindHome during
+            // Park must not cancel the park task.
             StateLock lock(lock_gate_);
             check_writable_locked();
             check_not_parked_locked("FindHome");
@@ -1757,6 +1743,10 @@ public:
         // another initiator's, or a park could be cancelled and restarted
         // (or a slew could clobber a park) in the gap.
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
+        double target_ra_axis = 0.0;
+        double target_dec_axis = 0.0;
+        bool displaced = false;
+        util::MotionClaim claim;
         {
             // Check BEFORE claiming the slot: a new start would supersede a
             // park in flight (its body then leaves parking_ to the newer
@@ -1766,17 +1756,6 @@ public:
             check_writable_locked();
             if (parked_ || parking_) {
                 return;  // calling Park twice (or while parking) is harmless
-            }
-        }
-        double target_ra_axis = 0.0;
-        double target_dec_axis = 0.0;
-        bool displaced = false;
-        util::MotionClaim claim;
-        {
-            StateLock lock(lock_gate_);
-            check_writable_locked();
-            if (parked_ || parking_) {
-                return;  // calling Park twice is harmless
             }
             if (!park_position_set_) {
                 // Default park = the mount's home position (pole, weights down).
@@ -7332,6 +7311,23 @@ public:
         move_axis_cap_[1].set_spawn_for_testing(std::move(spawn));
     }
 
+    void set_move_axis_stop_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        stop_ops_[0].set_spawn_for_testing(spawn);
+        stop_ops_[1].set_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_limit_guard_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        limit_guard_.set_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_status_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        status_poll_.set_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_rate_verify_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        rate_verify_.set_spawn_for_testing(std::move(spawn));
+    }
+
     void set_status_poll_paused_for_testing(bool paused) { status_poll_paused_for_testing_.store(paused); }
 
     void set_status_poll_after_sample_hook_for_testing(std::function<void()> hook) {
@@ -7380,13 +7376,8 @@ private:
     // Per-axis (open-astro#620): a pulse on one axis must never cancel or
     // join the other axis's pulse body -- ASCOM allows RA and Dec PulseGuide
     // to run concurrently. Call without mutex_ held (AsyncOperation rule 10):
-    // the join waits for the body, which may need mutex_ to return.
-    void stop_pulse_op(int axis) {
-        if (axis != kAxisRa && axis != kAxisDec) {
-            return;  // pulse_guide() will reject this axis under the lock shortly.
-        }
-        pulse_ops_[axis - 1].cancel_all_and_join();
-    }
+    // the join waits for the body, which may need mutex_ to return. @p axis is kAxisRa or kAxisDec.
+    void stop_pulse_op(int axis) { pulse_ops_[axis - 1].cancel_all_and_join(); }
 
     // #2263, decision 0006 rule 3: a moving MoveAxis supersedes the pulse on its own axis (`axis` 0 RA, 1 Dec)
     // without a join, and a goto, Park or FindHome both pulses (claim_slew_slot_locked(), #2416). Under mutex_ it
@@ -7948,6 +7939,34 @@ void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
     }
 }
 
+void set_move_axis_stop_spawn_for_testing(TelescopeDriver& driver,
+                                          std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
+        sw->set_move_axis_stop_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_limit_guard_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
+        sw->set_limit_guard_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
+        sw->set_status_poll_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_rate_verify_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
+        sw->set_rate_verify_spawn_for_testing(std::move(spawn));
+    }
+}
+
 void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
     if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
         sw->set_status_poll_paused_for_testing(paused);
@@ -8021,7 +8040,8 @@ std::unique_ptr<TelescopeDriver> create_skywatcher_telescope_deferred(
         std::move(connection_resolver), motion_limits, clock, dec_axis_sense, backlash);
 }
 
-ConnectionInfo resolve_skywatcher_auto(int mount_index, const catalog::AttachedDeviceRoots& roots) {
+ConnectionInfo resolve_skywatcher_auto(int mount_index, const catalog::AttachedDeviceRoots& roots,
+                                       const SkyWatcherDiscoveryTargets& targets) {
     auto ports = enumerate_skywatcher_ports(roots);
     if (!ports.empty()) {
         if (mount_index < 0 || mount_index >= static_cast<int>(ports.size())) {
@@ -8040,7 +8060,7 @@ ConnectionInfo resolve_skywatcher_auto(int mount_index, const catalog::AttachedD
         return conn;
     }
 
-    auto hosts = discover_skywatcher_hosts();
+    auto hosts = discover_skywatcher_hosts(1500, targets);
     if (hosts.empty()) {
         throw AlpacaException(
             "No Sky-Watcher motor controller found on any serial port or via "

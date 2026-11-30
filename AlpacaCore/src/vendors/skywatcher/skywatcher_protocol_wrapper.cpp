@@ -159,8 +159,6 @@ int expected_reply_data_len(char command) {
             return 3;
         case 'g':
             return 2;
-        case 'c':
-            return -1;
         case 'E':
         case 'F':
         case 'G':
@@ -574,7 +572,9 @@ std::string probe_skywatcher_udp(const std::string& host, int port, int timeout_
 
 // Broadcast the version probe on every broadcast-capable IPv4 interface and
 // collect responders until the timeout expires.
-void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, int port, int timeout_ms) {
+void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, const SkyWatcherDiscoveryTargets& discovery,
+                        int timeout_ms) {
+    const int port = discovery.port;
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) {
         return;
@@ -587,7 +587,7 @@ void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, int port, int 
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     const char probe[] = ":e1\r";
-    std::set<std::string> targets = {"255.255.255.255"};
+    std::set<std::string> targets(discovery.broadcast.begin(), discovery.broadcast.end());
     ifaddrs* ifaddr = nullptr;
     if (getifaddrs(&ifaddr) == 0) {
         for (ifaddrs* ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
@@ -623,10 +623,9 @@ void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, int port, int 
         if (n < 7 || buf[0] != kReplyOk) {
             continue;
         }
+        // An AF_INET address always fits INET_ADDRSTRLEN, so inet_ntop() cannot fail here.
         char host_buf[INET_ADDRSTRLEN] = {};
-        if (!inet_ntop(AF_INET, &from.sin_addr, host_buf, sizeof(host_buf))) {
-            continue;
-        }
+        inet_ntop(AF_INET, &from.sin_addr, host_buf, sizeof(host_buf));
         std::string host(host_buf);
         if (seen.count(host) != 0) continue;
         seen.insert(host);
@@ -644,16 +643,14 @@ void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, int port, int 
 
 }  // namespace
 
-std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms) {
+std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms, const SkyWatcherDiscoveryTargets& targets) {
     std::vector<SkyWatcherHostInfo> results;
-    constexpr int kPort = 11880;
-    // AP-mode address per the MC command set spec.
-    std::string fw = probe_skywatcher_udp("192.168.4.1", kPort, 500);
+    std::string fw = probe_skywatcher_udp(targets.ap_host, targets.port, 500);
     if (!fw.empty()) {
-        results.push_back({"192.168.4.1", kPort, fw});
-        ALPACA_LOG_INFO("SkyWatcher", "Found motor controller at 192.168.4.1 (MC firmware " + fw + ")");
+        results.push_back({targets.ap_host, targets.port, fw});
+        ALPACA_LOG_INFO("SkyWatcher", "Found motor controller at " + targets.ap_host + " (MC firmware " + fw + ")");
     }
-    broadcast_discover(results, kPort, timeout_ms);
+    broadcast_discover(results, targets, timeout_ms);
     return results;
 }
 
@@ -661,8 +658,10 @@ std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms) {
 
 class SkyWatcherProtocolWrapper::Impl {
 public:
-    explicit Impl(SerialRead serial_read, SerialWrite serial_write)
-        : serial_read_(std::move(serial_read)), serial_write_(std::move(serial_write)) {}
+    Impl(SerialRead serial_read, SerialWrite serial_write, UdpSend udp_send)
+        : serial_read_(std::move(serial_read)),
+          serial_write_(std::move(serial_write)),
+          udp_send_(std::move(udp_send)) {}
 
     ~Impl() { disconnect(); }
 
@@ -1006,18 +1005,12 @@ public:
     int default_timeout() const { return response_timeout_ms_.load(std::memory_order_relaxed); }
 
     // After a mis-paired reply: absorb whatever else is in flight so the
-    // resend starts from a quiet link.
+    // resend starts from a quiet link. Serial only: exchange_udp() returns
+    // only a "!" reply or a "=" reply of the expected length, so a UDP link
+    // never yields a mis-paired or malformed reply (see send_command()).
     void settle_after_mispair() {
         std::lock_guard<std::mutex> lock(io_mutex_);
-        if (!connected_) {
-            return;
-        }
-        if (info_.type == ConnectionType::Serial) {
-            settle_serial(200);
-        } else {
-            settle_drain(300);
-            link_dirty_ = true;  // force the ":e1" resync probe on the next UDP exchange
-        }
+        if (connected_ && info_.type == ConnectionType::Serial) settle_serial(200);
     }
 
 private:
@@ -1347,8 +1340,9 @@ private:
         tcflush(serial_fd_, TCIFLUSH);
     }
 
+    // @p attempts is at least 1: the last attempt's timeout throws inside the loop.
     std::string exchange_serial(const std::string& frame, int timeout_ms, int attempts = 1) {
-        for (int attempt = 0; attempt < attempts; ++attempt) {
+        for (int attempt = 0;; ++attempt) {
             // Leftover bytes from a timed-out earlier exchange would be parsed
             // as this command's reply — drain them first. A plain flush only
             // catches bytes that have ALREADY arrived; after a timeout the
@@ -1465,7 +1459,6 @@ private:
                                               frame.substr(0, frame.size() - 1) + "'; link marked dirty");
             throw AlpacaException("Timeout waiting for motor controller reply to '" + frame + "'");
         }
-        throw AlpacaException("Timeout waiting for motor controller reply to '" + frame + "'");  // unreachable
     }
 
     std::string exchange_udp(const std::string& frame, int timeout_ms, int expected_data_len) {
@@ -1490,7 +1483,7 @@ private:
                 }
                 link_dirty_ = false;
             }
-            if (send(socket_fd_, frame.data(), frame.size(), MSG_NOSIGNAL) < 0) {
+            if (udp_send(frame) < 0) {
                 link_dirty_ = true;
                 // A Wi-Fi drop/rejoin can change the interface's IP address,
                 // permanently invalidating a connect()ed datagram socket
@@ -1498,7 +1491,7 @@ private:
                 // back). Rebuild the socket and retry instead of wedging until
                 // the client power-cycles the connection.
                 if ((errno == ENETUNREACH || errno == EADDRNOTAVAIL || errno == EHOSTUNREACH) && rebuild_udp_socket() &&
-                    send(socket_fd_, frame.data(), frame.size(), MSG_NOSIGNAL) >= 0) {
+                    udp_send(frame) >= 0) {
                     ALPACA_LOG_WARN("SkyWatcher",
                                     "UDP socket went stale (interface address changed); rebuilt and resent");
                 } else {
@@ -1621,7 +1614,7 @@ private:
             return true;  // no baseline captured; fall back to drains only
         }
         const std::string probe = ":e1\r";
-        if (send(socket_fd_, probe.data(), probe.size(), MSG_NOSIGNAL) < 0) {
+        if (udp_send(probe) < 0) {
             return false;
         }
         auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
@@ -1664,8 +1657,15 @@ private:
         }
     }
 
+    // One datagram on the connect()ed socket, through the seam when a test set one.
+    ssize_t udp_send(const std::string& frame) {
+        return udp_send_ ? udp_send_(socket_fd_, frame.data(), frame.size())
+                         : send(socket_fd_, frame.data(), frame.size(), MSG_NOSIGNAL);
+    }
+
     SerialRead serial_read_;
     SerialWrite serial_write_;
+    UdpSend udp_send_;
     mutable std::mutex io_mutex_;
     // Written only under io_mutex_; atomic so link_alive() can read it without.
     std::atomic<bool> connected_{false};
@@ -1722,8 +1722,8 @@ private:
 
 // ── Public wrapper API ──────────────────────────────────────────────────────
 
-SkyWatcherProtocolWrapper::SkyWatcherProtocolWrapper(SerialRead serial_read, SerialWrite serial_write)
-    : pimpl_(std::make_unique<Impl>(std::move(serial_read), std::move(serial_write))) {}
+SkyWatcherProtocolWrapper::SkyWatcherProtocolWrapper(SerialRead serial_read, SerialWrite serial_write, UdpSend udp_send)
+    : pimpl_(std::make_unique<Impl>(std::move(serial_read), std::move(serial_write), std::move(udp_send))) {}
 SkyWatcherProtocolWrapper::~SkyWatcherProtocolWrapper() = default;
 
 SkyWatcherProtocolWrapper& SkyWatcherProtocolWrapper::instance() {
@@ -1914,10 +1914,8 @@ uint32_t SkyWatcherProtocolWrapper::get_steps_per_worm(int axis) { return decode
 uint32_t SkyWatcherProtocolWrapper::inquire_position(int axis) { return decode_u24(send_command('j', axis)); }
 
 AxisStatus SkyWatcherProtocolWrapper::inquire_status(int axis) {
+    // send_command() returns an OK ":f" reply only with exactly three data characters (expected_reply_data_len).
     std::string data = send_command('f', axis);
-    if (data.size() < 3) {
-        throw AlpacaException("Short status reply: '" + data + "'");
-    }
     int n0 = hex_nibble(data[0]);
     int n1 = hex_nibble(data[1]);
     int n2 = hex_nibble(data[2]);
@@ -2025,13 +2023,6 @@ void SkyWatcherProtocolWrapper::start_motion(int axis) { send_command('J', axis)
 void SkyWatcherProtocolWrapper::stop_motion(int axis) { send_command('K', axis); }
 
 void SkyWatcherProtocolWrapper::instant_stop(int axis) { send_command('L', axis); }
-
-void SkyWatcherProtocolWrapper::set_autoguide_speed(int axis, int speed_code) {
-    if (speed_code < 0 || speed_code > 4) {
-        throw AlpacaException("Autoguide speed code must be 0-4", AlpacaError::InvalidValue);
-    }
-    send_command('P', axis, std::string(1, static_cast<char>('0' + speed_code)));
-}
 
 uint32_t SkyWatcherProtocolWrapper::get_feature(int axis, uint32_t inquiry) {
     return decode_u24(send_command('q', axis, encode_u24(inquiry)));

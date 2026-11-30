@@ -79,9 +79,20 @@ struct SkyWatcherHostInfo {
     std::string firmware_version;
 };
 
-// Probe well-known addresses (AP-mode 192.168.4.1, local gateways) and UDP
-// broadcast on local subnets for a responding motor controller.
-std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms = 1500);
+// Where discover_skywatcher_hosts() looks: the AP-mode address of the MC
+// command set, then a broadcast to each listed address and to every local
+// interface's broadcast address, all on one UDP port. Tests point it at a
+// loopback fake.
+struct SkyWatcherDiscoveryTargets {
+    std::string ap_host = "192.168.4.1";
+    int port = 11880;
+    std::vector<std::string> broadcast = {"255.255.255.255"};
+};
+
+// Probe the AP-mode address and broadcast on local subnets for a responding
+// motor controller.
+std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms = 1500,
+                                                          const SkyWatcherDiscoveryTargets& targets = {});
 
 enum class ConnectionType : std::uint8_t { Serial, Network };
 
@@ -128,9 +139,13 @@ public:
     // singleton remains available for standalone protocol callers.
     using SerialRead = std::function<std::ptrdiff_t(int, char*, std::size_t)>;
     using SerialWrite = std::function<std::ptrdiff_t(int, const char*, std::size_t)>;
+    // One datagram on the connect()ed UDP socket: send(fd, data, size, MSG_NOSIGNAL) by default.
+    using UdpSend = std::function<std::ptrdiff_t(int, const char*, std::size_t)>;
     // Optional read/write seams exercise quiet/hung-up tty behavior -- and a
-    // stalled TX buffer (write EAGAIN) -- without hardware.
-    explicit SkyWatcherProtocolWrapper(SerialRead serial_read = {}, SerialWrite serial_write = {});
+    // stalled TX buffer (write EAGAIN) -- without hardware; the send seam a
+    // socket the kernel invalidated (a Wi-Fi rejoin) or closed under us.
+    explicit SkyWatcherProtocolWrapper(SerialRead serial_read = {}, SerialWrite serial_write = {},
+                                       UdpSend udp_send = {});
     virtual ~SkyWatcherProtocolWrapper();
     static SkyWatcherProtocolWrapper& instance();
 
@@ -222,7 +237,6 @@ public:
     void start_motion(int axis);                         // ":J"
     void stop_motion(int axis);                          // ":K"
     void instant_stop(int axis);                         // ":L"
-    void set_autoguide_speed(int axis, int speed_code);  // ":P" 0=1x..4=0.125x
     uint32_t get_feature(int axis, uint32_t inquiry);    // ":q" (features / home index)
     void set_feature(int axis, uint32_t command);        // ":W" (reset home index etc.)
 
