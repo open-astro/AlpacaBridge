@@ -276,6 +276,10 @@ public:
 
     void set_poll_paused(bool paused) { proxy_.set_poll_paused(paused); }
 
+    void set_poll_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        proxy_.set_poll_spawn_for_testing(std::move(spawn));
+    }
+
     // Set while no command runs; an AveragePeriod or Refresh body calls it after its PUT, before it touches state.
     void set_command_hook(std::function<void()> hook) { command_hook_ = std::move(hook); }
 
@@ -288,8 +292,6 @@ public:
 
     // Set while no command runs; a caller that waits for an earlier command calls it first.
     void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
-
-    std::uint64_t command_generation() const { return proxy_.command_generation(); }
 
 private:
     // A sensor the upstream lacks answers the upstream's own error from the Connect's probe (NotImplemented). A stale
@@ -391,6 +393,13 @@ void set_poll_paused_for_testing(ObservingConditionsDriver& driver, bool paused)
     }
 }
 
+void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
+                                std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* remote = dynamic_cast<RemoteAlpacaObservingConditionsDriver*>(&driver)) {
+        remote->set_poll_spawn(std::move(spawn));
+    }
+}
+
 void set_command_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook) {
     if (auto* remote = dynamic_cast<RemoteAlpacaObservingConditionsDriver*>(&driver)) {
         remote->set_command_hook(std::move(hook));
@@ -413,11 +422,6 @@ void set_command_waiting_hook_for_testing(ObservingConditionsDriver& driver, std
     if (auto* remote = dynamic_cast<RemoteAlpacaObservingConditionsDriver*>(&driver)) {
         remote->set_command_waiting_hook(std::move(hook));
     }
-}
-
-std::uint64_t command_generation_for_testing(ObservingConditionsDriver& driver) {
-    auto* remote = dynamic_cast<RemoteAlpacaObservingConditionsDriver*>(&driver);
-    return remote ? remote->command_generation() : 0;
 }
 
 }  // namespace alpacacore::vendor::remotealpaca

@@ -528,6 +528,10 @@ function(alpacacore_add_fake_c_api_tests vendor_target)
     catch_discover_tests(${exe})
 endfunction()
 
+if(TARGET alpacacore_svbony)
+    alpacacore_add_fake_c_api_tests(alpacacore_svbony fake_svbony_c_api.cpp test_svbony_c_api_wrappers.cpp)
+endif()
+
 if(TARGET alpacacore_zwo)
     alpacacore_add_fake_c_api_tests(alpacacore_zwo fake_zwo_c_api.cpp test_zwo_c_api_wrappers.cpp)
 endif()

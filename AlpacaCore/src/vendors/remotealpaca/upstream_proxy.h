@@ -57,6 +57,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace alpacacore::vendor::remotealpaca::detail {
@@ -230,10 +231,7 @@ public:
 
     // NotConnected before any other answer (ASCOM contract precedence); after a loss the text says why.
     void require_connected() const {
-        if (!connected()) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            throw AlpacaException(not_connected_text_locked(), AlpacaError::NotConnected);
-        }
+        if (!connected()) throw_not_connected();
     }
 
     // A getter served from the frame (decisions 0010 and 0016): no upstream call. `fn` takes the module and runs under
@@ -379,8 +377,7 @@ public:
                     body(ctx);
                 } catch (const RemoteConnectRefused& e) {
                     lose_link(e.what());
-                    require_connected();
-                    throw;
+                    throw_not_connected();  // the link is down now: the loss is the answer
                 } catch (const RemoteTransportError&) {
                     require_connected();
                     throw;
@@ -407,6 +404,15 @@ public:
 
     void set_poll_paused(bool paused) { state_.pause_for_testing(paused); }
 
+    // Test seams: the thread factory of the poll slot and of the command slot, so a case can make a start fail. Set
+    // while no start is in flight.
+    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        state_.set_spawn_for_testing(std::move(spawn));
+    }
+    void set_command_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        command_op_.set_spawn_for_testing(std::move(spawn));
+    }
+
     // Set while no command runs; a command's caller calls it after its body has ended, before it answers.
     void set_command_done_hook(std::function<void()> hook) { command_done_hook_ = std::move(hook); }
 
@@ -414,10 +420,13 @@ public:
     // waits for it, with no lock held.
     void set_command_waiting_hook(std::function<void()> hook) { command_waiting_hook_ = std::move(hook); }
 
-    std::uint64_t command_generation() const { return command_generation_.current(); }
-
 private:
     std::string default_description() const { return type_name_ + " of the upstream Alpaca server " + label_; }
+
+    [[noreturn]] void throw_not_connected() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        throw AlpacaException(not_connected_text_locked(), AlpacaError::NotConnected);
+    }
 
     std::string not_connected_text_locked() const {
         const std::string lost = loss_reason_locked();
