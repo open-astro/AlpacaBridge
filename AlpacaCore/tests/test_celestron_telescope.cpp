@@ -3925,3 +3925,78 @@ TEST_CASE("Celestron NexStar telescope - with no site from the mount the site me
     require_alpaca_error([&] { d.set_tracking(true); }, alpacacore::AlpacaError::ValueNotSet);
     CHECK(site_reads->load() == 2);
 }
+
+TEST_CASE("FakeCelestronHandset - MC_GET_POSITION answers each motor's 24 bits of the position reply",
+          "[celestron][telescope][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeCelestronHandset st(clock, alpacacore::test::CelestronTracking::EqNorth,
+                                              "12AB0500,20000500#");
+    const auto ask = st.responder();
+    CHECK(ask(pass_through(1, 0x10, 0x01, 0, 0, 0, 3)) == std::string("\x12\xAB\x05#", 4));
+    CHECK(ask(pass_through(1, 0x11, 0x01, 0, 0, 0, 3)) == std::string("\x20\x00\x05#", 4));
+    st.set_position("40000000,10000000#");
+    CHECK(ask(pass_through(1, 0x10, 0x01, 0, 0, 0, 3)) == std::string("\x40\x00\x00#", 4));
+}
+
+TEST_CASE(
+    "Celestron NexStar telescope - with no hand controller the position comes from the motors and the pier "
+    "side is unknown",
+    "[celestron][telescope][unit][fake]") {
+    HandsetRig rig;
+    rig.st->firmware_major.store(0);  // HC firmware 0.0: no hand controller answers
+    rig.st->firmware_minor.store(0);
+    rig.connect();
+    CHECK_FALSE(rig.driver->get_device_firmware().has_value());
+    CHECK(rig.driver->get_side_of_pier() == -1);
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(0x12AB05 / 16777216.0 * 24.0).margin(1e-9));
+    CHECK(rig.driver->get_declination() == Catch::Approx(0x200005 / 16777216.0 * 360.0).margin(1e-9));
+}
+
+TEST_CASE("Celestron NexStar telescope - a pier read that fails leaves the side unavailable",
+          "[celestron][telescope][unit][fake]") {
+    HandsetRig rig([](const std::string& chunk) { return chunk == "p"; });
+    rig.connect();
+    try {
+        (void)rig.driver->get_side_of_pier();
+        FAIL("a pier side was served with no pier read answered");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(e.what()).find("pier side is not available") != std::string::npos);
+    }
+}
+
+TEST_CASE("Celestron NexStar wrapper - every model id in the table has its name and another id has none",
+          "[celestron][telescope][protocol][unit]") {
+    const std::vector<std::pair<int, std::string>> models = {{1, "NexStar GPS"},
+                                                             {3, "NexStar i-Series"},
+                                                             {4, "NexStar i-Series SE"},
+                                                             {5, "CGE"},
+                                                             {6, "Advanced GT"},
+                                                             {7, "SLT"},
+                                                             {9, "CPC"},
+                                                             {10, "NexStar GT"},
+                                                             {11, "NexStar 4/5 SE"},
+                                                             {12, "NexStar 6/8 SE"},
+                                                             {13, "CGE Pro"},
+                                                             {14, "CGEM DX"},
+                                                             {15, "LCM"},
+                                                             {16, "Sky Prodigy"},
+                                                             {17, "CPC Deluxe"},
+                                                             {18, "GT 16"},
+                                                             {19, "StarSeeker"},
+                                                             {20, "Advanced VX"},
+                                                             {21, "Cosmos"},
+                                                             {22, "NexStar Evolution"},
+                                                             {23, "CGX"},
+                                                             {24, "CGX-L"},
+                                                             {25, "Astro Fi"},
+                                                             {26, "SkyWatcher"},
+                                                             {2, ""},
+                                                             {27, ""}};
+    NexStarWire wire;
+    for (const auto& [id, name] : models) {
+        INFO("model " << id);
+        wire.reply(std::string{static_cast<char>(id), '#'});
+        CHECK(wire.wrapper.get_model_name() == name);
+    }
+}

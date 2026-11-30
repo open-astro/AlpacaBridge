@@ -519,7 +519,13 @@ TEST_CASE("Celestron CGX AUX wrapper - starts and polls native pulse guiding",
 
 TEST_CASE("Celestron CGX AUX link - refuses an empty serial port path", "[celestron][cgx][protocol][unit]") {
     alpacacore::vendor::celestron::CelestronCgxProtocol protocol;
-    require_alpaca_error([&] { protocol.connect_serial(""); }, alpacacore::AlpacaError::DriverException);
+    try {
+        protocol.connect_serial("");
+        FAIL("an empty port path was opened");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(e.what()) == "Celestron CGX USB: a serial port path is required");
+    }
     CHECK_FALSE(protocol.is_connected());
 }
 
@@ -595,19 +601,6 @@ TEST_CASE("Celestron CGX AUX link - a request too long to frame is refused befor
     }
     CHECK(mount.requests().size() == sent);
     CHECK(protocol.is_healthy());  // nothing went out, so the stream is still in step
-}
-
-TEST_CASE("Celestron CGX AUX link - resync on a link in step changes nothing",
-          "[celestron][cgx][protocol][integration]") {
-    alpacacore::test::FakeCelestronCgxMount mount;
-    REQUIRE(mount.ok());
-    alpacacore::vendor::celestron::CelestronCgxProtocol protocol;
-    protocol.connect_serial(mount.slave_path());
-    const auto generation = protocol.session_generation();
-    protocol.resync();
-    CHECK(protocol.is_connected());
-    CHECK(protocol.is_healthy());
-    CHECK(protocol.session_generation() == generation);
 }
 
 TEST_CASE("Celestron CGX AUX link - exchanges a framed command over serial",

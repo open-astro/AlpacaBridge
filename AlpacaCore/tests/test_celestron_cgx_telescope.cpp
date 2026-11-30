@@ -1154,6 +1154,45 @@ TEST_CASE("Celestron CGX USB Telescope Driver - Sync waits for encoder stability
     driver->set_connected(false);
 }
 
+TEST_CASE("Celestron CGX USB Telescope Driver - SyncToTarget syncs to the set target",
+          "[celestron][cgx][telescope][integration]") {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    mount.set_auto_complete_motions(true);
+    auto info = test_info();
+    info.port_path = mount.slave_path();
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info);
+    driver->set_connected(true);
+    driver->find_home();
+    REQUIRE(wait_until([&] { return driver->get_at_home() && !driver->get_slewing(); }));
+    driver->set_target_right_ascension(6.0);
+    driver->set_target_declination(87.0);
+    CHECK_NOTHROW(driver->sync_to_target());
+    CHECK(std::abs(driver->get_right_ascension() - 6.0) < 0.001);
+    CHECK(std::abs(driver->get_declination() - 87.0) < 0.0001);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron CGX USB Telescope Driver - Sync before FindHome is refused and writes no label",
+          "[celestron][cgx][telescope][integration]") {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    auto info = test_info();
+    info.port_path = mount.slave_path();
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info);
+    driver->set_connected(true);
+    try {
+        driver->sync_to_coordinates(6.0, 87.0);
+        FAIL("a Sync with no reference was accepted");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::InvalidOperation);
+        CHECK(std::string(e.what()) == "Run FindHome before SyncToCoordinates");
+    }
+    CHECK(mount.count_command(0x10, 0x04) == 0);
+    CHECK(mount.count_command(0x11, 0x04) == 0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron CGX USB Telescope Driver - Sync refuses unsettled encoders before writing labels",
           "[celestron][cgx][telescope][integration]") {
     alpacacore::test::FakeCelestronCgxMount mount;

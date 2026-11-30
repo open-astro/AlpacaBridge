@@ -236,8 +236,7 @@ public:
     // Disconnect hides it with connected_.
     std::string get_link_fault() const override {
         if (connected_.load() && !protocol_.link_alive()) {
-            auto lost = protocol_.link_fault();
-            if (!lost.empty()) return lost;
+            if (auto lost = protocol_.link_fault(); !lost.empty()) return lost;
         }
         auto fault = polled_.fault();
         if (!fault.empty()) return fault;
@@ -861,10 +860,8 @@ void CelestronCgxTelescopeDriver::log_superseded_failure(const char* body, const
     std::string reason;
     try {
         std::rethrow_exception(failure);
-    } catch (const std::exception& error) {
+    } catch (const std::exception& error) {  // every motion body throws a std::exception
         reason = error.what();
-    } catch (...) {
-        reason = "unknown exception";
     }
     ALPACA_LOG_INFO("Celestron CGX", std::string(body) + " ended after a newer command took its axes: " + reason);
 }

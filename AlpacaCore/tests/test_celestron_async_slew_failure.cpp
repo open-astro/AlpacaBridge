@@ -3125,3 +3125,114 @@ TEST_CASE("Celestron NexStar - a GoTo that needs the forced meridian flip is ref
     CHECK(mc_goto_fast_count(*st) == 0);
     driver->set_connected(false);
 }
+
+// ---- Target, guide-rate, Park and Sync members on their own (#2881) ----
+
+TEST_CASE("Celestron NexStar - SlewToTargetAsync, SlewToTarget and SyncToTarget run on the set target",
+          "[celestron][telescope][async][target]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_target_right_ascension(no_flip_ra_hours());
+    driver->set_target_declination(20.0);
+
+    driver->slew_to_target_async();
+    CHECK(wait_until([&] { return st->goto_count.load() == 1; }, 3s));
+    REQUIRE(advance_until(clock, [&] { return !driver->get_slewing(); }));
+    run_virtual(clock, [&] { driver->slew_to_target(); }, [&] { return st->goto_count.load() >= 2; });
+    CHECK(st->goto_count.load() == 2);
+
+    driver->sync_to_target();  // the mount landed on the target, so the Sync is inside its bound
+    CHECK(st->command_count('s') == 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar - the RA and Dec guide-rate setters write the rate", "[celestron][telescope][guide]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_guide_rate_right_ascension(0.003);
+    driver->set_guide_rate_declination(0.002);
+    CHECK(driver->get_guide_rate().ra == 0.003);
+    CHECK(driver->get_guide_rate().dec == 0.002);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar - a guide rate below half a percent of sidereal still guides at one percent",
+          "[celestron][telescope][guide]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::GuideRate rate;
+    rate.ra = 1e-5;  // 0.24% of sidereal rounds to 0
+    rate.dec = 1e-5;
+    driver->set_guide_rate(rate);
+    driver->pulse_guide(2, 100);  // East: negative on the RA motor
+    REQUIRE(st->guide_command_count(0) == 1);
+    std::string guide;
+    {
+        std::lock_guard<std::mutex> lock(st->command_mutex);
+        for (const auto& command : st->commands) {
+            if (command.size() >= 8 && command[0] == 'P' && static_cast<unsigned char>(command[3]) == 0x26) {
+                guide = command;
+            }
+        }
+    }
+    CHECK(static_cast<signed char>(guide[4]) == -1);
+    REQUIRE(advance_until(clock, [&] { return !driver->get_is_pulse_guiding(); }));
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar - Park on a parked mount sends nothing", "[celestron][telescope][async][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->park();
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park() && !driver->get_slewing(); }));
+    const int gotos = st->goto_requests.load();
+    const int requests = st->requests.load();
+    driver->park();
+    CHECK(driver->get_at_park());
+    CHECK(st->goto_requests.load() == gotos);
+    CHECK(st->requests.load() == requests);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar - a Sync to the last count before 24 h sends RA zero", "[celestron][telescope][sync]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->set_position("FFFFFF00,20000000#");  // RA one count short of 24 h, Dec 45
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->sync_to_coordinates(23.9999999, 45.0);  // rounds to 2^24 counts: one full turn, which is count 0
+    std::string sync;
+    {
+        std::lock_guard<std::mutex> lock(st->command_mutex);
+        for (const auto& command : st->commands) {
+            if (!command.empty() && (command[0] == 's' || command[0] == 'S')) sync = command;
+        }
+    }
+    CHECK(sync.rfind("s00000000,", 0) == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar - the deferred factory refuses an empty connection resolver",
+          "[celestron][telescope][unit]") {
+    alpacacore::test::require_alpaca_error(
+        [] { (void)alpacacore::vendor::celestron::create_celestron_telescope_deferred(0, {}); },
+        alpacacore::AlpacaError::InvalidValue);
+}

@@ -19,6 +19,7 @@
 #include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -716,6 +717,8 @@ TEST_CASE("Fake Celestron AUX TCP adapter - closes a connection at accept when t
     adapter.set_close_on_accept(true);
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(fd >= 0);
+    const timeval bound{2, 0};  // a fake that kept the connection would leave the read below waiting
+    REQUIRE(::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &bound, sizeof(bound)) == 0);
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);

@@ -631,10 +631,6 @@ public:
     double get_declination() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected();
-        if (!link_faulted() && target_ra_set_ && target_dec_set_ && clock_.now() < position_override_until_ &&
-            !get_slewing_locked()) {
-            return std::clamp(target_dec_degrees_, -90.0, 90.0);
-        }
         const auto now = clock_.now();
         double dec_value;
         if (!link_faulted() && pg_hold_[1].active(now)) {
@@ -759,10 +755,6 @@ public:
     double get_right_ascension() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected();
-        if (!link_faulted() && target_ra_set_ && target_dec_set_ && clock_.now() < position_override_until_ &&
-            !get_slewing_locked()) {
-            return target_ra_hours_;
-        }
         const auto now = clock_.now();
         double ra_value;
         if (!link_faulted() && pg_hold_[0].active(now)) {
@@ -1438,7 +1430,6 @@ public:
         bool prev_homing = false;
         bool prev_at_home = false;
         bool prev_manual[2] = {false, false};
-        auto prev_override = util::TaskClock::clock::time_point::min();
         util::MotionClaim superseded;
         util::MotionClaim park_claim;
         {
@@ -1469,12 +1460,10 @@ public:
             prev_at_home = at_home_;
             prev_manual[0] = manual_axis_slewing_[0];
             prev_manual[1] = manual_axis_slewing_[1];
-            prev_override = position_override_until_;
             // Publish the slewing state before the task starts so a poller
             // never sees Slewing false between Park returning and dispatch.
             set_slewing_locked(true);
             slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
-            position_override_until_ = util::TaskClock::clock::time_point::min();
             manual_axis_slewing_[0] = false;
             manual_axis_slewing_[1] = false;
             homing_ = false;
@@ -1561,7 +1550,6 @@ public:
                 // renewed.
                 manual_axis_slewing_[0] = prev_manual[0];
                 manual_axis_slewing_[1] = prev_manual[1];
-                position_override_until_ = prev_override;
                 slew_hold_.clear();
                 keep_pending_stop_locked(superseded);  // the park goto never went out
             });
@@ -1894,7 +1882,6 @@ public:
                              "stop after park failure failed: " + stop_error + "; the mount may still be moving");
         }
         slew_hold_.clear();
-        position_override_until_ = util::TaskClock::clock::time_point::min();
         flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
         if (verify_stop && stop_error.empty()) {
@@ -1922,7 +1909,6 @@ public:
                              "stop after slew failure failed: " + stop_error + "; the mount may still be moving");
         }
         slew_hold_.clear();
-        position_override_until_ = util::TaskClock::clock::time_point::min();
         drop_poll_in_flight_locked();
         flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
@@ -1956,7 +1942,6 @@ public:
                              "stop after slew failure failed: " + stop_error + "; the mount may still be moving");
         }
         slew_hold_.clear();
-        position_override_until_ = util::TaskClock::clock::time_point::min();
         drop_poll_in_flight_locked();
         flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
@@ -1992,7 +1977,6 @@ public:
                              "stop after GOTO failure failed: " + stop_error + "; the mount may still be moving");
         }
         slew_hold_.clear();
-        position_override_until_ = util::TaskClock::clock::time_point::min();
         drop_poll_in_flight_locked();
         flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
@@ -2016,7 +2000,6 @@ public:
                                               "; the mount may still be moving");
         }
         slew_hold_.clear();
-        position_override_until_ = util::TaskClock::clock::time_point::min();
         drop_poll_in_flight_locked();
         flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
@@ -2367,7 +2350,6 @@ public:
         bool prev_slewing = false;
         bool prev_at_home = false;
         bool prev_manual[2] = {false, false};
-        auto prev_override = util::TaskClock::clock::time_point::min();
         util::MotionClaim superseded;
         {
             std::unique_lock<std::mutex> lock(mutex_);
@@ -2408,14 +2390,12 @@ public:
             prev_at_home = at_home_;
             prev_manual[0] = manual_axis_slewing_[0];
             prev_manual[1] = manual_axis_slewing_[1];
-            prev_override = position_override_until_;
             set_slewing_locked(true);
             // open-astro#575: a fresh initiator is a clean start -- a client
             // that retries a rejected goto must not be told the OLD goto
             // failed.
             clear_motion_errors_locked();
             slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
-            position_override_until_ = util::TaskClock::clock::time_point::min();
             flip_in_progress_ = do_flip;
             target_ra_hours_ = ra;
             target_dec_degrees_ = dec;
@@ -2594,7 +2574,6 @@ public:
                 // renewed.
                 manual_axis_slewing_[0] = prev_manual[0];
                 manual_axis_slewing_[1] = prev_manual[1];
-                position_override_until_ = prev_override;
                 slew_hold_.clear();
                 flip_in_progress_ = false;
                 keep_pending_stop_locked(superseded);  // the goto never went out
@@ -2744,7 +2723,6 @@ public:
                     set_slewing_locked(false);
                 }
                 slew_hold_.clear();
-                position_override_until_ = util::TaskClock::clock::time_point::min();
                 flip_in_progress_ = false;
             }
             if (stop_error.empty()) {
@@ -2820,7 +2798,6 @@ public:
 
         set_slewing_locked(false);
         slew_hold_.clear();
-        position_override_until_ = util::TaskClock::clock::time_point::min();
         flip_in_progress_ = false;
         manual_axis_slewing_[axis] = moving;
         // A renewal or a stop ends the cap of the move it replaces (decision 0006 rules 3 and 6): its stop checks the
@@ -2929,7 +2906,6 @@ public:
         slew_aborted_ = true;
         flip_in_progress_ = false;
         slew_hold_.clear();
-        position_override_until_ = util::TaskClock::clock::time_point::min();
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
         cancel_move_axis_caps_locked();
@@ -3091,7 +3067,6 @@ private:
         clear_pulse_guiding_locked();
         set_slewing_locked(false);
         slew_hold_.clear();
-        position_override_until_ = util::TaskClock::clock::time_point::min();
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
         cancel_move_axis_caps_locked();
@@ -3163,7 +3138,6 @@ private:
             polled_.reset();
             set_slewing_locked(false);
             slew_hold_.clear();
-            position_override_until_ = util::TaskClock::clock::time_point::min();
             utc_offset_.clear();
             mount_clock_unreadable_ = false;
             client_disagreement_warned_ = false;
@@ -3501,7 +3475,6 @@ private:
         motion_owner_.cancel(util::MotionOwner::kBothAxes);
         flip_in_progress_ = false;
         slew_hold_.clear();
-        position_override_until_ = util::TaskClock::clock::time_point::min();
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
         cancel_move_axis_caps_locked();
@@ -4745,7 +4718,6 @@ private:
         const auto prev_frame = polled_.read();
         const bool prev_slewing_cached = slewing_cached_;
         const util::HoldWindow prev_hold = slew_hold_;
-        const auto prev_override = position_override_until_;
         const std::string prev_slew_error = last_slew_error_;
         const std::string prev_home_error = last_home_error_;
         const auto roll_back_locked = [&] {
@@ -4760,7 +4732,6 @@ private:
                 });
             }
             slew_hold_ = prev_hold;
-            position_override_until_ = prev_override;
             last_slew_error_ = prev_slew_error;
             last_home_error_ = prev_home_error;
         };
@@ -4773,7 +4744,6 @@ private:
         // the stored errors back (roll_back_locked).
         clear_motion_errors_locked();
         slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
-        position_override_until_ = util::TaskClock::clock::time_point::min();
 
         uint32_t flip_ra = 0, flip_dec = 0;
         bool flip = false;
@@ -5005,7 +4975,6 @@ private:
     mutable int slew_status_poll_failures_ = 0;
     mutable int home_status_poll_failures_ = 0;
     mutable util::HoldWindow slew_hold_;  // under mutex_; Slewing's 8 s hold from a GOTO's start (decision 0022)
-    mutable util::TaskClock::clock::time_point position_override_until_;
     mutable bool manual_axis_slewing_[2] = {false, false};
     // #2409: a relink found driver motion under way when the link was lost; the next connect_session() that opens the
     // port sends the stops before anything else. Kept across a failed open and a Disconnect, since the mount may still
