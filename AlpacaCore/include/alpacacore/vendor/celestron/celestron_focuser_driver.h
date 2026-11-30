@@ -15,6 +15,7 @@
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -37,5 +38,12 @@ std::unique_ptr<FocuserDriver> create_celestron_focuser(int device_number, const
 /// FakeTaskClock so a poll tick is an advance(), not a sleep).
 std::unique_ptr<FocuserDriver> create_celestron_focuser(int device_number, const std::string& port_path,
                                                         util::TaskClock& clock);
+
+enum class FocuserCalibrationStartStep { BeforeCommandLock, BeforePublication };
+
+/// Install before issuing calibration commands. The second step runs with the
+/// calibration command lock held after the wire exchange has released its lock.
+void set_focuser_calibration_start_hook_for_testing(FocuserDriver& driver,
+                                                    std::function<void(FocuserCalibrationStartStep)> hook);
 
 }  // namespace alpacacore::vendor::celestron

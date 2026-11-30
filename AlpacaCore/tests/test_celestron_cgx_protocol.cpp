@@ -78,6 +78,24 @@ TEST_CASE("Celestron CGX AUX codec - rejects malformed frames", "[celestron][cgx
     CHECK_THROWS_AS(decode_aux_frame(truncated), std::invalid_argument);
 }
 
+TEST_CASE("Celestron CGX AUX codec - enforces the 32-byte frame limit", "[celestron][cgx][protocol][unit]") {
+    AuxFrame frame{
+        .source = 0x20, .destination = 0x10, .command = 0x01, .payload = std::vector<std::uint8_t>(26, 0x42)};
+    const auto encoded = encode_aux_frame(frame);
+    REQUIRE(encoded.size() == 32);
+    CHECK(decode_aux_frame(encoded).payload == frame.payload);
+
+    frame.payload.push_back(0x42);
+    CHECK_THROWS_WITH(encode_aux_frame(frame), "Celestron AUX payload exceeds the frame limit");
+}
+
+TEST_CASE("Celestron CGX AUX codec - refuses a checksum-valid frame with the wrong declared length",
+          "[celestron][cgx][protocol][unit]") {
+    // The checksum includes the length byte. This frame advertises no payload but contains one.
+    const std::array<std::uint8_t, 7> bytes{0x3b, 0x03, 0x10, 0x20, 0x01, 0x12, 0xba};
+    CHECK_THROWS_WITH(decode_aux_frame(bytes), "Celestron AUX frame length does not match its bytes");
+}
+
 TEST_CASE("Celestron CGX AUX link - validates transaction timeout bounds", "[celestron][cgx][protocol][unit]") {
     using alpacacore::vendor::celestron::CelestronCgxProtocol;
 

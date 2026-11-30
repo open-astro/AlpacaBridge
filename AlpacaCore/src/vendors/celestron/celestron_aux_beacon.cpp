@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <optional>
 #include <string_view>
+#include <utility>
 
 namespace alpacacore::vendor::celestron {
 
@@ -39,7 +40,7 @@ constexpr std::size_t kMaxAdapters = 16;
 
 class UdpSocket {
 public:
-    UdpSocket() : fd_(::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)) {}
+    explicit UdpSocket(int fd) : fd_(fd) {}
     ~UdpSocket() {
         if (fd_ >= 0) ::close(fd_);
     }
@@ -88,7 +89,7 @@ std::string printable(std::string_view bytes) {
             out += hex.data();
         }
     }
-    return out;
+    return std::string(std::move(out));
 }
 
 int poll_ms(std::chrono::steady_clock::time_point deadline) {
@@ -101,6 +102,10 @@ int poll_ms(std::chrono::steady_clock::time_point deadline) {
 }  // namespace
 
 std::vector<AuxBeacon> listen_for_aux_beacons(std::chrono::milliseconds window, int port) {
+    return detail::listen_for_aux_beacons(window, port, {::socket, ::inet_ntop});
+}
+
+std::vector<AuxBeacon> detail::listen_for_aux_beacons(std::chrono::milliseconds window, int port, BeaconSocketOps ops) {
     if (window <= std::chrono::milliseconds::zero() || window > kAuxBeaconMaxWindow) {
         throw AlpacaException("Celestron SkyPortal beacon: the listen window must be between 1 and " +
                                   std::to_string(kAuxBeaconMaxWindow.count()) + " ms",
@@ -111,7 +116,7 @@ std::vector<AuxBeacon> listen_for_aux_beacons(std::chrono::milliseconds window, 
                               AlpacaError::InvalidValue);
     }
     const std::string where = "UDP port " + std::to_string(port);
-    UdpSocket socket;
+    UdpSocket socket(ops.open_socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
     if (socket.fd() < 0) {
         throw AlpacaException(
             "Celestron SkyPortal beacon: cannot open a socket for " + where + ": " + util::errno_string(errno),
@@ -157,7 +162,7 @@ std::vector<AuxBeacon> listen_for_aux_beacons(std::chrono::milliseconds window, 
                 continue;
             }
             std::array<char, INET_ADDRSTRLEN> address{};
-            if (::inet_ntop(AF_INET, &from.sin_addr, address.data(), address.size()) == nullptr) {
+            if (ops.format_address(AF_INET, &from.sin_addr, address.data(), address.size()) == nullptr) {
                 ++ignored;
                 continue;
             }

@@ -16,6 +16,8 @@
 // and drop Slewing to false. The next Slewing read must return an Alpaca
 // error instead (contract reference in test_skywatcher_async_slew_failure.cpp).
 
+#include <alpacacore/catalog/builtin_catalog.h>
+#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/motion_guards.h>
@@ -1242,6 +1244,38 @@ TEST_CASE("Celestron tracking - mode follows mount geometry and site hemisphere"
     require_alpaca_error([&] { (void)driver->get_alignment_mode(); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&] { driver->set_tracking(true); }, alpacacore::AlpacaError::DriverException);
     driver->set_connected(false);
+}
+
+TEST_CASE("Celestron catalog - the NexStar factory applies optics and AltAz geometry", "[celestron][catalog]") {
+    using namespace alpacacore::catalog;
+    auto handset = make_handset();
+    handset->model_id.store(9);  // CPC fork
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    register_builtin_factories(catalog);
+    const DeviceKey key{"celestron", alpacacore::DeviceType::Telescope};
+    DeviceConfig config;
+    config.set("connectionType", std::string{"network"});
+    config.set("host", std::string{"127.0.0.1"});
+    config.set("tcpPort", static_cast<std::int64_t>(server.port()));
+    config.set("alignmentMode", std::string{"altaz"});
+    config.set("apertureDiameter", 0.2);
+    config.set("focalLength", 2.0);
+    config.set("siteElevation", 175.0);
+    const auto normalized = catalog.normalize(key, config, Source::Api);
+    REQUIRE_FALSE(normalized.rejection.has_value());
+
+    auto device = catalog.create(key, normalized.config, 0);
+    auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(device.get());
+    REQUIRE(telescope != nullptr);
+    telescope->set_connected(true);
+
+    CHECK(telescope->get_alignment_mode() == alpacacore::AlignmentMode::AltAz);
+    CHECK(telescope->get_aperture_diameter() == 0.2);
+    CHECK(telescope->get_focal_length() == 2.0);
+    CHECK(telescope->get_site_elevation() == 175.0);
 }
 
 TEST_CASE("Celestron tracking - a configured alignment mode overrides the nominal fork geometry (#860)",
