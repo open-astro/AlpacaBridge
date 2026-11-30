@@ -6887,18 +6887,19 @@ TEST_CASE("SkyWatcher async - a synchronous slew whose tracking restore throws a
 // step-off goes down across the sensor and latches it: AutoHome steps on past it, re-arms and still finds home.
 TEST_CASE("SkyWatcher async - an AutoHome step-off that latches the index steps past it and still homes",
           "[skywatcher][async][autohome]") {
-    FakeSkyWatcherMount mount;
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     mount.set_home_index_degrees(1, -2.0);  // RA sits 2 degrees above its sensor
     mount.set_home_index_degrees(2, 2.0);
-    auto driver = connected_driver(mount);
+    auto driver = connected_driver(mount, clock);
     SlewLog log;
     alpacacore::test::CaseLogSink sink(
         alpacacore::logging::LogLevel::Info,
         [&](alpacacore::logging::LogLevel level, std::string_view message) { log.record(level, message); });
     mount.answer_next('q', "=000000");  // the first RA indexer read after arming: "below"
     driver->find_home();
-    REQUIRE(wait_until([&] { return driver->get_at_home(); }, 120s));
+    REQUIRE(run_clock_until(clock, [&] { return driver->get_at_home(); }, std::chrono::milliseconds(400000)));
     CHECK(log.has("AutoHome phase 2: stepping past a latched index"));
     CHECK(std::abs(mount.physical_degrees(1) + 2.0) < 0.2);  // RA ends on its sensor
     CHECK(std::abs(mount.physical_degrees(2) - 2.0) < 0.2);
