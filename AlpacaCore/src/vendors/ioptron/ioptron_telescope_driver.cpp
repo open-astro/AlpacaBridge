@@ -2281,7 +2281,7 @@ public:
         }
         wait_for_slew_completion("SlewToAltAz", generation);
     }
-    
+
     void sync_to_alt_az(double altitude, double azimuth) override {
         (void)altitude;
         (void)azimuth;

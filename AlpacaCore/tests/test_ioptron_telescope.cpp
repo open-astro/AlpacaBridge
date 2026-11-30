@@ -4937,9 +4937,11 @@ int error_code_of(const std::exception_ptr& error, std::string* message) {
 
 // Issue #2995: a Sync near one pole leaves a 2 degree Dec offset; a GOTO near the other pole then asks the mount for a
 // physical Dec past +-90. The wrapper clamps the :Sd write to the pole, so the mount moved there and the landing gate
-// failed the GOTO 1.5 degrees short. Every equatorial initiator now refuses it with InvalidValue before the mount moves.
-TEST_CASE("iOptron Telescope Driver - a GOTO whose Sync-corrected Dec is past the pole is refused before the mount moves",
-          "[ioptron][telescope][unit][fake][goto-safety]") {
+// failed the GOTO 1.5 degrees short. Every equatorial initiator now refuses it with InvalidValue before the mount
+// moves.
+TEST_CASE(
+    "iOptron Telescope Driver - a GOTO whose Sync-corrected Dec is past the pole is refused before the mount moves",
+    "[ioptron][telescope][unit][fake][goto-safety]") {
     struct Pole {
         double mount_dec, sync_dec, goto_dec;
     };
@@ -5109,8 +5111,9 @@ TEST_CASE("iOptron Telescope Driver - a SiteLatitude write alone does not make a
 // Issue #3005 and decision 0019 rule 2: a coordinate the client wrote is served as written while the other is still
 // unknown, even when the mount does not answer a site read (the read-back used to need a full site read and threw
 // DriverException).
-TEST_CASE("iOptron Telescope Driver - a site coordinate written alone reads back as written when the mount's site read fails",
-          "[ioptron][telescope][unit][fake][site-half-set]") {
+TEST_CASE(
+    "iOptron Telescope Driver - a site coordinate written alone reads back as written when the mount's site read fails",
+    "[ioptron][telescope][unit][fake][site-half-set]") {
     const bool latitude = GENERATE(true, false);
     CAPTURE(latitude);
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
