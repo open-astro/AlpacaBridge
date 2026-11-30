@@ -20,10 +20,12 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_limits.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -31,7 +33,9 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -991,6 +995,30 @@ TEST_CASE("SkyWatcher async - a cancelled slew body whose stop the board refused
     driver->set_connected(false);
 }
 
+// #2889 (#2942): a disconnect cancels a Park body while the link is still up, and the body stops both axes itself
+// (stop_axes_if_cancelled_locked()). Here the board refuses that ":L" on RA, so Dec gets no ":L" from the body and the
+// stop is owed; the disconnect's own ":K" on RA is refused too, and the next connect stops RA.
+TEST_CASE(
+    "SkyWatcher async - a Park body a disconnect cancels whose stop the board refused is owed to the next connect",
+    "[skywatcher][async][parkfailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    sw::set_status_poll_paused_for_testing(*driver, true);  // no polled Slewing frame to mark the motion instead
+    mount.jump_axis_degrees(1, 30.0);
+    mount.jump_axis_degrees(2, 20.0);
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(10000)));
+    mount.reject_instant_stop(1, 1);
+    const int instant_stops = mount.frames_seen('L');
+    reconnect_through_refused_disconnect_stop(*driver, mount);
+    CHECK(mount.frames_seen('L') == instant_stops + 1);  // RA's, refused; the body sent no ":L" to Dec after it
+    CHECK_FALSE(mount.axis_running(1));
+    driver->set_connected(false);
+}
+
 // open-astro#2407, #2966: a failed status read is not a stopped axis. Here AbortSlew's ":L" stops Dec, but every
 // status read of the stop check fails, so nothing confirms the stop: after util::kStopResendRounds stops Slewing
 // raises util::kStopNotVerifiedText, and the next connect owes the stop.
@@ -1630,5 +1658,230 @@ TEST_CASE("SkyWatcher motionsafety claims driver limits only with both limits co
           "{\"version\":1,\"refusal_reaim\":false,\"raw_motion_filter\":true,\"pier_side_source\":\"mechanical\","
           "\"driver_limits\":" +
               both + "}");
+    driver->set_connected(false);
+}
+
+// #2889: MoveAxis(axis, 0) sends the stop, then hands the wait for the axis to come to rest to a stop body. A body
+// the slot cannot start ends the manual motion there: the stop is on the wire, Slewing reads false and the caller is
+// told why.
+TEST_CASE("SkyWatcher async - a MoveAxis stop whose rest check cannot start ends the jog and throws",
+          "[skywatcher][async][moveaxis]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->move_axis(0, 1.0);
+    REQUIRE(mount.axis_running(1));
+    REQUIRE(read_slewing(*driver) == SlewingRead::True);
+    sw::set_move_axis_stop_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    const int stops = mount.stop_count(1);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(0, 0.0); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("could not start a background thread") != std::string::npos);
+    CHECK(mount.stop_count(1) == stops + 1);
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    sw::set_move_axis_stop_spawn_for_testing(*driver, nullptr);
+    driver->set_connected(false);
+}
+
+// #2889: a motion-limit guard the slot cannot start is logged as an error; the tracking start that asked for it
+// stands.
+TEST_CASE("SkyWatcher async - a motion-limit guard that cannot start is logged", "[skywatcher][async][limits]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    alpacacore::util::MotionLimits limits;
+    limits.min_altitude_deg = 0.0;
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, limits, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    sw::set_limit_guard_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    std::mutex logged_mutex;
+    std::vector<std::string> errors;
+    {
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                               if (level != alpacacore::logging::LogLevel::Error) return;
+                                               std::lock_guard<std::mutex> lock(logged_mutex);
+                                               errors.emplace_back(message);
+                                           });
+        driver->set_tracking(true);
+    }
+    CHECK(driver->get_tracking());
+    std::lock_guard<std::mutex> lock(logged_mutex);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].find("Motion limit guard did not start: ") == 0);
+    CHECK(errors[0].find("could not start a background thread") != std::string::npos);
+    sw::set_limit_guard_spawn_for_testing(*driver, nullptr);
+    driver->set_connected(false);
+}
+
+// #2889: AbortSlew of a Dec jog restores the tracking the jog ran under. A restore the board refuses is logged and
+// Tracking reads what the mount does: off.
+TEST_CASE("SkyWatcher async - an AbortSlew whose tracking restore is refused leaves Tracking false",
+          "[skywatcher][async][abort]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->set_tracking(true);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    std::mutex logged_mutex;
+    std::vector<std::string> warnings;
+    {
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                               if (level != alpacacore::logging::LogLevel::Warn) return;
+                                               std::lock_guard<std::mutex> lock(logged_mutex);
+                                               warnings.emplace_back(message);
+                                           });
+        mount.reject_start_motion(1, 10);
+        CHECK(alpacacore::test::error_code_of([&] { driver->abort_slew(); }) == 0);
+        mount.reject_start_motion(1, 0);
+    }
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
+    std::lock_guard<std::mutex> lock(logged_mutex);
+    CHECK(std::any_of(warnings.begin(), warnings.end(),
+                      [](const std::string& w) { return w.find("AbortSlew: failed to restore tracking: ") == 0; }));
+    driver->set_connected(false);
+}
+
+// #2889: AbortSlew reads each axis it left at rest once after the stop, to see a board still braking. A failed read
+// is logged and left to the stop check: the abort itself succeeds.
+TEST_CASE("SkyWatcher async - an AbortSlew whose status read fails still returns", "[skywatcher][async][abort]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    // The refused ":f" must be AbortSlew's: the status poll is parked on the clock, and paused it reads nothing.
+    sw::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
+    std::mutex logged_mutex;
+    std::vector<std::string> warnings;
+    {
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                               if (level != alpacacore::logging::LogLevel::Warn) return;
+                                               std::lock_guard<std::mutex> lock(logged_mutex);
+                                               warnings.emplace_back(message);
+                                           });
+        mount.answer_next('f', "!0");
+        CHECK(alpacacore::test::error_code_of([&] { driver->abort_slew(); }) == 0);
+    }
+    std::lock_guard<std::mutex> lock(logged_mutex);
+    CHECK(std::any_of(warnings.begin(), warnings.end(), [](const std::string& w) {
+        return w.find("AbortSlew: status read after the stop failed: ") == 0;
+    }));
+    driver->set_connected(false);
+}
+
+// #2889: the end of a pulse must stop its axis, or the axis runs on at the guide rate. Three refused stops end the
+// pulse with an error logged and Slewing true, the axis still moving, so a client sees the runaway.
+TEST_CASE("SkyWatcher async - a Dec pulse whose stop is refused three times reports the axis still moving",
+          "[skywatcher][async][pulse]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    std::mutex logged_mutex;
+    std::vector<std::string> errors;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                       [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                           if (level != alpacacore::logging::LogLevel::Error) return;
+                                           std::lock_guard<std::mutex> lock(logged_mutex);
+                                           errors.emplace_back(message);
+                                       });
+    driver->pulse_guide(0, 2000);  // North: Dec only, tracking off
+    // The dispatch's own stop-wait sends ":K" too: refuse only the stops at the pulse end.
+    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(1000)));
+    mount.reject_ramped_stops(2, 3);
+    const int stops_before = mount.frames_seen('K');
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::milliseconds(8000)));
+    CHECK(mount.frames_seen('K') == stops_before + 3);
+    CHECK(mount.axis_running(2));
+    CHECK(read_slewing(*driver) == SlewingRead::True);
+    {
+        std::lock_guard<std::mutex> lock(logged_mutex);
+        CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& e) {
+            return e.find("PulseGuide STOP FAILED after 3 attempts on axis 2") == 0;
+        }));
+    }
+    driver->set_connected(false);
+}
+
+namespace {
+
+std::thread refuse_thread(std::function<void()>) {
+    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+}
+
+}  // namespace
+
+// #2889: a status poll the slot cannot start at connect is logged as an error; the connect itself stands.
+TEST_CASE("SkyWatcher async - a status poll that cannot start is logged", "[skywatcher][async]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, {}, clock);
+    sw::set_status_poll_spawn_for_testing(*driver, refuse_thread);
+    std::mutex logged_mutex;
+    std::vector<std::string> errors;
+    {
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                               if (level != alpacacore::logging::LogLevel::Error) return;
+                                               std::lock_guard<std::mutex> lock(logged_mutex);
+                                               errors.emplace_back(message);
+                                           });
+        driver->set_connected(true);
+    }
+    CHECK(driver->get_connected());
+    {
+        std::lock_guard<std::mutex> lock(logged_mutex);
+        REQUIRE(errors.size() == 1);
+        CHECK(errors[0].find("Status poll did not start: ") == 0);
+    }
+    sw::set_status_poll_spawn_for_testing(*driver, nullptr);
+    driver->set_connected(false);
+}
+
+// #2889: the rate-applied check after a live RightAscensionRate write is best effort: a check the slot cannot start
+// is logged, and the rate stands.
+TEST_CASE("SkyWatcher async - a rate-applied check that cannot start is logged", "[skywatcher][async]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    REQUIRE(mount.axis_running(1));
+    sw::set_rate_verify_spawn_for_testing(*driver, refuse_thread);
+    std::mutex logged_mutex;
+    std::vector<std::string> warnings;
+    {
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                               if (level != alpacacore::logging::LogLevel::Warn) return;
+                                               std::lock_guard<std::mutex> lock(logged_mutex);
+                                               warnings.emplace_back(message);
+                                           });
+        CHECK(alpacacore::test::error_code_of([&] { driver->set_right_ascension_rate(0.5); }) == 0);
+    }
+    CHECK(driver->get_right_ascension_rate() == 0.5);
+    {
+        std::lock_guard<std::mutex> lock(logged_mutex);
+        CHECK(std::any_of(warnings.begin(), warnings.end(),
+                          [](const std::string& w) { return w.find("RA rate-applied check did not start: ") == 0; }));
+    }
+    sw::set_rate_verify_spawn_for_testing(*driver, nullptr);
     driver->set_connected(false);
 }
