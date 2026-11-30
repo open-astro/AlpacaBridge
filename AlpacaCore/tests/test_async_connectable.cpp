@@ -31,8 +31,11 @@
 #include <alpacacore/async_connectable.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <functional>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -92,6 +95,9 @@ public:
             return;
         }
         alpacacore::test::connect_hold(op_delay_);  // the "slow" connect work; a case's ConnectHoldGate holds it
+        if (throw_non_std_.load()) {
+            throw 2896;  // not a std::exception
+        }
         if (fail_connect_.load()) {
             // A driver that refuses a connect and says why -- the shape every
             // real driver's guard has (issue #358).
@@ -113,12 +119,16 @@ public:
     // calls the base's sync gate directly, as a real driver's set_connected(false) does under its own lock.
     using alpacacore::AsyncConnectable::record_disconnect_if_connect_in_flight;
 
+    using alpacacore::AsyncConnectable::set_connection_spawn_for_testing;
+    using alpacacore::AsyncConnectable::shutdown_connection;
+
     void connect() { start_connection_task(true); }
     void disconnect() { start_connection_task(false); }
 
     std::chrono::milliseconds op_delay_{50};
     std::atomic<bool> fail_disconnect_{false};
     std::atomic<bool> fail_connect_{false};
+    std::atomic<bool> throw_non_std_{false};         ///< a connect throws an int
     std::atomic<bool> lose_link_on_connect_{false};  ///< the link is lost as the connect ends
     std::atomic<int> connect_completions_{0};
     std::atomic<int> disconnect_completions_{0};
@@ -537,4 +547,82 @@ TEST_CASE("AsyncConnectable - a Disconnect with no connect in flight never sets 
     CHECK_FALSE(d.get_connected());
     d.set_connected(false);  // and one with nothing in flight at all
     CHECK_FALSE(d.connect_cancel()->load());
+}
+
+// open-astro#2896
+TEST_CASE("AsyncConnectable - a connect once shutdown has begun spawns nothing", "[async_connectable][unit]") {
+    TestConnectable d;
+    d.op_delay_ = 0ms;
+    d.shutdown_connection();
+    d.connect();
+    CHECK_FALSE(d.get_connecting());
+    wait_until_idle(d);
+    CHECK(d.connect_completions_.load() == 0);
+}
+
+TEST_CASE("AsyncConnectable - a thread the OS refuses rolls the task back and rethrows", "[async_connectable][unit]") {
+    TestConnectable d;
+    d.op_delay_ = 0ms;
+    d.set_connection_spawn_for_testing(
+        [](std::function<void()>) -> std::thread { throw std::system_error(EAGAIN, std::generic_category()); });
+    CHECK_THROWS_AS(d.connect(), std::system_error);
+    CHECK_FALSE(d.get_connecting());  // Idle again, so the next request is not dropped
+    d.set_connection_spawn_for_testing(nullptr);
+    d.connect();
+    wait_until_idle(d);
+    CHECK(d.get_connected());
+}
+
+TEST_CASE("AsyncConnectable - a connect that throws a non-std exception is reported, not fatal",
+          "[async_connectable][unit]") {
+    TestConnectable d;
+    d.op_delay_ = 0ms;
+    d.throw_non_std_.store(true);
+    d.connect();
+    wait_until_idle(d);
+    CHECK_FALSE(d.get_connecting());
+    CHECK_FALSE(d.get_connected());
+    CHECK(d.last_connect_error() == "the driver threw a non-std exception");
+}
+
+TEST_CASE("AsyncConnectable - a queued connect that throws a non-std exception is reported, not fatal",
+          "[async_connectable][unit]") {
+    TestConnectable d;
+    d.op_delay_ = 0ms;
+    d.connect();
+    wait_until_idle(d);
+    REQUIRE(d.get_connected());
+
+    d.op_delay_ = 50ms;
+    ConnectHoldGate gate;
+    d.disconnect();
+    REQUIRE(gate.wait_entered(2000ms));  // the disconnect is in flight
+    d.connect();                         // queued; the task tail runs it
+    d.throw_non_std_.store(true);
+    gate.release();
+    wait_until_idle(d);
+    CHECK(d.tail_connects_.load() == 1);
+    CHECK_FALSE(d.get_connected());
+    CHECK(d.last_connect_error() == "the driver threw a non-std exception");
+}
+
+TEST_CASE("AsyncConnectable - a queued connect preserves the driver's error message", "[async_connectable][unit]") {
+    TestConnectable d;
+    d.op_delay_ = 0ms;
+    d.connect();
+    wait_until_idle(d);
+    REQUIRE(d.get_connected());
+
+    d.op_delay_ = 50ms;
+    ConnectHoldGate gate;
+    d.disconnect();
+    REQUIRE(gate.wait_entered(2000ms));
+    d.fail_connect_.store(true);
+    d.connect();
+    gate.release();
+    wait_until_idle(d);
+
+    CHECK(d.tail_connects_.load() == 1);
+    CHECK_FALSE(d.get_connected());
+    CHECK(d.last_connect_error() == "site latitude and longitude must be set before connecting");
 }

@@ -12,6 +12,7 @@
 
 #include <PlayerOnePW.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/playerone/playerone_pw_wrapper.h>
 
 #include <mutex>
@@ -46,12 +47,10 @@ void throw_on_error(PWErrors code, const std::string& context) {
 }
 
 PlayerOnePWInfo convert_wheel_info(const PWProperties& props) {
-    PlayerOnePWInfo out;
-    out.handle = props.Handle;
-    out.name = props.Name;
-    out.position_count = props.PositionCount;
-    out.serial_number = props.SN;
-    return out;
+    return {.handle = props.Handle,
+            .name = util::sdk_text(props.Name),
+            .position_count = props.PositionCount,
+            .serial_number = util::sdk_text(props.SN)};
 }
 
 }  // namespace

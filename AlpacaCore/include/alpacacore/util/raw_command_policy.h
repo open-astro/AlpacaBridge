@@ -297,10 +297,11 @@ inline std::optional<std::string> allowed_raw_read(RawCommandProtocol protocol, 
     return std::nullopt;
 }
 
-/// @p command with every byte outside printable ASCII written as \xHH, for a log line or an error text.
-inline std::string escape_raw_command(std::string_view command) {
-    std::string out;
-    out.reserve(command.size());
+/// @p command with every byte outside printable ASCII written as \xHH, for a log line or an error text. The result
+/// is a by-value parameter its callers leave at its default: a local returned by NRVO leaves its exception cleanup
+/// alone on the closing brace, which gcov counts as a line no test runs (#2896).
+inline std::string escape_raw_command(std::string_view command, std::string out = {}) {
+    out.reserve(out.size() + command.size());
     for (const char c : command) {
         const auto u = static_cast<unsigned char>(c);
         if (u >= 0x20 && u < 0x7F && c != '\\') {

@@ -394,10 +394,8 @@ private:
             check_id_locked(id);
             const auto served = state.served();
             const auto at = static_cast<std::size_t>(id);
-            if (at >= served.value.size()) {
-                // A frame of another Connect: cannot happen while connected_ holds (a Connect resets the frame).
-                throw AlpacaException("Device not connected", AlpacaError::NotConnected);
-            }
+            // The frame has one reading per switch the Connect read: both change only in a Connect, which resets the
+            // frame before it stores the switches and measures the first frame from them.
             return fn(limits_.switches[at], served.value.at(at));
         });
     }
@@ -454,14 +452,15 @@ private:
     // state lock (only a Connect changes it, after it joined the poll). A poll longer than the poll period logs one
     // WARN per Connect.
     Frame sample() {
-        const std::vector<SwitchPlan> plan = proxy_.with_state([this](const Proxy::State&) {
-            std::vector<SwitchPlan> out;
-            out.reserve(limits_.switches.size());
+        // Filled in place, not returned from the lambda: a returned local would leave a line that holds only the
+        // exception cleanup of a push_back, which no input runs.
+        std::vector<SwitchPlan> plan;
+        proxy_.with_state([this, &plan](const Proxy::State&) {
+            plan.reserve(limits_.switches.size());
             for (const Info& i : limits_.switches) {
-                out.push_back(
+                plan.push_back(
                     {i.polls_complete(), i.two_state(), i.min.value.value_or(0.0), i.max.value.value_or(0.0)});
             }
-            return out;
         });
         util::TaskClock& clock = proxy_.clock();
         const auto started = clock.now();

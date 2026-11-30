@@ -860,12 +860,15 @@ TEST_CASE("SkyWatcher limits - a slew after a Tracking=false stop that threw kee
 
     mount.hold_running(1, true);
     CHECK_THROWS(pumped(clock, mount, [&] { driver->set_tracking(false); }));  // the 5 s stop timeout
-    mount.hold_running(1, false);
     REQUIRE(pump_until(clock, mount, [&] { return !mount.axis_running(1); }, std::chrono::seconds(3)));
 
-    // No Tracking read before the slew: the stop is still unconfirmed. Same
-    // hour angle, 30 deg of declination: RA lands at once, Dec runs ~9 s.
+    // The slew goes out while ':f' still reports RA running, so the stop is
+    // still unconfirmed when the slew reads Tracking. Released first, a status
+    // poll (every 100 ms) that read ':f' before the slew confirmed the stop,
+    // and the slew was refused for Tracking false, as ITelescopeV4 requires.
+    // Same hour angle, 30 deg of declination: RA lands at once, Dec runs ~9 s.
     driver->slew_to_coordinates_async(driver->get_right_ascension(), 60.0);
+    mount.hold_running(1, false);
     bool saw_ra_stopped = false;
     bool tracking_read_false = false;
     // Followed, not pumped: a pump jumps the goto in 20 s steps, and a jump taken before the

@@ -1356,8 +1356,9 @@ TEST_CASE("ZWO async - a stale pulse drain start never cuts a newer accepted pul
     REQUIRE_NOTHROW(reset.get());
     REQUIRE_NOTHROW(b.get());
     REQUIRE_NOTHROW(a.get());
-    // The poll loop and B's drain in its step wait; a superseded drain no longer waits.
-    const bool b_drain_waits = b_first_step && rig.clock.wait_for_waiters(2, std::chrono::seconds(2));
+    // The poll loop, the AbortSlew stop check (#2966) and B's drain in its step wait; a superseded drain no longer
+    // waits.
+    const bool b_drain_waits = b_first_step && rig.clock.wait_for_waiters(3, std::chrono::seconds(2));
     if (b_drain_waits) rig.tick(std::chrono::milliseconds(3000));  // B's first step ends
 
     CHECK_FALSE(reset_while_held);
@@ -2249,6 +2250,20 @@ TEST_CASE("ZWO goto-safety - site and time writes are accepted again once a GOTO
     CHECK(std::abs(rig.driver->get_site_latitude() - 10.0) < 1e-9);
 }
 
+namespace {
+
+// Steps the poll loop and the stop check (#2966) together in 250 ms steps. Each step waits for both to park on the
+// clock (the check's slot is a clock waiter too); once the check has ended only the poll is left.
+void run_stop_check(Rig& rig, std::chrono::nanoseconds total) {
+    for (auto left = total; left > std::chrono::nanoseconds::zero(); left -= std::chrono::milliseconds(250)) {
+        if (!rig.clock.wait_for_waiters(2, 500ms)) REQUIRE(rig.clock.wait_for_waiters(1, 5s));
+        rig.clock.advance(std::chrono::milliseconds(250));
+        REQUIRE(rig.clock.wait_for_woken_settled(5s));
+    }
+}
+
+}  // namespace
+
 TEST_CASE("ZWO goto-safety - AbortSlew sends :Q again while the mount still moves, up to three",
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
@@ -2257,7 +2272,8 @@ TEST_CASE("ZWO goto-safety - AbortSlew sends :Q again while the mount still move
     const int ignored = GENERATE(1, 10);
     rig.mount.ignore_stops(ignored);
     REQUIRE_NOTHROW(rig.driver->abort_slew());
-    run_polls(rig, std::chrono::seconds(4), std::chrono::seconds(1));
+    // 250 ms steps: the verified stop needs two still position reads 500 ms apart inside one 1 s round.
+    run_stop_check(rig, std::chrono::seconds(4));
     if (ignored == 1) {
         CHECK(count_exact(rig.mount, ":Q") == 2);
         CHECK(read_slewing(*rig.driver) == SlewingRead::False);
@@ -2267,6 +2283,139 @@ TEST_CASE("ZWO goto-safety - AbortSlew sends :Q again while the mount still move
         CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
         CHECK(message.find("still reports motion after 3 stops") != std::string::npos);
     }
+}
+
+// #2966: ":GU" alone does not verify AbortSlew's stop. A status that reads "no motion" while the position still moves
+// is not a stopped mount: the stop is sent again, 3 stops in all, and Slewing then raises the failure.
+TEST_CASE("ZWO goto-safety - an AbortSlew whose status reads stopped while the position moves is not verified",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.mount.set_second_axis_drift(0.05);  // 180 arcsec of Dec per ":GD" read while the Dec jog runs
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 1.0));
+    rig.mount.ignore_stops(10);             // AbortSlew's ":Q" and its resends stop nothing: the jog runs on
+    rig.mount.override_reply(":GU", "NG");  // and the status reads "no motion"
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    run_stop_check(rig, std::chrono::seconds(4));
+    CHECK(count_exact(rig.mount, ":Q") == 3);
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
+    rig.mount.ignore_stops(0);
+    rig.mount.override_reply(":GU", "", 0);
+    rig.driver->abort_slew();
+}
+
+// #2966 (the #2698 review of OnStep): a second AbortSlew lands while the first stop check waits to read. Its own check
+// must run: the first body, cancelled by it, must not cancel the second (AsyncOperation::cancel() reaches the slot's
+// current body).
+TEST_CASE("ZWO goto-safety - a second AbortSlew during the first stop check's read keeps its own check",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    std::atomic<bool> fired{false};
+    alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*rig.driver, [&](std::string_view where) {
+        if (where != "read_status" || fired.exchange(true)) return;
+        // On the first body's thread, with no driver lock held: the second AbortSlew runs to its end on its own thread.
+        std::async(std::launch::async, [&] { rig.driver->abort_slew(); }).get();
+    });
+    rig.connect();
+    start_held_goto(rig);
+    rig.mount.ignore_stops(10);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    run_stop_check(rig, std::chrono::seconds(5));
+    CHECK(fired.load());
+    CHECK(count_exact(rig.mount, ":Q") == 4);  // two AbortSlews, then the second check's two resends
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
+    rig.mount.ignore_stops(0);
+}
+
+// A second AbortSlew lands while the first AbortSlew's stop check waits to start (its epoch read, no lock held). The
+// first start must not replace the second check: the first check owns nothing any more, and the second one must run.
+TEST_CASE("ZWO goto-safety - a second AbortSlew in the first stop check's start gap keeps its own check",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    std::atomic<bool> fired{false};
+    std::atomic<bool> second_done{false};
+    std::jthread second;
+    alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*rig.driver, [&](std::string_view where) {
+        if (where != "before_start" || fired.exchange(true)) return;
+        second = std::jthread([&] {
+            rig.driver->abort_slew();
+            second_done.store(true);
+        });
+        // The second AbortSlew starts its check first when nothing orders the starts; a fixed driver may hold it.
+        static_cast<void>(wait_until([&] { return second_done.load(); }, 2s));
+    });
+    rig.connect();
+    start_held_goto(rig);
+    rig.mount.ignore_stops(10);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    REQUIRE(fired.load());
+    REQUIRE(wait_until([&] { return second_done.load(); }, 5s));
+    run_stop_check(rig, std::chrono::seconds(5));
+    CHECK(count_exact(rig.mount, ":Q") == 4);  // two AbortSlews, then the second check's two resends
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
+    rig.mount.ignore_stops(0);
+}
+
+// #2966: a motion claim ends the stop check at once, before the command clears the stored failure. A jog held after
+// its claim (before its ":Rv" and jog command) while the check's rounds pass gets no ":Q" from the check.
+TEST_CASE("ZWO goto-safety - a MoveAxis claimed during the stop check ends the check before its own command",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    std::atomic<bool> hold{false};
+    std::atomic<bool> held{false};
+    std::atomic<bool> released{false};
+    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+        if (name != "MoveAxis" || !hold.exchange(false)) return;
+        held.store(true);
+        static_cast<void>(wait_until([&] { return released.load(); }, 10s));
+    });
+    rig.connect();
+    start_held_goto(rig);
+    rig.mount.ignore_stops(10);  // the GOTO runs on through every ":Q"
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    hold.store(true);
+    std::jthread jog([&] { rig.driver->move_axis(1, 1.0); });
+    REQUIRE(wait_until([&] { return held.load(); }, 5s));
+    run_stop_check(rig, std::chrono::seconds(2));  // two of the check's 1 s rounds pass while the jog is held
+    const int stops = count_exact(rig.mount, ":Q");
+    released.store(true);
+    jog.join();
+    CHECK(stops == 1);  // AbortSlew's own: the claim ended the check
+    rig.mount.ignore_stops(0);
+    rig.driver->abort_slew();
+}
+
+// #2966 (the #2698 review of OnStep): a GOTO that starts after AbortSlew asked for its check, but before the check's
+// body starts, is a newer motion command. The check must not judge, and stop, that GOTO.
+TEST_CASE("ZWO goto-safety - a GOTO started in the stop check's start gap is not stopped by the check",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    std::atomic<bool> fired{false};
+    alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*rig.driver, [&](std::string_view where) {
+        if (where != "before_start" || fired.exchange(true)) return;
+        try {
+            rig.driver->slew_to_coordinates_async(6.0, 22.0);
+        } catch (...) {  // NOLINT(bugprone-empty-catch): the counts below decide
+        }
+    });
+    rig.connect();
+    rig.mount.hold_running(true);  // the new GOTO runs on
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    REQUIRE(fired.load());
+    REQUIRE(wait_until([&] { return rig.mount.count(":MS") == 1; }, 5s));
+    REQUIRE_NOTHROW(rig.driver->command_string(":GVP", false));
+    rig.await_poll_resumed();
+    run_stop_check(rig, std::chrono::seconds(4));
+    CHECK(count_exact(rig.mount, ":Q") == 1);  // AbortSlew's own: the GOTO is never stopped
+    CHECK(rig.mount.slewing());
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    rig.driver->abort_slew();
 }
 
 TEST_CASE("ZWO goto-safety - site and time writes are refused while the driver moves the mount",

@@ -29,6 +29,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -140,4 +141,18 @@ TEST_CASE("LockGate - the operation lock is taken before the state lock", "[lock
         command.join();
         CHECK(locked.load());
     }
+}
+
+// open-astro#2896
+TEST_CASE("LockGate - a moved state lock hands its locks over and the source releases nothing", "[lock_gate][unit]") {
+    Driver d;
+    {
+        StateLock first(d.gate);
+        StateLock second(std::move(first));
+        CHECK(second.owns_lock());
+        CHECK_FALSE(first.owns_lock());  // NOLINT(bugprone-use-after-move): the moved-from state is the point
+        CHECK_FALSE(free_elsewhere(d.state));
+    }
+    CHECK(free_elsewhere(d.state));
+    CHECK(free_elsewhere(d.io));
 }

@@ -632,8 +632,9 @@ void QHYSDKWrapper::move_cfw(const std::string& camera_id, int position) {
     // The single-ASCII-digit protocol below only has room for slots 0-9;
     // QHY's current lineup tops out at 9 slots, but the web UI accepts a
     // custom slot count up to 16, so make the protocol's real ceiling
-    // explicit rather than silently sending a bogus byte for position 10+.
-    if (position > 9) {
+    // explicit rather than silently sending a bogus byte for position 10+ or
+    // a negative one (#2899).
+    if (position < 0 || position > 9) {
         throw AlpacaException("Filter position out of range for QHY CFW protocol (max 9)", AlpacaError::InvalidValue);
     }
 

@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **The SynScan V3 never-at-rest GOTO case waits for the slew body before it steps the clock** (issue #3000). "SynScan V3 - a 16-bit GOTO that never comes to rest after the handset reports it done fails" in `test_synscan_async_slew_failure.cpp` now waits, in real time, until the slew body is parked on the fake clock beside the status poll, as its far-miss sibling does since #2852. Before, the parked poll alone let virtual time run past the fake handset's 1.5 s GOTO while the body was late before its first status read, and the driver correctly failed the GOTO as never started. The asserts did not change.
