@@ -69,6 +69,6 @@ void set_command_spawn_for_testing(TelescopeDriver& driver, std::function<std::t
 // Test seam: replaces the thread factory of the three MoveAxis cap slots, so a case can make a cap's start fail. Set it
 // while no MoveAxis runs.
 void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn);
+                                         const std::function<std::thread(std::function<void()>)>& spawn);
 
 }  // namespace alpacacore::vendor::remotealpaca

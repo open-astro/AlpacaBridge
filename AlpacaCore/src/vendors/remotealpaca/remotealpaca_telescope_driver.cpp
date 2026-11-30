@@ -1454,7 +1454,7 @@ void set_command_spawn_for_testing(TelescopeDriver& driver, std::function<std::t
 }
 
 void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn) {
+                                         const std::function<std::thread(std::function<void()>)>& spawn) {
     if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
         remote->set_move_axis_cap_spawn(spawn);
     }
