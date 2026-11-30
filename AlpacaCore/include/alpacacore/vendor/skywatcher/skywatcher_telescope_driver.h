@@ -68,6 +68,10 @@ void run_pulse_dispatch_failure_hook();
 // Process-wide; tests clear it afterwards.
 void set_pulse_release_hook(std::function<void()> hook);
 void run_pulse_release_hook();
+// Test-only (#2889): called by a pulse task at the start of each end-of-pulse stop attempt, before it takes the
+// lock that checks it still owns its axis, with no driver lock held. Default empty; process-wide; tests clear it.
+void set_pulse_stop_hook(std::function<void()> hook);
+void run_pulse_stop_hook();
 // open-astro#405: how often the pointing path re-samples discipline while a
 // client offset is armed on a host that was undisciplined at the write
 // (default 30 s; a test shortens it). Zero disables the re-sample.
@@ -90,6 +94,12 @@ int limit_guard_bodies_running();
 bool host_clock_stepped(std::chrono::system_clock::duration system_elapsed,
                         std::chrono::steady_clock::duration steady_elapsed,
                         std::chrono::milliseconds tolerance = std::chrono::milliseconds(1000));
+// What the driver asks after a client's UTCDate write: host_clock_stepped(), unless a test installed a step
+// probe (#2889), whose answer it takes instead so a case can step the host clock without stepping the build
+// host's. Process-wide; tests clear the probe afterwards with an empty function.
+void set_host_clock_step_probe(std::function<bool()> probe);
+bool host_clock_stepped_since_write(std::chrono::system_clock::duration system_elapsed,
+                                    std::chrono::steady_clock::duration steady_elapsed);
 
 // Whether the driver's one time source (UTCDate, LST, SiderealTime,
 // DestinationSideOfPier, every goto; decision 0001) applies the client's
@@ -226,6 +236,11 @@ void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std:
 /// window (#2651). Pass an empty function to clear it, and release anything the hook blocks on first.
 void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
+/// Test seam (#2889): `hook` runs on a MoveAxis cap body's thread with the driver locks released: with false before
+/// each stop the cap sends, with true before it keeps the outcome of an expired cap. A case lands a newer command on
+/// the axis there. Pass an empty function to clear it.
+void set_move_axis_cap_stop_hook_for_testing(TelescopeDriver& driver, std::function<void(bool outcome)> hook);
+
 /// Test seam: `hook` runs on the thread that changes the RA rate, in the window
 /// where it has released the driver locks and not yet started the rate-applied
 /// check, so a case can land a disconnect and a reconnect before the check body
@@ -249,6 +264,11 @@ void set_duty_before_exit_stop_hook_for_testing(TelescopeDriver& driver, std::fu
 /// or FindHome body is still winding down (open-astro#2604). Pass an empty function to clear it, and release
 /// anything the hook blocks on before the driver is destroyed.
 void set_stopped_body_wake_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
+/// Test seam: `hook` runs on the disconnecting thread once every operation slot is told to stop and before any is
+/// joined, with no driver lock held, so a case can release a body it holds in an exchange right after the cancel
+/// (#2889). Pass an empty function to clear it.
+void set_slots_cancelled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
 /// Endpoint resolved at connect time by `connection_resolver` (#659); the
 /// auto-detect factory below wraps it, tests inject a fake's endpoint.
