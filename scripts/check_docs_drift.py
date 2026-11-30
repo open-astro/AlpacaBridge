@@ -1872,6 +1872,8 @@ HELPER_FAKES = {
     "fake_task_clock.h": "virtual-time TaskClock for driver wait tests",
     "fake_timed_completion.h": "timed exposure and guide completion on a TaskClock that the QHY, Player One and SVBONY camera SDK fakes share (#2693); no driver connects through it",
     "fake_gpio_line_backend.h": "in-memory util::GpioLineBackend recording each write with the shared FakeTaskClock time, for the soft-PWM engine cases (#1757) and the iMate and StellaVita switches, which fake_ioptron_gpio.h and fake_touptek_powerbox_sdk.h bundle with a clock; the ASIAIR drivers connect through their real backends over the libgpiod and ioctl stubs",
+    "fake_playerone_camera_c_api.h": "fake Player One camera C API for alpacacore_playerone_c_api_tests (#2901)",
+    "fake_playerone_pw_c_api.h": "fake Player One Phoenix wheel C API for alpacacore_playerone_c_api_tests (#2901)",
     "fake_svbony_c_api.h": "fake SVBONY C API (SVBCameraSDK.h) that alpacacore_svbony_c_api_tests links in place of the vendor library to test the SDK wrapper (#2900); no driver connects through it",
     "fake_zwo_c_api.h": "fake ZWO C API (ASICamera2, EAF, EFW, CAA) that alpacacore_zwo_c_api_tests links in place of the vendor libraries to test the four SDK wrappers (#2878); no driver connects through it",
     "fake_zwo_mount.h": "stateful ZWO mount responder plugged into FakeMountServer, motion derived from the shared FakeTaskClock, or from the shared motion model in its ConformU mode (#2692); the ZWO roster row stays on fake_mount_server.h",
