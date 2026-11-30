@@ -50,8 +50,9 @@ bool is_raw_tty_name(std::string_view name) {
 
 // The raw nodes in `dev`, by name. error_code overloads only, so an unplug
 // mid-scan ends the scan with what it found.
-std::vector<fs::path> raw_tty_nodes(const fs::path& dev) {
-    std::vector<fs::path> nodes;
+// The result is a by-value parameter its callers leave at its default: a local returned by NRVO leaves its exception
+// cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
+std::vector<fs::path> raw_tty_nodes(const fs::path& dev, std::vector<fs::path> nodes = {}) {
     std::error_code ec;
     for (auto it = fs::directory_iterator(dev, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
         if (is_raw_tty_name(it->path().filename().string())) nodes.push_back(it->path());
@@ -116,10 +117,12 @@ std::optional<AttachedCandidate> port_candidate(const DeviceCatalog& catalog, co
 
 // The configured devices that name this port or HID path in a port field that
 // applies to their config.
+// The result is a by-value parameter its callers leave at its default: a local returned by NRVO leaves its exception
+// cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
 std::vector<ConfiguredDeviceRef> configured_on_port(const DeviceCatalog& catalog,
                                                     const std::vector<ConfiguredDevice>& configured,
-                                                    const std::string& port, const std::string& node) {
-    std::vector<ConfiguredDeviceRef> refs;
+                                                    const std::string& port, const std::string& node,
+                                                    std::vector<ConfiguredDeviceRef> refs = {}) {
     for (const ConfiguredDevice& device : configured) {
         const auto found = catalog.describe(device.key);
         if (!found) continue;
@@ -230,8 +233,11 @@ void list_hid_devices(const DeviceCatalog& catalog, const std::vector<Configured
 // The camera fields set from a listed camera: the descriptor's enumeration
 // index field, and the ZWO binding fields (`serialNumber`, `cameraName`, #914)
 // when the descriptor declares them.
-AttachedCandidate camera_candidate(const DescriptorView& view, const AttachedCamera& camera) {
-    AttachedCandidate candidate{view.key, {}};
+// The result is a by-value parameter its callers leave at its default: a local returned by NRVO leaves its exception
+// cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
+AttachedCandidate camera_candidate(const DescriptorView& view, const AttachedCamera& camera,
+                                   AttachedCandidate candidate = {}) {
+    candidate.key = view.key;
     if (const auto index = first_field(view.fields, Role::EnumerationIndex)) {
         candidate.config.set(index->key, static_cast<std::int64_t>(camera.index));
     }
@@ -282,15 +288,21 @@ void list_cameras(const DeviceCatalog& catalog, const std::vector<ConfiguredDevi
     }
 }
 
-}  // namespace
-
-AttachedDeviceList list_attached_devices(const DeviceCatalog& catalog, const std::vector<ConfiguredDevice>& configured,
-                                         const AttachedDeviceRoots& roots) {
-    AttachedDeviceList list;
+// The result is a by-value parameter its callers leave at its default: a local returned by NRVO leaves its exception
+// cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
+AttachedDeviceList list_all(const DeviceCatalog& catalog, const std::vector<ConfiguredDevice>& configured,
+                            const AttachedDeviceRoots& roots, AttachedDeviceList list = {}) {
     list_serial_ports(catalog, configured, roots, list);
     list_hid_devices(catalog, configured, list);
     list_cameras(catalog, configured, list);
     return list;
+}
+
+}  // namespace
+
+AttachedDeviceList list_attached_devices(const DeviceCatalog& catalog, const std::vector<ConfiguredDevice>& configured,
+                                         const AttachedDeviceRoots& roots) {
+    return list_all(catalog, configured, roots);
 }
 
 }  // namespace alpacacore::catalog

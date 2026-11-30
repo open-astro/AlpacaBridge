@@ -49,6 +49,7 @@ struct GpiodStub {
     char chip = 0;     // identity of the stub chip
     char request = 0;  // identity of the stub request
     std::atomic<std::int64_t> request_hold_ms{0};  // read before the mutex: a held request blocks nobody else
+    std::atomic<StubGpiodFault> fault{StubGpiodFault::None};
 };
 
 GpiodStub& stub() {
@@ -62,6 +63,16 @@ gpiod_line_request* stub_request() { return reinterpret_cast<gpiod_line_request*
 template <typename Fn>
 Fn real_symbol(const char* name) {
     return reinterpret_cast<Fn>(dlsym(RTLD_NEXT, name));
+}
+
+// True once for an armed @p fault, which it clears; errno is EIO then.
+bool take_fault(StubGpiodFault fault) {
+    StubGpiodFault armed = fault;
+    if (!stub().fault.compare_exchange_strong(armed, StubGpiodFault::None)) {
+        return false;
+    }
+    errno = EIO;
+    return true;
 }
 
 void stub_drive_locked(unsigned int offset, int level) {
@@ -218,6 +229,8 @@ bool stub_claimed() {
 
 void stub_set_request_hold(std::chrono::milliseconds hold) { stub().request_hold_ms.store(hold.count()); }
 
+void stub_fail_next(StubGpiodFault fault) { stub().fault.store(fault); }
+
 IoctlStub& ioctl_stub() {
     static IoctlStub s;
     return s;
@@ -294,6 +307,8 @@ using alpacacore::test::real_symbol;
 using alpacacore::test::stub;
 using alpacacore::test::stub_chip;
 using alpacacore::test::stub_request;
+using alpacacore::test::StubGpiodFault;
+using alpacacore::test::take_fault;
 
 extern "C" {
 
@@ -322,6 +337,9 @@ void gpiod_chip_close(gpiod_chip* chip) {
 gpiod_line_request* gpiod_chip_request_lines(gpiod_chip* chip, gpiod_request_config* req_cfg,
                                              gpiod_line_config* line_cfg) {
     if (chip == stub_chip()) {
+        if (take_fault(StubGpiodFault::RequestLines)) {
+            return nullptr;
+        }
         alpacacore::test::connect_hold(std::chrono::milliseconds(stub().request_hold_ms.load()));
         std::lock_guard<std::mutex> lock(stub().m);
         if (stub().claimed) {
@@ -347,6 +365,9 @@ gpiod_line_request* gpiod_chip_request_lines(gpiod_chip* chip, gpiod_request_con
 
 int gpiod_line_request_set_value(gpiod_line_request* request, unsigned int offset, gpiod_line_value value) {
     if (request == stub_request()) {
+        if (take_fault(StubGpiodFault::SetValue)) {
+            return -1;
+        }
         std::lock_guard<std::mutex> lock(stub().m);
         if (!stub().claimed) {
             errno = EBADF;  // a write through a released request
@@ -366,9 +387,15 @@ int gpiod_line_request_set_value(gpiod_line_request* request, unsigned int offse
 
 int gpiod_line_request_get_values(gpiod_line_request* request, gpiod_line_value* values) {
     if (request == stub_request()) {
+        if (take_fault(StubGpiodFault::GetValues)) {
+            return -1;
+        }
         std::lock_guard<std::mutex> lock(stub().m);
         for (std::size_t i = 0; i < stub().requested.size(); ++i) {
             values[i] = stub().level[stub().requested[i]] != 0 ? GPIOD_LINE_VALUE_ACTIVE : GPIOD_LINE_VALUE_INACTIVE;
+        }
+        if (!stub().requested.empty() && take_fault(StubGpiodFault::ErrorLevel)) {
+            values[0] = GPIOD_LINE_VALUE_ERROR;
         }
         return 0;
     }
@@ -383,6 +410,9 @@ int gpiod_line_request_get_values(gpiod_line_request* request, gpiod_line_value*
 
 int gpiod_line_request_reconfigure_lines(gpiod_line_request* request, gpiod_line_config* config) {
     if (request == stub_request()) {
+        if (take_fault(StubGpiodFault::Reconfigure)) {
+            return -1;
+        }
         std::lock_guard<std::mutex> lock(stub().m);
         alpacacore::test::stub_apply_config_locked(config);
         return 0;
@@ -408,6 +438,60 @@ void gpiod_line_request_release(gpiod_line_request* request) {
     if (real != nullptr) {
         real(request);
     }
+}
+
+// The config calls below are libgpiod's own; each fails once when its fault is armed (#2896).
+gpiod_line_settings* gpiod_line_settings_new(void) {
+    if (take_fault(StubGpiodFault::SettingsNew)) {
+        return nullptr;
+    }
+    static const auto real = real_symbol<gpiod_line_settings* (*)()>("gpiod_line_settings_new");
+    return real != nullptr ? real() : nullptr;
+}
+
+int gpiod_line_settings_set_direction(gpiod_line_settings* settings, gpiod_line_direction direction) {
+    if (take_fault(StubGpiodFault::SetDirection)) {
+        return -1;
+    }
+    static const auto real =
+        real_symbol<int (*)(gpiod_line_settings*, gpiod_line_direction)>("gpiod_line_settings_set_direction");
+    return real != nullptr ? real(settings, direction) : -1;
+}
+
+gpiod_line_config* gpiod_line_config_new(void) {
+    if (take_fault(StubGpiodFault::LineConfigNew)) {
+        return nullptr;
+    }
+    static const auto real = real_symbol<gpiod_line_config* (*)()>("gpiod_line_config_new");
+    return real != nullptr ? real() : nullptr;
+}
+
+int gpiod_line_config_add_line_settings(gpiod_line_config* config, const unsigned int* offsets, size_t num_offsets,
+                                        gpiod_line_settings* settings) {
+    if (take_fault(StubGpiodFault::AddLineSettings)) {
+        return -1;
+    }
+    static const auto real =
+        real_symbol<int (*)(gpiod_line_config*, const unsigned int*, size_t, gpiod_line_settings*)>(
+            "gpiod_line_config_add_line_settings");
+    return real != nullptr ? real(config, offsets, num_offsets, settings) : -1;
+}
+
+gpiod_request_config* gpiod_request_config_new(void) {
+    if (take_fault(StubGpiodFault::RequestConfigNew)) {
+        return nullptr;
+    }
+    static const auto real = real_symbol<gpiod_request_config* (*)()>("gpiod_request_config_new");
+    return real != nullptr ? real() : nullptr;
+}
+
+int gpiod_line_config_set_output_values(gpiod_line_config* config, const gpiod_line_value* values, size_t num_values) {
+    if (take_fault(StubGpiodFault::SetOutputValues)) {
+        return -1;
+    }
+    static const auto real = real_symbol<int (*)(gpiod_line_config*, const gpiod_line_value*, size_t)>(
+        "gpiod_line_config_set_output_values");
+    return real != nullptr ? real(config, values, num_values) : -1;
 }
 
 int ioctl(int fd, unsigned long request, ...) {

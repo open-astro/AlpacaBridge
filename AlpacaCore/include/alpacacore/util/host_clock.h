@@ -121,9 +121,8 @@ public:
     // request. Today the only production instance belongs to the only
     // production Router, built by the Server before it listens. Code that
     // must build one elsewhere injects a HasRtcFn that does no I/O.
-    HostClock()
-        : HostClock(&HostClock::kernel_is_synchronized, &HostClock::kernel_set_time, &HostClock::host_booted_from_rtc,
-                    &HostClock::kernel_write_rtc) {}
+    // One line: split, gcov counts the line holding only the temporaries' exception cleanup as never run (#2896).
+    HostClock() : HostClock(&kernel_is_synchronized, &kernel_set_time, &host_booted_from_rtc, &kernel_write_rtc) {}
     HostClock(
         IsSynchronizedFn is_synchronized, SetTimeFn set_time, HasRtcFn has_rtc = [] { return false; },
         WriteRtcFn write_rtc = [](std::string&, std::string&) { return RtcWrite::NoDevice; })
@@ -261,8 +260,13 @@ public:
     // /sys/class/rtc ("" restores it).
     static void set_sysfs_root_for_test(const std::string& root);
 
+    // Test seam: open the RTC device node under `root` instead of /dev ("" restores it).
+    static void set_rtc_dev_root_for_test(const std::string& root);
+
     // ioctl(RTC_SET_TIME) with the current UTC system time on the /dev/rtcN
-    // whose /sys/class/rtc/rtcN/hctosys reads 1. Never throws.
+    // whose /sys/class/rtc/rtcN/hctosys reads 1. Throws only what an
+    // allocation throws; write_rtc_after_step(), which runs it as the
+    // write_rtc hook, catches that and reports Failed.
     static RtcWrite kernel_write_rtc(std::string& device, std::string& error);
 
     // A sanity floor, not an accuracy check: comfortably after the dead-RTC
@@ -422,11 +426,8 @@ public:
     static bool kernel_is_synchronized() {
         struct timex tx {};
         tx.modes = 0;  // read-only query
-        const int state = adjtimex(&tx);
-        if (state < 0) {
-            return false;  // cannot tell: treat as undisciplined so a client can fix it
-        }
-        return (tx.status & STA_UNSYNC) == 0;
+        // A failed query cannot tell: treat it as undisciplined so a client can fix it.
+        return adjtimex(&tx) >= 0 && (tx.status & STA_UNSYNC) == 0;
     }
 
     // Never throws. On failure `error` reads "clock_settime failed (requires

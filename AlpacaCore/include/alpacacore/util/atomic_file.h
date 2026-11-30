@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <string_view>
 
@@ -24,5 +25,10 @@ namespace alpacacore::util {
 // temp file is removed, the previous file is untouched and std::runtime_error is
 // thrown. Parent directories are not created.
 void write_file_atomic(const std::filesystem::path& path, std::string_view content);
+
+// Test seam: the fsync() write_file_atomic() calls on the temp file and the directory; null (the default) is
+// ::fsync. A test sets one that fails, as a failing disk does, and restores null.
+using FsyncFn = int (*)(int fd);
+std::atomic<FsyncFn>& fsync_for_testing();
 
 }  // namespace alpacacore::util
