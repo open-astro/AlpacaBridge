@@ -31,6 +31,10 @@ void Discovery::start() {
         return;
     }
 
+    // A failed bind clears running_ but leaves the finished worker joinable.
+    if (discovery_thread_.joinable()) {
+        discovery_thread_.join();
+    }
     running_ = true;
     discovery_thread_ = std::thread(&Discovery::run_discovery, this);
 }

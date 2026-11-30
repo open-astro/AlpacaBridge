@@ -190,6 +190,39 @@ int main() {
         }
     }
 
+    {
+        // case: discovery answers again after a transient bind failure
+        const int blocker = ::socket(AF_INET, SOCK_DGRAM, 0);
+        EXPECT(blocker >= 0);
+        sockaddr_in local{};
+        local.sin_family = AF_INET;
+        local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        EXPECT(::bind(blocker, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0);
+        socklen_t local_size = sizeof(local);
+        EXPECT(::getsockname(blocker, reinterpret_cast<sockaddr*>(&local), &local_size) == 0);
+        const auto port = ntohs(local.sin_port);
+        EXPECT(port != 0);
+
+        alpacahttp::Config retry = config;
+        retry.set_discovery_port(port);
+        alpacahttp::Discovery discovery(retry);
+        discovery.start();
+        const auto failed_bind_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (discovery.is_running() && std::chrono::steady_clock::now() < failed_bind_deadline) {
+            std::this_thread::yield();
+        }
+        EXPECT(!discovery.is_running());
+        EXPECT(::close(blocker) == 0);
+
+        discovery.start();
+        const auto reply_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        std::optional<std::string> reply;
+        do {
+            reply = send_probe("alpacadiscovery1", 200, port);
+        } while (!reply && std::chrono::steady_clock::now() < reply_deadline);
+        EXPECT(reply == port_reply(11111));
+    }
+
     // http_port 0: the responder advertises the port the server actually
     // bound, and says nothing until it knows it.
     // Skips only when the host cannot listen on an ephemeral port; where it
