@@ -5044,3 +5044,26 @@ TEST_CASE("iOptron SlewToAltAz - after a Sync the GOTO it sends carries the Sync
     CHECK(synced.first == Catch::Approx(alpacacore::util::wrap_hours(sky.first - 0.3)).margin(1e-3));
     CHECK(synced.second == Catch::Approx(sky.second - 0.5).margin(1e-3));
 }
+
+// Issue #3005: one flag stood for both site coordinates and each setter set it on its own. With no site cached (the
+// connect's site read failed), a SiteLatitude write alone made the site known, and SideOfPier and SiteLongitude then
+// used a longitude nobody set (the 0.0 default) for the cache TTL. The mount stores a made-up longitude of 120
+// degrees: SideOfPier must read the mount's site, and SiteLongitude must serve the mount's 120.
+TEST_CASE("iOptron Telescope Driver - a SiteLatitude write alone does not make an unset longitude known",
+          "[ioptron][telescope][unit][fake][site-half-set]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, 45.0, 120.0);  // made-up stored site
+    mount.set_utc_reply("bad#");    // the connect's site read (:GLS# then :GUT#) fails
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    mount.set_utc_reply("+00000000000000000#");
+
+    driver->set_site_latitude(45.0);
+
+    const int gut_before = mount.count(":GUT");
+    static_cast<void>(driver->get_side_of_pier());
+    CHECK(mount.count(":GUT") > gut_before);  // SideOfPier read the mount's site, not the unset longitude
+    CHECK(driver->get_site_longitude() == Catch::Approx(120.0).margin(1e-6));
+    driver->set_connected(false);
+}

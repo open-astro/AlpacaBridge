@@ -552,7 +552,7 @@ public:
                         e.what());
                 }
             }
-            site_info_valid_ = false;
+            site_info_valid_ = site_latitude_known_ = site_longitude_known_ = false;
             position_cache_valid_ = false;
             altaz_cache_valid_ = false;
             status_cache_valid_ = false;
@@ -647,7 +647,7 @@ public:
         // NotConnected and no exchange sees a closed port.
         published_connected_ = false;
         connected_ = false;
-        site_info_valid_ = false;
+        site_info_valid_ = site_latitude_known_ = site_longitude_known_ = false;
         position_cache_valid_ = false;
         altaz_cache_valid_ = false;
         status_cache_valid_ = false;
@@ -1297,8 +1297,7 @@ public:
         site_latitude_cached_ = latitude;
         hemisphere_north_ = (latitude >= 0.0);
         ++site_latitude_write_generation_;  // the background clock sync must not publish over this write
-        site_info_valid_ = true;
-        last_site_info_fetch_ = clock_.now();
+        mark_site_coordinate_known_locked(/*latitude=*/true);
     }
 
     double get_site_longitude() const override {
@@ -1317,8 +1316,7 @@ public:
         protocol.set_longitude(longitude);
         site_longitude_cached_ = longitude;
         ++site_longitude_write_generation_;  // the background clock sync must not publish over this write
-        site_info_valid_ = true;
-        last_site_info_fetch_ = clock_.now();
+        mark_site_coordinate_known_locked(/*latitude=*/false);
     }
 
     bool get_can_move_axis(int axis) const override {
@@ -2472,6 +2470,13 @@ private:
         const auto now = clock_.now();
         return status_cache_valid_ && (now < fast_cache_until_ || (now - last_status_update_) < kStatusCacheTtl);
     }
+    // Issue #3005: a write of one site coordinate makes only that one known; the site is known (site_info_valid_)
+    // once both are, so a latitude write alone never puts the unset longitude in use.
+    void mark_site_coordinate_known_locked(bool latitude) const {
+        (latitude ? site_latitude_known_ : site_longitude_known_) = true;
+        site_info_valid_ = site_latitude_known_ && site_longitude_known_;
+        last_site_info_fetch_ = clock_.now();
+    }
     bool site_info_fresh_locked() const {
         const auto now = clock_.now();
         return site_info_valid_ && (now < fast_cache_until_ || (now - last_site_info_fetch_) < kSiteInfoCacheTtl);
@@ -2664,7 +2669,7 @@ private:
             timezone_offset_minutes_ = site.timezone_offset_minutes;
             timezone_offset_valid_ = true;
             dst_observed_ = site.dst_observed;
-            site_info_valid_ = true;
+            site_info_valid_ = site_latitude_known_ = site_longitude_known_ = true;
             last_site_info_fetch_ = now;
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("iOptron", "Failed to prefetch site info cache: " + std::string(e.what()));
@@ -3649,7 +3654,7 @@ private:
             timezone_offset_minutes_ = site.timezone_offset_minutes;
             timezone_offset_valid_ = true;
             dst_observed_ = site.dst_observed;
-            site_info_valid_ = true;
+            site_info_valid_ = site_latitude_known_ = site_longitude_known_ = true;
             last_site_info_fetch_ = now;
             note_device_read_ok_locked();
         } catch (const std::exception& e) {
@@ -3788,8 +3793,7 @@ private:
             if (retry_mount_command("site latitude", [&]() { wire().set_latitude(latitude); })) {
                 site_latitude_cached_ = latitude;
                 hemisphere_north_ = (latitude >= 0.0);
-                site_info_valid_ = true;
-                last_site_info_fetch_ = clock_.now();
+                mark_site_coordinate_known_locked(/*latitude=*/true);
             }
         }
 
@@ -3797,8 +3801,7 @@ private:
             double longitude = pending_site_longitude_.value();
             if (retry_mount_command("site longitude", [&]() { wire().set_longitude(longitude); })) {
                 site_longitude_cached_ = longitude;
-                site_info_valid_ = true;
-                last_site_info_fetch_ = clock_.now();
+                mark_site_coordinate_known_locked(/*latitude=*/false);
             }
         }
 
@@ -4163,13 +4166,11 @@ private:
             if (lat.has_value() && lat_generation == site_latitude_write_generation_) {
                 site_latitude_cached_ = lat.value();
                 hemisphere_north_ = (lat.value() >= 0.0);
-                site_info_valid_ = true;
-                last_site_info_fetch_ = clock_.now();
+                mark_site_coordinate_known_locked(/*latitude=*/true);
             }
             if (lon.has_value() && lon_generation == site_longitude_write_generation_) {
                 site_longitude_cached_ = lon.value();
-                site_info_valid_ = true;
-                last_site_info_fetch_ = clock_.now();
+                mark_site_coordinate_known_locked(/*latitude=*/false);
             }
             if (elev.has_value() && elev_generation == site_elevation_write_generation_) {
                 site_elevation_m_ = elev.value();
@@ -4467,6 +4468,8 @@ private:
     mutable double site_latitude_cached_;
     mutable double site_longitude_cached_;
     mutable bool site_info_valid_;
+    mutable bool site_latitude_known_ = false;
+    mutable bool site_longitude_known_ = false;
     mutable bool hemisphere_north_;
     mutable std::optional<double> site_elevation_m_;  // nullopt until set or configured
     mutable int timezone_offset_minutes_;
