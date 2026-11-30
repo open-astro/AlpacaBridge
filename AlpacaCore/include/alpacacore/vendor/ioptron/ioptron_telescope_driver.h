@@ -97,6 +97,14 @@ std::unique_ptr<TelescopeDriver> create_ioptron_telescope_auto_network(
     std::optional<double> site_longitude_deg = std::nullopt, std::optional<double> site_elevation_m = std::nullopt,
     std::optional<bool> sync_time_on_connect = std::nullopt, util::TaskClock& clock = util::default_task_clock());
 
+/// Issue #2766: the device's "Accept a low altitude limit" setting (config key acceptLowAltitudeLimit, default false).
+/// On, a GOTO (equatorial or Alt/Az) is no longer refused for a :GAL# altitude limit at or below -30 degrees or one
+/// that could not be read. Set it before connecting. A driver not from the factories above is ignored.
+void set_accept_low_altitude_limit(TelescopeDriver& driver, bool accept);
+
+/// The setting above; false for a driver not from the factories above.
+bool accept_low_altitude_limit(const TelescopeDriver& driver);
+
 /// Test seam: replaces the thread factory of the driver's slew slot, so a case
 /// can make a body's start fail. Call only while no start is in flight.
 /// `driver` must come from the factories above; anything else is ignored.
@@ -116,6 +124,10 @@ void set_motion_bound_watchdog_spawn_for_testing(TelescopeDriver& driver,
 /// a cap body's thread. A driver not from the factories is ignored.
 void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
                                          std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam (issue #2770): `hook` runs on a MoveAxis cap body each time it wakes, before its altitude floor check,
+/// with no driver lock held (it may block). Set it before the jog starts. A driver not from the factories is ignored.
+void set_jog_floor_check_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
 /// Test seam (issue #2396): whether the motion bound watchdog has a body running. False for a driver not from the
 /// factories.

@@ -45,6 +45,10 @@
 #include "driver_rig.h"
 #include "loopback_http_server.h"
 
+#ifdef ALPACACORE_ENABLE_IOPTRON
+#include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+#endif
+
 using namespace alpacacore;
 using namespace alpacacore::catalog;
 using alpacacore::test::require_alpaca_error;
@@ -4067,7 +4071,8 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the iOptron devi
     CHECK(keys_of(find_view(views, kIoptronTelescopeKey)) ==
           std::vector<std::string>{"connectionType", "mountIndex", "portPath", "baudRate", "host", "tcpPort",
                                    "responseTimeoutMs", "siteLatitude", "siteLongitude", "siteElevation",
-                                   "syncTimeOnConnect", "apertureDiameter", "focalLength", "allowRawMotionCommands"});
+                                   "syncTimeOnConnect", "apertureDiameter", "focalLength", "allowRawMotionCommands",
+                                   "acceptLowAltitudeLimit"});
     CHECK(keys_of(find_view(views, kIoptronSwitchKey)) ==
           std::vector<std::string>{"gpioChip", "pwmFrequencyHz", "ports", "powerOnState"});
     CHECK(keys_of(find_view(views, kIoptronFocuserKey)) ==
@@ -4141,6 +4146,12 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
         auto allowed = catalog.create(kIoptronTelescopeKey, config, 3);
         REQUIRE(allowed != nullptr);
         CHECK(dynamic_cast<TelescopeDriver&>(*allowed).allow_raw_motion_commands());
+        // #2766: the "Accept a low altitude limit" override is off unless the config turns it on.
+        CHECK_FALSE(alpacacore::vendor::ioptron::accept_low_altitude_limit(dynamic_cast<TelescopeDriver&>(*telescope)));
+        config.set("acceptLowAltitudeLimit", true);
+        auto accepting = catalog.create(kIoptronTelescopeKey, config, 3);
+        REQUIRE(accepting != nullptr);
+        CHECK(alpacacore::vendor::ioptron::accept_low_altitude_limit(dynamic_cast<TelescopeDriver&>(*accepting)));
     }
     DeviceConfig serial_focuser;
     serial_focuser.set("connectionType", std::string{"serial"});

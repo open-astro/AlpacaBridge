@@ -166,6 +166,21 @@ public:
         guide_rate_reply_ = std::move(reply);
     }
 
+    /// Issue #2766: the ":GAL#" altitude limit reply, "snn#" (sign and two digits). Default "-20#": low enough that a
+    /// jog at the fake's default site (latitude -90, Dec 0, altitude 0) never meets the MoveAxis floor (#2770), and
+    /// above the -30 degrees that refuses GOTOs. "" is no reply at all. Set it before connecting: the driver reads it
+    /// once there.
+    void set_altitude_limit_reply(std::string reply) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        altitude_limit_reply_ = std::move(reply);
+    }
+
+    /// Issue #2766: the ":GMT#" meridian treatment reply. Default "0030#" (stop, 30 degrees past). "" is no reply.
+    void set_meridian_treatment_reply(std::string reply) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        meridian_treatment_reply_ = std::move(reply);
+    }
+
     /// open-astro#728: answer the position, Alt/Az and status reads (":GEP", ":GAC", ":GLS") with a short "0#" the
     /// driver cannot parse, so every such read fails until this is cleared. Commands are still acknowledged.
     void set_fail_reads(bool fail) { fail_reads_.store(fail); }
@@ -402,14 +417,14 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             if (!park_position_reply_.empty()) return park_position_reply_;
         }
-        // The driver no longer reads :GAL / :GMT (#763). Keep these answers:
-        // without them the old override failed its read and never sent :SAL /
-        // :SMT, so the #763 case would pass with the fix reverted.
+        // Issue #2766: the driver reads both at connect and never writes them (:SAL, :SMT, #763).
         if (cmd == ":GAL#") {
-            return "+00#";  // user altitude limit 0 degrees
+            std::lock_guard<std::mutex> lock(mutex_);
+            return altitude_limit_reply_;
         }
         if (cmd.rfind(":GMT", 0) == 0) {
-            return "0030#";  // meridian treatment: stop, 30 degrees past
+            std::lock_guard<std::mutex> lock(mutex_);
+            return meridian_treatment_reply_;
         }
         if (cmd == ":GEP#") {
             {
@@ -439,7 +454,7 @@ private:
             if (reject_goto_.load() || (cmd == ":MS1#" && reject_normal_goto_.load())) {
                 return "0";  // rejected: nothing moves
             }
-            // The firmware's altitude limit (":GAL#" answers 0 degrees below): a target under the horizon is refused.
+            // The modelled firmware refuses a target under the horizon, whatever ":GAL#" answers.
             if (motion_ && motion_->altitude_degrees_of(pending_ra_hours(), pending_dec_degrees()) < 0.0) {
                 return "0";
             }
@@ -716,6 +731,8 @@ private:
     std::atomic<int> gep_failing_{0};
     std::atomic<long long> drift_units_{0};
     std::string guide_rate_reply_ = "5050#";
+    std::string altitude_limit_reply_ = "-20#";       // under mutex_
+    std::string meridian_treatment_reply_ = "0030#";  // under mutex_
     std::atomic<bool> fail_reads_{false};
     std::atomic<bool> goto_tracks_off_{false};
     std::atomic<bool> pulse_reports_guiding_{false};
