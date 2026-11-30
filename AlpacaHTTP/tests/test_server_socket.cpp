@@ -3369,6 +3369,386 @@ int main() {
         }
     }
 
+    {
+        // case: a select interrupted by a signal keeps the server accepting
+        Watchdog watchdog(std::chrono::seconds(20), "interrupted select");
+        LogWaiter logs;
+        std::atomic<bool> interrupt{false};
+        std::atomic<int> interrupted{0};
+        alpacahttp::Server::SystemCalls calls;
+        calls.select = [&](int fd, fd_set* read_fds, fd_set* write_fds, fd_set* except_fds, timeval* timeout) {
+            if (interrupt.exchange(false)) {
+                ++interrupted;
+                errno = EINTR;
+                return -1;
+            }
+            return alpacahttp::util::socket_select(fd, read_fds, write_fds, except_fds, timeout);
+        };
+        alpacahttp::Server eintr_server(lifecycle_config("TestServerSelectEintr"), calls);
+        eintr_server.start_async();
+        const std::uint16_t eintr_port = logs.wait_listening_port(1);
+        EXPECT(eintr_port != 0);
+        if (eintr_port != 0) {
+            interrupt = true;
+            EXPECT(is_ok(request_once(eintr_port, kApiVersionsRequest)));
+            EXPECT(interrupted.load() == 1);
+            EXPECT(logs.count("Server select error") == 0);
+            EXPECT(eintr_server.is_running());
+        }
+    }
+
+    {
+        // case: a listener select reports lost twice is rebound on its port with a backoff
+        Watchdog watchdog(std::chrono::seconds(20), "select-side rebind with backoff");
+        LogWaiter logs;
+        SleepLog sleeps;
+        std::atomic<int> losses_left{0};
+        alpacahttp::Server::SystemCalls calls;
+        calls.select = [&](int fd, fd_set* read_fds, fd_set* write_fds, fd_set* except_fds, timeval* timeout) {
+            int left = losses_left.load();
+            while (left > 0 && !losses_left.compare_exchange_weak(left, left - 1)) {
+            }
+            if (left > 0) {
+                errno = EBADF;
+                return -1;
+            }
+            return alpacahttp::util::socket_select(fd, read_fds, write_fds, except_fds, timeout);
+        };
+        calls.sleep_for = [&sleeps](std::chrono::milliseconds duration) { sleeps.record(duration); };
+        alpacahttp::Server rebind_server(lifecycle_config("TestServerSelectRebind"), calls);
+        rebind_server.start_async();
+        const std::uint16_t rebind_port = logs.wait_listening_port(1);
+        EXPECT(rebind_port != 0);
+        if (rebind_port != 0) {
+            losses_left = 2;
+            EXPECT(logs.wait_for_count("HTTP listener recreated after descriptor loss", 2));
+            // The second loss came within 2 s of the first: one 1 s backoff.
+            EXPECT(sleeps.count(std::chrono::seconds(1)) == 1);
+            // Each rebind closed the listener it replaced, so the port was
+            // free to bind again and still answers.
+            EXPECT(is_ok(request_once(rebind_port, kApiVersionsRequest)));
+            EXPECT(rebind_server.bound_port() == rebind_port);
+        }
+    }
+
+    {
+        // case: a select error after stop closed the listener ends the loop without a rebind
+        Watchdog watchdog(std::chrono::seconds(20), "select error after stop");
+        LogWaiter logs;
+        std::atomic<bool> hold_select{false};
+        Gate in_select;
+        Gate release_select;
+        alpacahttp::Server::SystemCalls calls;
+        calls.select = [&](int fd, fd_set* read_fds, fd_set* write_fds, fd_set* except_fds, timeval* timeout) {
+            if (hold_select.exchange(false)) {
+                in_select.open();
+                EXPECT(release_select.wait());
+                errno = EBADF;
+                return -1;
+            }
+            return alpacahttp::util::socket_select(fd, read_fds, write_fds, except_fds, timeout);
+        };
+        alpacahttp::Server closing_server(lifecycle_config("TestServerSelectAfterStop"), calls);
+        closing_server.start_async();
+        EXPECT(logs.wait_listening_port(1) != 0);
+        hold_select = true;
+        EXPECT(in_select.wait());
+        {
+            // stop() has closed the listener once it joins the server thread.
+            alpacahttp::detail::ScopedJoinHooksForTest hooks(
+                [&](std::thread& t, const char* context) {
+                    if (std::strcmp(context, "join_server_thread") == 0) {
+                        release_select.open();
+                    }
+                    t.join();
+                },
+                [](std::thread& t, const char*) { t.detach(); });
+            closing_server.stop();
+        }
+        EXPECT(logs.count("Server stopped") == 1);
+        EXPECT(logs.count("rebinding") == 0);
+    }
+
+    {
+        // case: a failed accept is logged and the server keeps accepting
+        Watchdog watchdog(std::chrono::seconds(20), "failed accept");
+        LogWaiter logs;
+        std::atomic<bool> fail_accept{false};
+        alpacahttp::Server::SystemCalls calls;
+        calls.accept = [&](int fd, sockaddr* address, socklen_t* length) {
+            if (fail_accept.exchange(false)) {
+                errno = ECONNABORTED;
+                return -1;
+            }
+            return ::accept(fd, address, length);
+        };
+        alpacahttp::Server abort_server(lifecycle_config("TestServerAcceptAborted"), calls);
+        abort_server.start_async();
+        const std::uint16_t abort_port = logs.wait_listening_port(1);
+        EXPECT(abort_port != 0);
+        if (abort_port != 0) {
+            fail_accept = true;
+            // The failed accept leaves the client in the backlog; the next
+            // accept takes it.
+            EXPECT(is_ok(request_once(abort_port, kApiVersionsRequest)));
+            EXPECT(logs.count("Failed to accept connection: Software caused connection abort") == 1);
+            EXPECT(abort_server.is_running());
+        }
+    }
+
+    {
+        // case: a connection whose socket timeouts cannot be set is dropped unanswered
+        Watchdog watchdog(std::chrono::seconds(20), "socket timeouts not set");
+        LogWaiter logs;
+        std::atomic<bool> fail_timeouts{false};
+        alpacahttp::Server::SystemCalls calls;
+        calls.set_timeouts = [&](int fd, int seconds) {
+            if (fail_timeouts.exchange(false)) {
+                errno = ENOPROTOOPT;
+                return false;
+            }
+            return alpacahttp::util::socket_set_timeouts(fd, seconds);
+        };
+        alpacahttp::Server drop_server(lifecycle_config("TestServerTimeoutsFail"), calls);
+        drop_server.start_async();
+        const std::uint16_t drop_port = logs.wait_listening_port(1);
+        EXPECT(drop_port != 0);
+        if (drop_port != 0) {
+            fail_timeouts = true;
+            EXPECT(request_once(drop_port, kApiVersionsRequest).empty());
+            EXPECT(logs.count("Dropping connection, failed to set socket timeouts: Protocol not available") == 1);
+            EXPECT(is_ok(request_once(drop_port, kApiVersionsRequest)));
+        }
+    }
+
+    {
+        // case: a host that cannot clear IPV6_V6ONLY gets an IPv4 listener
+        Watchdog watchdog(std::chrono::seconds(20), "IPv4 fallback listener");
+        LogWaiter logs;
+        alpacahttp::Server::SystemCalls calls;
+        calls.setsockopt = [](int fd, int level, int name, const void* value, socklen_t length) {
+            if (level == IPPROTO_IPV6 && name == IPV6_V6ONLY) {
+                errno = ENOPROTOOPT;
+                return -1;
+            }
+            return ::setsockopt(fd, level, name, value, length);
+        };
+        alpacahttp::Server v4_server(lifecycle_config("TestServerIpv4Only"), calls);
+        v4_server.start_async();
+        const std::uint16_t v4_port = logs.wait_listening_port(1);
+        EXPECT(v4_port != 0);
+        if (v4_port != 0) {
+            EXPECT(logs.count("IPV6_V6ONLY could not be cleared") == 1);
+            sockaddr_storage bound{};
+            socklen_t bound_length = sizeof(bound);
+            EXPECT(::getsockname(v4_server.listener_fd_for_test(), reinterpret_cast<sockaddr*>(&bound),
+                                 &bound_length) == 0);
+            EXPECT(bound.ss_family == AF_INET);
+            EXPECT(v4_server.bound_port() == v4_port);
+            EXPECT(is_ok(request_once(v4_port, kApiVersionsRequest)));
+        }
+    }
+
+    {
+        // case: a host with no sockets at all fails the start without touching descriptor -1
+        Watchdog watchdog(std::chrono::seconds(20), "no sockets");
+        LogWaiter logs;
+        std::atomic<int> calls_on_bad_fd{0};
+        alpacahttp::Server::SystemCalls calls;
+        calls.socket = [](int, int, int) {
+            errno = EMFILE;
+            return -1;
+        };
+        calls.setsockopt = [&](int fd, int level, int name, const void* value, socklen_t length) {
+            calls_on_bad_fd += fd < 0 ? 1 : 0;
+            return ::setsockopt(fd, level, name, value, length);
+        };
+        calls.bind = [&](int fd, const sockaddr* address, socklen_t length) {
+            calls_on_bad_fd += fd < 0 ? 1 : 0;
+            return ::bind(fd, address, length);
+        };
+        alpacahttp::Server none_server(lifecycle_config("TestServerNoSockets"), calls);
+        none_server.start_async();
+        EXPECT(logs.wait_for_count("Failed to bind HTTP listener to port 0", 1));
+        none_server.stop();  // reaps the thread that returned early
+        EXPECT(!none_server.is_running());
+        EXPECT(calls_on_bad_fd.load() == 0);
+    }
+
+    {
+        // case: a listener whose port cannot be read back fails the start
+        Watchdog watchdog(std::chrono::seconds(20), "port readback fails");
+        LogWaiter logs;
+        alpacahttp::Server::SystemCalls calls;
+        // A failed call that still wrote an address: the port must come from
+        // the return value, not from whatever is in the buffer.
+        calls.getsockname = [](int, sockaddr* address, socklen_t* length) {
+            sockaddr_in6 stale{};
+            stale.sin6_family = AF_INET6;
+            stale.sin6_port = htons(4242);
+            std::memcpy(address, &stale, std::min<std::size_t>(*length, sizeof(stale)));
+            errno = ENOBUFS;
+            return -1;
+        };
+        alpacahttp::Server blind_server(lifecycle_config("TestServerPortUnread"), calls);
+        blind_server.start_async();
+        EXPECT(logs.wait_for_count("Failed to read back the ephemeral HTTP port the listener bound", 1));
+        blind_server.stop();
+        EXPECT(!blind_server.is_running());
+        EXPECT(logs.count("Server listening on port") == 0);
+    }
+
+    {
+        // case: a listener that reports an unknown address family fails the start
+        Watchdog watchdog(std::chrono::seconds(20), "unknown listener family");
+        LogWaiter logs;
+        alpacahttp::Server::SystemCalls calls;
+        calls.getsockname = [](int, sockaddr* address, socklen_t* length) {
+            sockaddr_storage odd{};
+            odd.ss_family = AF_UNIX;
+            std::memcpy(address, &odd, std::min<std::size_t>(*length, sizeof(odd)));
+            return 0;
+        };
+        alpacahttp::Server odd_server(lifecycle_config("TestServerOddFamily"), calls);
+        odd_server.start_async();
+        EXPECT(logs.wait_for_count("Failed to read back the ephemeral HTTP port the listener bound", 1));
+        odd_server.stop();
+        EXPECT(!odd_server.is_running());
+        EXPECT(logs.count("Server listening on port") == 0);
+    }
+
+    {
+        // case: an IPv6 client is named by its IPv6 address
+        Watchdog watchdog(std::chrono::seconds(20), "IPv6 peer address");
+        LogWaiter logs;
+        alpacahttp::Config v6_config = lifecycle_config("TestServerIpv6Peer");
+        v6_config.set_max_connections_per_ip(1);
+        alpacahttp::Server v6_server(v6_config);
+        v6_server.start_async();
+        const std::uint16_t v6_port = logs.wait_listening_port(1);
+        EXPECT(v6_port != 0);
+        if (v6_port != 0) {
+            auto connect_v6 = [v6_port] {
+                const int fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+                EXPECT(fd >= 0);
+                sockaddr_in6 address{};
+                address.sin6_family = AF_INET6;
+                address.sin6_port = htons(v6_port);
+                address.sin6_addr = in6addr_loopback;
+                EXPECT(::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+                return fd;
+            };
+            // The first holds the address's one slot; the second is refused,
+            // and the refusal names the address.
+            const int held = connect_v6();
+            std::string carry;
+            send_all(held, "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            EXPECT(is_ok(read_one_response(held, carry)));
+            const int refused = connect_v6();
+            EXPECT(logs.wait_for_count(
+                "open connections per address (http.max_connections_per_ip), the latest from ::1", 1));
+            ::close(refused);
+            ::close(held);
+        }
+    }
+
+    {
+        // case: a server without its wake pipe refuses to start and closes its listener
+        Watchdog watchdog(std::chrono::seconds(20), "no wake pipe");
+        LogWaiter logs;
+        alpacahttp::Server::SystemCalls calls;
+        calls.pipe = [](int*) {
+            errno = EMFILE;
+            return -1;
+        };
+        alpacahttp::Server pipeless_server(lifecycle_config("TestServerNoWakePipe"), calls);
+        EXPECT(logs.count("Failed to create reactor wake pipe: Too many open files") == 1);
+        pipeless_server.start_async();
+        const std::uint16_t pipeless_port = logs.wait_listening_port(1);
+        EXPECT(pipeless_port != 0);
+        EXPECT(logs.wait_for_count("Reactor wake pipe unavailable; cannot start HTTP server", 1));
+        pipeless_server.stop();
+        EXPECT(!pipeless_server.is_running());
+        EXPECT(connect_local(pipeless_port) < 0);  // the listener was closed, not left in the backlog
+    }
+
+    {
+        // case: a stop that lands before the spawn phase closes the new listener and spawns nothing
+        Watchdog watchdog(std::chrono::seconds(20), "stop before the spawn phase");
+        LogWaiter logs;
+        Gate in_listen;
+        Gate release_listen;
+        alpacahttp::Server::SystemCalls calls;
+        calls.listen = [&](int fd, int backlog) {
+            in_listen.open();
+            EXPECT(release_listen.wait());
+            return ::listen(fd, backlog);
+        };
+        alpacahttp::Server early_server(lifecycle_config("TestServerStopBeforeSpawn"), calls);
+        early_server.start_async();
+        EXPECT(in_listen.wait());
+        {
+            // The listener is made only once stop() has cleared running_ and
+            // is joining the server thread.
+            alpacahttp::detail::ScopedJoinHooksForTest hooks(
+                [&](std::thread& t, const char* context) {
+                    if (std::strcmp(context, "join_server_thread") == 0) {
+                        release_listen.open();
+                    }
+                    t.join();
+                },
+                [](std::thread& t, const char*) { t.detach(); });
+            early_server.stop();
+        }
+        const std::uint16_t early_port = logs.wait_listening_port(1);
+        EXPECT(early_port != 0);
+        EXPECT(logs.count("worker threads for concurrent request handling") == 0);
+        EXPECT(!early_server.is_running());
+        EXPECT(connect_local(early_port) < 0);
+    }
+
+    {
+        // case: a stop without a wake pipe never writes to descriptor -1
+        Watchdog watchdog(std::chrono::seconds(20), "stop without a wake pipe");
+        LogWaiter logs;
+        Gate in_listen;
+        Gate release_listen;
+        std::atomic<int> bad_writes{0};
+        alpacahttp::Server::SystemCalls calls;
+        calls.pipe = [](int*) {
+            errno = EMFILE;
+            return -1;
+        };
+        calls.listen = [&](int fd, int backlog) {
+            in_listen.open();
+            EXPECT(release_listen.wait());
+            return ::listen(fd, backlog);
+        };
+        calls.write = [&](int fd, const void* data, std::size_t size) {
+            bad_writes += fd < 0 ? 1 : 0;
+            return ::write(fd, data, size);
+        };
+        alpacahttp::Server pipeless_server(lifecycle_config("TestServerStopNoWakePipe"), calls);
+        pipeless_server.start_async();
+        EXPECT(in_listen.wait());
+        {
+            // running_ is still set when stop() wakes the reactor, so it takes
+            // the full path, wake included, with no pipe to wake through.
+            alpacahttp::detail::ScopedJoinHooksForTest hooks(
+                [&](std::thread& t, const char* context) {
+                    if (std::strcmp(context, "join_server_thread") == 0) {
+                        release_listen.open();
+                    }
+                    t.join();
+                },
+                [](std::thread& t, const char*) { t.detach(); });
+            pipeless_server.stop();
+        }
+        EXPECT(logs.count("Stopping HTTP server...") == 1);
+        EXPECT(logs.count("Reactor wake pipe unavailable; cannot start HTTP server") == 1);
+        EXPECT(bad_writes.load() == 0);
+    }
+
     std::cout << "All server socket tests passed!\n";
     return 0;
 }
