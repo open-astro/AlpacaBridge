@@ -482,6 +482,14 @@ TEST_CASE("iOptron iFR scan - resolve by index picks the port and refuses an ind
     CHECK(message == alpacacore::util::serial_auto_detect_failed_message("iOptron iFR"));
 }
 
+TEST_CASE("iOptron iFR session - an empty serial port reports the connection configuration error",
+          "[ioptron][ifr][unit]") {
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([] { (void)ifr::IfrLink::acquire({}); }, &message) ==
+          static_cast<int>(AlpacaError::NotConnected));
+    CHECK(message == "iOptron iFR: no serial port to open. Set portPath, or use connectionType 'auto' to scan.");
+}
+
 TEST_CASE("iOptron iFR session - an unparsable or overlong status and a garbled ack are refused and the link is kept",
           "[ioptron][ifr][unit]") {
     FakeIoptronIfr fake;
