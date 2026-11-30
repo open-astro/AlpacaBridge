@@ -39,6 +39,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -522,6 +523,69 @@ constexpr const char* kApiVersionsRequest =
     "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
 
 bool is_ok(const std::string& response) { return response.rfind("HTTP/1.1 200 ", 0) == 0; }
+
+// A clock a case moves forward by hand. A Server built with it reads time
+// through SystemCalls::now, so a deadline passes without a real wait.
+class ManualClock {
+public:
+    std::chrono::steady_clock::time_point now() const {
+        return std::chrono::steady_clock::now() + std::chrono::nanoseconds(offset_ns_.load());
+    }
+    void advance(std::chrono::nanoseconds by) { offset_ns_ += by.count(); }
+
+private:
+    std::atomic<std::int64_t> offset_ns_{0};
+};
+
+// Records every wait the server asks SystemCalls::sleep_for for and returns
+// at once, so a backoff costs a case nothing and the case can count it.
+class SleepLog {
+public:
+    void record(std::chrono::milliseconds duration) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sleeps_.push_back(duration);
+    }
+    std::size_t count(std::chrono::milliseconds duration) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return static_cast<std::size_t>(std::count(sleeps_.begin(), sleeps_.end(), duration));
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<std::chrono::milliseconds> sleeps_;
+};
+
+// A one-shot gate: wait() blocks until open() is called, from any thread.
+class Gate {
+public:
+    void open() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            open_ = true;
+        }
+        cv_.notify_all();
+    }
+    bool wait() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return cv_.wait_for(lock, std::chrono::seconds(10) * kSlowRunnerFactor, [this] { return open_; });
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool open_ = false;
+};
+
+// Bind fails with EADDRINUSE while `fail` is set; otherwise the real bind.
+std::function<int(int, const sockaddr*, socklen_t)> bind_failing_while(const std::atomic<bool>& fail) {
+    return [&fail](int fd, const sockaddr* address, socklen_t length) {
+        if (fail.load()) {
+            errno = EADDRINUSE;
+            return -1;
+        }
+        return ::bind(fd, address, length);
+    };
+}
 
 }  // namespace
 
@@ -3207,6 +3271,102 @@ int main() {
             EXPECT(logs.count("Server listening on port") == 1);
         }
         again_server.stop();
+    }
+
+    {
+        // case: an unexpected select error stops the server and is_running reads false
+        // The accept loop ends on its own. With is_running() still true the
+        // embedder's wait loop ran on with no listener, so the service never
+        // exited 1 for systemd to restart it.
+        Watchdog watchdog(std::chrono::seconds(20), "unexpected select error");
+        LogWaiter logs;
+        std::atomic<bool> fail_select{false};
+        alpacahttp::Server::SystemCalls calls;
+        calls.select = [&](int fd, fd_set* read_fds, fd_set* write_fds, fd_set* except_fds, timeval* timeout) {
+            if (fail_select.exchange(false)) {
+                errno = ENOMEM;
+                return -1;
+            }
+            return alpacahttp::util::socket_select(fd, read_fds, write_fds, except_fds, timeout);
+        };
+        alpacahttp::Server select_server(lifecycle_config("TestServerSelectError"), calls);
+        select_server.start_async();
+        const std::uint16_t select_port = logs.wait_listening_port(1);
+        EXPECT(select_port != 0);
+        if (select_port != 0) {
+            fail_select = true;
+            EXPECT(logs.wait_for_count("Server select error: Cannot allocate memory", 1));
+            EXPECT(logs.wait_for_count("Server stopped", 1));
+            EXPECT(!select_server.is_running());
+            EXPECT(request_once(select_port, kApiVersionsRequest).empty());
+        }
+    }
+
+    {
+        // case: a listener select reports lost and no rebind can replace stops the server
+        Watchdog watchdog(std::chrono::seconds(20), "select-side rebind that gives up");
+        LogWaiter logs;
+        SleepLog sleeps;
+        std::atomic<bool> lose_listener{false};
+        std::atomic<bool> fail_bind{false};
+        alpacahttp::Server::SystemCalls calls;
+        calls.select = [&](int fd, fd_set* read_fds, fd_set* write_fds, fd_set* except_fds, timeval* timeout) {
+            if (lose_listener.exchange(false)) {
+                fail_bind = true;
+                errno = EBADF;
+                return -1;
+            }
+            return alpacahttp::util::socket_select(fd, read_fds, write_fds, except_fds, timeout);
+        };
+        calls.bind = bind_failing_while(fail_bind);
+        calls.sleep_for = [&sleeps](std::chrono::milliseconds duration) { sleeps.record(duration); };
+        alpacahttp::Server lost_server(lifecycle_config("TestServerSelectRebindFails"), calls);
+        lost_server.start_async();
+        EXPECT(logs.wait_listening_port(1) != 0);
+        lose_listener = true;
+        EXPECT(logs.wait_for_count("HTTP listener descriptor went bad in select(); rebinding", 1));
+        EXPECT(logs.wait_for_count("Server stopped", 1));
+        // Ten attempts, each followed by its 500 ms wait, then the loop ends.
+        EXPECT(sleeps.count(std::chrono::milliseconds(500)) == 10);
+        EXPECT(logs.count("HTTP listener recreated after descriptor loss") == 0);
+        EXPECT(!lost_server.is_running());
+    }
+
+    {
+        // case: a listener accept reports lost and no rebind can replace stops the server
+        Watchdog watchdog(std::chrono::seconds(20), "accept-side rebind that gives up");
+        LogWaiter logs;
+        SleepLog sleeps;
+        std::atomic<bool> lose_listener{false};
+        std::atomic<bool> fail_bind{false};
+        alpacahttp::Server::SystemCalls calls;
+        calls.accept = [&](int fd, sockaddr* address, socklen_t* length) {
+            if (lose_listener.exchange(false)) {
+                fail_bind = true;
+                errno = EBADF;
+                return -1;
+            }
+            return ::accept(fd, address, length);
+        };
+        calls.bind = bind_failing_while(fail_bind);
+        calls.sleep_for = [&sleeps](std::chrono::milliseconds duration) { sleeps.record(duration); };
+        alpacahttp::Server lost_server(lifecycle_config("TestServerAcceptRebindFails"), calls);
+        lost_server.start_async();
+        const std::uint16_t lost_port = logs.wait_listening_port(1);
+        EXPECT(lost_port != 0);
+        if (lost_port != 0) {
+            lose_listener = true;
+            // A client makes the listener readable, so the loop calls accept.
+            const int client = connect_local(lost_port);
+            EXPECT(client >= 0);
+            EXPECT(logs.wait_for_count("HTTP listener descriptor went bad in accept(); rebinding", 1));
+            EXPECT(logs.wait_for_count("Server stopped", 1));
+            EXPECT(sleeps.count(std::chrono::milliseconds(500)) == 10);
+            EXPECT(!lost_server.is_running());
+            if (client >= 0) {
+                ::close(client);
+            }
+        }
     }
 
     std::cout << "All server socket tests passed!\n";
