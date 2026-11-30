@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 
 #include <cstdint>
@@ -98,8 +99,9 @@ std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports();
 /// for the attacheddevices listing (#2312), so the two read one list.
 const std::vector<std::string>& wanderer_rotator_usb_tokens();
 
-/// Test seam: probes exactly these paths instead of scanning the host.
-std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports(const std::vector<std::string>& candidate_paths);
+/// Test seam for enumerate_wanderer_rotator_ports(): @p roots is where the scan looks. A default-constructed value
+/// restores the real paths.
+void set_wanderer_rotator_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
 
 namespace detail {
 /**

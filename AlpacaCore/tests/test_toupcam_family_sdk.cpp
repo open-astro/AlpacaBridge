@@ -67,9 +67,10 @@ struct FakeApi {
         float ypixsz;
         Resolution res[1];
     };
+    // The SDK's own shape: fixed arrays the SDK need not terminate.
     struct DeviceV2 {
-        const char* displayname;
-        const char* id;
+        char displayname[64];
+        char id[64];
         const Model* model;
     };
     struct FrameInfoV4 {

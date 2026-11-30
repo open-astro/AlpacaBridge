@@ -116,14 +116,22 @@ namespace {
 // unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
 // ttyUSB namespace -- not just CH340/CH341-class focuser hardware. Filters
 // the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_focuser_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_focuser_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, gemini_focuser_usb_tokens());
 }
+
+GeminiFocuserScanHooks& scan_hooks() {
+    static GeminiFocuserScanHooks hooks;
+    return hooks;
+}
 }  // namespace
 
+void set_gemini_focuser_scan_hooks_for_testing(GeminiFocuserScanHooks hooks) { scan_hooks() = std::move(hooks); }
+
 std::vector<GeminiPortInfo> enumerate_gemini_ports() {
+    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
     std::vector<GeminiPortInfo> results;
 
     // Resolved (canonical) paths already probed via by-id, so the raw-node
@@ -137,7 +145,7 @@ std::vector<GeminiPortInfo> enumerate_gemini_ports() {
     std::vector<Candidate> candidates;
 
     // Scan /dev/serial/by-id/ for USB-serial adapters
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -170,14 +178,14 @@ std::vector<GeminiPortInfo> enumerate_gemini_ports() {
     // above never sees it. Deduplicated by resolved canonical path so a port
     // already tried via by-id isn't opened (and reset) a second time.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code canon_ec;
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_focuser_candidate(resolved)) continue;
+        if (!raw_port_looks_like_focuser_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         candidates.push_back({resolved, ""});
     }
@@ -657,8 +665,8 @@ private:
             case util::ReadOutcome::Overflow:
                 throw AlpacaException("Response too long", AlpacaError::DriverException);
             case util::ReadOutcome::LinkDead:
-                if (link_.lost()) fail_link_locked();
-                throw AlpacaException("Read failed: " + util::errno_string(r.err), AlpacaError::DriverException);
+                // LinkDead comes only with a loss errno, which read_until(SerialLink&) latches in lost().
+                fail_link_locked();
             default:
                 throw AlpacaException("Read timeout", AlpacaError::DriverException);
         }

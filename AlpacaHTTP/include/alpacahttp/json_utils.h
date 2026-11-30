@@ -47,9 +47,11 @@ AlpacaResponse make_success_response(
     std::uint32_t server_tx_id,
     const T& value
 ) {
-    AlpacaResponse response(client_tx_id, server_tx_id);
-    response.value = value;
-    return response;
+    return {
+        .client_transaction_id = client_tx_id,
+        .server_transaction_id = server_tx_id,
+        .value = std::optional<nlohmann::json>{value},
+    };
 }
 
 } // namespace alpacahttp

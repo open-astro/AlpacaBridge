@@ -340,14 +340,14 @@ TEST_CASE("iOptron polled state - a read after Tracking, Park, Unpark, a slew, A
     }
 
     SECTION("SyncToCoordinates") {
-        driver.sync_to_coordinates(5.0, 10.0);
+        driver.sync_to_coordinates(12.2, 21.0);  // 3 degrees from the mount's 12 h, +20: inside the Sync bound (#2764)
         const auto before = sent(mount);
-        CHECK(driver.get_right_ascension() == Catch::Approx(5.0).margin(1e-6));
-        CHECK(driver.get_declination() == Catch::Approx(10.0).margin(1e-6));
+        CHECK(driver.get_right_ascension() == Catch::Approx(12.2).margin(1e-6));
+        CHECK(driver.get_declination() == Catch::Approx(21.0).margin(1e-6));
         CHECK(sent(mount) == before);
         tick_and_require_a_poll(clock, mount);  // it measures the same mount position; the Sync offset still applies
-        CHECK(driver.get_right_ascension() == Catch::Approx(5.0).margin(1e-6));
-        CHECK(driver.get_declination() == Catch::Approx(10.0).margin(1e-6));
+        CHECK(driver.get_right_ascension() == Catch::Approx(12.2).margin(1e-6));
+        CHECK(driver.get_declination() == Catch::Approx(21.0).margin(1e-6));
     }
 }
 
@@ -839,11 +839,11 @@ TEST_CASE("iOptron polled state - a :GAC# that times out is read every 4th tick 
     CHECK(mount.count(":GAC#") == reads + 2);
 }
 
-// Issue #2491 rule 9 and open choice 7: SideOfPier with no site cached serves the mount's own pier digit, normalized,
-// and sends nothing (the site is not part of the frame, and the getter does not read it). The one :GLS# the connect's
-// site read gets is failed, so no site is cached; the pier digit 2 (indeterminate) is not what the hour angle gives.
-TEST_CASE("iOptron polled state - SideOfPier with no site cached serves the raw pier digit and sends nothing",
-          "[ioptron][telescope][polled]") {
+// Issue #2764 (was #2491 rule 9, open choice 7): SideOfPier with no site cached refuses with InvalidOperation instead
+// of serving the mount's raw pier digit, and sends nothing (the site is not part of the frame, and the getter does not
+// read it). The one :GLS# the connect's site read gets is failed, so no site is cached.
+TEST_CASE("iOptron polled state - SideOfPier with no site cached throws InvalidOperation and sends nothing",
+          "[ioptron][telescope][polled][goto-safety]") {
     auto rig = make_tcp_rig();
     auto& mount = rig.fake();
     mount.set_alt_az(45.0, 180.0);
@@ -855,8 +855,71 @@ TEST_CASE("iOptron polled state - SideOfPier with no site cached serves the raw 
     tick(rig.clock());
 
     const auto before = sent(mount);
-    CHECK(driver.get_side_of_pier() == 2);
+    const int gotos = mount.count(":MS1#");
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_side_of_pier(); },
+                                           alpacacore::AlpacaError::InvalidOperation);
     CHECK(sent(mount) == before);
+    CHECK(mount.count(":MS1#") == gotos);
+}
+
+// Issue #2764: DestinationSideOfPier with no site reads the site once and, when that read fails too, refuses with
+// InvalidOperation (the client can set the site), as MoveAxis does (#2770), instead of guessing from the pier digit.
+// The connect's site read and the getter's own :GLS# are both failed; nothing moves.
+TEST_CASE("iOptron polled state - DestinationSideOfPier with no site throws InvalidOperation",
+          "[ioptron][telescope][polled][goto-safety]") {
+    auto rig = make_tcp_rig();
+    auto& mount = rig.fake();
+    mount.set_alt_az(45.0, 180.0);
+    mount.set_pier_side(2);
+    mount.fail_next_reads(1);  // the connect's site read; the seed's reads after it answer
+    static_cast<void>(rig.connect());
+    REQUIRE(rig.driver().get_connected());
+    auto& driver = rig.driver();
+    tick(rig.clock());
+
+    const int site_reads = mount.count(":GLS#");
+    const int gotos = mount.count(":MS1#");
+    const double ra = mount.ra_hours();
+    const double dec = mount.dec_degrees();
+    mount.fail_next_reads(1);  // the getter's own site read
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_destination_side_of_pier(12.0, 20.0); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    CHECK(mount.count(":GLS#") == site_reads + 1);
+    CHECK(mount.count(":MS1#") == gotos);
+    CHECK(mount.ra_hours() == ra);
+    CHECK(mount.dec_degrees() == dec);
+}
+
+// Issue #3005: one coordinate written does not make the site known. With no site cached (the connect's site read
+// failed), writing only SiteLatitude (or only SiteLongitude) must leave SideOfPier on the no-site refusal (#2764) and
+// the other coordinate on the mount's stored value, not on a value nobody set (the constructor's 0.0). The mount
+// stores a made-up site of 45 N, 120 E.
+TEST_CASE("iOptron polled state - a SiteLatitude write alone does not make an unset longitude known",
+          "[ioptron][telescope][polled]") {
+    const bool write_latitude = GENERATE(true, false);
+    CAPTURE(write_latitude);
+    auto rig = make_tcp_rig();
+    auto& mount = rig.fake();
+    mount.set_alt_az(45.0, 180.0);
+    mount.set_gps(0, 45.0, 120.0);  // made-up stored site
+    mount.set_system_status(6);     // parked: an unknown old latitude counts as a hemisphere change (#2765)
+    mount.set_pier_side(2);
+    mount.fail_next_reads(1);  // the connect's site read; the seed's reads after it answer
+    static_cast<void>(rig.connect());
+    REQUIRE(rig.driver().get_connected());
+    auto& driver = rig.driver();
+    tick(rig.clock());
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_side_of_pier(); }, AlpacaError::InvalidOperation);
+
+    if (write_latitude) {
+        driver.set_site_latitude(45.0);
+    } else {
+        driver.set_site_longitude(120.0);
+    }
+
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_side_of_pier(); }, AlpacaError::InvalidOperation);
+    CHECK(driver.get_site_longitude() == Catch::Approx(120.0).margin(1e-6));
+    CHECK(driver.get_site_latitude() == Catch::Approx(45.0).margin(1e-6));
 }
 
 // Issue #2491 rule 4 and INVARIANT 14: a client's Tracking or TrackingRate write holds for its 2 s read-back window
@@ -914,12 +977,17 @@ TEST_CASE("iOptron polled state - a connect whose first reads fail still connect
     mount.set_fail_reads(false);
     tick_and_require_a_poll(rig.clock(), mount);
     // The frame answers now. (DeviceState is left out: SiderealTime refills the site cache the failed connect read left
-    // empty, which is the site's business and not the frame's.)
+    // empty, which is the site's business and not the frame's. SideOfPier needs that site and refuses without it,
+    // #2764.)
     for (const auto& getter : served_getters()) {
-        if (std::string(getter.label) == "DeviceState") continue;
+        if (std::string(getter.label) == "DeviceState" || std::string(getter.label) == "SideOfPier") continue;
         INFO(getter.label);
         const auto before = sent(mount);
         CHECK_NOTHROW(getter.read(driver));
         CHECK(sent(mount) == before);
     }
+    const auto before = sent(mount);
+    CHECK(alpacacore::test::error_code_of([&] { static_cast<void>(driver.get_side_of_pier()); }) ==
+          AlpacaError::InvalidOperation);
+    CHECK(sent(mount) == before);
 }

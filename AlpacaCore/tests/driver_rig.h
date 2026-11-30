@@ -20,6 +20,9 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/host_clock_trust.h>
+#include <alpacacore/util/logging.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -28,6 +31,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <exception>
 #include <filesystem>
@@ -35,7 +39,9 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -61,6 +67,64 @@ struct HostClockTrustGuard {
     HostClockTrustGuard(const HostClockTrustGuard&) = delete;
     HostClockTrustGuard& operator=(const HostClockTrustGuard&) = delete;
 };
+
+// Issue #2896: the log sink for its lifetime. Its first `throws` calls throw (a std::runtime_error, or an int, which
+// no `catch (const std::exception&)` takes), and every later call records the message. A module that logs inside a
+// try (a store reading a malformed file logs a WARN) is driven into its catch through it. Restores the previous sink.
+class ThrowingLogSink {
+public:
+    enum class Kind { StdException, NonStd };
+    explicit ThrowingLogSink(Kind kind, int throws = 1) : previous_(logging::get_log_sink()) {
+        logging::set_log_sink([this, kind, throws](logging::LogLevel, std::string_view, std::string_view message) {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (thrown_ < throws) {
+                ++thrown_;
+                if (kind == Kind::StdException) {
+                    throw std::runtime_error("log sink failure");
+                }
+                throw 2896;
+            }
+            messages_.emplace_back(message);
+        });
+    }
+    ~ThrowingLogSink() { logging::set_log_sink(previous_); }
+    ThrowingLogSink(const ThrowingLogSink&) = delete;
+    ThrowingLogSink& operator=(const ThrowingLogSink&) = delete;
+
+    int thrown() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return thrown_;
+    }
+    std::vector<std::string> messages() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return messages_;
+    }
+
+private:
+    logging::LogSink previous_;
+    mutable std::mutex mutex_;
+    int thrown_ = 0;
+    std::vector<std::string> messages_;
+};
+
+// Issue #2896: binds a unix socket at @p path and closes it, leaving a file that exists but that no open() can read
+// (ENXIO, for root too), so a reader's "present but unreadable" branch runs. Returns false when it could not.
+inline bool make_unopenable_file(const std::filesystem::path& path) {
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    const std::string text = path.string();
+    if (text.size() >= sizeof(addr.sun_path)) {
+        return false;
+    }
+    std::memcpy(addr.sun_path, text.c_str(), text.size() + 1);
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return false;
+    }
+    const bool bound = ::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
+    ::close(fd);
+    return bound;
+}
 
 // A latch a test seam blocks on. The wait has a real-time bound, so a regression fails the case instead of hanging it.
 struct Latch {
@@ -393,5 +457,30 @@ inline std::string time_stamp_of(const std::vector<alpacacore::DeviceState>& sta
 inline std::string time_stamp_of(const alpacacore::AlpacaDriver& driver) {
     return time_stamp_of(driver.get_device_state());
 }
+
+/// A log sink for one case: @p on_message sees every message at @p level and above, on the thread that logs it, and
+/// may block or throw there (a test seam to hold a thread at a log line). The sink and level in force before are
+/// restored when the case ends, however it ends.
+class CaseLogSink {
+public:
+    CaseLogSink(alpacacore::logging::LogLevel level,
+                std::function<void(alpacacore::logging::LogLevel, std::string_view)> on_message)
+        : previous_sink_(alpacacore::logging::get_log_sink()), previous_level_(alpacacore::logging::get_log_level()) {
+        alpacacore::logging::set_log_level(level);
+        alpacacore::logging::set_log_sink([fn = std::move(on_message)](alpacacore::logging::LogLevel l,
+                                                                       std::string_view,
+                                                                       std::string_view m) { fn(l, m); });
+    }
+    ~CaseLogSink() {
+        alpacacore::logging::set_log_sink(previous_sink_);
+        alpacacore::logging::set_log_level(previous_level_);
+    }
+    CaseLogSink(const CaseLogSink&) = delete;
+    CaseLogSink& operator=(const CaseLogSink&) = delete;
+
+private:
+    alpacacore::logging::LogSink previous_sink_;
+    alpacacore::logging::LogLevel previous_level_;
+};
 
 }  // namespace alpacacore::test

@@ -10,15 +10,23 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/gemini/gemini_focuser_driver.h>
 #include <alpacacore/vendor/gemini/gemini_protocol_wrapper.h>
 #include <alpacacore/version.h>
+#include <fcntl.h>
+#include <termios.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <functional>
+#include <stdexcept>
+#include <string>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -26,10 +34,35 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_gemini_focuser.h"
+#include "fake_usb_serial_tree.h"
 
 namespace {
 
 using alpacacore::test::require_alpaca_error;
+namespace gemini = alpacacore::vendor::gemini;
+
+// More than the wrapper's 32-byte reply cap, and more than the probe's 5-byte read, with no '#'.
+const std::string kOverflowReply(40, 'x');
+
+// Points enumerate_gemini_ports() at a fake tree for the case, and back at the real paths after.
+struct FocuserScanRoots {
+    explicit FocuserScanRoots(const alpacacore::test::FakeUsbSerialTree& tree) {
+        gemini::set_gemini_focuser_scan_hooks_for_testing({tree.roots()});
+    }
+    ~FocuserScanRoots() { gemini::set_gemini_focuser_scan_hooks_for_testing({}); }
+    FocuserScanRoots(const FocuserScanRoots&) = delete;
+    FocuserScanRoots& operator=(const FocuserScanRoots&) = delete;
+};
+
+// The message and code @p fn throws (code 0 when it returns).
+std::pair<int, std::string> error_of(const std::function<void()>& fn) {
+    try {
+        fn();
+    } catch (const alpacacore::AlpacaException& e) {
+        return {e.error_code(), e.what()};
+    }
+    return {0, ""};
+}
 
 } // namespace
 
@@ -470,4 +503,365 @@ TEST_CASE("Gemini protocol wrapper - EBADF on a command write is a lost link wit
     wrapper.disconnect();
     CHECK(wrapper.link_alive());
     CHECK(wrapper.link_fault().empty());  // decision 0009 rule 5: a Disconnect clears the reason
+}
+
+TEST_CASE("Gemini FakeGeminiFocuser - a reply override and a before-reply hook answer one command",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    gemini::GeminiProtocolWrapper wrapper;
+    gemini::ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    REQUIRE(wrapper.connect(config) == 311);
+
+    std::atomic<int> hooked{0};
+    fake.before_reply_to(":13#", [&] { ++hooked; });
+    fake.set_reply_override(":11#", "O0#");
+    CHECK(wrapper.get_coil_power() == false);  // the fake's own answer is O1#
+    CHECK(hooked.load() == 0);
+    CHECK(wrapper.get_reverse_direction() == false);
+    CHECK(hooked.load() == 1);
+    CHECK(wrapper.get_reverse_direction() == false);
+    CHECK(hooked.load() == 1);  // one shot
+    fake.set_reply_override(":11#", "");
+    CHECK(wrapper.get_coil_power() == true);
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini protocol wrapper - every query and setting goes out as its own command",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    gemini::GeminiProtocolWrapper wrapper;
+    gemini::ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    REQUIRE(wrapper.connect(config) == 311);
+
+    CHECK(wrapper.get_coil_power() == true);
+    CHECK(wrapper.get_reverse_direction() == false);
+    CHECK(wrapper.get_temp_coefficient() == 0);
+    CHECK(wrapper.get_step_mode() == 1);
+    CHECK(wrapper.get_speed() == 2);
+
+    wrapper.set_max_position(40000);
+    wrapper.set_coil_power(true);
+    wrapper.set_reverse_direction(true);
+    wrapper.set_temperature_celsius();
+    wrapper.set_temp_coefficient(5);
+    wrapper.goto_home();
+    wrapper.set_step_mode(4);
+    wrapper.sync_position(1234);
+    wrapper.set_speed(1);
+    CHECK(wrapper.get_max_position() == 40000);  // the fake applied the :07, and the read waits behind every write
+
+    for (const char* cmd : {":07040000#", ":121#", ":141#", ":225#", ":28#", ":304#", ":311234#", ":1501#"}) {
+        INFO(cmd);
+        CHECK(fake.count(cmd) == 1);
+    }
+    CHECK(fake.count(":16#") == 2);  // one from the connect, one asked for
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini protocol wrapper - a reply its parser rejects throws DriverException for every query",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    gemini::GeminiProtocolWrapper wrapper;
+    gemini::ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    REQUIRE(wrapper.connect(config) == 311);
+
+    const std::vector<std::pair<const char*, std::function<void()>>> queries = {
+        {":00#", [&] { (void)wrapper.get_position(); }},
+        {":01#", [&] { (void)wrapper.is_moving(); }},
+        {":03#", [&] { (void)wrapper.get_firmware_version(); }},
+        {":06#", [&] { (void)wrapper.get_temperature(); }},
+        {":08#", [&] { (void)wrapper.get_max_position(); }},
+        {":11#", [&] { (void)wrapper.get_coil_power(); }},
+        {":13#", [&] { (void)wrapper.get_reverse_direction(); }},
+        {":24#", [&] { (void)wrapper.get_temp_comp_enabled(); }},
+        {":26#", [&] { (void)wrapper.get_temp_coefficient(); }},
+        {":29#", [&] { (void)wrapper.get_step_mode(); }},
+        {":43#", [&] { (void)wrapper.get_speed(); }},
+    };
+    for (const auto& [cmd, query] : queries) {
+        INFO(cmd);
+        fake.set_reply_override(cmd, "?x#");
+        const auto [code, what] = error_of(query);
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(what.rfind("Failed to parse", 0) == 0);
+        CHECK(what.find("?x#") != std::string::npos);
+    }
+    CHECK(wrapper.is_connected());
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini protocol wrapper - a reply past the read cap throws Response too long",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    gemini::GeminiProtocolWrapper wrapper;
+    gemini::ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    REQUIRE(wrapper.connect(config) == 311);
+    fake.set_reply_override(":00#", kOverflowReply);
+    const auto [code, what] = error_of([&] { (void)wrapper.get_position(); });
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(what == "Response too long");
+    CHECK(wrapper.link_alive());
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini protocol wrapper - each listed baud rate sets the line, any other falls back to 9600",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    const std::vector<std::pair<int, speed_t>> rates = {
+        {19200, B19200}, {38400, B38400}, {57600, B57600}, {115200, B115200}, {4800, B9600}};
+    for (const auto& [rate, speed] : rates) {
+        INFO(rate);
+        gemini::GeminiProtocolWrapper wrapper;
+        gemini::ConnectionConfig config;
+        config.serial_port = fake.slave_path();
+        config.baud_rate = rate;
+        REQUIRE(wrapper.connect(config) == 311);
+        struct termios tty {};
+        REQUIRE(tcgetattr(fake.keepalive_fd(), &tty) == 0);  // the keep-alive fd shares the driver's termios
+        CHECK(cfgetospeed(&tty) == speed);
+        wrapper.disconnect();
+    }
+}
+
+TEST_CASE("Gemini protocol wrapper - a write that fails without losing the port throws DriverException",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    gemini::GeminiProtocolWrapper wrapper;
+    gemini::ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    REQUIRE(wrapper.connect(config) == 311);
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));  // a 4-byte write is EINVAL, not a loss errno
+
+    const auto [code, what] = error_of([&] { (void)wrapper.get_position(); });
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(what == "Write failed: " + alpacacore::util::errno_string(EINVAL));
+    CHECK(wrapper.link_alive());
+    CHECK(wrapper.is_connected());
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini protocol wrapper - a port that stops taking writes after the handshake still connects",
+          "[gemini][focuser][unit][fake][link-lost]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    gemini::GeminiProtocolWrapper wrapper;
+    gemini::ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    std::atomic<bool> swapped{false};
+    // Read-only from the handshake on: the :03# reply still reads, the :16# and :1502# writes meet EBADF.
+    fake.before_reply_to(":03#", [&] {
+        const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+        swapped.store(fd >= 0 && alpacacore::test::replace_fd_on_tty(fd, fake.slave_path(), O_RDONLY));
+    });
+
+    CHECK(wrapper.connect(config) == 311);
+    REQUIRE(swapped.load());
+    CHECK(wrapper.is_connected());
+    CHECK(fake.count(":16#") == 0);    // the Celsius write failed and was skipped
+    CHECK(fake.count(":1502#") == 0);  // so was the speed write
+    // The next exchange meets the same fd and reports the loss.
+    const auto [code, what] = error_of([&] { (void)wrapper.get_position(); });
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what == "Serial link lost (errno 9)");
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini Focuser Driver - a handshake that never parses fails the connect without a rescan",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    fake.set_reply_override(":03#", kOverflowReply);  // each attempt throws Response too long at once
+    std::atomic<int> resolves{0};
+    auto driver = gemini::create_gemini_focuser_deferred(0, [&] {
+        ++resolves;
+        gemini::ConnectionConfig config;
+        config.serial_port = fake.slave_path();
+        return config;
+    });
+
+    const auto [code, what] = error_of([&] { driver->set_connected(true); });
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what == "Gemini focuser handshake failed after 3 attempts");
+    CHECK(fake.count(":03#") == 3);
+    CHECK(resolves.load() == 1);
+    // The second connect retries the port the first one resolved: a present port that answers wrong is not
+    // stale, so no scan runs.
+    CHECK(error_of([&] { driver->set_connected(true); }).first == alpacacore::AlpacaError::NotConnected);
+    CHECK(fake.count(":03#") == 6);
+    CHECK(resolves.load() == 1);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("Gemini Focuser Driver - DeviceFirmware is the connect's firmware read, empty when that read fails",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    auto driver = gemini::create_gemini_focuser(0, fake.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_device_firmware() == std::optional<std::string>("311"));
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+
+    // The handshake's :03# answers; the firmware query's :03# right after it does not parse.
+    fake.before_reply_to(":03#", [&] { fake.set_reply_override(":03#", "?x#"); });
+    driver->set_connected(true);
+    CHECK(driver->get_connected());  // a failed firmware query does not fail the connect
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+    driver->set_connected(false);
+}
+
+TEST_CASE("Gemini Focuser Driver - connected, StepSize is PropertyNotImplemented and a Move below 0 goes to 0",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    auto driver = gemini::create_gemini_focuser(0, fake.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_step_size(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+
+    driver->move(-25);
+    CHECK(alpacacore::test::wait_until([&] { return fake.count(":05") == 1; }));
+    CHECK(fake.count(":050#") == 1);
+    CHECK(fake.position() == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Gemini focuser deferred factory - an empty resolver is refused", "[gemini][focuser][unit]") {
+    require_alpaca_error([] { (void)gemini::create_gemini_focuser_deferred(0, {}); },
+                         alpacacore::AlpacaError::InvalidValue);
+}
+
+TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port counted or skipped, the rest refused",
+          "[gemini][focuser][unit][fake][scan]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    alpacacore::test::FakeGeminiFocuser found_by_id;    // by-id, and again as a raw node (probed once)
+    alpacacore::test::FakeGeminiFocuser found_raw;      // a raw node whose sysfs descriptor is a CH340
+    alpacacore::test::FakeGeminiFocuser garbage;        // answers the probe with no firmware
+    alpacacore::test::FakeGeminiFocuser sibling;        // a connected Gemini focuser holds it
+    alpacacore::test::FakeGeminiFocuser other;          // another kind of device holds it
+    alpacacore::test::FakeGeminiFocuser pulled;         // unplugged while the probe waits for the boot
+    alpacacore::test::FakeGeminiFocuser not_candidate;  // a raw node with no USB descriptor
+    garbage.set_reply_override(":03#", kOverflowReply);
+
+    tree.add_by_id_link("usb-1a86_USB_Serial_A-if00-port0", found_by_id.slave_path());
+    tree.add_by_id_link("usb-1a86_USB_Serial_B-if00-port0", (tree.dev() / "gone").string());
+    tree.add_by_id_link("usb-1a86_USB_Serial_C-if00-port0", tree.add_port("notatty", "1a86", "", "USB Serial"));
+    tree.add_by_id_link("usb-1a86_USB_Serial_D-if00-port0", garbage.slave_path());
+    tree.add_by_id_link("usb-1a86_USB_Serial_E-if00-port0", sibling.slave_path());
+    tree.add_by_id_link("usb-1a86_USB_Serial_F-if00-port0", other.slave_path());
+    tree.add_by_id_link("usb-1a86_USB_Serial_G-if00-port0", pulled.slave_path());
+    tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00-port0", found_raw.slave_path());  // not a candidate name
+    tree.add_linked_port("ttyUSB0", found_by_id.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB1", found_raw.slave_path(), "1a86", "", "USB Serial");
+    std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
+    FocuserScanRoots roots(tree);
+
+    gemini::GeminiProtocolWrapper holder;
+    gemini::ConnectionConfig config;
+    config.serial_port = sibling.slave_path();
+    REQUIRE(holder.connect(config) == 311);
+    auto claim = alpacacore::util::SerialPortClaim::acquire(other.slave_path(), alpacacore::util::SerialClaimKind::Link,
+                                                            "Other device");
+    REQUIRE(claim.held());
+
+    const auto pulled_before = alpacacore::test::fds_open_on(pulled.slave_path());
+    std::thread pull([&] {
+        // The probe has the port open and sleeps out the boot; its handshake write then meets the hangup.
+        if (alpacacore::test::wait_until(
+                [&] { return alpacacore::test::fds_open_on(pulled.slave_path()).size() > pulled_before.size(); },
+                std::chrono::seconds(10))) {
+            pulled.unplug();
+        }
+    });
+    const auto ports = gemini::enumerate_gemini_ports();
+    pull.join();
+
+    REQUIRE(ports.size() == 3);
+    CHECK(ports[0].port_path == found_by_id.slave_path());
+    CHECK(ports[0].device_id == "usb-1a86_USB_Serial_A-if00-port0");
+    CHECK(ports[0].firmware_version == 311);
+    CHECK(ports[1].port_path == sibling.slave_path());
+    CHECK(ports[1].firmware_version == 0);  // counted, never probed
+    CHECK(ports[2].port_path == found_raw.slave_path());
+    CHECK(ports[2].device_id.empty());
+    CHECK(ports[2].firmware_version == 311);
+    CHECK(found_by_id.count(":03#") == 1);  // the raw node of the same port was not probed again
+    CHECK(garbage.count(":03#") == 2);      // two attempts, neither a firmware reply
+    CHECK(sibling.count(":03#") == 1);      // the holder's own handshake only
+    CHECK(other.count(":03#") == 0);
+    CHECK(not_candidate.count(":03#") == 0);
+    CHECK(found_raw.count(":03#") == 1);  // not through its FTDI-named by-id link
+    holder.disconnect();
+}
+
+TEST_CASE("Gemini focuser auto-detect - resolves the focuser at its index, refuses none and an index past the scan",
+          "[gemini][focuser][unit][fake][scan]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FocuserScanRoots roots(tree);
+    const auto none = error_of([] { (void)gemini::resolve_gemini_focuser_by_index(0); });
+    CHECK(none.first == alpacacore::AlpacaError::NotConnected);
+    CHECK(none.second == alpacacore::util::serial_auto_detect_failed_message("Gemini/MyFocuserPro2 focuser"));
+
+    alpacacore::test::FakeGeminiFocuser fake;
+    tree.add_by_id_link("usb-1a86_USB_Serial-if00-port0", fake.slave_path());
+    const auto past = error_of([] { (void)gemini::resolve_gemini_focuser_by_index(1); });
+    CHECK(past.first == alpacacore::AlpacaError::InvalidValue);
+    CHECK(past.second == "Focuser index 1 out of range (detected 1)");
+
+    const auto config = gemini::resolve_gemini_focuser_by_index(0);
+    CHECK(config.serial_port == fake.slave_path());
+    CHECK(config.type == gemini::ConnectionType::Serial);
+}
+
+TEST_CASE("Gemini Focuser Driver - destroying a connected focuser whose disconnect throws logs it and does not throw",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    auto driver = gemini::create_gemini_focuser(0, fake.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    std::vector<std::string> warnings;
+    bool thrown = false;
+    {
+        // The teardown has run when it logs; a throw there leaves the destructor's catch to report it.
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                               if (message == "Focuser disconnected" && !thrown) {
+                                                   thrown = true;
+                                                   throw std::runtime_error("boom");
+                                               }
+                                               if (level == alpacacore::logging::LogLevel::Warn) {
+                                                   warnings.emplace_back(message);
+                                               }
+                                           });
+        CHECK_NOTHROW(driver.reset());
+    }
+    CHECK(thrown);
+    CHECK(std::find(warnings.begin(), warnings.end(), "Error during focuser destruction: boom") != warnings.end());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("Gemini Focuser Driver - a Disconnect recorded before the connect task runs keeps the focuser down",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    auto driver = gemini::create_gemini_focuser(0, fake.slave_path());
+    // Hold the connect task at its entry log line, before it reaches set_connected(true), so the synchronous
+    // disconnect below runs while the task is in flight and finds the focuser down (no thread-start race).
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    driver->set_connected(false);  // recorded for the task in flight, nothing to tear down
+    held.release();
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.commands().empty());  // the task consumed the disconnect and never opened the port
 }

@@ -123,8 +123,12 @@ struct Field {
     std::optional<T> min;
     std::optional<T> max;
 
-    FieldRef ref() const {
-        FieldRef r;
+    FieldRef ref() const { return fill(FieldRef{}); }
+
+private:
+    // @p r with this field's values, by value: a local returned by NRVO leaves its exception cleanup alone on the
+    // closing brace, which gcov counts as a line no test runs (#2896).
+    FieldRef fill(FieldRef r) const {
         r.key = key;
         r.role = role;
         r.required = required;

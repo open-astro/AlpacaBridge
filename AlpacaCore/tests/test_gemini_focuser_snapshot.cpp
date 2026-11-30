@@ -17,6 +17,7 @@
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/gemini/gemini_focuser_driver.h>
 #include <unistd.h>
@@ -768,4 +769,28 @@ TEST_CASE("Gemini Focuser Link - a Connect over a lost link reopens without a Di
     CHECK(driver->get_position() == 1700);
     CHECK(replugged.connects() == 1);
     REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
+TEST_CASE("Gemini Focuser Snapshot - a failed temperature poll that a Halt dropped keeps the last temperature",
+          "[gemini][focuser][snapshot][unit][fake]") {
+    GeminiRig rig;
+    REQUIRE(rig.connect());
+    CHECK(rig.driver().get_temperature() == Catch::Approx(12.5));
+
+    rig.fake().set_garbage_temperature(true);
+    std::atomic<bool> halted{false};
+    // The poll logs the failed read with no lock held; a Halt there is a write-through that drops this poll's
+    // frame, so the published frame still carries 12.5 while the read backs off.
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Debug, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.rfind("Focuser temperature read failed", 0) == 0 && !halted.exchange(true)) {
+                rig.driver().halt();
+            }
+        });
+    rig.tick();  // the failed read, its frame dropped by the Halt
+    REQUIRE(halted.load());
+    rig.tick();  // a backoff poll: no :06#, the last value kept
+    CHECK(rig.fake().count(":06#") == 2);
+    CHECK(rig.driver().get_temperature() == Catch::Approx(12.5));
+    CHECK(rig.fake().count(":27#") == 1);
 }

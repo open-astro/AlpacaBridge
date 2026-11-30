@@ -306,3 +306,81 @@ TEST_CASE("Attached devices: a throwing lister leaves the other vendors' results
     CHECK(list.devices[1].kind == AttachedKind::Camera);
     CHECK(list.devices[1].serial_number == "abc123");
 }
+
+// open-astro#2896
+TEST_CASE("Attached devices: a configured entry whose port field does not apply names no port", "[attached_devices]") {
+    test::FakeUsbSerialTree tree;
+    const auto ch340 = tree.add_port("ttyUSB0", "1a86", "", "USB Serial");
+    DeviceCatalog catalog = make_catalog();
+    // A schema whose port field names a discriminator the schema does not declare.
+    const DeviceKey bare{"theta", DeviceType::Focuser};
+    static const std::vector<FieldRef> bare_fields{kSerialPort.ref()};
+    add_schema(catalog, bare, bare_fields);
+
+    std::vector<ConfiguredDevice> configured;
+    DeviceConfig not_text;  // connectionType is not a string: it reads as empty, not "serial"
+    not_text.set("connectionType", std::int64_t{5});
+    not_text.set("portPath", canonical(ch340));
+    configured.push_back({kFocuser, 1, not_text});
+    DeviceConfig defaulted;  // no connectionType: the field's default "auto" applies
+    defaulted.set("portPath", canonical(ch340));
+    configured.push_back({kMount, 2, defaulted});
+    DeviceConfig undeclared;  // no connectionType and no such field: empty
+    undeclared.set("portPath", canonical(ch340));
+    configured.push_back({bare, 3, undeclared});
+
+    const auto list = list_attached_devices(catalog, configured, tree.roots());
+
+    const AttachedDevice* port = find_port(list, canonical(ch340));
+    REQUIRE(port != nullptr);
+    CHECK(port->configured_as.empty());
+}
+
+TEST_CASE("Attached devices: a port only an entry without a port field matches is not listed", "[attached_devices]") {
+    test::FakeUsbSerialTree tree;
+    tree.add_port("ttyUSB0", "0403", "FTDI", "FT232R USB UART");
+    DeviceCatalog catalog = make_catalog();
+    catalog.add_usb_serial_identity({kCamera, {"0403"}, {}});  // a camera entry has no PortPath field
+    const auto list = list_attached_devices(catalog, {}, tree.roots());
+    CHECK(list.devices.empty());
+}
+
+TEST_CASE("Attached devices: an adapter with no by-id link and no descriptor strings is named by its node",
+          "[attached_devices]") {
+    test::FakeUsbSerialTree tree;
+    const auto node = tree.add_port("ttyUSB4", "1a86", "", "");
+    const DeviceCatalog catalog = make_catalog();
+    const auto list = list_attached_devices(catalog, {}, tree.roots());
+    const AttachedDevice* port = find_port(list, canonical(node));
+    REQUIRE(port != nullptr);
+    CHECK(port->name == "ttyUSB4");
+}
+
+TEST_CASE("Attached devices: a camera entry with a cameraName field gets the listed camera's name",
+          "[attached_devices]") {
+    test::FakeUsbSerialTree tree;
+    DeviceCatalog catalog;
+    static const Field<std::string> kCameraName{.key = "cameraName", .default_value = ""};
+    static const std::vector<FieldRef> fields{kCameraIndex.ref(), kSerialNumber.ref(), kCameraName.ref()};
+    add_schema(catalog, kCamera, fields);
+    catalog.add_camera_lister("epsilon", [] { return std::vector<AttachedCamera>{{2, "ASI2600MM Pro", "s1"}}; });
+    const auto list = list_attached_devices(catalog, {}, tree.roots());
+    REQUIRE(list.devices.size() == 1);
+    REQUIRE(list.devices[0].candidates.size() == 1);
+    CHECK(config_string(list.devices[0].candidates[0].config, "cameraName") == "ASI2600MM Pro");
+    CHECK(config_string(list.devices[0].candidates[0].config, "serialNumber") == "s1");
+}
+
+TEST_CASE("Attached devices: a lister that throws a non-std exception is reported as an unknown error",
+          "[attached_devices]") {
+    test::FakeUsbSerialTree tree;
+    DeviceCatalog catalog = make_catalog();
+    catalog.add_hid_lister(kHid, []() -> std::vector<AttachedHidDevice> { throw 7; });
+    catalog.add_camera_lister("epsilon", []() -> std::vector<AttachedCamera> { throw 7; });
+    const auto list = list_attached_devices(catalog, {}, tree.roots());
+    REQUIRE(list.errors.size() == 2);
+    CHECK(list.errors[0].source == "delta HID lister");
+    CHECK(list.errors[0].message == "unknown error");
+    CHECK(list.errors[1].source == "epsilon camera lister");
+    CHECK(list.errors[1].message == "unknown error");
+}

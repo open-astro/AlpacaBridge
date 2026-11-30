@@ -6597,10 +6597,13 @@ TEST_CASE("SkyWatcher async - SiteLatitude crossing inside the pulse-end restart
     REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3s));
     const char north_dir = mount.axis_dir(1);
     const int stops_before = mount.stop_count(1);
+    const int starts_before = mount.start_count(1);
 
-    driver->pulse_guide(2, 1000);                                                   // East
-    REQUIRE(wait_until([&] { return mount.stop_count(1) > stops_before; }, 5s));    // the dispatch stop
-    mount.hold_running(1, true);  // the pulse-end stop-wait cannot finish
+    driver->pulse_guide(2, 1000);  // East
+    // The dispatch ":J" comes after its stop-wait read the axis stopped; its ":K" alone does not show that.
+    REQUIRE(wait_until([&] { return mount.start_count(1) > starts_before; }, 5s));
+    REQUIRE(mount.stop_count(1) == stops_before + 1);  // the dispatch stop
+    mount.hold_running(1, true);                       // the pulse-end stop-wait cannot finish
     REQUIRE(wait_until([&] { return mount.stop_count(1) > stops_before + 1; }, 5s));
     // The pulse holds RA, so the setter skips it: the restart must notice.
     driver->set_site_latitude(-33.856784);

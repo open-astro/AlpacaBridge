@@ -636,3 +636,384 @@ TEST_CASE("FakeSerialStreamer - cover mode opens and closes the cover after the 
     CHECK(std::chrono::steady_clock::now() - start >= kCloseTravel);
     CHECK_NOTHROW(driver->set_connected(false));
 }
+
+// ---------------------------------------------------------------------------
+// Issue #2893: every line of the WandererCover wrapper and driver, through
+// fakes: the auto-detect scan over a fake /dev and sysfs tree, the wrapper's
+// own guards, writes and reads that fail without losing the port, and the
+// loss and connect races held at a test seam instead of a timing window.
+// ---------------------------------------------------------------------------
+
+#include <alpacacore/util/serial_io.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_protocol_wrapper.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstdint>
+#include <future>
+#include <set>
+
+#include "deferred_connect_cases.h"
+
+namespace {
+
+namespace wanderer = alpacacore::vendor::wandererastro;
+using alpacacore::test::alpaca_error_message;
+using alpacacore::test::wait_until;
+
+// A WandererCover frame with another firmware and a lit panel: brightness 120.
+const char* const kLitCoverFrame = "WandererCoverV4ProA20250504A10.0A270.0A10.0A12.5A120A0A0\n";
+
+wanderer::ConnectionConfig cover_config(const std::string& port, int timeout_s = 3) {
+    wanderer::ConnectionConfig config;
+    config.serial_port = port;
+    config.serial_timeout_s = timeout_s;
+    return config;
+}
+
+// The fd a connect just opened on @p port, from the fds taken before it.
+int wrapper_fd(const std::string& port, const std::set<int>& before) {
+    return alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
+}
+
+// Gives an eventfd stand-in a count, so the reader's next read fails with EINVAL (not a lost link).
+bool make_eventfd_readable(int fd) {
+    const std::uint64_t one = 1;
+    return ::write(fd, &one, sizeof(one)) == static_cast<ssize_t>(sizeof(one));
+}
+
+}  // namespace
+
+// Falsified by: wandererastro_protocol_wrapper.cpp enumerate_wanderer_ports() not adding a by-id port to `probed`,
+// so its raw node is probed again and the cover is listed twice.
+TEST_CASE("WandererAstro Cover scan - lists covers by-id and by raw node and skips what it must not open",
+          "[wandererastro][covercalibrator][autodetect]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
+    alpacacore::test::FakeSerialStreamer by_id(kCoverFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer raw(kLitCoverFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer unnamed(kCoverFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer ftdi(kCoverFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368A20260124A2ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n",
+                                               std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer other_held(kCoverFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer sibling(kCoverFrame, std::chrono::milliseconds(20));
+
+    // By-id: a cover; a candidate name on a node that is no tty; a dangling link; a name that is no CH340.
+    tree.add_linked_port("ttyUSB0", by_id.slave_path(), "1a86", "", "USB Serial", "usb-1a86_USB_Serial-if00-port0");
+    const std::string not_a_tty = tree.add_port("ttyUSB2", "1a86", "", "USB Serial", "usb-1a86_CH340_file-if00");
+    tree.add_by_id_link("usb-1a86_USB_Serial_gone-if00", (tree.dev() / "ttyUSB_gone").string());
+    tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00", unnamed.slave_path());
+    // Raw nodes: another cover; an FTDI adapter; a wheel; a port another kind holds; one a connected cover holds.
+    tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB2.0-Serial");
+    tree.add_linked_port("ttyUSB3", ftdi.slave_path(), "0403", "FTDI", "FT232R USB UART");
+    tree.add_linked_port("ttyUSB4", wheel.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB5", other_held.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB6", sibling.slave_path(), "1a86", "", "USB Serial");
+    auto claim = util::SerialPortClaim::acquire(other_held.slave_path(), util::SerialClaimKind::Link, "Other device");
+    REQUIRE(claim);
+    auto connected = wanderer::create_wandererastro_covercalibrator(1, sibling.slave_path());
+    connected->set_connected(true);
+    REQUIRE(connected->get_connected());
+
+    const auto found = wanderer::enumerate_wanderer_ports();
+    REQUIRE(found.size() == 3);
+    CHECK(found[0].port_path == by_id.slave_path());
+    CHECK(found[0].device_id == "usb-1a86_USB_Serial-if00-port0");
+    CHECK(found[0].model == "WandererCoverV4Pro");
+    CHECK(found[0].firmware_version == 20240301);
+    CHECK(found[1].port_path == raw.slave_path());
+    CHECK(found[1].device_id.empty());
+    CHECK(found[1].firmware_version == 20250504);
+    // The connected cover keeps its place unprobed: port only.
+    CHECK(found[2].port_path == sibling.slave_path());
+    CHECK(found[2].model.empty());
+    CHECK(found[2].firmware_version == 0);
+    CHECK_FALSE(util::is_serial_port_in_use(not_a_tty));
+    CHECK(connected->get_connected());  // the scan never touched the connected cover's stream
+    connected->set_connected(false);
+}
+
+// Falsified by: wandererastro_protocol_wrapper.cpp probe_port() breaking out on a LinkDead read instead of backing
+// off until its deadline.
+TEST_CASE("WandererAstro Cover scan - a port that hangs up mid-probe is read until the probe's deadline",
+          "[wandererastro][covercalibrator][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
+    // Silent for the whole probe: the frame never comes before the cut.
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20), std::chrono::seconds(60));
+    const std::string port = cover.slave_path();
+    tree.add_linked_port("ttyUSB0", port, "1a86", "", "USB Serial");
+
+    const auto started = std::chrono::steady_clock::now();
+    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_ports(); });
+    REQUIRE(wait_until([&] { return alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
+    cover.sever_link();  // every later read of the probe fails with EIO
+    const auto found = scan.get();
+    CHECK(found.empty());
+    // A read error is no verdict: the probe keeps its 2.5 s window open, in case the stream comes back.
+    CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(2500));
+}
+
+// Falsified by: wandererastro_covercalibrator_driver.cpp set_connected not assigning the auto-detected port to
+// effective.serial_port, so the connect refuses an empty portPath.
+TEST_CASE("WandererAstro CoverCalibrator Driver - auto-detect picks the indexed cover and names what it found",
+          "[wandererastro][covercalibrator][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
+    auto none = wanderer::create_wandererastro_covercalibrator_by_index(0, 0);
+    none->connect();
+    REQUIRE(alpacacore::test::wait_connect_task_done(*none));
+    CHECK(none->get_last_connect_error().find("No WandererCover found on any serial port.") != std::string::npos);
+    CHECK_FALSE(none->get_connected());
+
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    tree.add_linked_port("ttyUSB0", cover.slave_path(), "1a86", "", "USB Serial");
+    auto second = wanderer::create_wandererastro_covercalibrator_by_index(0, 1);
+    CHECK(alpaca_error_message([&] { second->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
+          "Cover index 1 out of range (detected 1)");
+    auto first = wanderer::create_wandererastro_covercalibrator_by_index(0, 0);
+    first->set_connected(true);
+    CHECK(first->get_connected());
+    CHECK(alpacacore::util::is_serial_port_in_use(cover.slave_path()));
+    first->set_connected(false);
+}
+
+// Falsified by: wandererastro_protocol_wrapper.cpp reader_loop formatting an implausible firmware date as YYYY-MM-DD.
+TEST_CASE("WandererAstro Cover Protocol Wrapper - guards, a second connect and the firmware date",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    wanderer::WandererProtocolWrapper wrapper(clock);
+    // Disconnected: a command is refused by the wrapper itself, a negative brightness before anything.
+    require_alpaca_error([&] { wrapper.open_cover(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { wrapper.set_brightness(-1); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK_FALSE(wrapper.is_connected());
+
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    CHECK(wrapper.connect(cover_config(cover.slave_path())) == "WandererCoverV4Pro");
+    CHECK(wrapper.is_connected());
+    REQUIRE(wait_until([&] { return wrapper.get_firmware_date().has_value(); }, std::chrono::seconds(5)));
+    CHECK(*wrapper.get_firmware_date() == "2024-03-01");
+    require_alpaca_error([&] { wrapper.connect(cover_config(cover.slave_path())); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    CHECK(wrapper.is_connected());
+    wrapper.set_brightness(0);  // 0 is the off command
+    REQUIRE(wait_until([&] { return cover.received("9999"); }, std::chrono::seconds(5)));
+    wrapper.disconnect();
+    CHECK_FALSE(wrapper.get_firmware_date().has_value());
+
+    // A firmware integer that is no date is shown as it came.
+    alpacacore::test::FakeSerialStreamer odd("WandererCoverV4ProA20241399A10.0A270.0A10.0A12.5A0A0A0\n",
+                                             std::chrono::milliseconds(20));
+    wrapper.connect(cover_config(odd.slave_path()));
+    REQUIRE(wait_until([&] { return wrapper.get_firmware_date().has_value(); }, std::chrono::seconds(5)));
+    CHECK(*wrapper.get_firmware_date() == "20241399");
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_protocol_wrapper.cpp parse_status_line reading the firmware with std::atoi, so a
+// malformed numeric field passes as a frame.
+TEST_CASE("WandererAstro Cover Protocol Wrapper - a frame with a malformed number is no status",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    wanderer::WandererProtocolWrapper wrapper(clock);
+    alpacacore::test::FakeSerialStreamer cover("WandererCoverV4ProAx20240301A10.0A270.0A10.0A12.5A0A0A0\n",
+                                               std::chrono::milliseconds(20));
+    CHECK(alpaca_error_message([&] { wrapper.connect(cover_config(cover.slave_path(), 1)); },
+                               alpacacore::AlpacaError::NotConnected) ==
+          "No WandererCover status detected on " + cover.slave_path());
+    CHECK_FALSE(wrapper.get_status().valid);
+    cover.set_frame(kCoverFrame);
+    CHECK(wrapper.connect(cover_config(cover.slave_path())) == "WandererCoverV4Pro");
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_covercalibrator_driver.cpp calibrator_on's catch not restoring commanded_brightness_.
+TEST_CASE("WandererAstro CoverCalibrator Driver - a write or read that fails on a live port changes nothing it reports",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    using alpacacore::CalibratorState;
+    using alpacacore::CoverState;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(300));
+    const std::string port = cover.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, port, 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->calibrator_on(100);
+    REQUIRE(driver->get_cover_state() == CoverState::Closed);
+    const int fd = wrapper_fd(port, before);
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));  // a 5-byte write fails with EINVAL, a healthy port's
+
+    const std::string failed = "Serial write failed: " + alpacacore::util::errno_string(EINVAL);
+    CHECK(alpaca_error_message([&] { driver->open_cover(); }, alpacacore::AlpacaError::DriverException) == failed);
+    CHECK(alpaca_error_message([&] { driver->close_cover(); }, alpacacore::AlpacaError::DriverException) == failed);
+    CHECK(alpaca_error_message([&] { driver->calibrator_on(50); }, alpacacore::AlpacaError::DriverException) == failed);
+    CHECK(alpaca_error_message([&] { driver->set_brightness(10); }, alpacacore::AlpacaError::DriverException) ==
+          failed);
+    CHECK(alpaca_error_message([&] { driver->calibrator_off(); }, alpacacore::AlpacaError::DriverException) == failed);
+    CHECK(driver->get_cover_state() == CoverState::Closed);  // no move was commanded
+    CHECK(driver->get_calibrator_state() == CalibratorState::Ready);
+    CHECK(driver->get_brightness() == 100);
+    CHECK(driver->get_connected());
+
+    // A read that fails the same way is named in the silence fault, and the link stays up.
+    REQUIRE(make_eventfd_readable(fd));
+    REQUIRE(clock.wait_for_now_calls(clock.now_calls() + 2, std::chrono::seconds(5)));
+    REQUIRE(alpacacore::test::wanderer::advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    CHECK(driver->get_link_fault().find("last read error: " + alpacacore::util::errno_string(EINVAL)) !=
+          std::string::npos);
+    CHECK(driver->get_connected());
+    CHECK_NOTHROW(driver->set_connected(false));
+}
+
+// Falsified by: wandererastro_protocol_wrapper.cpp reader_loop not re-checking link_lost_ before it stores a frame,
+// so a frame read across a write's loss refills the cleared cache.
+TEST_CASE("WandererAstro Cover Protocol Wrapper - a frame read across a write's loss leaves the cache cleared",
+          "[wandererastro][covercalibrator][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    const std::string port = cover.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    wanderer::WandererProtocolWrapper wrapper(clock);
+    std::atomic<int> fd{-1};
+    std::atomic<bool> armed{false};
+    std::atomic<int> write_code{0};
+    std::atomic<bool> fired{false};
+    // On a frame's last byte: the fd keeps reading but no longer writes, and a command meets that as a loss.
+    wrapper.set_byte_hook_for_testing([&](char ch) {
+        if (ch != '\n' || !armed.exchange(false)) return;
+        alpacacore::test::replace_fd_on_tty(fd.load(), port, O_RDONLY);
+        write_code.store(alpacacore::test::worker_code_of([&] { wrapper.open_cover(); }));
+        fired.store(true);
+    });
+    wrapper.connect(cover_config(port));
+    fd.store(wrapper_fd(port, before));
+    REQUIRE(fd.load() >= 0);
+    armed.store(true);
+
+    REQUIRE(wait_until([&] { return fired.load(); }, std::chrono::seconds(5)));
+    CHECK(write_code.load() == alpacacore::AlpacaError::NotConnected);
+    REQUIRE(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK_FALSE(wrapper.get_status().valid);
+    CHECK(wrapper.link_fault() == "Serial link lost (errno 9)");
+    CHECK(alpaca_error_message([&] { wrapper.close_cover(); }, alpacacore::AlpacaError::NotConnected) ==
+          "WandererCover link lost; Connect again once the cover is back");
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_protocol_wrapper.cpp end_link_from_reader not returning when a write already latched
+// the loss, so the stale fault's reason replaces the write's.
+TEST_CASE("WandererAstro Cover Protocol Wrapper - a write's loss keeps its reason when the fault goes stale after it",
+          "[wandererastro][covercalibrator][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    const std::string port = cover.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    wanderer::WandererProtocolWrapper wrapper(clock);
+    std::atomic<int> fd{-1};
+    std::atomic<bool> armed{false};
+    std::atomic<bool> fired{false};
+    // On the first byte after the silence: the write latches a loss, and in the same pass the fault is stale.
+    wrapper.set_byte_hook_for_testing([&](char) {
+        if (!armed.exchange(false)) return;
+        alpacacore::test::replace_fd_on_tty(fd.load(), port, O_RDONLY);
+        (void)alpacacore::test::worker_code_of([&] { wrapper.open_cover(); });
+        clock.advance(alpacacore::util::kLinkStalenessBound);
+        fired.store(true);
+    });
+    wrapper.connect(cover_config(port));
+    fd.store(wrapper_fd(port, before));
+    REQUIRE(fd.load() >= 0);
+    cover.set_muted(true);
+    REQUIRE(alpacacore::test::wanderer::drain_after_mute(cover, clock));
+    REQUIRE(alpacacore::test::wanderer::advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    REQUIRE(wrapper.link_fault().has_value());  // faulted, not lost
+    armed.store(true);
+    cover.set_muted(false);
+
+    REQUIRE(wait_until([&] { return fired.load(); }, std::chrono::seconds(5)));
+    REQUIRE(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK(wrapper.link_fault() == "Serial link lost (errno 9)");
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_covercalibrator_driver.cpp set_connected not checking protocol_.link_alive() after the
+// wrapper connect, so a session that died on the way up is published.
+TEST_CASE("WandererAstro CoverCalibrator Driver - a link lost between the wrapper connect and the publish fails it",
+          "[wandererastro][covercalibrator][unit][fake][link-lost]") {
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    const std::string port = cover.slave_path();
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, port);
+    std::atomic<bool> cut{false};
+    // The wrapper logs its connect on the connect thread before the driver checks the link: pull the cable there.
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.rfind("Connected to WandererCoverV4Pro", 0) != 0) return;
+            cover.sever_link();
+            cut.store(wait_until([&] { return !driver->get_link_fault().empty(); }, std::chrono::seconds(5)));
+        });
+    CHECK(alpaca_error_message([&] { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
+          "WandererCover link lost during connect");
+    CHECK(cut.load());
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());  // a connect that never completed is not a lost session
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
+// Falsified by: wandererastro_covercalibrator_driver.cpp set_connected not seeding calibrator_engaged_ from a lit
+// panel's first frame.
+TEST_CASE("WandererAstro CoverCalibrator Driver - a panel already lit connects Ready at its brightness",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(kLitCoverFrame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_calibrator_state() == alpacacore::CalibratorState::Ready);
+    CHECK(driver->get_brightness() == 120);
+    CHECK_FALSE(driver->get_calibrator_changing());
+    CHECK(driver->get_device_firmware() == "2025-05-04");
+    driver->set_connected(false);
+}
+
+// Falsified by: wandererastro_covercalibrator_driver.cpp cover_state_locked reporting Closed for an idle cover at
+// neither end.
+TEST_CASE("WandererAstro CoverCalibrator Driver - an idle cover between its ends reads Unknown",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover("WandererCoverV4ProA20240301A10.0A270.0A140.0A12.5A0A0A0\n",
+                                               std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_cover_state() == alpacacore::CoverState::Unknown);
+    CHECK_FALSE(driver->get_cover_moving());
+    driver->set_connected(false);
+}
+
+// Falsified by: wandererastro_covercalibrator_driver.cpp set_connected not returning when the connect task consumes a
+// pending disconnect.
+TEST_CASE("WandererAstro CoverCalibrator Driver - a Disconnect recorded before the connect task runs keeps it down",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path());
+    // Hold the connect task at its entry log line, before it reaches set_connected(true), so the synchronous
+    // disconnect below runs while the task is in flight and finds the cover down (no thread-start race).
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    driver->set_connected(false);  // recorded for the task in flight, nothing to tear down
+    held.release();
+    CHECK(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(cover.slave_path()));
+    CHECK(cover.commands().empty());
+}

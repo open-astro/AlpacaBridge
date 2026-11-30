@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <array>
@@ -148,12 +149,25 @@ bool probe_gemini_pdh_port(const std::string& port_path);
 
 /// Test seam for the driver's port search: @p on_probe sees every
 /// probe_gemini_pdh_port() call; @p enumerate, when set, replaces
-/// enumerate_gemini_pdh_ports(). Empty members restore the real behaviour.
+/// enumerate_gemini_pdh_ports(). @p roots is where the real scan looks.
+/// Default members restore the real behaviour.
 struct GeminiPdhScanHooks {
     std::function<void(const std::string&)> on_probe;
     std::function<std::vector<GeminiPdhPortInfo>()> enumerate;
+    catalog::AttachedDeviceRoots roots;
 };
 void set_gemini_pdh_scan_hooks_for_testing(GeminiPdhScanHooks hooks);
+
+/// Test seam: points inside the wrapper where a case sequences what would otherwise be a race. Each runs with no
+/// wrapper lock held except @p before_version_request, which runs inside connect() (transition lock only), after
+/// its last link check and before the >V# write. @p reader_pass runs on the reader thread after each top-of-loop
+/// link check, before the read. @p on_disconnect runs first in disconnect() and may throw. Empty members do nothing.
+struct GeminiPdhWrapperHooks {
+    std::function<void()> before_version_request;
+    std::function<void()> reader_pass;
+    std::function<void()> on_disconnect;
+};
+void set_gemini_pdh_wrapper_hooks_for_testing(GeminiPdhWrapperHooks hooks);
 
 /**
  * @brief Check whether a >H# reply identifies a Gemini power hub.

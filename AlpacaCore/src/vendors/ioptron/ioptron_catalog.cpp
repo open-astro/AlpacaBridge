@@ -88,6 +88,7 @@ std::unique_ptr<AlpacaDriver> create_telescope(const DeviceConfig& config, int d
         telescope->set_focal_length(focal);
     }
     telescope->set_allow_raw_motion_commands(config.get(kIoptronAllowRawMotionCommands));
+    vendor::ioptron::set_accept_low_altitude_limit(*telescope, config.get(kIoptronAcceptLowAltitudeLimit));
     if (elevation) {
         telescope->set_site_elevation(*elevation);
     }

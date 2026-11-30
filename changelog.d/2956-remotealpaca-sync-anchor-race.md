@@ -1,0 +1,2 @@
+### Fixed (tests)
+- **remotealpaca Telescope sync-anchor case no longer races the poll** (issue #2956): "a sync anchors the model at the synced position" read Declination at the exact time the next poll was due, so under load the poll measured the scripted mount (which does not take the sync) first and the read saw 30.04, not 40.01. The case now reads half a second after the sync, before the next poll.

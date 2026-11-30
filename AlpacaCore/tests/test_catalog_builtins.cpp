@@ -27,6 +27,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -44,6 +45,10 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "loopback_http_server.h"
+
+#ifdef ALPACACORE_ENABLE_IOPTRON
+#include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+#endif
 
 using namespace alpacacore;
 using namespace alpacacore::catalog;
@@ -2221,7 +2226,7 @@ TEST_CASE("Builtin catalog - a saved Celestron CGX entry without a connection ty
 #endif
 }
 
-TEST_CASE("Builtin catalog - Celestron CGX over WiFi needs the adapter's numeric address",
+TEST_CASE("Builtin catalog - Celestron CGX over WiFi takes the adapter's address or host name",
           "[catalog][celestron][unit]") {
     DeviceCatalog catalog;
     register_builtin_schemas(catalog);
@@ -2234,27 +2239,27 @@ TEST_CASE("Builtin catalog - Celestron CGX over WiFi needs the adapter's numeric
         config.set("siteLongitude", -75.0);
         return config;
     };
-    for (const char* host : {"1.2.3.4", "192.168.4.37", "fe80::1", "::1"}) {
-        INFO(host);
-        CHECK_FALSE(catalog.normalize(kCelestronKey, wifi_with(host), Source::Api).rejection.has_value());
-    }
-
-    const std::string numeric_only =
-        "Celestron CGX over WiFi needs the SkyPortal adapter's numeric IPv4 or IPv6 address "
-        "(1.2.3.4 on the adapter's own network)";
-    for (const std::string& host : {std::string("skyportal.local"), std::string("1.2.3"), std::string("1.2.3.4:2000"),
-                                    std::string("fe80::1%eth0"), std::string("1.2.3.4\0evil", 12)}) {
+    // The wrapper looks a name up inside the connect timeout since #2712, so the catalog takes one too.
+    for (const char* host : {"1.2.3.4", "192.168.4.37", "fe80::1", "::1", "cgx.local", "skyportal.local"}) {
         INFO(host);
         const auto api = catalog.normalize(kCelestronKey, wifi_with(host), Source::Api);
-        REQUIRE(api.rejection.has_value());
-        CHECK(*api.rejection == numeric_only);
-        // A saved one is kept, so it stays listed and editable (#380); its connect then fails on the address.
-        const auto persisted = catalog.normalize(kCelestronKey, wifi_with(host), Source::Persisted);
-        CHECK_FALSE(persisted.rejection.has_value());
-        CHECK(string_at(persisted.config, "host") == host);
-        REQUIRE(persisted.warnings.size() == 1);
-        CHECK(persisted.warnings[0] == numeric_only);
+        CHECK_FALSE(api.rejection.has_value());
+        CHECK(api.warnings.empty());
+        CHECK(string_at(api.config, "host") == host);
     }
+
+    // The lookup reads up to a NUL, so "1.2.3.4\0evil" would reach 1.2.3.4: it is refused.
+    const std::string with_nul("1.2.3.4\0evil", 12);
+    const std::string nul_refusal = "Celestron CGX over WiFi: the host must not contain a NUL character";
+    const auto api = catalog.normalize(kCelestronKey, wifi_with(with_nul), Source::Api);
+    REQUIRE(api.rejection.has_value());
+    CHECK(*api.rejection == nul_refusal);
+    // A saved one is kept, so it stays listed and editable (#380).
+    const auto persisted = catalog.normalize(kCelestronKey, wifi_with(with_nul), Source::Persisted);
+    CHECK_FALSE(persisted.rejection.has_value());
+    CHECK(string_at(persisted.config, "host") == with_nul);
+    REQUIRE(persisted.warnings.size() == 1);
+    CHECK(persisted.warnings[0] == nul_refusal);
 
     const auto empty = catalog.normalize(kCelestronKey, wifi_with(""), Source::Api);
     REQUIRE(empty.rejection.has_value());
@@ -3019,6 +3024,27 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
         CHECK(std::string(e.what()).find("ToupTek StellaVita switch not built") != std::string::npos);
     }
 #endif
+#endif
+}
+
+// attachedcameras?vendor=touptek / playerone (#2313): a built vendor registers its camera lister. Only the
+// registration is checked here; the listers run over the vendors' fake C libraries in their *_c_api_tests.
+TEST_CASE("Builtin catalog - ToupTek and Player One register a camera lister only when built",
+          "[catalog][touptek][playerone][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto vendors = catalog.camera_lister_vendors();
+    const auto has = [&vendors](const char* vendor) {
+        return std::find(vendors.begin(), vendors.end(), vendor) != vendors.end();
+    };
+#ifdef ALPACACORE_ENABLE_TOUPTEK
+    CHECK(has("touptek"));
+#else
+    CHECK_FALSE(has("touptek"));
+#endif
+#ifdef ALPACACORE_ENABLE_PLAYERONE
+    CHECK(has("playerone"));
+#else
+    CHECK_FALSE(has("playerone"));
 #endif
 }
 
@@ -4067,7 +4093,8 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the iOptron devi
     CHECK(keys_of(find_view(views, kIoptronTelescopeKey)) ==
           std::vector<std::string>{"connectionType", "mountIndex", "portPath", "baudRate", "host", "tcpPort",
                                    "responseTimeoutMs", "siteLatitude", "siteLongitude", "siteElevation",
-                                   "syncTimeOnConnect", "apertureDiameter", "focalLength", "allowRawMotionCommands"});
+                                   "syncTimeOnConnect", "apertureDiameter", "focalLength", "allowRawMotionCommands",
+                                   "acceptLowAltitudeLimit"});
     CHECK(keys_of(find_view(views, kIoptronSwitchKey)) ==
           std::vector<std::string>{"gpioChip", "pwmFrequencyHz", "ports", "powerOnState"});
     CHECK(keys_of(find_view(views, kIoptronFocuserKey)) ==
@@ -4141,6 +4168,12 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
         auto allowed = catalog.create(kIoptronTelescopeKey, config, 3);
         REQUIRE(allowed != nullptr);
         CHECK(dynamic_cast<TelescopeDriver&>(*allowed).allow_raw_motion_commands());
+        // #2766: the "Accept a low altitude limit" override is off unless the config turns it on.
+        CHECK_FALSE(alpacacore::vendor::ioptron::accept_low_altitude_limit(dynamic_cast<TelescopeDriver&>(*telescope)));
+        config.set("acceptLowAltitudeLimit", true);
+        auto accepting = catalog.create(kIoptronTelescopeKey, config, 3);
+        REQUIRE(accepting != nullptr);
+        CHECK(alpacacore::vendor::ioptron::accept_low_altitude_limit(dynamic_cast<TelescopeDriver&>(*accepting)));
     }
     DeviceConfig serial_focuser;
     serial_focuser.set("connectionType", std::string{"serial"});

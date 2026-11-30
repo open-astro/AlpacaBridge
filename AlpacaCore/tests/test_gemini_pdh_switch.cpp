@@ -15,8 +15,11 @@
 #include <alpacacore/vendor/gemini/gemini_pdh_switch_driver.h>
 #include <alpacacore/version.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <functional>
+#include <stdexcept>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -305,18 +308,27 @@ TEST_CASE("Gemini PDH Protocol Wrapper - Status frame parsing", "[gemini][switch
 // streamed frames vs. pending requests, and the commanded-value write paths.
 // ---------------------------------------------------------------------------
 
+#include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_port_registry.h>
+#include <fcntl.h>
 #include <time.h>
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
+#include "device_location_test_dir.h"
 #include "fake_gemini_pdh.h"
 #include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
 
 namespace {
 
@@ -331,7 +343,34 @@ std::unique_ptr<alpacacore::SwitchDriver> connect_fake_hub(const FakeGeminiPdh& 
     return driver;
 }
 
+using alpacacore::test::CaseLogSink;
 using alpacacore::test::wait_until;
+namespace gemini = alpacacore::vendor::gemini;
+
+std::pair<int, std::string> error_of(const std::function<void()>& fn) {
+    try {
+        fn();
+    } catch (const alpacacore::AlpacaException& e) {
+        return {e.error_code(), e.what()};
+    }
+    return {0, ""};
+}
+
+gemini::PdhConnectionConfig hub_config(const FakeGeminiPdh& hub) {
+    gemini::PdhConnectionConfig config;
+    config.serial_port = hub.slave_path();
+    return config;
+}
+
+// The wrapper's fd on the hub's port, given the fds open there before its connect.
+int wrapper_fd(const FakeGeminiPdh& hub, const std::set<int>& before) {
+    return alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(hub.slave_path()));
+}
+
+// Restores the real scan when a case ends, however it ends.
+struct PdhScanReset {
+    ~PdhScanReset() { gemini::set_gemini_pdh_scan_hooks_for_testing({}); }
+};
 
 }  // namespace
 
@@ -1090,4 +1129,383 @@ TEST_CASE("Gemini PDH Switch Driver - EBADF on the hub's fd loses the link with 
     CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::milliseconds(1000)));
     CHECK_NOTHROW(driver->set_connected(false));
     CHECK(driver->get_link_fault().empty());  // decision 0009 rule 5: a Disconnect clears the reason
+}
+
+TEST_CASE("Gemini PDH Protocol Wrapper - a second connect on a live wrapper is refused",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    require_alpaca_error([&] { wrapper.connect(hub_config(hub)); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(wrapper.is_connected());
+    CHECK(hub.count(">H#") == 1);  // the refused connect never reached the wire
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini PDH Protocol Wrapper - an unparseable firmware or first status frame refuses the connect",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    hub.set_reply_override(">V#", "*Vabc#");
+    auto [code, what] = error_of([&] { wrapper.connect(hub_config(hub)); });
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what == "Gemini power hub returned an unparseable firmware version: *Vabc");
+    CHECK_FALSE(wrapper.is_connected());
+
+    hub.set_reply_override(">V#", "");
+    hub.set_reply_override(">G#", "*Gbad#");
+    std::tie(code, what) = error_of([&] { wrapper.connect(hub_config(hub)); });
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what == "Gemini power hub returned an unparseable status frame: *Gbad");
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK_FALSE(wrapper.get_firmware().has_value());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(hub.slave_path()));
+}
+
+TEST_CASE("Gemini PDH Protocol Wrapper - a connect write that fails without losing the port refuses the connect",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    hub.set_handshake("*HGeminiPowerBoxPlusAdv4#");  // an unlisted model: the connect warns about it
+    const auto before = alpacacore::test::fds_open_on(hub.slave_path());
+    std::atomic<bool> swapped{false};
+    // The warning comes from the connect thread between the >H# reply and the >V# write: the >V# write meets an
+    // eventfd (EINVAL for a 4-byte write, not a loss errno).
+    CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel, std::string_view m) {
+        if (m.rfind("Power hub reports an unlisted model", 0) == 0) {
+            const int fd = wrapper_fd(hub, before);
+            swapped.store(fd >= 0 && alpacacore::test::replace_fd_with_eventfd(fd));
+        }
+    });
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    const auto [code, what] = error_of([&] { wrapper.connect(hub_config(hub)); });
+    REQUIRE(swapped.load());
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(what == "Serial write failed: " + alpacacore::util::errno_string(EINVAL));
+    CHECK_FALSE(hub.received(">V#"));
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK(wrapper.link_alive());
+}
+
+TEST_CASE("Gemini PDH Protocol Wrapper - CR/LF, a stray reply and an unparseable status frame leave the cache alone",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    REQUIRE(wrapper.get_state().input_voltage == 13.1);
+    hub.set_input_voltage(12.4);
+    hub.push_unsolicited("*Zack#");   // not a status frame, no request pending
+    hub.push_unsolicited("*Gjunk#");  // a status frame that does not parse
+    hub.push_unsolicited("x#");       // not a frame at all
+    wrapper.request_status();         // the next good frame
+    CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.4; }, std::chrono::seconds(5)));
+    hub.set_muted(true);  // from here only the pushed frame can carry 12.0 V: the 2 s re-polls go unanswered
+    hub.push_unsolicited("\r\n*G1111U111111A1T1D0M1D0M1B0C0S12.5H21.3V45.2P8.9D12.00C0.85B11.2#\r\n");
+    CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.0; }, std::chrono::seconds(5)));
+    CHECK(wrapper.get_state().valid);
+    CHECK_FALSE(wrapper.link_fault().has_value());
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini PDH Protocol Wrapper - a status frame after a write lost the port is dropped and the port released",
+          "[gemini][switch][unit][fake][link-lost]") {
+    FakeGeminiPdh hub;
+    const auto before = alpacacore::test::fds_open_on(hub.slave_path());
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    const int fd = wrapper_fd(hub, before);
+    REQUIRE(fd >= 0);
+    // Read-only from here: the reader still reads the tty, a command write meets EBADF.
+    REQUIRE(alpacacore::test::replace_fd_on_tty(fd, hub.slave_path(), O_RDONLY));
+
+    // The reader has passed its link check and is about to read: a write loses the link right then, and a good
+    // status frame is already on the line when the read starts.
+    std::atomic<bool> armed{true};
+    std::atomic<int> write_code{0};
+    gemini::GeminiPdhWrapperHooks hooks;
+    hooks.reader_pass = [&] {
+        if (!armed.exchange(false)) return;
+        write_code.store(error_of([&] { wrapper.set_output(2, false); }).first);
+        hub.set_input_voltage(9.9);
+        hub.push_unsolicited("*G1111U111111A1T1D0M1D0M1B0C0S12.5H21.3V45.2P8.9D9.90C0.85B11.2#");
+    };
+    gemini::set_gemini_pdh_wrapper_hooks_for_testing(std::move(hooks));
+    struct Unhook {
+        ~Unhook() { gemini::set_gemini_pdh_wrapper_hooks_for_testing({}); }
+    } unhook;
+
+    // The reader, the one thread that closes the port, releases it on its next pass.
+    CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(hub.slave_path()); },
+                     std::chrono::seconds(5)));
+    CHECK(write_code.load() == alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK_FALSE(wrapper.get_state().valid);  // the frame read after the loss was dropped
+    CHECK(wrapper.get_state().input_voltage == 0.0);
+    CHECK(wrapper.link_fault() == std::optional<std::string>("Serial link lost (errno 9)"));
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini PDH Protocol Wrapper - a status poll that meets a lost port loses the link",
+          "[gemini][switch][unit][fake][link-lost]") {
+    FakeGeminiPdh hub;  // reply-only: the reader polls >G# once the cache is 2 s old
+    const auto before = alpacacore::test::fds_open_on(hub.slave_path());
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    const int fd = wrapper_fd(hub, before);
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_on_tty(fd, hub.slave_path(), O_RDONLY));
+
+    CHECK(wait_until([&] { return !wrapper.link_alive(); }, std::chrono::seconds(10)));
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK(wrapper.link_fault() == std::optional<std::string>("Serial link lost (errno 9)"));
+    CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(hub.slave_path()); },
+                     std::chrono::seconds(5)));
+    CHECK(hub.count(">G#") == 1);  // the connect's only: the poll never reached the hub
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini PDH Protocol Wrapper - status polls that fail without losing the port fault the link",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const auto before = alpacacore::test::fds_open_on(hub.slave_path());
+    std::mutex mutex;
+    std::vector<std::pair<alpacacore::logging::LogLevel, std::string>> records;
+    CaseLogSink sink(alpacacore::logging::LogLevel::Debug, [&](alpacacore::logging::LogLevel l, std::string_view m) {
+        if (m.find("status poll write failed") == std::string_view::npos) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        records.emplace_back(l, std::string(m));
+    });
+    const auto debug_seen = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& [level, message] : records) {
+            if (level == alpacacore::logging::LogLevel::Debug) return true;
+        }
+        return false;
+    };
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    const int fd = wrapper_fd(hub, before);
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));  // every ">G#\n" poll write is EINVAL
+
+    // Three failed polls latch the fault; the fourth, past the latch, is only logged at debug.
+    CHECK(wait_until([&] { return wrapper.link_fault().has_value(); }, std::chrono::seconds(15)));
+    CHECK(wrapper.link_fault() ==
+          std::optional<std::string>("status poll write failed: " + alpacacore::util::errno_string(EINVAL) +
+                                     " (3 consecutive failures)"));
+    CHECK_FALSE(wrapper.get_state().valid);
+    CHECK(wait_until(debug_seen, std::chrono::seconds(6)));
+    CHECK(wrapper.link_alive());  // a fault, not a loss
+    CHECK(wrapper.is_connected());
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted or skipped, the rest refused",
+          "[gemini][switch][unit][fake][scan]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeGeminiPdh found_by_id;    // by-id, and again as a raw node (probed once)
+    FakeGeminiPdh found_raw;      // a raw node whose sysfs descriptor is a CH340
+    FakeGeminiPdh other_box;      // answers as another Gemini power box
+    FakeGeminiPdh sibling;        // a connected hub holds it
+    FakeGeminiPdh other;          // another kind of device holds it
+    FakeGeminiPdh pulled;         // unplugged while the probe waits for its reply
+    FakeGeminiPdh not_candidate;  // a raw node with no USB descriptor
+    other_box.set_handshake("*HGeminiPowerBoxPlusV3#");
+    pulled.set_muted(true);
+    const std::string pulled_path = pulled.slave_path();
+
+    tree.add_by_id_link("usb-1a86_USB_Serial_A-if00-port0", found_by_id.slave_path());
+    tree.add_by_id_link("usb-1a86_USB_Serial_B-if00-port0", (tree.dev() / "gone").string());
+    tree.add_by_id_link("usb-1a86_USB_Serial_D-if00-port0", other_box.slave_path());
+    tree.add_by_id_link("usb-1a86_USB_Serial_E-if00-port0", sibling.slave_path());
+    tree.add_by_id_link("usb-1a86_USB_Serial_F-if00-port0", other.slave_path());
+    tree.add_by_id_link("usb-1a86_USB_Serial_G-if00-port0", pulled_path);
+    tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00-port0", found_raw.slave_path());  // not a candidate name
+    tree.add_linked_port("ttyUSB0", found_by_id.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB1", found_raw.slave_path(), "1a86", "", "USB Serial");
+    std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
+    gemini::GeminiPdhScanHooks hooks;
+    hooks.roots = tree.roots();
+    gemini::set_gemini_pdh_scan_hooks_for_testing(std::move(hooks));
+    PdhScanReset reset;
+
+    gemini::GeminiPdhProtocolWrapper holder(alpacacore::util::default_task_clock());
+    REQUIRE(holder.connect(hub_config(sibling)) == 308);
+    auto claim = alpacacore::util::SerialPortClaim::acquire(other.slave_path(), alpacacore::util::SerialClaimKind::Link,
+                                                            "Other device");
+    REQUIRE(claim.held());
+
+    std::thread pull([&] {
+        // The probe's >H# reached the muted hub and it reads for the reply: the hangup ends each read at once.
+        if (wait_until([&] { return pulled.received(">H#"); }, std::chrono::seconds(10))) pulled.sever_link();
+    });
+    const auto ports = gemini::enumerate_gemini_pdh_ports();
+    pull.join();
+
+    REQUIRE(ports.size() == 3);
+    CHECK(ports[0].port_path == found_by_id.slave_path());
+    CHECK(ports[0].device_id == "usb-1a86_USB_Serial_A-if00-port0");
+    CHECK(ports[1].port_path == sibling.slave_path());  // counted, never probed
+    CHECK(ports[2].port_path == found_raw.slave_path());
+    CHECK(ports[2].device_id.empty());
+    CHECK(found_by_id.count(">H#") == 1);  // the raw node of the same port was not probed again
+    CHECK(found_raw.count(">H#") == 1);    // not through its FTDI-named by-id link
+    CHECK(other_box.count(">H#") == 2);    // two attempts, each refused as another power box
+    CHECK(sibling.count(">H#") == 1);      // the holder's own handshake only
+    CHECK(other.count(">H#") == 0);
+    CHECK(not_candidate.count(">H#") == 0);
+    holder.disconnect();
+}
+
+TEST_CASE("Gemini PDH Switch Driver - auto-detect refuses an empty scan and an index past it",
+          "[gemini][switch][unit][fake]") {
+    alpacacore::test::TempLocationDir store;
+    FakeGeminiPdh hub;
+    std::vector<gemini::GeminiPdhPortInfo> found;
+    gemini::GeminiPdhScanHooks hooks;
+    hooks.enumerate = [&] { return found; };
+    gemini::set_gemini_pdh_scan_hooks_for_testing(std::move(hooks));
+    PdhScanReset reset;
+
+    auto driver = gemini::create_gemini_pdh_switch_by_index(0, 1);
+    auto [code, what] = error_of([&] { driver->set_connected(true); });
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what == alpacacore::util::serial_auto_detect_failed_message("Gemini Power & Data Hubs Advanced 3"));
+    found.push_back({hub.slave_path(), ""});
+    std::tie(code, what) = error_of([&] { driver->set_connected(true); });
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what == "Hub index 1 out of range (detected 1)");
+    CHECK_FALSE(driver->get_connected());
+    CHECK(hub.commands().empty());
+}
+
+TEST_CASE(
+    "Gemini PDH Switch Driver - a DEW output in Auto reads its enable flag, a read-only id or a NaN refuses a write",
+    "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    hub.set_dew_enabled(6, true);  // Manual at 0 % reads 0; the same channel in Auto reads its enable flag, 1
+    auto driver = connect_fake_hub(hub);
+    require_alpaca_error([&] { driver->set_switch_value(15, 12.0); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { driver->set_switch_value(11, std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(driver->get_switch_value(11) == 0.0);
+
+    driver->set_switch_value(13, 0.0);  // DEW6 mode Auto: the post-write >G# brings the frame that says so
+    // No DEW6 output value was ever commanded, so the read is the frame's.
+    CHECK(wait_until([&] { return driver->get_switch_value(11) == 1.0; }, std::chrono::seconds(5)));
+    CHECK(hub.dew_mode(6) == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Gemini PDH Switch Driver - a post-write status request that fails keeps the write",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const auto before = alpacacore::test::fds_open_on(hub.slave_path());
+    auto driver = connect_fake_hub(hub);
+    const int fd = wrapper_fd(hub, before);
+    REQUIRE(fd >= 0);
+    std::atomic<bool> swapped{false};
+    // The >O2# write goes out; the >G# request right after it meets an eventfd (EINVAL, not a loss).
+    CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](alpacacore::logging::LogLevel, std::string_view m) {
+        if (m == "Power hub command: >G#" && !swapped.load()) {
+            swapped.store(alpacacore::test::replace_fd_with_eventfd(fd));
+        }
+    });
+    CHECK_NOTHROW(driver->set_switch(7, false));  // DC2
+    REQUIRE(swapped.load());
+    CHECK(wait_until([&] { return !hub.output(2); }, std::chrono::seconds(5)));
+    CHECK(driver->get_switch(7) == false);  // the commanded value
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
+TEST_CASE("Gemini PDH Protocol Wrapper - a port the reader released before the version request fails the connect",
+          "[gemini][switch][unit][fake][link-lost]") {
+    FakeGeminiPdh hub;
+    const std::string port = hub.slave_path();
+    gemini::GeminiPdhWrapperHooks hooks;
+    // After the handshake's last link check: pull the cable and wait for the reader to release the port, so the
+    // >V# write finds it closed.
+    hooks.before_version_request = [&] {
+        hub.sever_link();
+        CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
+    };
+    gemini::set_gemini_pdh_wrapper_hooks_for_testing(std::move(hooks));
+    struct Unhook {
+        ~Unhook() { gemini::set_gemini_pdh_wrapper_hooks_for_testing({}); }
+    } unhook;
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    gemini::PdhConnectionConfig config;
+    config.serial_port = port;
+    const auto [code, what] = error_of([&] { wrapper.connect(config); });
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what == "Gemini power hub serial port is not open");
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK(wrapper.link_alive());  // a connect that never completed keeps no loss
+}
+
+TEST_CASE("Gemini PDH Switch Driver - destroying a connected hub whose disconnect throws logs it and does not throw",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    auto driver = connect_fake_hub(hub);
+    std::atomic<bool> thrown{false};
+    gemini::GeminiPdhWrapperHooks hooks;
+    hooks.on_disconnect = [&] {
+        if (!thrown.exchange(true)) throw std::runtime_error("boom");
+    };
+    gemini::set_gemini_pdh_wrapper_hooks_for_testing(std::move(hooks));
+    struct Unhook {
+        ~Unhook() { gemini::set_gemini_pdh_wrapper_hooks_for_testing({}); }
+    } unhook;
+    std::mutex mutex;
+    std::vector<std::string> warnings;
+    {
+        CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel, std::string_view m) {
+            std::lock_guard<std::mutex> lock(mutex);
+            warnings.emplace_back(m);
+        });
+        CHECK_NOTHROW(driver.reset());  // the wrapper's own destructor still tears the link down
+    }
+    CHECK(thrown.load());
+    CHECK(std::find(warnings.begin(), warnings.end(), "Error during power hub destruction: boom") != warnings.end());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(hub.slave_path()));
+}
+
+TEST_CASE("Gemini PDH Switch Driver - a link lost as the wrapper's connect returns fails the Connect",
+          "[gemini][switch][unit][fake][link-lost]") {
+    FakeGeminiPdh hub;
+    const std::string port = hub.slave_path();
+    auto driver = gemini::create_gemini_pdh_switch(0, port, 19200);
+    std::atomic<bool> pulled{false};
+    // The wrapper logs its connect with no lock held, just before it returns: the cable goes there, and the
+    // reader latches the loss and releases the port before the driver checks the link.
+    CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view m) {
+        if (m.rfind("Power & Data Hubs Advanced 3 connected on", 0) == 0 && !pulled.exchange(true)) {
+            hub.sever_link();
+            (void)wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5));
+        }
+    });
+    const auto [code, what] = error_of([&] { driver->set_connected(true); });
+    CHECK(pulled.load());
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what == "Gemini power hub link lost during connect");
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());  // a connect that never completed keeps no reason
+}
+
+TEST_CASE("Gemini PDH Switch Driver - a Disconnect recorded before the connect task runs keeps the hub down",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    auto driver = gemini::create_gemini_pdh_switch(0, hub.slave_path(), 19200);
+    // Hold the connect task at its entry log line, before it reaches set_connected(true), so the synchronous
+    // disconnect below runs while the task is in flight and finds the hub down (no thread-start race).
+    alpacacore::test::Latch held;
+    CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](alpacacore::logging::LogLevel, std::string_view m) {
+        if (m == "run_connection_task: entry connect=true") held.block();
+    });
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    driver->set_connected(false);  // recorded for the task in flight, nothing to tear down
+    held.release();
+    CHECK(wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(hub.commands().empty());  // the task consumed the disconnect and never opened the port
 }

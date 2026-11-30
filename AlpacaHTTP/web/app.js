@@ -4612,6 +4612,8 @@ document.getElementById('device-form').addEventListener('submit', async function
         }
         // #2818: a checkbox is absent from FormData when unticked, so an unticked box saves false.
         deviceData.allowRawMotionCommands = formData.has('ioptronAllowRawMotionCommands');
+        // #2766: unticked saves false, as above.
+        deviceData.acceptLowAltitudeLimit = formData.has('ioptronAcceptLowAltitudeLimit');
     } else if (deviceData.vendor === 'synscan') {
         deviceData.connectionType = formData.get('synscanConnectionType') || 'auto';
         deviceData.synscanVersion = formData.get('synscanVersion') || 'auto';

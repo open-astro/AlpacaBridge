@@ -24,10 +24,12 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "connect_hold_gate.h"
 #include "device_location_test_dir.h"
 #include "driver_rig.h"
 #include "fake_gemini_flatpanel.h"
 #include "fake_gemini_flatpanel_rev2.h"
+#include "fake_task_clock.h"
 
 namespace {
 
@@ -283,4 +285,37 @@ TEST_CASE("Gemini Flat Panel v2 Driver - FakeGeminiFlatPanelRev2 answers as the 
     REQUIRE(driver->get_connected());
     CHECK(driver->get_calibrator_state() == alpacacore::CalibratorState::Ready);
     CHECK(driver->get_brightness() == 100);
+}
+
+TEST_CASE("Gemini Flat Panel v2 Driver - the clock factory connects a Rev2 panel on its clock",
+          "[gemini][flatpanel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;  // before the driver, which waits on it
+    alpacacore::test::FakeGeminiFlatPanelRev2 panel;
+    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel_v2(0, panel.slave_path(), 9600, clock);
+    CHECK(driver->get_name() == "Gemini Astro Automatic FlatPanel v2");
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_device_firmware() == std::optional<std::string>("408"));
+    CHECK(driver->get_cover_state() == alpacacore::CoverState::Closed);  // parsed as the Rev2 layout
+    driver->set_connected(false);
+}
+
+TEST_CASE("Gemini Flat Panel v2 Driver - a cover command while one is in flight is refused",
+          "[gemini][flatpanel][unit][fake]") {
+    alpacacore::test::FakeGeminiFlatPanelRev2 panel;
+    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel_v2(0, panel.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    // The >O# reply is held until release(): the open stays in flight however slow the runner is.
+    alpacacore::test::ConnectHoldGate gate;
+    panel.set_reply_delay(">O#", std::chrono::milliseconds(300));
+    driver->open_cover();
+    REQUIRE(gate.wait_entered(std::chrono::seconds(10)));
+    require_alpaca_error([&] { driver->close_cover(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->open_cover(); }, alpacacore::AlpacaError::InvalidOperation);
+    gate.release();
+    CHECK(alpacacore::test::wait_until([&] { return driver->get_cover_state() == alpacacore::CoverState::Open; }));
+    CHECK(panel.count(">O#") == 1);
+    CHECK(panel.count(">C#") == 0);
+    driver->set_connected(false);
 }

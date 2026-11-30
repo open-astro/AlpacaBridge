@@ -57,6 +57,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace alpacacore::util {
 
@@ -203,12 +204,13 @@ void read_late_byte(ReadByte& read_byte, IsHangup& is_hangup, const ReadSpec& sp
     }
 }
 
-/// The loop. @p read_byte is `ssize_t(char*, int timeout_ms)` with tty_read's contract.
+/// The loop. @p read_byte is `ssize_t(char*, int timeout_ms)` with tty_read's contract. The result is a parameter
+/// that callers leave at its default: a local returned by NRVO leaves its exception cleanup alone on the closing
+/// brace, which gcov counts as a line no test runs (#2896).
 template <typename ReadByte, typename IsHangup>
 ReadResult read_until_impl(ReadByte read_byte, IsHangup is_hangup, const ReadSpec& spec,
-                           std::chrono::steady_clock::time_point deadline) {
+                           std::chrono::steady_clock::time_point deadline, ReadResult res = {}) {
     using Clock = std::chrono::steady_clock;
-    ReadResult res;
     // Zero bytes to read: done before reading one, so no byte is taken from
     // the next reply. Without this the first byte, on time or in the grace,
     // would meet `size() >= 0` and be kept.
@@ -276,6 +278,12 @@ ReadResult read_until_impl(ReadByte read_byte, IsHangup is_hangup, const ReadSpe
     }
 }
 
+// Record a lost link and return the result of the read on its fd.
+inline ReadResult noted_on_link(SerialLink& link, ReadResult&& res) {
+    if (res.outcome == ReadOutcome::LinkDead) link.note_error(res.err);
+    return std::move(res);
+}
+
 }  // namespace detail
 
 /// Read from the tty @p tty_fd (non-blocking, as SerialLink keeps it) until
@@ -289,9 +297,7 @@ inline ReadResult read_until(int tty_fd, const ReadSpec& spec, std::chrono::stea
 /// (issue #2262): a LinkDead outcome on an open link sets link.lost() before
 /// the return. The helper still never closes or throws; the wrapper decides.
 inline ReadResult read_until(SerialLink& link, const ReadSpec& spec, std::chrono::steady_clock::time_point deadline) {
-    ReadResult res = read_until(link.fd(), spec, deadline);
-    if (res.outcome == ReadOutcome::LinkDead) link.note_error(res.err);
-    return res;
+    return detail::noted_on_link(link, read_until(link.fd(), spec, deadline));
 }
 
 /// An errno that says the TCP connection itself is gone (decision 0009 rule 2a): ENOTCONN, ECONNRESET, EPIPE,

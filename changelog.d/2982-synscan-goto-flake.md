@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **SynScan GOTO cases step the clock only while the slew waits on it** (issue #2982). The blocking and async GOTO cases in `test_synscan_goto_landing.cpp` read which threads wait on the fake clock before the slew starts (the status poll). The stepping loop then advances the clock only while another thread waits on it. Before, the parked status poll alone let virtual time run on while the slew thread was descheduled before its first status read. The poll then took the fake handset's in-progress replies and the driver failed the GOTO as never started, so the #1105 and #2763 cases failed sometimes under load. `FakeTaskClock` gains `wait_for_waiter_other_than()`. The asserts did not change.
