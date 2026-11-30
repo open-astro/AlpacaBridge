@@ -1811,6 +1811,81 @@ TEST_CASE("Celestron CGX USB Telescope Driver - connected pier-side and rate cap
     driver->set_connected(false);
 }
 
+TEST_CASE("Celestron CGX USB Telescope Driver - connected capability, rate, optics, settle and axis-rate members",
+          "[celestron][cgx][telescope][unit]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    auto info = test_info();
+    info.port_path = mount.slave_path();
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    auto& d = *driver;
+
+    CHECK(d.get_can_set_tracking());
+    CHECK(d.get_can_sync());
+    CHECK(d.get_can_unpark());
+    CHECK(d.get_declination_rate() == 0.0);
+    CHECK(d.get_right_ascension_rate() == 0.0);
+    CHECK_FALSE(d.get_does_refraction());
+    CHECK(d.get_tracking_rates() == std::vector<int>{0, 1, 2});
+    CHECK(d.get_alignment_mode() == alpacacore::AlignmentMode::GermanPolar);
+    CHECK(d.get_equatorial_system() == alpacacore::EquatorialSystem::Topocentric);
+    require_alpaca_error([&] { d.set_declination_rate(0.0); }, AlpacaError::PropertyNotImplemented);
+    d.set_does_refraction(false);
+    require_alpaca_error([&] { d.set_does_refraction(true); }, AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { d.slew_to_target(); }, AlpacaError::MethodNotImplemented);
+
+    CHECK(d.get_slew_settle_time() == 0);
+    require_alpaca_error([&] { d.set_slew_settle_time(301); }, AlpacaError::InvalidValue);
+    d.set_slew_settle_time(4);
+    CHECK(d.get_slew_settle_time() == 4);
+
+    require_alpaca_error([&] { (void)d.get_site_elevation(); }, AlpacaError::InvalidOperation);  // none configured
+    require_alpaca_error([&] { d.set_site_elevation(10001.0); }, AlpacaError::InvalidValue);
+    d.set_site_elevation(120.0);
+    CHECK(d.get_site_elevation() == 120.0);
+
+    require_alpaca_error([&] { d.set_aperture_diameter(-0.1); }, AlpacaError::InvalidValue);
+    d.set_aperture_diameter(0.2);
+    CHECK(std::abs(d.get_aperture_area() - std::numbers::pi * 0.01) < 1e-12);
+    require_alpaca_error([&] { d.set_focal_length(-1.0); }, AlpacaError::InvalidValue);
+    d.set_focal_length(1.5);
+    CHECK(d.get_focal_length() == 1.5);
+
+    require_alpaca_error([&] { (void)d.get_axis_rate_range(3); }, AlpacaError::InvalidValue);
+    CHECK(d.get_axis_rate_range(0) == std::pair<double, double>{0.0, 0.0});
+    require_alpaca_error([&] { (void)d.get_axis_rate_ranges(-1); }, AlpacaError::InvalidValue);
+    CHECK(d.get_axis_rate_ranges(1).empty());
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron CGX USB Telescope Driver - parked: targets, tracking and FindHome refuse with InvalidWhileParked",
+          "[celestron][cgx][telescope][integration]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    mount.set_auto_complete_motions(true);
+    auto info = test_info();
+    info.port_path = mount.slave_path();
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info);
+    driver->set_connected(true);
+    driver->park();
+    REQUIRE(wait_until([&] { return driver->get_at_park() && !driver->get_slewing(); }));
+    const auto sent = mount.requests().size();
+
+    require_alpaca_error([&] { (void)driver->get_target_declination(); }, AlpacaError::InvalidWhileParked);
+    require_alpaca_error([&] { driver->set_target_declination(10.0); }, AlpacaError::InvalidWhileParked);
+    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); }, AlpacaError::InvalidWhileParked);
+    require_alpaca_error([&] { driver->set_target_right_ascension(5.0); }, AlpacaError::InvalidWhileParked);
+    require_alpaca_error([&] { driver->set_tracking(true); }, AlpacaError::InvalidWhileParked);
+    require_alpaca_error([&] { driver->find_home(); }, AlpacaError::InvalidWhileParked);
+    CHECK(mount.requests().size() == sent);
+    CHECK(driver->get_at_park());
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron CGX USB Telescope Driver - connects and homes both motor controllers",
           "[celestron][cgx][telescope][integration]") {
     alpacacore::test::FakeCelestronCgxMount mount;

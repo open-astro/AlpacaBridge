@@ -1748,10 +1748,8 @@ double CelestronCgxTelescopeDriver::get_sidereal_time() const {
                                          configured_site_coordinate(info_.site_longitude_degrees, "SiteLongitude"));
 }
 
+// set_tracking_rate(), the only caller, refused a rate outside 0 .. 2 (kCommandLimits.tracking_rate_max).
 void CelestronCgxTelescopeDriver::set_tracking_rate_locked(int rate, std::unique_lock<std::mutex>& lock) {
-    if (rate < 0 || rate > 2) {
-        throw AlpacaException("TrackingRate must be Sidereal, Lunar, or Solar", AlpacaError::InvalidValue);
-    }
     if (!tracking_state_valid_)
         throw AlpacaException("Set Tracking before changing TrackingRate after a partial controller update",
                               AlpacaError::InvalidOperation);

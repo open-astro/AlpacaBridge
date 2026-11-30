@@ -218,6 +218,37 @@ TEST_CASE("Celestron catalog - the focuser factory connects to the configured US
     CHECK(fake.count(0x2c) == 1);
 }
 
+TEST_CASE("Celestron catalog - a focuser with no port is refused from the API and kept with a warning when saved",
+          "[celestron][catalog]") {
+    using namespace alpacacore::catalog;
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const DeviceKey key{"celestron", alpacacore::DeviceType::Focuser};
+    const DeviceConfig config;
+    const auto api = catalog.normalize(key, config, Source::Api);
+    REQUIRE(api.rejection.has_value());
+    CHECK(*api.rejection == "Serial port path is required for the Celestron focus motor");
+    const auto saved = catalog.normalize(key, config, Source::Persisted);
+    CHECK_FALSE(saved.rejection.has_value());
+    REQUIRE(saved.warnings.size() == 1);
+    CHECK(saved.warnings[0] == "Serial port path is required for the Celestron focus motor");
+}
+
+TEST_CASE("Celestron catalog - a saved CGX entry without its site is kept with a warning", "[celestron][catalog]") {
+    using namespace alpacacore::catalog;
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const DeviceKey key{"celestron", alpacacore::DeviceType::Telescope};
+    DeviceConfig config;
+    config.set("protocol", std::string{"cgx-aux"});
+    config.set("connectionType", std::string{"serial"});
+    config.set("portPath", std::string{"/dev/ttyUSB3"});
+    const auto saved = catalog.normalize(key, config, Source::Persisted);
+    CHECK_FALSE(saved.rejection.has_value());
+    REQUIRE(saved.warnings.size() == 1);
+    CHECK(saved.warnings[0] == "Direct Celestron CGX USB requires SiteLatitude and SiteLongitude");
+}
+
 TEST_CASE("Celestron focuser fake - a truncated reply matches one command once", "[celestron][focuser][fake]") {
     using namespace alpacacore::vendor::celestron;
     FakeCelestronFocuser fake;

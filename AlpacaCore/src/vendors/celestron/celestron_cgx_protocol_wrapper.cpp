@@ -189,13 +189,13 @@ bool decode_guide_active(bool tcp, const AuxFrame& response) {
     return response.payload[0] == 1;
 }
 
+// The poll() timeout until @p deadline: 0 once it has passed, else at least 1 ms.
 int poll_timeout_ms(std::chrono::steady_clock::time_point deadline) {
     const auto remaining = deadline - std::chrono::steady_clock::now();
-    if (remaining <= std::chrono::steady_clock::duration::zero()) {
-        return 0;
-    }
-    const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(remaining);
-    return static_cast<int>(std::max<std::int64_t>(1, milliseconds.count()));
+    const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(remaining).count();
+    return remaining > std::chrono::steady_clock::duration::zero()
+               ? static_cast<int>(std::max<std::int64_t>(1, milliseconds))
+               : 0;
 }
 
 }  // namespace
@@ -396,12 +396,9 @@ std::size_t CelestronCgxProtocol::discard_input_locked() {
 // report among them is still handled, so it is never dropped unacknowledged.
 void CelestronCgxProtocol::drain_input_locked(std::chrono::steady_clock::time_point deadline) {
     read_available_locked();
+    // Over TCP a buffered frame has passed its checksum, so it always decodes.
     while (const auto bytes = buffered_frame_locked()) {
-        try {
-            static_cast<void>(take_report_locked(decode_aux_frame(*bytes), deadline));
-        } catch (const std::invalid_argument&) {
-            continue;  // stale and undecodable: dropped like the rest
-        }
+        static_cast<void>(take_report_locked(decode_aux_frame(*bytes), deadline));
     }
     receive_buffer_.clear();
 }
@@ -545,15 +542,9 @@ AuxFrame CelestronCgxProtocol::exchange(const AuxFrame& request, Timeout request
             healthy_.store(false);
         }
         throw_link_error(tcp_.load(), std::string("invalid AUX response: ") + error.what());
-    } catch (...) {
+    } catch (const std::exception& error) {  // everything an exchange throws is a std::exception
         if (request_started) {
-            try {
-                throw;
-            } catch (const std::exception& error) {
-                log_failure(error.what());
-            } catch (...) {
-                log_failure("non-standard exception");
-            }
+            log_failure(error.what());
             desynchronized_ = true;
             ++session_generation_;
             healthy_.store(false);
@@ -622,11 +613,10 @@ void CelestronCgxProtocol::drain_stragglers_locked(const AuxFrame& wire, int cop
     while (copies > 0) {
         AuxFrame response;
         try {
+            // TCP only: a buffered frame has passed its checksum, so it always decodes.
             response = decode_aux_frame(read_frame_locked(until));
         } catch (const AuxTimeout&) {
             return;
-        } catch (const std::invalid_argument&) {
-            continue;  // undecodable: dropped, as the drain before a send drops it
         }
         if (take_report_locked(response, deadline)) continue;
         if (response.source == wire.destination && response.destination == wire.source &&
@@ -670,15 +660,14 @@ bool CelestronCgxProtocol::took_effect_locked(const AuxFrame& wire, std::optiona
             return count_distance(position(), u24(wire.payload)) <= kConfirmCounts;
         case 0x26:
             return decode_guide_active(true, query_locked(status_query(wire, 0x27), deadline));
-        case 0x24: {
-            // Still is what a stop is for: done, and two positions a round trip apart agree (an idle axis counts). An
-            // axis still tracking (~4 counts a WiFi round trip) reads not confirmed and gets the send-only stop.
+        default: {
+            // 0x24, the stop: confirmable() admits no other command. Still is what a stop is for: done, and two
+            // positions a round trip apart agree (an idle axis counts). An axis still tracking (~4 counts a WiFi round
+            // trip) reads not confirmed and gets the send-only stop.
             const auto first = position();
             const bool finished = done(0x13, "MC_SLEW_DONE");
             return finished && count_distance(position(), first) <= kConfirmCounts;
         }
-        default:
-            return false;
     }
 }
 

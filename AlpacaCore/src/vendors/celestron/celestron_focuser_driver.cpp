@@ -617,8 +617,7 @@ private:
     // reason until the next Connect; a Disconnect hides it with connected_.
     std::string get_link_fault() const override {
         if (connected_.load() && !protocol_.link_alive()) {
-            auto lost = protocol_.link_fault();
-            if (!lost.empty()) return lost;
+            if (auto lost = protocol_.link_fault(); !lost.empty()) return lost;
         }
         auto fault = state_.fault();
         if (!fault.empty()) return fault;

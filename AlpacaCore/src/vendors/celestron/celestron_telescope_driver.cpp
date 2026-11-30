@@ -155,13 +155,10 @@ uint32_t encode_angle(double degrees, int bits) {
     return raw;
 }
 
+// Every caller passes a raw value of @p bits bits (a parsed reply or MC_GET_POSITION), so it is below 24 h.
 double decode_ra_hours(uint32_t raw, int bits) {
     const double denom = bits == 24 ? 16777216.0 : 65536.0;
-    double hours = (static_cast<double>(raw) / denom) * 24.0;
-    if (hours >= 24.0) {
-        hours -= 24.0;
-    }
-    return hours;
+    return (static_cast<double>(raw) / denom) * 24.0;
 }
 
 uint32_t encode_ra_raw(double hours, int bits) { return encode_angle(util::wrap_hours(hours) * kHoursToDegrees, bits); }
@@ -1390,9 +1387,6 @@ public:
             // cap bodies and this refused home leaves the flags, so that jog has no 60 s limit until it is renewed.
             fail_home(lock, std::string("FindHome dispatch failed: ") + ex.what());
             throw AlpacaException(last_slew_error_);
-        } catch (...) {
-            fail_home(lock, "FindHome dispatch failed: unknown exception");
-            throw AlpacaException(last_slew_error_);
         }
 
         homing_ = true;
@@ -2475,11 +2469,6 @@ public:
                             fail_slew(lock, std::string("SlewToCoordinatesAsync dispatch failed: ") + ex.what(), ctx);
                         }
                         return;
-                    } catch (...) {
-                        if (ctx.stop_reason() == util::StopReason::None) {
-                            fail_slew(lock, "SlewToCoordinatesAsync dispatch failed: unknown exception", ctx);
-                        }
-                        return;
                     }
                 }
                 // Poll for slew completion WITHOUT holding the mutex so that
@@ -2518,25 +2507,6 @@ public:
                                 fail_slew(lock,
                                           "Slew completion polling failed after " + std::to_string(failures) +
                                               " consecutive failures: " + ex.what(),
-                                          ctx);
-                            }
-                        }
-                        return;
-                    } catch (...) {
-                        if (ctx.stop_reason() == util::StopReason::None) {
-                            const int failures = ++completion_poll_failures;
-                            if (failures < kLinkFailureThreshold) {
-                                ALPACA_LOG_WARN("Celestron", "Slew completion poll failed (" +
-                                                                 std::to_string(failures) + "/" +
-                                                                 std::to_string(kLinkFailureThreshold) +
-                                                                 "): " + "unknown exception");
-                                continue;
-                            }
-                            std::unique_lock<std::mutex> lock(mutex_);
-                            if (connected_ && ctx.stop_reason() == util::StopReason::None) {
-                                fail_slew(lock,
-                                          "Slew completion polling failed after " + std::to_string(failures) +
-                                              " consecutive failures: unknown exception",
                                           ctx);
                             }
                         }
@@ -2612,11 +2582,6 @@ public:
                     std::unique_lock<std::mutex> lock(mutex_);
                     if (connected_ && ctx.stop_reason() == util::StopReason::None) {
                         fail_slew(lock, std::string("Slew completion handling failed: ") + ex.what(), ctx);
-                    }
-                } catch (...) {
-                    std::unique_lock<std::mutex> lock(mutex_);
-                    if (connected_ && ctx.stop_reason() == util::StopReason::None) {
-                        fail_slew(lock, "Slew completion handling failed: unknown exception", ctx);
                     }
                 }
             },
@@ -3244,38 +3209,34 @@ private:
         bool dec_switch = false;
         bool gps = false;
         bool focuser = false;
-        std::vector<CelestronProtocolWrapper::BusDevice> devices;
-        try {
-            devices = protocol.probe_bus();
-            for (const auto& dev : devices) {
-                ALPACA_LOG_INFO("Celestron", "Detected: " + dev.name + " (0x" + ([](int a) {
-                                                 char buf[8];
-                                                 std::snprintf(buf, sizeof(buf), "%02X", a);
-                                                 return std::string(buf);
-                                             })(dev.address) +
-                                                 ") fw " + dev.firmware_version);
-                switch (dev.address) {
-                    case CelestronProtocolWrapper::DEV_DEC_AG:
-                        autoguider_port = true;
-                        break;
-                    case CelestronProtocolWrapper::DEV_RA_SW:
-                        ra_switch = true;
-                        break;
-                    case CelestronProtocolWrapper::DEV_DEC_SW:
-                        dec_switch = true;
-                        break;
-                    case CelestronProtocolWrapper::DEV_GPS:
-                        gps = true;
-                        break;
-                    case CelestronProtocolWrapper::DEV_FOCUSER:
-                        focuser = true;
-                        break;
-                    default:
-                        break;
-                }
+        // probe_bus() never throws: a device that fails its GET_VER is left out.
+        const std::vector<CelestronProtocolWrapper::BusDevice> devices = protocol.probe_bus();
+        for (const auto& dev : devices) {
+            ALPACA_LOG_INFO("Celestron", "Detected: " + dev.name + " (0x" + ([](int a) {
+                                             char buf[8];
+                                             std::snprintf(buf, sizeof(buf), "%02X", a);
+                                             return std::string(buf);
+                                         })(dev.address) +
+                                             ") fw " + dev.firmware_version);
+            switch (dev.address) {
+                case CelestronProtocolWrapper::DEV_DEC_AG:
+                    autoguider_port = true;
+                    break;
+                case CelestronProtocolWrapper::DEV_RA_SW:
+                    ra_switch = true;
+                    break;
+                case CelestronProtocolWrapper::DEV_DEC_SW:
+                    dec_switch = true;
+                    break;
+                case CelestronProtocolWrapper::DEV_GPS:
+                    gps = true;
+                    break;
+                case CelestronProtocolWrapper::DEV_FOCUSER:
+                    focuser = true;
+                    break;
+                default:
+                    break;
             }
-        } catch (...) {
-            ALPACA_LOG_WARN("Celestron", "Bus probe failed, using default capabilities");
         }
 
         std::optional<LocationInfo> written_site;
@@ -4352,21 +4313,6 @@ private:
             if (parking_) throw AlpacaException(message, AlpacaError::DriverException);
             if (slewing_cached_) fail_slew_poll(lock, message, generation);
             throw AlpacaException(last_slew_error_.empty() ? message : last_slew_error_, AlpacaError::DriverException);
-        } catch (...) {
-            if (lost_locked(generation)) {
-                return slewing_cached_;
-            }
-            const int failures = ++slew_status_poll_failures_;
-            if (failures < kLinkFailureThreshold) {
-                ALPACA_LOG_WARN("Celestron", "Slew status poll failed (" + std::to_string(failures) + "/" +
-                                                 std::to_string(kLinkFailureThreshold) + "): unknown exception");
-                return slewing_cached_;
-            }
-            const std::string message = "Slew completion polling failed after " + std::to_string(failures) +
-                                        " consecutive failures: unknown exception";
-            if (parking_) throw AlpacaException(message, AlpacaError::DriverException);
-            if (slewing_cached_) fail_slew_poll(lock, message, generation);
-            throw AlpacaException(last_slew_error_.empty() ? message : last_slew_error_, AlpacaError::DriverException);
         }
         if (was_slewing && !slewing_cached_) {
             flip_in_progress_ = false;
@@ -4391,8 +4337,6 @@ private:
             return {ra_done && dec_done, std::nullopt};
         } catch (const std::exception& ex) {
             return {false, std::string(ex.what())};
-        } catch (...) {
-            return {false, std::string("unknown exception")};
         }
     }
 
@@ -4870,11 +4814,6 @@ private:
             if (body_ctx == nullptr) {  // the Park body's fail_park stops the mount itself
                 stop_after_failed_goto_locked(lock, still_mine,
                                               std::string("SlewToCoordinates GOTO failed: ") + ex.what());
-            }
-            throw;
-        } catch (...) {
-            if (body_ctx == nullptr) {
-                stop_after_failed_goto_locked(lock, still_mine, "SlewToCoordinates GOTO failed: unknown exception");
             }
             throw;
         }
