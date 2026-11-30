@@ -203,6 +203,48 @@ The default run takes about a minute and builds nothing: clang-format, the Unico
 
 The build and test gates are reported `[SKIP]` in that run, because CI runs them on every PR and the review bot waits for them before it reviews. `PREFLIGHT_FULL=1 ./scripts/ci_preflight.sh` runs them locally on an arm64 Linux host too: both build+test configurations (vendors OFF and ON), clang-tidy, and the ASan+UBSan pass, which is on by default inside a full run since #588 and runs last, after zizmor; `RUN_SANITIZERS=0` opts out. The opt-in `RUN_TSAN=1` and `RUN_SCAN_BUILD=1` passes build their own trees and run in either mode.
 
+### Mutation testing with Mull (trial)
+
+Line coverage says a line ran; a mutation run says whether a test fails when the line is wrong.
+Issue #2959 tried [Mull](https://github.com/mull-project/mull) on the WeeWX driver. It is not a CI
+gate. To run it on one vendor (Debian 13, clang 18):
+
+```sh
+# Mull 0.39.1 for LLVM 18 from the project's Cloudsmith apt repository
+curl -1sLf https://dl.cloudsmith.io/public/mull-project/mull-stable/gpg.key \
+    | gpg --dearmor -o /usr/share/keyrings/mull-stable.gpg
+echo 'deb [signed-by=/usr/share/keyrings/mull-stable.gpg] https://dl.cloudsmith.io/public/mull-project/mull-stable/deb/debian trixie main' \
+    > /etc/apt/sources.list.d/mull.list
+apt update && apt install mull-18 clang-18
+
+cat > mull.yml <<'EOF'
+mutators: [cxx_all]
+includePaths: ["vendors/weewx/"]  # mutate only this vendor
+timeout: 30000                    # ms per mutant
+EOF
+
+export MULL_CONFIG=$PWD/mull.yml
+CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
+    -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_WEEWX=ON \
+    -DALPACACORE_BUILD_TESTS=ON \
+    -DCMAKE_CXX_FLAGS="-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 \
+-Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
+ninja -C AlpacaCore/build-mull alpacacore_tests
+cd AlpacaCore/build-mull/tests
+mull-runner-18 --workers 10 --reporters IDE --reporters Elements --report-dir mull-report ./alpacacore_tests
+```
+
+- The `-Wno-error` flags are needed only because clang 18 with the other vendors off flags unused
+  constants under `-Werror`.
+- `mull-runner-18 --dry-run` printed nothing useful in the trial; run the real thing.
+- Run the whole test binary, not one tag: catalog and stress cases outside `[weewx]` kill WeeWX
+  mutants too. With `[weewx]` alone the trial scored lower (205 killed of 268).
+- Cost on a 12-core x86_64 VM: build about 2 minutes, run about 14 minutes for 268 mutants
+  (one baseline run of the binary is about 25 s).
+- Check each survivor by hand before you write a test. In the trial, 21 of 55 were equivalent
+  mutants, and 5 `cxx_remove_void_call` survivors were killed by existing cases when the same edit
+  was applied by hand (a Mull reporting artifact).
+
 ## Writing tests
 
 Every driver requires at minimum **8 test cases** and **30+ assertions** using Catch2; cases 3 and 4 come from its `contract_sweep.h` entry, which also covers case 6 in part, and the test file carries case 8 ([testing rules](../.github/instructions/testing.instructions.md)). Tests live in `AlpacaCore/tests/`.

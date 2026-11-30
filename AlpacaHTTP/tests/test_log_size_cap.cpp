@@ -16,10 +16,13 @@
 // Total cap (logging.max_total_size_mb, #2422): all log files together, the
 // oldest deleted first across days, the open file never.
 // Every case that logs runs in on_one_day(), so a run across local midnight
-// does not fail (#2442).
+// does not fail (#2442), except the midnight case, which sets the sink's clock
+// (ScopedLogClockForTest). The binary links with --wrap=getpwuid so a case can
+// choose the passwd home the fallback log directory reads (issue #2897).
 
 #include <alpacahttp/config.h>
 #include <alpacahttp/util/logging_adapter.h>
+#include <pwd.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -30,6 +33,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -184,7 +188,50 @@ void start_from_yaml(const fs::path& dir, int max_file_size_mb, int max_total_si
 
 constexpr const char* kTotalBelowFileWarning = "smaller than logging.max_file_size_mb";
 
+// Sets (or, for nullptr, unsets) an environment variable for one scope.
+class ScopedEnv {
+public:
+    ScopedEnv(const char* name, const char* value) : name_(name) {
+        if (const char* old = std::getenv(name)) old_ = old;
+        if (value != nullptr) {
+            ::setenv(name, value, 1);
+        } else {
+            ::unsetenv(name);
+        }
+    }
+    ~ScopedEnv() {
+        if (old_) {
+            ::setenv(name_, old_->c_str(), 1);
+        } else {
+            ::unsetenv(name_);
+        }
+    }
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+private:
+    const char* name_;
+    std::optional<std::string> old_;
+};
+
+// The passwd entry getpwuid() answers: the real one, one whose home is
+// g_passwd_home, or none at all (a container user with no entry).
+std::string g_passwd_home;
+bool g_no_passwd_entry = false;
+
 }  // namespace
+
+extern "C" passwd* __real_getpwuid(uid_t uid);
+extern "C" passwd* __wrap_getpwuid(uid_t uid) {
+    if (g_no_passwd_entry) return nullptr;
+    passwd* entry = __real_getpwuid(uid);
+    if (!g_passwd_home.empty()) {
+        static passwd made_up{};
+        if (entry == nullptr) entry = &made_up;
+        entry->pw_dir = g_passwd_home.data();
+    }
+    return entry;
+}
 
 int main() {
     {
@@ -663,6 +710,220 @@ int main() {
             });
         }
         util::set_log_max_total_bytes(0);
+    }
+
+    {
+        // case: the sink names every level in its file lines
+        on_one_day([](const fs::path& dir, const Day& day) {
+            const fs::path file = start(dir, day, 0);
+            alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Trace);
+            using alpacacore::logging::LogLevel;
+            for (const auto level : {LogLevel::Trace, LogLevel::Debug, LogLevel::Info, LogLevel::Warn, LogLevel::Error,
+                                     LogLevel::Critical, static_cast<LogLevel>(42)}) {
+                alpacacore::logging::log(level, "Levels", "a line");
+            }
+            alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Info);
+            if (day.ended()) return false;
+            const std::string text = read_all(file);
+            std::size_t at = 0;
+            for (const char* name : {"TRACE", "DEBUG", "INFO", "WARN", "ERROR", "CRITICAL", "UNKNOWN"}) {
+                at = text.find(std::string("[") + name + "] [Levels] a line", at);
+                EXPECT(at != std::string::npos);
+            }
+            return true;
+        });
+    }
+
+    {
+        // case: at local midnight the sink closes the day's file and starts the next one
+        const fs::path dir = make_dir();
+        const auto local = [](int day, int hour, int minute) {
+            std::tm tm_buf{};
+            tm_buf.tm_year = 2030 - 1900;
+            tm_buf.tm_mon = 0;
+            tm_buf.tm_mday = day;
+            tm_buf.tm_hour = hour;
+            tm_buf.tm_min = minute;
+            tm_buf.tm_isdst = -1;
+            return std::chrono::system_clock::from_time_t(std::mktime(&tm_buf));
+        };
+        auto now = local(15, 23, 59);
+        const util::ScopedLogClockForTest clock([&now] { return now; });
+        write_file(dated(dir, "2030-01-10"), 10);  // past the two-day retention from the 16th
+        write_file(dated(dir, "2030-01-14"), 10);  // within it
+        alpacahttp::Config config;
+        config.set_file_logging_enabled(false);
+        config.set_log_level(alpacahttp::LogLevel::INFO);
+        util::init_logging(config);
+        util::set_external_log_sink([](alpacacore::logging::LogLevel, std::string_view, std::string_view) {});
+        util::set_log_max_file_bytes(0);
+        util::set_log_retention_days(2);
+        EXPECT(util::configure_log_directory(dir.string(), true) == dir.string());
+        util::log_info("before midnight");
+        now = local(16, 0, 1);
+        util::log_info("after midnight");
+        util::set_log_retention_days(0);
+        const std::string before = read_all(dated(dir, "2030-01-15"));
+        const std::string after = read_all(dated(dir, "2030-01-16"));
+        EXPECT(before.find("before midnight") != std::string::npos);
+        EXPECT(before.find("after midnight") == std::string::npos);
+        EXPECT(after.find("2030-01-16 00:01:00.000 [INFO] [AlpacaHTTP] after midnight") != std::string::npos);
+        EXPECT(util::current_log_filename() == "alpacabridge-2030-01-16.log");
+        EXPECT(!fs::exists(dated(dir, "2030-01-10")));
+        EXPECT(fs::exists(dated(dir, "2030-01-14")));
+        EXPECT(util::configure_log_directory("", false).empty());
+        fs::remove_all(dir);
+    }
+
+    {
+        // case: with no writable directory file logging is off, and the server says so
+        const fs::path dir = make_dir();
+        write_file(dir / "plain-file", 1);
+        const ScopedEnv xdg("XDG_STATE_HOME", (dir / "plain-file" / "state").c_str());
+        std::vector<std::string> warnings;
+        alpacahttp::Config config;
+        config.set_file_logging_enabled(false);
+        util::init_logging(config);
+        util::set_external_log_sink(
+            [&warnings](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
+                if (level == alpacacore::logging::LogLevel::Warn) warnings.emplace_back(message);
+            });
+        EXPECT(util::configure_log_directory((dir / "plain-file" / "logs").string(), true).empty());
+        EXPECT(util::get_log_directory().empty());
+        EXPECT(warnings == std::vector<std::string>{"No writable log directory available; file logging disabled"});
+        util::log_info("goes nowhere");
+        EXPECT(fs::is_regular_file(dir / "plain-file"));
+        util::set_external_log_sink([](alpacacore::logging::LogLevel, std::string_view, std::string_view) {});
+        fs::remove_all(dir);
+    }
+
+    {
+        // case: the fallback directory is under HOME, then the passwd home, then /tmp
+        const fs::path dir = make_dir();
+        write_file(dir / "plain-file", 1);
+        const std::string unwritable = (dir / "plain-file" / "logs").string();
+        const ScopedEnv xdg("XDG_STATE_HOME", nullptr);
+        util::set_external_log_sink([](alpacacore::logging::LogLevel, std::string_view, std::string_view) {});
+        const auto fallback = [&unwritable] { return util::configure_log_directory(unwritable, true); };
+        const fs::path state = fs::path(".local") / "state" / "AlpacaBridge" / "logs";
+        {
+            const ScopedEnv home("HOME", (dir / "home").c_str());
+            EXPECT(fallback() == (dir / "home" / state).string());
+        }
+        g_passwd_home = (dir / "passwd").string();
+        {
+            const ScopedEnv home("HOME", nullptr);
+            EXPECT(fallback() == (dir / "passwd" / state).string());
+        }
+        {
+            const ScopedEnv home("HOME", "");
+            EXPECT(fallback() == (dir / "passwd" / state).string());
+        }
+        g_passwd_home.clear();
+        g_no_passwd_entry = true;
+        {
+            // No HOME and no passwd entry (a container user): the shared /tmp directory, removed again
+            // unless something else made it first.
+            const fs::path tmp = "/tmp/AlpacaBridge";
+            const bool existed = fs::exists(tmp);
+            const ScopedEnv home("HOME", nullptr);
+            EXPECT(fallback() == (tmp / "logs").string());
+            const std::string today = util::current_log_filename();
+            EXPECT(util::configure_log_directory("", false).empty());
+            if (existed) {
+                fs::remove(tmp / "logs" / today);
+            } else {
+                fs::remove_all(tmp);
+            }
+        }
+        g_no_passwd_entry = false;
+        EXPECT(util::configure_log_directory("", false).empty());
+        fs::remove_all(dir);
+    }
+
+    {
+        // case: logging stops while its directory is gone and starts again when it is back
+        on_one_day([](const fs::path& dir, const Day& day) {
+            const fs::path file = start(dir, day, 64);
+            util::set_log_retention_days(30);
+            util::log_info("first");
+            fs::remove_all(dir);
+            util::log_info("over the cap, so a rotation into the missing directory");
+            util::log_info("while the directory is gone");
+            EXPECT(util::list_log_files().empty());
+            EXPECT(util::prune_old_log_files() == 0);
+            fs::create_directories(dir);
+            util::log_info("back");
+            util::set_log_retention_days(0);
+            if (day.ended()) return false;
+            const std::string text = read_all(file);
+            EXPECT(text.find("back") != std::string::npos);
+            EXPECT(text.find("gone") == std::string::npos);
+            EXPECT(!fs::exists(day.file(dir, 1)));
+            return true;
+        });
+    }
+
+    {
+        // case: the viewer reads only valid names in a configured directory, up to the size limit
+        on_one_day([](const fs::path& dir, const Day& day) {
+            start(dir, day, 0);
+            EXPECT(util::get_log_directory() == dir.string());
+            const auto refused = [](const std::string& name) {
+                try {
+                    util::read_log_file(name);
+                } catch (const std::runtime_error& e) {
+                    return std::string(e.what());
+                }
+                return std::string();
+            };
+            EXPECT(!util::is_valid_log_filename("alpacabridge-2026-01-01." + std::string(60, '1') + ".log"));
+            EXPECT(refused("../alpacabridge-2026-01-01.log") == "Invalid log file name");
+            EXPECT(refused("alpacabridge-2020-01-01.log") == "Log file not found");
+            std::ofstream(dated(dir, "2020-01-02"), std::ios::binary).close();
+            fs::resize_file(dated(dir, "2020-01-02"), util::kMaxLogFileReadBytes + 1);
+            EXPECT(refused("alpacabridge-2020-01-02.log") ==
+                   "Log file exceeds 10 MiB; download the file directly from disk");
+            fs::resize_file(dated(dir, "2020-01-02"), util::kMaxLogFileReadBytes);
+            EXPECT(util::read_log_file("alpacabridge-2020-01-02.log").size() == util::kMaxLogFileReadBytes);
+            if (::geteuid() != 0) {
+                // Root reads it anyway.
+                write_file(dated(dir, "2020-01-03"), 10);
+                fs::permissions(dated(dir, "2020-01-03"), fs::perms::none);
+                EXPECT(refused("alpacabridge-2020-01-03.log") == "Failed to open log file");
+            }
+            EXPECT(util::configure_log_directory("", false).empty());
+            EXPECT(util::get_log_directory().empty());
+            EXPECT(refused(day.name()) == "File logging is not configured");
+            return !day.ended();
+        });
+    }
+
+    {
+        // case: the viewer deletes only valid names and reports a removal that failed
+        on_one_day([](const fs::path& dir, const Day& day) {
+            start(dir, day, 0);
+            const auto refused = [](const std::string& name) {
+                try {
+                    util::delete_log_file(name);
+                } catch (const std::runtime_error& e) {
+                    return std::string(e.what());
+                }
+                return std::string();
+            };
+            EXPECT(refused("alpacabridge.log") == "Invalid log file name");
+            EXPECT(refused("alpacabridge-2020-01-01.log") == "Log file not found");
+            // A directory with a log file's name, and something in it: the removal fails.
+            fs::create_directories(dated(dir, "2020-01-02") / "inside");
+            EXPECT(refused("alpacabridge-2020-01-02.log").rfind("Failed to delete log file: ", 0) == 0);
+            EXPECT(fs::exists(dated(dir, "2020-01-02") / "inside"));
+            write_file(dated(dir, "2020-01-03"), 10);
+            EXPECT(refused("alpacabridge-2020-01-03.log").empty());
+            EXPECT(!fs::exists(dated(dir, "2020-01-03")));
+            EXPECT(util::configure_log_directory("", false).empty());
+            EXPECT(refused(day.name()) == "File logging is not configured");
+            return !day.ended();
+        });
     }
 
     return 0;

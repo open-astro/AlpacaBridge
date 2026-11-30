@@ -81,8 +81,22 @@ namespace {
         }
     }
 
+#ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+    std::mutex g_clock_mutex;
+    std::function<std::chrono::system_clock::time_point()> g_clock_for_test;
+#endif
+
+    // The time the file sink goes by: the system clock, or a test's (ScopedLogClockForTest).
+    std::chrono::system_clock::time_point log_now() {
+#ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+        std::lock_guard<std::mutex> lock(g_clock_mutex);
+        if (g_clock_for_test) return g_clock_for_test();
+#endif
+        return std::chrono::system_clock::now();
+    }
+
     std::string current_local_date() {
-        auto now = std::chrono::system_clock::now();
+        auto now = log_now();
         auto time_t = std::chrono::system_clock::to_time_t(now);
         std::tm tm_buf{};
         localtime_r(&time_t, &tm_buf);
@@ -94,7 +108,7 @@ namespace {
     std::string format_log_line(alpacacore::logging::LogLevel level,
                                 std::string_view component,
                                 std::string_view message) {
-        auto now = std::chrono::system_clock::now();
+        auto now = log_now();
         auto time_t = std::chrono::system_clock::to_time_t(now);
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             now.time_since_epoch()) % 1000;
@@ -147,18 +161,15 @@ namespace {
         return std::filesystem::path("/tmp") / "AlpacaBridge" / "logs";
     }
 
-    // Caller must hold g_file_mutex.
+    // Caller must hold g_file_mutex, with g_log_directory set (write_to_file
+    // returns before calling it without one; configure_log_directory sets it).
     void open_log_file_for_today_locked() {
-        if (g_log_directory.empty()) {
-            return;
-        }
         const std::string date = current_local_date();
         const std::string name = "alpacabridge-" + date + ".log";
         const auto path = g_log_directory / name;
 
-        if (g_log_file.is_open() && g_log_file_date == date) {
-            return;
-        }
+        // Called with no file open, or with the previous day's file open: the
+        // date moved on since it was opened.
         if (g_log_file.is_open()) {
             g_log_file.close();
         }
@@ -203,10 +214,8 @@ namespace {
     // Across such a gap the days logged since the jump count as if they had followed the last day logged before
     // it, so the history before the jump stays until that many days of newer logs exist. In normal running no gap
     // is that long and the anchor is today. @p earlier_days: the dates of the dated files before today.
+    // The caller checked that retention is on (g_log_retention_days > 0).
     std::string retention_cutoff_locked(std::vector<std::chrono::sys_days> earlier_days) {
-        if (g_log_retention_days <= 0) {
-            return "";
-        }
         const auto today = parse_log_date(current_local_date());
         if (!today) return "";
         auto anchor = *today;
@@ -242,10 +251,9 @@ namespace {
                 earlier_days.push_back(*day);
             }
         }
+        // Empty only if today's date does not parse; every name then compares
+        // newer than the cutoff and nothing is removed.
         const std::string cutoff = retention_cutoff_locked(std::move(earlier_days));
-        if (cutoff.empty()) {
-            return 0;
-        }
         std::error_code ec;
         if (!std::filesystem::is_directory(g_log_directory, ec)) {
             return 0;
@@ -801,5 +809,17 @@ std::optional<alpacacore::logging::LogLevel> load_runtime_log_level() {
         return std::nullopt;
     }
 }
+
+#ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+ScopedLogClockForTest::ScopedLogClockForTest(std::function<std::chrono::system_clock::time_point()> clock) {
+    std::lock_guard<std::mutex> lock(g_clock_mutex);
+    g_clock_for_test = std::move(clock);
+}
+
+ScopedLogClockForTest::~ScopedLogClockForTest() {
+    std::lock_guard<std::mutex> lock(g_clock_mutex);
+    g_clock_for_test = nullptr;
+}
+#endif  // ALPACAHTTP_ENABLE_TEST_HOOKS
 
 } // namespace alpacahttp::util

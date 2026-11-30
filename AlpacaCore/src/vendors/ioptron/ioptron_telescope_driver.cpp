@@ -1766,10 +1766,10 @@ public:
             landing_gate_claim_.reset();
             return true;
         }
-        // The gate is bounded too: a mount still not settled at the GOTO's kSlewTimeout bound is stopped.
+        // The gate is bounded too: a mount still not settled at the GOTO's deadline (#2769) is stopped.
         if (now >= slew_bound_deadline_) {
             landing_gate_claim_.reset();
-            if (!stop_bounded_motion_locked("The slew did not settle within " + std::to_string(kSlewTimeout.count()) +
+            if (!stop_bounded_motion_locked("The slew did not settle within " + std::to_string(slew_budget_seconds()) +
                                             " s")) {
                 throw_if_link_lost();  // NotConnected; the relink stop is recorded from the flags kept
             }
@@ -2236,6 +2236,7 @@ public:
     void slew_to_coordinates(double ra, double dec) override {
         util::check_equatorial_slew_arguments(ra, dec, "SlewToCoordinates");
         util::MotionClaim claim;
+        std::chrono::nanoseconds budget{};
         {
             StateLock lock(lock_gate_);
             util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinates"});
@@ -2246,8 +2247,9 @@ public:
             equatorial_slew_ = true;
             dispatch_slew_command_locked(phys_ra, phys_dec, nullptr, "SlewToCoordinates");
             claim = slew_claim_;
+            budget = slew_budget_;
         }
-        wait_for_slew_completion("SlewToCoordinates", claim);
+        wait_for_slew_completion("SlewToCoordinates", claim, budget);
     }
 
     void slew_to_coordinates_async(double ra, double dec) override {
@@ -2400,6 +2402,7 @@ public:
             // true from the moment this initiator returns, not from when the
             // dispatch body gets the mutex.
             slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
+            slew_budget_ = goto_time_budget_locked(phys_ra, phys_dec);
             arm_slew_bound_locked(claim);
         }
 
@@ -2419,6 +2422,7 @@ public:
         double ra_hours = 0.0;
         double dec_degrees = 0.0;
         util::MotionClaim claim;
+        std::chrono::nanoseconds budget{};
         util::check_alt_az_arguments(kCommandLimits, altitude, azimuth, "SlewToAltAz");
         {
             StateLock lock(lock_gate_);
@@ -2434,8 +2438,9 @@ public:
             prepare_slew_state_locked(ra_hours, dec_degrees, phys_ra, phys_dec, "SlewToAltAz");
             dispatch_slew_command_locked(phys_ra, phys_dec, nullptr, "SlewToAltAz");
             claim = slew_claim_;
+            budget = slew_budget_;
         }
-        wait_for_slew_completion("SlewToAltAz", claim);
+        wait_for_slew_completion("SlewToAltAz", claim, budget);
     }
     
     void sync_to_alt_az(double altitude, double azimuth) override {
@@ -2471,7 +2476,6 @@ public:
 private:
     static constexpr std::chrono::seconds kSiteInfoCacheTtl{60};
     static constexpr std::chrono::milliseconds kSlewPollInterval{250};
-    static constexpr std::chrono::seconds kSlewTimeout{300};
     static constexpr std::chrono::seconds kFastCacheGrace{30};
     static constexpr std::chrono::seconds kUnparkGrace{120};
     // How long past its duration a pulse is still reported (IsPulseGuiding, the #843 Slewing mask and the position
@@ -3033,7 +3037,10 @@ private:
                                    const char* label, bool supersede = true) {
         check_connected();
         ensure_not_parked_locked(label);
-        if (supersede) claim_slew_locked();
+        if (supersede) {
+            claim_slew_locked();
+            slew_budget_ = goto_time_budget_locked(phys_ra, phys_dec);
+        }
 
         target_ra_hours_ = ascom_ra;
         target_dec_degrees_ = ascom_dec;
@@ -3054,10 +3061,31 @@ private:
         slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
     }
 
-    // Issue #2396 (AB-8): an async GOTO of @p claim that still moves kSlewTimeout after its start is stopped by
-    // the motion bound watchdog (the synchronous waiter has its own bound).
+    // Issue #2769: the deadline of a GOTO to the physical @p phys_ra / @p phys_dec from the held position. A German
+    // mount may take either route, so the distance is the longest axis turn of the two: on this side the RA axis
+    // turns the RA difference and the Dec axis the Dec difference; across the meridian the RA axis turns the rest of
+    // 180 degrees and the Dec axis passes over the site's pole. The rate is the mount's maximum slewing speed read at
+    // connect (max_slew_deg_per_sec_, :GSR#). With no position, no site or no :GSR# read, only the 300 s cap applies.
+    std::chrono::nanoseconds goto_time_budget_locked(double phys_ra, double phys_dec) const {
+        const PolledFrame frame = held_frame_locked();
+        if (!frame.position_known || !site_info_valid_) return util::kMaxSlewDuration;
+        const double ra_turn = std::abs(util::shortest_ra_delta_hours(phys_ra, frame.ra_hours)) * 15.0;
+        const double pole = site_latitude_cached_ >= 0.0 ? 90.0 : -90.0;
+        const double distance = std::max({ra_turn, 180.0 - ra_turn, std::abs(phys_dec - frame.dec_degrees),
+                                          std::abs(pole - phys_dec) + std::abs(pole - frame.dec_degrees)});
+        return util::slew_time_budget(distance, max_slew_deg_per_sec_);
+    }
+
+    // The deadline of the GOTO the bound was armed for, in whole seconds rounded up, for the stop messages.
+    long long slew_budget_seconds() const {
+        return std::chrono::ceil<std::chrono::seconds>(slew_bound_budget_).count();
+    }
+
+    // Issue #2396 (AB-8): an async GOTO of @p claim that still moves slew_budget_ (#2769) after its start is stopped
+    // by the motion bound watchdog (the synchronous waiter has its own bound).
     void arm_slew_bound_locked(const util::MotionClaim& claim) {
-        slew_bound_deadline_ = clock_.now() + kSlewTimeout;
+        slew_bound_budget_ = slew_budget_;  // kept with the claim: a later GOTO's budget does not change its messages
+        slew_bound_deadline_ = clock_.now() + slew_budget_;
         slew_bound_claim_ = claim;
         landing_gate_claim_ = claim;  // AB-7: the Slewing read waits for a confirmed landing
         landing_prev_valid_ = false;
@@ -3272,8 +3300,8 @@ private:
         throw AlpacaException(failure);
     }
 
-    void wait_for_slew_completion(const char* label, const util::MotionClaim& claim) {
-        const auto deadline = clock_.now() + kSlewTimeout;
+    void wait_for_slew_completion(const char* label, const util::MotionClaim& claim, std::chrono::nanoseconds budget) {
+        const auto deadline = clock_.now() + budget;
         while (get_slewing()) {
             if (clock_.now() > deadline) {
                 fail_synchronous_slew(std::string(label) + " timed out waiting for slew to complete", claim);
@@ -3609,7 +3637,7 @@ private:
                     const auto seconds =
                         park   ? std::chrono::duration_cast<std::chrono::seconds>(util::park_time_budget()).count()
                         : home ? util::kMaxHomeSearchDuration.count()
-                               : kSlewTimeout.count();
+                               : slew_budget_seconds();
                     try {
                         if (read_status_direct_locked().is_slewing) {
                             stop_bounded_motion_locked("The " + what + " did not end within " +
@@ -4137,6 +4165,24 @@ private:
         } catch (const std::exception& e) {
             meridian_treatment_.clear();
             ALPACA_LOG_WARN("iOptron", std::string("Meridian treatment (:GMT#) unavailable on connect: ") + e.what());
+        }
+        // Issue #2769: the hand controller can lower the maximum slewing speed; the GOTO deadline uses it. :GSR#
+        // answers 7 (256x), 8 (512x) or 9 (the maximum), the :SRn# steps of the AxisRates table. The model-dependent
+        // maximum is taken as the table's 6 degree/s: the slowest documented one, 900x (CEM70, 3.76 degree/s), stays
+        // inside the deadline's factor 2. Read only; the driver never sends :MSRn#.
+        max_slew_deg_per_sec_.reset();
+        try {
+            const std::string speed = protocol.send_command(":GSR");
+            if (speed == "7" || speed == "8" || speed == "9") {
+                max_slew_deg_per_sec_ = axis_rate_steps_deg_per_sec()[static_cast<std::size_t>(speed[0] - '1')];
+            } else {
+                ALPACA_LOG_WARN("iOptron", "Maximum slewing speed (:GSR#) reply \"" + speed +
+                                               "\" not understood; GOTOs get the 300 s deadline");
+            }
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN("iOptron", std::string("Maximum slewing speed (:GSR#) unavailable on connect; GOTOs get "
+                                                   "the 300 s deadline: ") +
+                                           e.what());
         }
     }
 
@@ -5025,6 +5071,12 @@ private:
     // window is the body's own: move_axis_cap_.)
     std::chrono::steady_clock::time_point slew_bound_deadline_{};
     mutable std::optional<util::MotionClaim> slew_bound_claim_;
+    // Issue #2769: the deadline of the latest GOTO (goto_time_budget_locked()), under mutex_.
+    std::chrono::nanoseconds slew_budget_{util::kMaxSlewDuration};
+    // Issue #2769: slew_budget_ as arm_slew_bound_locked() armed it for slew_bound_claim_, under mutex_.
+    std::chrono::nanoseconds slew_bound_budget_{util::kMaxSlewDuration};
+    // Issue #2769: the maximum slewing speed :GSR# reported at connect, in degree/s; empty when it was not read.
+    std::optional<double> max_slew_deg_per_sec_;
     // Issue #2396 (AB-7): the async landing gate (async_goto_landed_locked()), under mutex_. The gate runs for the
     // GOTO of landing_gate_claim_ (empty: none) while that claim owns its axes, and keeps its last position sample.
     mutable std::optional<util::MotionClaim> landing_gate_claim_;

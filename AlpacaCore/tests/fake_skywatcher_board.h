@@ -477,6 +477,16 @@ public:
         ax(axis).reject_ramped_stops = n;
     }
 
+    /// Answer the next @p times frames of @p cmd, on either axis, with @p reply verbatim ("!3", "=", "=GG1") and apply
+    /// nothing: a refusal code or a malformed answer the axis model never gives. The frame is still counted. With
+    /// @p skip, the @p skip frames of @p cmd before them are answered as usual.
+    void answer_next(char cmd, std::string reply, int times = 1, int skip = 0) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        scripted_reply_[static_cast<unsigned char>(cmd)] = std::move(reply);
+        scripted_left_[static_cast<unsigned char>(cmd)] = times;
+        scripted_skip_[static_cast<unsigned char>(cmd)] = skip;
+    }
+
     /// The T1 step period the axis is actually running with (last APPLIED ":I").
     uint32_t step_period(int axis) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -811,6 +821,14 @@ public:
             a.commands_while_coasting += a.coasting ? 1 : 0;
         }
         frames_cv_.notify_all();
+        if (int& left = scripted_left_[static_cast<unsigned char>(cmd)]; left > 0) {
+            if (int& skip = scripted_skip_[static_cast<unsigned char>(cmd)]; skip > 0) {
+                --skip;
+            } else {
+                --left;
+                return scripted_reply_[static_cast<unsigned char>(cmd)];
+            }
+        }
         bool was_running_on_start = false;  // ":J" only; declared here to not cross case labels
         switch (cmd) {
             case 'e':
@@ -1019,6 +1037,9 @@ protected:
     std::array<int, 256> frames_by_cmd_{};
     int stop_ramp_ms_ = 0;
     bool garbled_version_replies_ = false;  // ":e" replies made unparseable (test knob)
+    std::array<std::string, 256> scripted_reply_{};  // answer_next(): the verbatim reply per command
+    std::array<int, 256> scripted_left_{};           // answer_next(): frames still to answer with it
+    std::array<int, 256> scripted_skip_{};           // answer_next(): frames to answer as usual first
     Axis axes_[2];
 };
 

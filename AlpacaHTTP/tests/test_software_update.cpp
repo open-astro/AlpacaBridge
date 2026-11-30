@@ -12,26 +12,41 @@
 
 // Software update (docs/software-update.md): dpkg version ordering, Packages
 // index parsing, and the manager's policy over a scripted backend. The
-// production backend (libcurl + sd-bus) is not exercised here; test_routing
-// covers the endpoints over the same scripted backend.
+// production backend (libcurl + sd-bus) runs over FakeSoftwareUpdateSystem, a
+// fake network and a fake systemd behind SoftwareUpdateSystemCalls, so no case
+// fetches anything or starts a unit; test_routing covers the endpoints over the
+// scripted backend.
 
+#include <alpacacore/util/serial_io.h>
 #include <alpacahttp/software_update.h>
+#include <alpacahttp/software_update_calls.h>
 #include <alpacahttp/util/error_mapping.h>
+#include <alpacahttp/version.h>
 #include <sys/wait.h>
 
 #include <atomic>
+#include <cctype>
+#include <cerrno>
 #include <condition_variable>
+#include <cstdarg>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "test_assert.h"
@@ -96,8 +111,11 @@ public:
         }
         return index;
     }
+    // Runs inside start_installer(), while install() has its in-flight flag set.
+    std::function<void()> on_start;
     void start_installer() override {
         ++starts;
+        if (on_start) on_start();
         if (start_throws) {
             throw SoftwareUpdateError(alpacahttp::util::ErrorCode::DRIVER_ERROR,
                                       "Update install failed: could not start unit: Access denied");
@@ -124,6 +142,355 @@ public:
         channel_state.state = "running";
     }
     InstallerState channel_switch_state() override { return channel_state; }
+};
+
+// A fake libcurl and a fake systemd behind SoftwareUpdateSystemCalls (issue #2897), so the system backend itself
+// runs in a case without the network or the system bus. One fake at a time: the table's functions are plain C
+// function pointers, so they reach the fake through `current`, which the constructor sets.
+//
+// The harsher side (decision 0015 rule 4):
+// - libcurl: a URL whose scheme CURLOPT_PROTOCOLS_STR does not list fails with CURLE_UNSUPPORTED_PROTOCOL, as in
+//   libcurl; a URL no response is set for fails to resolve; the body reaches the write callback in two pieces, and
+//   a callback that takes fewer bytes, or no callback at all, fails the transfer with CURLE_WRITE_ERROR; a body past
+//   CURLOPT_MAXFILESIZE_LARGE fails with CURLE_FILESIZE_EXCEEDED; the response code reads 0 until a transfer ends.
+//   An unknown handle is CURLE_BAD_FUNCTION_ARGUMENT.
+// - systemd: LoadUnit answers any name with the unit's object path (LoadState not-found for a unit it does not
+//   know, as systemd does); StartUnit of an unknown unit is NoSuchUnit, and its mode must be "replace"; another
+//   destination, object, interface, method or signature fails; a property read must ask for the property's own
+//   type; a read of a reply in another type, or a second read, is -ENXIO. Every error is heap-allocated
+//   (sd_bus_error_set), so a caller that does not free it leaks under ASan, and every handle, bus and message
+//   reference is counted (live()).
+// - Single-threaded; never blocks.
+//
+// KNOWN PARITY GAPS (prefer closing one to listing it): no redirects, timeouts or TLS; a started unit keeps its
+// job queued until the case changes the unit; polkit is not modelled (a refusal is scripted with start_error).
+class FakeSoftwareUpdateSystem {
+public:
+    struct Response {
+        CURLcode result = CURLE_OK;
+        long code = 200;
+        std::string body;
+    };
+    struct Unit {
+        std::string load_state = "loaded";
+        std::string active = "inactive";
+        std::string sub = "dead";
+        std::string result = "success";
+        std::uint32_t job = 0;
+    };
+    // What the backend set on the last handle it performed.
+    struct Request {
+        std::map<CURLoption, long> longs;
+        std::map<CURLoption, std::string> strings;
+        std::map<CURLoption, curl_off_t> sizes;
+    };
+
+    // libcurl
+    bool init_fails = false;
+    std::map<std::string, Response> responses;  // by URL
+    std::vector<std::string> fetched;           // every URL performed, in order
+    Request last_request;
+    // systemd
+    int open_result = 0;  // < 0: sd_bus_open_system fails with it
+    std::map<std::string, Unit> units;
+    std::string start_error;               // a D-Bus error name: the next StartUnit fails with it
+    std::string load_error;                // the next LoadUnit fails with it
+    bool load_reply_without_path = false;  // the next LoadUnit reply carries a string, not an object path
+    bool job_property_fails = false;
+    std::vector<std::string> started;  // every unit StartUnit started, in order
+
+    FakeSoftwareUpdateSystem() {
+        EXPECT(current == nullptr);
+        current = this;
+    }
+    ~FakeSoftwareUpdateSystem() { current = nullptr; }
+    FakeSoftwareUpdateSystem(const FakeSoftwareUpdateSystem&) = delete;
+    FakeSoftwareUpdateSystem& operator=(const FakeSoftwareUpdateSystem&) = delete;
+
+    static const alpacahttp::util::SoftwareUpdateSystemCalls& calls() {
+        static const alpacahttp::util::SoftwareUpdateSystemCalls table{
+            &curl_init, &curl_setopt, &curl_perform,     &curl_getinfo,   &curl_cleanup, &bus_open_system,
+            &bus_unref, &bus_call,    &bus_get_property, &bus_get_string, &message_read, &message_unref,
+        };
+        return table;
+    }
+
+    // Handles, buses and messages not yet released.
+    std::size_t live() const { return handles_.size() + buses_.size() + messages_.size(); }
+
+    static std::string unit_path(const std::string& name) {
+        std::string path = "/org/freedesktop/systemd1/unit/";
+        static constexpr char kHex[] = "0123456789abcdef";
+        for (const char c : name) {
+            const auto b = static_cast<unsigned char>(c);
+            if (std::isalnum(b)) {
+                path += c;
+            } else {
+                path += '_';
+                path += kHex[b >> 4];
+                path += kHex[b & 0x0f];
+            }
+        }
+        return path;
+    }
+
+private:
+    struct Handle {
+        curl_write_callback write = nullptr;
+        void* data = nullptr;
+        long code = 0;
+        Request request;
+    };
+    struct Message {
+        std::string type;  // "o", "s" or "(uo)"
+        std::string text;
+        std::uint32_t number = 0;
+        bool read = false;
+    };
+
+    static inline FakeSoftwareUpdateSystem* current = nullptr;
+    std::map<CURL*, std::unique_ptr<Handle>> handles_;
+    std::set<sd_bus*> buses_;
+    std::map<sd_bus_message*, std::unique_ptr<Message>> messages_;
+    std::map<std::string, std::string> paths_;  // unit object path -> unit name, as LoadUnit handed them out
+    std::uint32_t next_job_ = 1;
+    int next_token_ = 1;
+
+    static FakeSoftwareUpdateSystem& fake() {
+        EXPECT(current != nullptr);
+        return *current;
+    }
+    // An opaque, never dereferenced pointer for a new handle or bus.
+    template <typename T>
+    T* token() {
+        return reinterpret_cast<T*>(static_cast<std::uintptr_t>(0x1000 * next_token_++));
+    }
+    Handle* handle(CURL* h) {
+        const auto it = handles_.find(h);
+        return it == handles_.end() ? nullptr : it->second.get();
+    }
+
+    static CURL* curl_init() {
+        auto& f = fake();
+        if (f.init_fails) return nullptr;
+        CURL* h = f.token<void>();
+        f.handles_[h] = std::make_unique<Handle>();
+        return h;
+    }
+    static CURLcode curl_setopt(CURL* h, CURLoption option, ...) {
+        Handle* handle = fake().handle(h);
+        if (handle == nullptr) return CURLE_BAD_FUNCTION_ARGUMENT;
+        std::va_list args;
+        va_start(args, option);
+        CURLcode rc = CURLE_OK;
+        if (option == CURLOPT_WRITEFUNCTION) {
+            handle->write = va_arg(args, curl_write_callback);
+        } else if (option == CURLOPT_WRITEDATA) {
+            handle->data = va_arg(args, void*);
+        } else if (option < CURLOPTTYPE_OBJECTPOINT) {
+            handle->request.longs[option] = va_arg(args, long);
+        } else if (option < CURLOPTTYPE_FUNCTIONPOINT) {
+            const char* text = va_arg(args, const char*);
+            handle->request.strings[option] = text != nullptr ? text : "";
+        } else if (option >= CURLOPTTYPE_OFF_T && option < CURLOPTTYPE_BLOB) {
+            handle->request.sizes[option] = va_arg(args, curl_off_t);
+        } else {
+            rc = CURLE_UNKNOWN_OPTION;
+        }
+        va_end(args);
+        return rc;
+    }
+    static CURLcode curl_perform(CURL* h) {
+        auto& f = fake();
+        Handle* handle = f.handle(h);
+        if (handle == nullptr) return CURLE_BAD_FUNCTION_ARGUMENT;
+        f.last_request = handle->request;
+        const std::string url = handle->request.strings[CURLOPT_URL];
+        const auto scheme_end = url.find("://");
+        if (scheme_end == std::string::npos) return CURLE_URL_MALFORMAT;
+        const auto allowed = handle->request.strings.find(CURLOPT_PROTOCOLS_STR);
+        if (allowed != handle->request.strings.end() &&
+            ("," + allowed->second + ",").find("," + url.substr(0, scheme_end) + ",") == std::string::npos) {
+            return CURLE_UNSUPPORTED_PROTOCOL;
+        }
+        f.fetched.push_back(url);
+        const auto it = f.responses.find(url);
+        if (it == f.responses.end()) return CURLE_COULDNT_RESOLVE_HOST;
+        const Response& response = it->second;
+        if (response.result != CURLE_OK) return response.result;
+        const auto cap = handle->request.sizes.find(CURLOPT_MAXFILESIZE_LARGE);
+        if (cap != handle->request.sizes.end() && static_cast<curl_off_t>(response.body.size()) > cap->second) {
+            return CURLE_FILESIZE_EXCEEDED;
+        }
+        const std::size_t half = response.body.size() / 2;
+        for (std::string piece : {response.body.substr(0, half), response.body.substr(half)}) {
+            if (piece.empty()) continue;
+            if (handle->write == nullptr ||
+                handle->write(piece.data(), 1, piece.size(), handle->data) != piece.size()) {
+                return CURLE_WRITE_ERROR;
+            }
+        }
+        handle->code = response.code;
+        return CURLE_OK;
+    }
+    static CURLcode curl_getinfo(CURL* h, CURLINFO info, ...) {
+        Handle* handle = fake().handle(h);
+        if (handle == nullptr || info != CURLINFO_RESPONSE_CODE) return CURLE_BAD_FUNCTION_ARGUMENT;
+        std::va_list args;
+        va_start(args, info);
+        *va_arg(args, long*) = handle->code;
+        va_end(args);
+        return CURLE_OK;
+    }
+    static void curl_cleanup(CURL* h) { EXPECT(fake().handles_.erase(h) == 1); }
+
+    static int bus_open_system(sd_bus** bus) {
+        auto& f = fake();
+        if (f.open_result < 0) return f.open_result;
+        *bus = f.token<sd_bus>();
+        f.buses_.insert(*bus);
+        return 1;
+    }
+    static sd_bus* bus_unref(sd_bus* bus) {
+        EXPECT(fake().buses_.erase(bus) == 1);
+        return nullptr;
+    }
+    sd_bus_message* reply(std::string type, std::string text, std::uint32_t number = 0) {
+        auto message = std::make_unique<Message>();
+        message->type = std::move(type);
+        message->text = std::move(text);
+        message->number = number;
+        auto* m = reinterpret_cast<sd_bus_message*>(message.get());
+        messages_[m] = std::move(message);
+        return m;
+    }
+    static int bus_call(sd_bus* bus, const char* destination, const char* path, const char* interface,
+                        const char* member, sd_bus_error* error, sd_bus_message** out, const char* types, ...) {
+        auto& f = fake();
+        EXPECT(f.buses_.count(bus) == 1);
+        if (std::string_view(destination) != "org.freedesktop.systemd1" ||
+            std::string_view(path) != "/org/freedesktop/systemd1") {
+            return sd_bus_error_set(error, SD_BUS_ERROR_UNKNOWN_OBJECT, "Unknown object");
+        }
+        if (std::string_view(interface) != "org.freedesktop.systemd1.Manager") {
+            return sd_bus_error_set(error, SD_BUS_ERROR_UNKNOWN_INTERFACE, "Unknown interface");
+        }
+        const std::string_view method(member);
+        const std::string_view signature(types);
+        if ((method == "LoadUnit" && signature != "s") || (method == "StartUnit" && signature != "ss")) {
+            return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS, "Invalid arguments");
+        }
+        std::va_list args;
+        va_start(args, types);
+        const std::string name = method == "LoadUnit" || method == "StartUnit" ? va_arg(args, const char*) : "";
+        const std::string mode = method == "StartUnit" ? va_arg(args, const char*) : "";
+        va_end(args);
+        std::string fail;
+        if (method == "LoadUnit") {
+            std::swap(fail, f.load_error);
+            if (!fail.empty()) return sd_bus_error_set(error, fail.c_str(), ("Cannot load " + name).c_str());
+            f.paths_[unit_path(name)] = name;
+            *out = f.load_reply_without_path ? f.reply("s", name) : f.reply("o", unit_path(name));
+            f.load_reply_without_path = false;
+            return 1;
+        }
+        if (method == "StartUnit") {
+            std::swap(fail, f.start_error);
+            if (!fail.empty()) return sd_bus_error_set(error, fail.c_str(), ("Refused to start " + name).c_str());
+            if (mode != "replace") return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS, "Unknown job mode");
+            const auto unit = f.units.find(name);
+            if (unit == f.units.end()) {
+                return sd_bus_error_set(error, "org.freedesktop.systemd1.NoSuchUnit",
+                                        ("Unit " + name + " not found.").c_str());
+            }
+            unit->second.job = f.next_job_++;
+            f.started.push_back(name);
+            *out = f.reply("o", "/org/freedesktop/systemd1/job/" + std::to_string(unit->second.job));
+            return 1;
+        }
+        return sd_bus_error_set(error, SD_BUS_ERROR_UNKNOWN_METHOD, "Unknown method");
+    }
+    // The unit an object path names, with the defaults systemd reports for a unit file that does not exist.
+    const Unit* unit_at(const char* path, Unit& not_found) const {
+        const auto name = paths_.find(path);
+        if (name == paths_.end()) return nullptr;
+        const auto unit = units.find(name->second);
+        if (unit != units.end()) return &unit->second;
+        not_found = Unit{};
+        not_found.load_state = "not-found";
+        not_found.result = "";
+        return &not_found;
+    }
+    static int bus_get_property(sd_bus* bus, const char* destination, const char* path, const char* interface,
+                                const char* member, sd_bus_error* error, sd_bus_message** out, const char* type) {
+        auto& f = fake();
+        EXPECT(f.buses_.count(bus) == 1);
+        Unit not_found;
+        const Unit* unit =
+            std::string_view(destination) == "org.freedesktop.systemd1" ? f.unit_at(path, not_found) : nullptr;
+        if (unit == nullptr) return sd_bus_error_set(error, SD_BUS_ERROR_UNKNOWN_OBJECT, "Unknown object");
+        if (std::string_view(interface) != "org.freedesktop.systemd1.Unit" || std::string_view(member) != "Job") {
+            return sd_bus_error_set(error, SD_BUS_ERROR_UNKNOWN_PROPERTY, "Unknown property");
+        }
+        if (std::string_view(type) != "(uo)") {
+            return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_SIGNATURE, "Property type mismatch");
+        }
+        if (f.job_property_fails) return sd_bus_error_set(error, SD_BUS_ERROR_ACCESS_DENIED, "Access denied");
+        *out = f.reply("(uo)", unit->job != 0 ? "/org/freedesktop/systemd1/job/" + std::to_string(unit->job) : "/",
+                       unit->job);
+        return 1;
+    }
+    static int bus_get_string(sd_bus* bus, const char* destination, const char* path, const char* interface,
+                              const char* member, sd_bus_error* error, char** value) {
+        auto& f = fake();
+        EXPECT(f.buses_.count(bus) == 1);
+        Unit not_found;
+        const Unit* unit =
+            std::string_view(destination) == "org.freedesktop.systemd1" ? f.unit_at(path, not_found) : nullptr;
+        if (unit == nullptr) return sd_bus_error_set(error, SD_BUS_ERROR_UNKNOWN_OBJECT, "Unknown object");
+        const std::string_view iface(interface);
+        const std::string_view name(member);
+        const std::string* text = nullptr;
+        if (iface == "org.freedesktop.systemd1.Unit") {
+            text = name == "LoadState"     ? &unit->load_state
+                   : name == "ActiveState" ? &unit->active
+                   : name == "SubState"    ? &unit->sub
+                                           : nullptr;
+        } else if (iface == "org.freedesktop.systemd1.Service" && name == "Result" && unit->load_state == "loaded") {
+            text = &unit->result;
+        }
+        if (text == nullptr) return sd_bus_error_set(error, SD_BUS_ERROR_UNKNOWN_PROPERTY, "Unknown property");
+        *value = ::strdup(text->c_str());
+        return 1;
+    }
+    static int message_read(sd_bus_message* m, const char* types, ...) {
+        auto& f = fake();
+        const auto it = f.messages_.find(m);
+        EXPECT(it != f.messages_.end());
+        Message& message = *it->second;
+        if (message.read || message.type != types) return -ENXIO;
+        std::va_list args;
+        va_start(args, types);
+        if (message.type == "(uo)") *va_arg(args, std::uint32_t*) = message.number;
+        *va_arg(args, const char**) = message.text.c_str();
+        va_end(args);
+        message.read = true;
+        return 1;
+    }
+    static sd_bus_message* message_unref(sd_bus_message* m) {
+        EXPECT(fake().messages_.erase(m) == 1);
+        return nullptr;
+    }
+};
+
+// An sd_bus_error a case owns, freed at scope end.
+struct BusErrorForTest {
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    BusErrorForTest() = default;
+    BusErrorForTest(const BusErrorForTest&) = delete;
+    BusErrorForTest& operator=(const BusErrorForTest&) = delete;
+    ~BusErrorForTest() { sd_bus_error_free(&err); }
+    std::string name() const { return err.name != nullptr ? err.name : ""; }
 };
 
 // The index the live repository served on 2026-09-27, with the dbgsym stanza
@@ -1325,6 +1692,344 @@ int main() {
         EXPECT(backend.read_channel() == UpdateChannel::Beta);
         std::filesystem::remove(marker);
         EXPECT(backend.read_channel() == UpdateChannel::Stable);
+    }
+
+    using alpacahttp::util::SystemSoftwareUpdateBackend;
+    // A system backend over `fake`, with its transcripts in `dir`.
+    const auto system_backend = [](const std::filesystem::path& dir) {
+        return SystemSoftwareUpdateBackend(alpacahttp::util::kDefaultInstallerUnit, (dir / "update.log").string(),
+                                           (dir / "beta.sources").string(), (dir / "channel.log").string(),
+                                           FakeSoftwareUpdateSystem::calls());
+    };
+    // The message and Alpaca error of what `op` throws; empty when it does not throw.
+    const auto failure = [](const auto& op) -> std::pair<std::string, std::int32_t> {
+        try {
+            op();
+        } catch (const SoftwareUpdateError& e) {
+            return {e.what(), e.alpaca_error()};
+        }
+        return {"", 0};
+    };
+    const auto contains = [](const std::string& text, const std::string& part) {
+        return text.find(part) != std::string::npos;
+    };
+
+    {
+        // case: FakeSoftwareUpdateSystem answers like libcurl and systemd
+        FakeSoftwareUpdateSystem fake;
+        const auto& calls = FakeSoftwareUpdateSystem::calls();
+        std::string body;
+        const auto take_all = [](char* data, std::size_t size, std::size_t n, void* out) {
+            static_cast<std::string*>(out)->append(data, size * n);
+            return size * n;
+        };
+        const auto take_none = [](char*, std::size_t, std::size_t, void*) -> std::size_t { return 0; };
+        fake.responses["https://repo.example/Packages"] = {CURLE_OK, 200, "Package: alpacabridge\n"};
+        CURL* h = calls.curl_init();
+        long code = -1;
+        EXPECT(calls.curl_getinfo(h, CURLINFO_RESPONSE_CODE, &code) == CURLE_OK);
+        EXPECT(code == 0);
+        EXPECT(calls.curl_setopt(h, CURLOPT_PROTOCOLS_STR, "https") == CURLE_OK);
+        EXPECT(calls.curl_setopt(h, CURLOPT_URL, "http://repo.example/Packages") == CURLE_OK);
+        EXPECT(calls.curl_perform(h) == CURLE_UNSUPPORTED_PROTOCOL);
+        EXPECT(calls.curl_setopt(h, CURLOPT_URL, "https://unknown.example/Packages") == CURLE_OK);
+        EXPECT(calls.curl_perform(h) == CURLE_COULDNT_RESOLVE_HOST);
+        EXPECT(calls.curl_setopt(h, CURLOPT_URL, "https://repo.example/Packages") == CURLE_OK);
+        EXPECT(calls.curl_perform(h) == CURLE_WRITE_ERROR);  // no write callback
+        EXPECT(calls.curl_setopt(h, CURLOPT_WRITEFUNCTION, +take_none) == CURLE_OK);
+        EXPECT(calls.curl_perform(h) == CURLE_WRITE_ERROR);
+        EXPECT(calls.curl_setopt(h, CURLOPT_WRITEFUNCTION, +take_all) == CURLE_OK);
+        EXPECT(calls.curl_setopt(h, CURLOPT_WRITEDATA, &body) == CURLE_OK);
+        EXPECT(calls.curl_setopt(h, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(4)) == CURLE_OK);
+        EXPECT(calls.curl_perform(h) == CURLE_FILESIZE_EXCEEDED);
+        EXPECT(calls.curl_setopt(h, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(1024)) == CURLE_OK);
+        EXPECT(calls.curl_perform(h) == CURLE_OK);
+        EXPECT(body == "Package: alpacabridge\n");
+        EXPECT(calls.curl_getinfo(h, CURLINFO_RESPONSE_CODE, &code) == CURLE_OK);
+        EXPECT(code == 200);
+        EXPECT(calls.curl_getinfo(h, CURLINFO_TOTAL_TIME, &code) == CURLE_BAD_FUNCTION_ARGUMENT);
+        calls.curl_cleanup(h);
+        EXPECT(calls.curl_perform(h) == CURLE_BAD_FUNCTION_ARGUMENT);
+
+        fake.units["known.service"] = {};
+        sd_bus* bus = nullptr;
+        EXPECT(calls.bus_open_system(&bus) >= 0);
+        BusErrorForTest error;
+        sd_bus_message* reply = nullptr;
+        const char* path = nullptr;
+        EXPECT(calls.bus_call_method(bus, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                                     "org.freedesktop.systemd1.Manager", "LoadUnit", &error.err, &reply, "s",
+                                     "missing.service") >= 0);
+        std::uint32_t job = 7;
+        EXPECT(calls.bus_message_read(reply, "(uo)", &job, &path) == -ENXIO);  // its own type only
+        EXPECT(calls.bus_message_read(reply, "o", &path) > 0);
+        EXPECT(std::string(path) == FakeSoftwareUpdateSystem::unit_path("missing.service"));
+        EXPECT(calls.bus_message_read(reply, "o", &path) == -ENXIO);  // read once
+        char* state = nullptr;
+        EXPECT(calls.bus_get_property_string(bus, "org.freedesktop.systemd1",
+                                             FakeSoftwareUpdateSystem::unit_path("missing.service").c_str(),
+                                             "org.freedesktop.systemd1.Unit", "LoadState", &error.err, &state) >= 0);
+        EXPECT(std::string(state) == "not-found");
+        std::free(state);
+        calls.bus_message_unref(reply);
+        reply = nullptr;
+        EXPECT(calls.bus_call_method(bus, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                                     "org.freedesktop.systemd1.Manager", "StartUnit", &error.err, &reply, "ss",
+                                     "missing.service", "replace") < 0);
+        EXPECT(error.name() == "org.freedesktop.systemd1.NoSuchUnit");
+        EXPECT(reply == nullptr);
+        BusErrorForTest mode_error;
+        EXPECT(calls.bus_call_method(bus, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                                     "org.freedesktop.systemd1.Manager", "StartUnit", &mode_error.err, &reply, "ss",
+                                     "known.service", "fail") < 0);
+        EXPECT(mode_error.name() == SD_BUS_ERROR_INVALID_ARGS);
+        BusErrorForTest signature_error;
+        EXPECT(calls.bus_call_method(bus, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                                     "org.freedesktop.systemd1.Manager", "StartUnit", &signature_error.err, &reply, "s",
+                                     "known.service") < 0);
+        EXPECT(signature_error.name() == SD_BUS_ERROR_INVALID_ARGS);
+        EXPECT(fake.started.empty());
+        EXPECT(calls.bus_call_method(bus, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                                     "org.freedesktop.systemd1.Manager", "StartUnit", &error.err, &reply, "ss",
+                                     "known.service", "replace") >= 0);
+        EXPECT(fake.started == std::vector<std::string>{"known.service"});
+        calls.bus_message_unref(reply);
+        EXPECT(fake.live() == 1);  // the bus
+        calls.bus_unref(bus);
+        EXPECT(fake.live() == 0);
+    }
+
+    {
+        // case: the system backend fetch hands back the body the repository served, over https only
+        const TempDir temp("alpacabridge-sw-fetch");
+        FakeSoftwareUpdateSystem fake;
+        const std::string url = "https://apt.example/dists/trixie/main/binary-arm64/Packages";
+        fake.responses[url] = {CURLE_OK, 200, kLiveIndex};
+        auto backend = system_backend(temp.path());
+        EXPECT(backend.fetch_url(url, std::chrono::milliseconds(1500)) == kLiveIndex);
+        EXPECT(fake.fetched == std::vector<std::string>{url});
+        auto& sent = fake.last_request;
+        EXPECT(sent.strings[CURLOPT_PROTOCOLS_STR] == "https");
+        EXPECT(sent.strings[CURLOPT_REDIR_PROTOCOLS_STR] == "https");
+        EXPECT(sent.strings[CURLOPT_USERAGENT] == std::string("AlpacaBridge/") + alpacahttp::kVersion);
+        EXPECT(sent.longs[CURLOPT_TIMEOUT_MS] == 1500);
+        EXPECT(sent.longs[CURLOPT_NOSIGNAL] == 1);
+        EXPECT(sent.longs[CURLOPT_FOLLOWLOCATION] == 1);
+        EXPECT(sent.sizes[CURLOPT_MAXFILESIZE_LARGE] == 8 * 1024 * 1024);
+        EXPECT(fake.live() == 0);
+        // A plain http URL never reaches the repository.
+        EXPECT(
+            contains(failure([&] { backend.fetch_url("http://apt.example/Packages", std::chrono::seconds(1)); }).first,
+                     curl_easy_strerror(CURLE_UNSUPPORTED_PROTOCOL)));
+        EXPECT(fake.fetched.size() == 1);
+        EXPECT(fake.live() == 0);
+    }
+
+    {
+        // case: the system backend fetch fails on an HTTP error status and names the URL without its userinfo
+        const TempDir temp("alpacabridge-sw-status");
+        FakeSoftwareUpdateSystem fake;
+        fake.responses["https://user:secret@mirror.example/Packages"] = {CURLE_OK, 400, "<html>bad request</html>"};
+        fake.responses["https://mirror.example/moved"] = {CURLE_OK, 399, "Package: alpacabridge\n"};
+        auto backend = system_backend(temp.path());
+        const auto [what, code] =
+            failure([&] { backend.fetch_url("https://user:secret@mirror.example/Packages", std::chrono::seconds(1)); });
+        EXPECT(what == "Update check failed: the repository answered HTTP 400 for https://mirror.example/Packages");
+        EXPECT(code == alpacahttp::util::ErrorCode::DRIVER_ERROR);
+        EXPECT(backend.fetch_url("https://mirror.example/moved", std::chrono::seconds(1)) == "Package: alpacabridge\n");
+        EXPECT(fake.live() == 0);
+    }
+
+    {
+        // case: the system backend fetch fails cleanly when the HTTP client cannot start
+        const TempDir temp("alpacabridge-sw-init");
+        FakeSoftwareUpdateSystem fake;
+        fake.init_fails = true;
+        fake.responses["https://apt.example/Packages"] = {CURLE_OK, 200, kLiveIndex};
+        auto backend = system_backend(temp.path());
+        const auto [what, code] =
+            failure([&] { backend.fetch_url("https://apt.example/Packages", std::chrono::seconds(1)); });
+        EXPECT(what == "Update check failed: could not initialise the HTTP client");
+        EXPECT(code == alpacahttp::util::ErrorCode::DRIVER_ERROR);
+        EXPECT(fake.fetched.empty());
+    }
+
+    {
+        // case: the system backend starts the helper units over sd-bus and releases every reference
+        const TempDir temp("alpacabridge-sw-start");
+        FakeSoftwareUpdateSystem fake;
+        fake.units[alpacahttp::util::kDefaultInstallerUnit] = {};
+        fake.units[channel_unit_name(UpdateChannel::Beta)] = {};
+        fake.units[channel_unit_name(UpdateChannel::Stable)] = {};
+        auto backend = system_backend(temp.path());
+        backend.start_installer();
+        EXPECT(fake.started == std::vector<std::string>{alpacahttp::util::kDefaultInstallerUnit});
+        EXPECT(fake.live() == 0);
+        // The start job is queued: the installer reads running until systemd finishes it.
+        EXPECT(backend.installer_state().state == "running");
+        backend.start_channel_switch(UpdateChannel::Beta);
+        EXPECT(fake.started.size() == 2);
+        EXPECT(fake.started[1] == channel_unit_name(UpdateChannel::Beta));
+        EXPECT(backend.channel_switch_state().state == "running");
+        EXPECT(fake.live() == 0);
+    }
+
+    {
+        // case: a start systemd refuses names what the operator can do about it
+        const TempDir temp("alpacabridge-sw-refused");
+        FakeSoftwareUpdateSystem fake;
+        fake.units[channel_unit_name(UpdateChannel::Stable)] = {};
+        auto backend = system_backend(temp.path());
+        const char* deb_hint = "The helper unit ships in the alpacabridge .deb";
+        const char* polkit_hint = "The alpacabridge user is not authorised to start it";
+        // Not installed: kDefaultInstallerUnit is not a unit this fake systemd knows.
+        auto [what, code] = failure([&] { backend.start_installer(); });
+        EXPECT(contains(what, "Update install failed: could not start alpacabridge-update.service: Unit "));
+        EXPECT(contains(what, deb_hint));
+        EXPECT(!contains(what, polkit_hint));
+        EXPECT(code == alpacahttp::util::ErrorCode::DRIVER_ERROR);
+        const auto refused_with = [&](const char* error_name) {
+            fake.start_error = error_name;
+            return failure([&] { backend.start_channel_switch(UpdateChannel::Stable); }).first;
+        };
+        what = refused_with("org.freedesktop.systemd1.LoadFailed");
+        EXPECT(contains(what, "Channel switch failed: could not start alpacabridge-channel@stable.service: Refused"));
+        EXPECT(contains(what, deb_hint));
+        for (const char* denied : {"org.freedesktop.DBus.Error.AccessDenied",
+                                   "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired"}) {
+            what = refused_with(denied);
+            EXPECT(contains(what, polkit_hint));
+            EXPECT(!contains(what, deb_hint));
+        }
+        what = refused_with(SD_BUS_ERROR_FAILED);
+        EXPECT(contains(what, "Refused to start alpacabridge-channel@stable.service"));
+        EXPECT(!contains(what, polkit_hint));
+        EXPECT(!contains(what, deb_hint));
+        fake.open_result = -ENOENT;
+        what = failure([&] { backend.start_channel_switch(UpdateChannel::Stable); }).first;
+        EXPECT(what == "Channel switch failed: cannot reach systemd on the system bus: " +
+                           alpacacore::util::errno_string(ENOENT));
+        EXPECT(fake.started.empty());
+        EXPECT(fake.live() == 0);
+    }
+
+    {
+        // case: the system backend reads the installer state from systemd
+        const TempDir temp("alpacabridge-sw-state");
+        FakeSoftwareUpdateSystem fake;
+        auto backend = system_backend(temp.path());
+        const std::string unit = alpacahttp::util::kDefaultInstallerUnit;
+        // Not installed: systemd loads no unit file for it.
+        auto state = backend.installer_state();
+        EXPECT(state.state == "unavailable");
+        EXPECT(state.detail == unit +
+                                   " is not installed on this host (LoadState=not-found); on a source build update "
+                                   "with apt instead");
+        fake.units[unit] = {};
+        state = backend.installer_state();
+        EXPECT(state.state == "idle");
+        EXPECT(state.detail == "ActiveState=inactive SubState=dead Result=success");
+        fake.units[unit].active = "active";
+        fake.units[unit].sub = "start";
+        EXPECT(backend.installer_state().state == "running");
+        fake.units[unit] = {};
+        fake.units[unit].job = 9;
+        state = backend.installer_state();
+        EXPECT(state.state == "running");
+        EXPECT(contains(state.detail, "Job=pending"));
+        // An unreadable Job reads as no job, never as an error.
+        fake.job_property_fails = true;
+        EXPECT(backend.installer_state().state == "idle");
+        fake.job_property_fails = false;
+        fake.units[unit] = {};
+        fake.units[unit].active = "failed";
+        fake.units[unit].result = "exit-code";
+        state = backend.installer_state();
+        EXPECT(state.state == "failed");
+        EXPECT(contains(state.detail, "Result=exit-code"));
+        // systemd out of reach, refusing LoadUnit, or answering it without an object path: unavailable.
+        fake.load_error = SD_BUS_ERROR_ACCESS_DENIED;
+        state = backend.installer_state();
+        EXPECT(state.state == "unavailable");
+        EXPECT(state.detail == unit + ": Cannot load " + unit);
+        fake.load_reply_without_path = true;
+        state = backend.installer_state();
+        EXPECT(state.state == "unavailable");
+        EXPECT(state.detail == unit + ": systemd returned no object path");
+        fake.open_result = -ECONNREFUSED;
+        state = backend.installer_state();
+        EXPECT(state.state == "unavailable");
+        EXPECT(state.detail ==
+               "cannot reach systemd on the system bus: " + alpacacore::util::errno_string(ECONNREFUSED));
+        EXPECT(fake.live() == 0);
+    }
+
+    {
+        // case: the installer state carries the transcript tail from a line boundary
+        const TempDir temp("alpacabridge-sw-tail");
+        FakeSoftwareUpdateSystem fake;
+        fake.units[alpacahttp::util::kDefaultInstallerUnit] = {};
+        auto backend = system_backend(temp.path());
+        const auto log = temp.path() / "update.log";
+        EXPECT(backend.installer_state().log.empty());  // no transcript yet
+        std::ofstream(log).flush();
+        EXPECT(backend.installer_state().state == "idle");  // an empty transcript is no run
+        std::string transcript;
+        for (int i = 0; transcript.size() <= SoftwareUpdateManager::kLogTailBytes; ++i) {
+            transcript += "Get:" + std::to_string(i) + " https://apt.example trixie/main arm64 Packages\n";
+        }
+        transcript += "=== RESULT: success\n";
+        std::ofstream(log, std::ios::binary) << transcript;
+        const auto state = backend.installer_state();
+        EXPECT(state.state == "succeeded");
+        EXPECT(state.log.size() < SoftwareUpdateManager::kLogTailBytes);
+        EXPECT(state.log.rfind("Get:", 0) == 0);  // starts on a whole line
+        EXPECT(transcript.compare(transcript.size() - state.log.size(), state.log.size(), state.log) == 0);
+        EXPECT(transcript[transcript.size() - state.log.size() - 1] == '\n');
+    }
+
+    {
+        // case: the system backend judges a channel switch by a running instance, else by the transcript
+        const TempDir temp("alpacabridge-sw-switch");
+        FakeSoftwareUpdateSystem fake;
+        auto backend = system_backend(temp.path());
+        const std::string stable = channel_unit_name(UpdateChannel::Stable);
+        const std::string beta = channel_unit_name(UpdateChannel::Beta);
+        fake.units[stable] = {};
+        // The beta instance missing makes the whole helper unavailable, and says which.
+        auto state = backend.channel_switch_state();
+        EXPECT(state.state == "unavailable");
+        EXPECT(contains(state.detail, beta + " is not installed"));
+        fake.units[beta] = {};
+        // An old failed instance does not mark the last run failed: the transcript does.
+        fake.units[stable].active = "failed";
+        std::ofstream(temp.path() / "channel.log") << "=== RESULT: success 2026-11-30 beta\n";
+        state = backend.channel_switch_state();
+        EXPECT(state.state == "succeeded");
+        EXPECT(state.detail == "success 2026-11-30 beta");
+        fake.units[beta].job = 4;
+        state = backend.channel_switch_state();
+        EXPECT(state.state == "running");
+        EXPECT(contains(state.detail, "Job=pending"));
+        fake.open_result = -EACCES;
+        EXPECT(backend.channel_switch_state().state == "unavailable");
+        EXPECT(fake.live() == 0);
+    }
+
+    {
+        // case: a channel switch is refused while an install is starting
+        auto backend = std::make_unique<FakeBackend>();
+        auto* fake = backend.get();
+        fake->index = "Package: alpacabridge\nVersion: 5.0.0\n";
+        SoftwareUpdateManager manager(settings("5.0.0~beta4", kDefaultPackagesUrl), std::move(backend));
+        manager.check();
+        std::pair<std::string, std::int32_t> refused;
+        fake->on_start = [&] { refused = failure([&] { manager.set_channel(UpdateChannel::Beta); }); };
+        manager.install();
+        EXPECT(refused.first == "An update is being installed");
+        EXPECT(refused.second == alpacahttp::util::ErrorCode::INVALID_OPERATION);
+        EXPECT(fake->switches.empty());
+        EXPECT(fake->starts == 1);
     }
 
     std::cout << "All software update tests passed!\n";
