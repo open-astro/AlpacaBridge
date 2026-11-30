@@ -43,6 +43,7 @@
 #include "fake_pty_write.h"
 #include "fake_skywatcher_serial_board.h"
 #include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
 
 using alpacacore::test::FakeMountProfile;
 using alpacacore::test::FakeSkyWatcherSerialBoard;
@@ -487,6 +488,74 @@ TEST_CASE("SkyWatcher serial - the dual-baud probe finds a Synta EQ board at 115
         REQUIRE(other);
         REQUIRE_FALSE(sw::probe_skywatcher_port_any_baud(key, info, baud));
         REQUIRE(board.frames().empty());
+    }
+}
+
+TEST_CASE("SkyWatcher serial discovery - scan keeps held siblings and deduplicates raw aliases",
+          "[skywatcher][serial][probe][discovery]") {
+    using alpacacore::util::SerialClaimKind;
+    using alpacacore::util::SerialPortClaim;
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSkyWatcherSerialBoard sibling;
+    FakeSkyWatcherSerialBoard occupied;
+    FakeSkyWatcherSerialBoard wave;
+    FakeSkyWatcherSerialBoard raw_wave;
+    FakeSkyWatcherSerialBoard unsupported;
+    for (const auto* board : {&sibling, &occupied, &wave, &raw_wave, &unsupported}) {
+        REQUIRE_FALSE(board->slave_path().empty());
+    }
+
+    const auto other_device = SerialPortClaim::acquire(occupied.slave_path(), SerialClaimKind::Link, "Other device");
+    const auto connected_mount = SerialPortClaim::acquire(sibling.slave_path(), SerialClaimKind::Link, "Sky-Watcher mount");
+    REQUIRE(other_device);
+    REQUIRE(connected_mount);
+    tree.add_by_id_link("usb-FTDI_1-occupied", occupied.slave_path());
+    tree.add_by_id_link("usb-FTDI_2-sibling", sibling.slave_path());
+    tree.add_by_id_link("usb-STM32_3-wave", wave.slave_path());
+    tree.add_by_id_link("usb-Unrelated", unsupported.slave_path());
+    tree.add_by_id_link("usb-STM32_4-stale", (tree.dev() / "gone").string());
+    tree.add_linked_port("ttyACM0", wave.slave_path(), "0483", "STMicroelectronics", "STM32");
+    tree.add_linked_port("ttyACM1", raw_wave.slave_path(), "0483", "STMicroelectronics", "STM32");
+    tree.add_linked_port("ttyUSB0", unsupported.slave_path(), "1234", "Unrelated", "Adapter");
+
+    const auto ports = sw::enumerate_skywatcher_ports(tree.roots());
+    REQUIRE(ports.size() == 3);
+    CHECK(ports[0].port_path == sibling.slave_path());
+    CHECK(ports[0].device_id == "usb-FTDI_2-sibling");
+    CHECK(ports[1].port_path == wave.slave_path());
+    CHECK(ports[1].device_id == "usb-STM32_3-wave");
+    CHECK(ports[2].port_path == raw_wave.slave_path());
+    CHECK(ports[2].device_id.empty());
+    CHECK(ports[2].firmware_version == "3.58");
+    CHECK(wave.count_frames('e') == 1);
+    CHECK(raw_wave.count_frames('e') == 1);
+    CHECK(sibling.frames().empty());
+    CHECK(occupied.frames().empty());
+    CHECK(unsupported.frames().empty());
+}
+
+TEST_CASE("SkyWatcher serial discovery - resolver carries the winning baud and bounds the index",
+          "[skywatcher][serial][probe][discovery]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSkyWatcherSerialBoard eqm35(FakeMountProfile::eqm35_pro());
+    REQUIRE_FALSE(eqm35.slave_path().empty());
+    tree.add_by_id_link("usb-Prolific_EQM-35", eqm35.slave_path());
+    eqm35.answer_only_at_baud(115200);
+
+    SECTION("the selected controller is reopened at its working baud") {
+        const auto info = sw::resolve_skywatcher_auto(0, tree.roots());
+        CHECK(info.type == sw::ConnectionType::Serial);
+        CHECK(info.port_path == eqm35.slave_path());
+        CHECK(info.baud_rate == 115200);
+        sw::SkyWatcherProtocolWrapper protocol;
+        REQUIRE(protocol.connect(info));
+        CHECK(protocol.get_motor_board_version() == "3.39");
+    }
+
+    SECTION("out-of-range does not fall through to Wi-Fi") {
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { sw::resolve_skywatcher_auto(1, tree.roots()); }, &message) != 0);
+        CHECK(message == "Mount index 1 out of range (found 1 mount(s))");
     }
 }
 

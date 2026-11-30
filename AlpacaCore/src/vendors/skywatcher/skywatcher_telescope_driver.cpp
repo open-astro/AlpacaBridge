@@ -8021,8 +8021,8 @@ std::unique_ptr<TelescopeDriver> create_skywatcher_telescope_deferred(
         std::move(connection_resolver), motion_limits, clock, dec_axis_sense, backlash);
 }
 
-ConnectionInfo resolve_skywatcher_auto(int mount_index) {
-    auto ports = enumerate_skywatcher_ports();
+ConnectionInfo resolve_skywatcher_auto(int mount_index, const catalog::AttachedDeviceRoots& roots) {
+    auto ports = enumerate_skywatcher_ports(roots);
     if (!ports.empty()) {
         if (mount_index < 0 || mount_index >= static_cast<int>(ports.size())) {
             throw AlpacaException("Mount index " + std::to_string(mount_index) + " out of range (found " +

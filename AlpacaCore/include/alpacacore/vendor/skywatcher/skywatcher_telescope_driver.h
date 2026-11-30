@@ -232,7 +232,7 @@ std::unique_ptr<TelescopeDriver> create_skywatcher_telescope_deferred(
 
 /// The scan behind create_skywatcher_telescope_auto(): serial ports first, then
 /// Wi-Fi discovery (UDP 11880); throws when nothing answers.
-ConnectionInfo resolve_skywatcher_auto(int mount_index);
+ConnectionInfo resolve_skywatcher_auto(int mount_index, const catalog::AttachedDeviceRoots& roots = {});
 
 // Auto-detect: scan serial ports first, then Wi-Fi discovery (UDP 11880). The
 // scan runs at connect time, so construction succeeds while the mount is absent (#659).

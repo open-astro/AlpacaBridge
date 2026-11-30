@@ -442,8 +442,8 @@ std::string describe_found_port(const SkyWatcherPortInfo& port) {
            ", " + std::to_string(port.baud_rate) + " baud)";
 }
 
-bool raw_port_looks_like_skywatcher_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_skywatcher_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
     if (!descriptor) return false;
     // Wave-series mounts expose an STM32 CDC-ACM virtual COM port (0483:5740,
     // /dev/ttyACM*); also accept the classic EQDIRECT cable chips.
@@ -451,7 +451,7 @@ bool raw_port_looks_like_skywatcher_candidate(const std::string& port_path) {
 }
 }  // namespace
 
-std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports() {
+std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports(const catalog::AttachedDeviceRoots& roots) {
     std::vector<SkyWatcherPortInfo> results;
 
     std::set<std::string> probed;
@@ -485,9 +485,8 @@ std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports() {
         }
     };
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+    if (alpacacore::util::path_exists(roots.serial_by_id)) {
+        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
             const std::string& name = sym.name;
             bool is_candidate =
                 (name.find("STM32") != std::string::npos) || (name.find("STMicroelectronics") != std::string::npos) ||
@@ -513,8 +512,8 @@ std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports() {
     for (int i = 0; i < 10; ++i) {
         // Wave mounts enumerate as CDC-ACM (/dev/ttyACM*); EQDIRECT cables as
         // /dev/ttyUSB*.
-        raw_candidates.push_back("/dev/ttyACM" + std::to_string(i));
-        raw_candidates.push_back("/dev/ttyUSB" + std::to_string(i));
+        raw_candidates.push_back((roots.dev / ("ttyACM" + std::to_string(i))).string());
+        raw_candidates.push_back((roots.dev / ("ttyUSB" + std::to_string(i))).string());
     }
     for (const std::string& port : raw_candidates) {
         if (!alpacacore::util::path_exists(port)) continue;
@@ -522,7 +521,7 @@ std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports() {
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_skywatcher_candidate(resolved)) continue;
+        if (!raw_port_looks_like_skywatcher_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         consider(resolved, "");
     }

@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <chrono>
@@ -56,7 +57,7 @@ struct SkyWatcherPortInfo {
     std::string model_name;
 };
 
-std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports();
+std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a Sky-Watcher mount adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
