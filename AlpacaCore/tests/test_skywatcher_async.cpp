@@ -7680,6 +7680,36 @@ TEST_CASE("SkyWatcher UDP - a send the kernel refuses rebuilds a stale socket an
     proto.disconnect();
 }
 
+TEST_CASE("SkyWatcher UDP - a reply wait that runs out on a stray datagram retransmits after a settle and resync",
+          "[skywatcher][async][udp]") {
+    // The UDP waits run on the seam's clock: the empty datagram that comes first uses up the whole reply wait, so
+    // the real reply behind it arrives "late" and the settle drain of the retransmission absorbs it.
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    std::atomic<int> skew_ms{0};
+    std::atomic<bool> armed{false};
+    sw::SkyWatcherOsCalls os;
+    os.now = [&] { return std::chrono::steady_clock::now() + std::chrono::milliseconds(skew_ms.load()); };
+    os.recv = [&](int fd, char* buf, std::size_t len, int flags) -> std::ptrdiff_t {
+        const auto n = ::recv(fd, buf, len, flags);
+        if (n == 0 && armed.exchange(false)) skew_ms += 10000;
+        return n;
+    };
+    sw::SkyWatcherProtocolWrapper proto{{}, {}, {}, os};
+    REQUIRE(proto.connect(udp_endpoint(mount)));
+    mount.set_counts(1, 0x812345);
+    const int j_frames = mount.frames_seen('j');
+    const int e_frames = mount.frames_seen('e');
+    mount.send_empty_datagram_first();
+    armed = true;
+    CHECK(proto.inquire_position(1) == 0x812345);
+    CHECK_FALSE(armed.load());
+    CHECK(mount.frames_seen('j') == j_frames + 2);  // retransmitted once
+    CHECK(mount.frames_seen('e') == e_frames + 1);  // after a resync probe
+    CHECK_FALSE(proto.link_faulted());
+    proto.disconnect();
+}
+
 TEST_CASE("SkyWatcher async - SyncToTarget and the synchronous SlewToTarget use the target pair",
           "[skywatcher][async]") {
     FakeTaskClock clock;  // the mount runs on it; the driver stays on the wall clock
