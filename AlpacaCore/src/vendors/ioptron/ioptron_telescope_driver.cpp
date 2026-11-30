@@ -1280,11 +1280,12 @@ public:
     }
     
     double get_site_latitude() const override {
-        return serve_cached_or_refill([&] { return site_info_fresh_locked() || written_alone_locked(site_latitude_known_); },
-                                      [&] {
-                                          if (!written_alone_locked(site_latitude_known_)) ensure_site_info_cached_locked();
-                                          return site_latitude_cached_;
-                                      });
+        return serve_cached_or_refill(
+            [&] { return site_info_fresh_locked() || written_alone_locked(site_latitude_known_); },
+            [&] {
+                if (!written_alone_locked(site_latitude_known_)) ensure_site_info_cached_locked();
+                return site_latitude_cached_;
+            });
     }
 
     void set_site_latitude(double latitude) override {
@@ -1301,11 +1302,12 @@ public:
     }
 
     double get_site_longitude() const override {
-        return serve_cached_or_refill([&] { return site_info_fresh_locked() || written_alone_locked(site_longitude_known_); },
-                                      [&] {
-                                          if (!written_alone_locked(site_longitude_known_)) ensure_site_info_cached_locked();
-                                          return site_longitude_cached_;
-                                      });
+        return serve_cached_or_refill(
+            [&] { return site_info_fresh_locked() || written_alone_locked(site_longitude_known_); },
+            [&] {
+                if (!written_alone_locked(site_longitude_known_)) ensure_site_info_cached_locked();
+                return site_longitude_cached_;
+            });
     }
 
     void set_site_longitude(double longitude) override {
