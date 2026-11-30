@@ -88,7 +88,8 @@ INSTALLED_UDEV_RULES = "<the udev rules debian/rules installs>"
 RUNTIME_MANIFEST = "runtime system packages (not in Depends)"
 RUNTIME_SYSTEM = (
     ("systemd", "debian/alpacabridge.service", r"^ExecStart=/usr/bin/alpacabridge$"),
-    ("dbus", "AlpacaHTTP/src/util/software_update.cpp", r"\bsd_bus_open_system\("),
+    # The production SoftwareUpdateSystemCalls table names the sd-bus functions the update backend calls.
+    ("dbus", "AlpacaHTTP/src/util/software_update.cpp", r"&sd_bus_open_system\b"),
     ("udev", "debian/rules", r"/usr/lib/udev/rules\.d"),
     ("apt", "debian/alpacabridge-software-update", r"^apt-get "),
     ("dpkg", "debian/alpacabridge-software-update", r"\bdpkg-query\b"),
@@ -906,7 +907,7 @@ def self_test() -> int:
             (r / EXTERNAL / p).mkdir(parents=True)
         # One evidence line per RUNTIME_SYSTEM package, so the tree below is drift-free.
         evidence = {"debian/alpacabridge.service": "ExecStart=/usr/bin/alpacabridge\n",
-                    "AlpacaHTTP/src/util/software_update.cpp": "int r = sd_bus_open_system(&bus.bus);\n",
+                    "AlpacaHTTP/src/util/software_update.cpp": "&curl_easy_cleanup, &sd_bus_open_system,\n",
                     "debian/rules": ("RULES_DIR := $(CURDIR)/AlpacaCore/external\n"
                                      "\tinstall -d $(STAGING)/usr/lib/udev/rules.d\n"
                                      "\tinstall -m 644 $(RULES_DIR)/x.rules \\\n"
