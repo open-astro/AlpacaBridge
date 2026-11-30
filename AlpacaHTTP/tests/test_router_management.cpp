@@ -257,7 +257,7 @@ public:
     }
 
     bool type_read_fails = false;
-    bool queries_fail = false;           // firmware, SDK version and last connect error
+    bool queries_fail = false;                // firmware, SDK version and last connect error
     mutable int description_reads_left = -1;  // -1: never fails
     bool state_moves_fail = false;
     std::exception_ptr connect_error;
@@ -341,8 +341,7 @@ int main() {
         const auto not_json = route(router, "PUT", "/management/v1/loglevel", "level=DEBUG");
         EXPECT(error_number(not_json) == 0x401 && error_message(not_json) == "Invalid JSON payload");
         const auto no_level = route(router, "PUT", "/management/v1/loglevel", R"({"Lvl":"DEBUG"})");
-        EXPECT(error_number(no_level) == 0x402 &&
-               error_message(no_level) == "Request must include a 'level' property");
+        EXPECT(error_number(no_level) == 0x402 && error_message(no_level) == "Request must include a 'level' property");
     }
 
     {
@@ -365,8 +364,8 @@ int main() {
         const ScratchCwd cwd("loglevel-failure");
         const CaseSink sink({"Log level set to"});
         alpacahttp::Router router;
-        const auto response = route(router, "PUT", "/management/v1/loglevel?ClientTransactionID=5",
-                                    R"({"level":"INFO"})");
+        const auto response =
+            route(router, "PUT", "/management/v1/loglevel?ClientTransactionID=5", R"({"level":"INFO"})");
         EXPECT(error_number(response) == 0x500);
         EXPECT(error_message(response).rfind("Failed to update log level: test sink refused", 0) == 0);
         EXPECT(json_of(response).value("ClientTransactionID", 0) == 5);
@@ -393,7 +392,8 @@ int main() {
         const ScratchCwd cwd("description-failure");
         const CaseSink sink({"syncSystemClockFromClients"});
         alpacahttp::Router router;
-        const auto response = route(router, "PUT", "/management/v1/description", R"({"SyncSystemClockFromClients":true})");
+        const auto response =
+            route(router, "PUT", "/management/v1/description", R"({"SyncSystemClockFromClients":true})");
         EXPECT(response.status_code() == 200);
         EXPECT(error_number(response) == 0x500);
         EXPECT(sink.level_of("Error writing description: ") == LogLevel::Error);
@@ -436,7 +436,8 @@ int main() {
         telescope->set_connected(true);
         const Registered registered(telescope);
         alpacahttp::Router router;
-        const auto read = route(router, "PUT", "/api/v1/telescope/9701/action", "Action=moveaxislease&Parameters=%20%20");
+        const auto read =
+            route(router, "PUT", "/api/v1/telescope/9701/action", "Action=moveaxislease&Parameters=%20%20");
         EXPECT(error_number(read) == 0 && json_of(read).value("Value", "") == "0");
         const auto cleared =
             route(router, "PUT", "/api/v1/telescope/9701/action", "Action=moveaxislease&Parameters=%200%20");
@@ -554,8 +555,8 @@ int main() {
             return -1;
         };
         const std::string web_ui = "X-AlpacaBridge-Client: web-ui\r\n";
-        probe->connect_error = std::make_exception_ptr(
-            alpacacore::AlpacaException("busy", alpacacore::AlpacaError::InvalidOperation));
+        probe->connect_error =
+            std::make_exception_ptr(alpacacore::AlpacaException("busy", alpacacore::AlpacaError::InvalidOperation));
         auto response = route(router, "PUT", "/api/v1/focuser/9706/connected", "Connected=true&ClientID=4", web_ui);
         EXPECT(error_number(response) == 0x40B && error_message(response) == "busy");
         EXPECT(active() == 0);
@@ -654,10 +655,10 @@ int main() {
             if (device.value("DeviceNumber", -1) == 9709) listed = &device;
         }
         EXPECT(listed != nullptr && !listed->contains("Description") && !listed->contains("LastConnectError"));
-        for (const char* line : {"Firmware query failed for Probe: firmware refused",
-                                 "SDK version query failed for Probe: sdk refused",
-                                 "Description query failed for Probe: description refused",
-                                 "Connect-error query failed for Probe: connect error refused"}) {
+        for (const char* line :
+             {"Firmware query failed for Probe: firmware refused", "SDK version query failed for Probe: sdk refused",
+              "Description query failed for Probe: description refused",
+              "Connect-error query failed for Probe: connect error refused"}) {
             EXPECT(sink.level_of(line) == LogLevel::Warn);
         }
     }
@@ -711,9 +712,8 @@ int main() {
         const CaseSink sink;
         alpacahttp::Router router([](catalog::DeviceCatalog& c) {
             c.add(uuu_schema(DeviceType::Focuser));
-            c.add_hid_lister({"uuu", DeviceType::Focuser}, [] {
-                return std::vector<catalog::AttachedHidDevice>{{"/dev/hidraw7", "Uuu Hid"}};
-            });
+            c.add_hid_lister({"uuu", DeviceType::Focuser},
+                             [] { return std::vector<catalog::AttachedHidDevice>{{"/dev/hidraw7", "Uuu Hid"}}; });
         });
         router.set_attached_device_roots(tree.roots());
         const auto json = json_of(route(router, "GET", "/management/v1/attacheddevices"));
@@ -758,9 +758,11 @@ int main() {
         std::ofstream("web/locked.css") << "locked";
         fs::permissions("web/locked.css", fs::perms::none);
         alpacahttp::Router router;
-        const std::pair<const char*, const char*> types[] = {{"a.css", "text/css"},    {"a.json", "application/json"},
-                                                            {"a.svg", "image/svg+xml"}, {"a.png", "image/png"},
-                                                            {"a.txt", "text/plain"}};
+        const std::pair<const char*, const char*> types[] = {{"a.css", "text/css"},
+                                                             {"a.json", "application/json"},
+                                                             {"a.svg", "image/svg+xml"},
+                                                             {"a.png", "image/png"},
+                                                             {"a.txt", "text/plain"}};
         for (const auto& [name, type] : types) {
             const auto response = route(router, "GET", std::string("/web/") + name);
             EXPECT(response.status_code() == 200 && response.get_header("Content-Type") == type);
@@ -920,8 +922,7 @@ int main() {
                                            return std::unique_ptr<alpacacore::AlpacaDriver>(std::move(probe));
                                        }});
             });
-            EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Focuser, 9719) !=
-                   nullptr);
+            EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Focuser, 9719) != nullptr);
         }
         EXPECT(sink.level_of("Could not move the saved state of ") == LogLevel::Warn);
         EXPECT(sink.level_of("Could not apply the power-on state of ") == LogLevel::Warn);
@@ -960,12 +961,12 @@ int main() {
         // case: synctime sets the clock from a Value field
         alpacahttp::Router router;
         std::int64_t set_to = 0;
-        router.set_host_clock_hooks([] { return false; },
-                                    [&set_to](std::chrono::system_clock::time_point t, std::string&) {
-                                        set_to = std::chrono::duration_cast<std::chrono::seconds>(t.time_since_epoch())
-                                                     .count();
-                                        return true;
-                                    });
+        router.set_host_clock_hooks(
+            [] { return false; },
+            [&set_to](std::chrono::system_clock::time_point t, std::string&) {
+                set_to = std::chrono::duration_cast<std::chrono::seconds>(t.time_since_epoch()).count();
+                return true;
+            });
         const auto response = route(router, "POST", "/management/v1/synctime", R"({"Value":1790467200})");
         EXPECT(error_number(response) == 0);
         EXPECT(set_to == 1790467200);

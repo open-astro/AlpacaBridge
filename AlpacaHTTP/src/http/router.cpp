@@ -624,19 +624,20 @@ unsigned lookup_verbs(const std::unordered_map<std::string, unsigned>& table, co
     return it != table.end() ? it->second : 0;
 }
 
+// Each device type's table, in DeviceType order.
+const std::array<const std::unordered_map<std::string, unsigned>*, 10> kDeviceTypeTables = {
+    &kCameraMethods,       &kTelescopeMethods,       &kFilterWheelMethods,
+    &kFocuserMethods,      &kRotatorMethods,         &kDomeMethods,
+    &kSwitchMethods,       &kCoverCalibratorMethods, &kObservingConditionsMethods,
+    &kSafetyMonitorMethods};
+static_assert(static_cast<std::size_t>(alpacacore::DeviceType::Camera) == 0 &&
+              static_cast<std::size_t>(alpacacore::DeviceType::SafetyMonitor) + 1 == kDeviceTypeTables.size());
+
 // Returns the bitmask (kVerbGet | kVerbPut) of HTTP verbs `method_name`
 // accepts for `type`, or 0 if the name is unknown for that device type.
 // #574: this used to be is_valid_method(), a bool with no verb information,
 // so a known name on the wrong verb (or POST/DELETE) fell through to one of
 // the "not yet implemented" fallbacks below instead of being rejected here.
-// Each device type's table, in DeviceType order.
-const std::array<const std::unordered_map<std::string, unsigned>*, 10> kDeviceTypeTables = {
-    &kCameraMethods, &kTelescopeMethods, &kFilterWheelMethods,         &kFocuserMethods,
-    &kRotatorMethods, &kDomeMethods,     &kSwitchMethods,              &kCoverCalibratorMethods,
-    &kObservingConditionsMethods,        &kSafetyMonitorMethods};
-static_assert(static_cast<std::size_t>(alpacacore::DeviceType::Camera) == 0 &&
-              static_cast<std::size_t>(alpacacore::DeviceType::SafetyMonitor) + 1 == kDeviceTypeTables.size());
-
 unsigned allowed_verbs(alpacacore::DeviceType type, const std::string& method_name) {
     unsigned common = lookup_verbs(kCommonMethods, method_name);
     if (common != 0) {
@@ -3463,7 +3464,7 @@ Response Router::handle_static_file(const Request& request) {
     if (file_path[0] == '/') {
         file_path = file_path.substr(1);
     }
-    
+
     // route() calls this only for "/" and paths under "/web/", so file_path starts with "web/".
 
     // Security: reject any path containing a ".." segment (path traversal).
@@ -4964,8 +4965,8 @@ nlohmann::json sanitize_fields_into(nlohmann::json out, const nlohmann::json& co
         if (f.kind == alpacacore::catalog::FieldRef::Kind::RecordList && it->is_array()) {
             nlohmann::json records = nlohmann::json::array();
             for (const auto& elem : *it) {
-                records.push_back(elem.is_object() ? sanitize_fields_into(nlohmann::json::object(), elem, f.record_fields)
-                                                   : elem);
+                records.push_back(
+                    elem.is_object() ? sanitize_fields_into(nlohmann::json::object(), elem, f.record_fields) : elem);
             }
             out[f.key] = std::move(records);
         } else {
