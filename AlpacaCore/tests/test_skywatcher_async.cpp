@@ -21,6 +21,8 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/host_clock.h>
+#include <alpacacore/util/link_health.h>
+#include <alpacacore/util/lock_gate.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
@@ -29,6 +31,7 @@
 #include <sys/socket.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -4350,6 +4353,304 @@ static void expect_tracking_off_succeeds_with_ramp(FakeSkyWatcherMount& mount, a
     CHECK_FALSE(driver.get_tracking());
     CHECK(run_clock_until(clock, [&] { return !mount.axis_running(1); }, std::chrono::milliseconds(4000)));
     mount.set_stop_ramp_ms(0);
+}
+
+// #2889: a driver destroyed while connected disconnects in its destructor; a disconnect that throws something
+// that is no std::exception there is swallowed, not let out of the destructor.
+TEST_CASE("SkyWatcher async - a destructor whose disconnect throws a non-standard exception completes",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    int calls = 0;
+    sw::set_disconnect_before_close_hook_for_testing(*driver, [&] {
+        ++calls;
+        throw 7;
+    });
+    const int stops = mount.frames_seen('K');
+    driver.reset();
+    CHECK(calls == 1);
+    CHECK(mount.frames_seen('K') == stops + 2);  // both stops went out before the close threw
+}
+
+// #2889: a Sync stops the tracking drive and waits for RA to come to rest with the locks released. An AbortSlew
+// in that window takes both axes, and the Sync ends as superseded instead of writing the counts.
+TEST_CASE("SkyWatcher async - a Sync whose stop-wait an AbortSlew takes over is superseded", "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    const double ra = driver->get_right_ascension();
+    const double dec = driver->get_declination();
+    mount.hold_running(1, true);  // RA still reads running after the Sync's stop
+    const int sets = mount.frames_seen('E');
+    std::atomic<int> code{-2};
+    std::thread syncer([&] { code = alpacacore::test::worker_code_of([&] { driver->sync_to_coordinates(ra, dec); }); });
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // the Sync is parked in its stop-wait
+    driver->abort_slew();
+    mount.hold_running(1, false);
+    REQUIRE(wait_until(
+        [&] {
+            if (clock.wait_for_waiters(kPollerWaiter + 1, std::chrono::milliseconds(20))) {
+                clock.advance(kClockStep);
+                clock.wait_for_woken_settled(kRendezvous);
+            }
+            return code.load() != -2;
+        },
+        5s));
+    syncer.join();
+    CHECK(code.load() == static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(mount.frames_seen('E') == sets);  // no count written
+    driver->set_connected(false);
+}
+
+// #2889: a client's UTCDate offset is a delta against the host clock; a host clock stepped after the write drops
+// it for good, and the driver answers with the host clock again.
+TEST_CASE("SkyWatcher async - a host clock step after a UTCDate write drops the client's offset",
+          "[skywatcher][async]") {
+    struct Restore {
+        ~Restore() {
+            sw::detail::set_host_synchronized_probe({});
+            sw::detail::set_host_clock_step_probe({});
+        }
+    } restore;
+    sw::detail::set_host_synchronized_probe([] { return false; });
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    const auto off_host = [&] { return std::chrono::abs(driver->get_utc_date() - std::chrono::system_clock::now()); };
+    driver->set_utc_date(std::chrono::system_clock::now() + std::chrono::hours(1));
+    CHECK(off_host() > std::chrono::minutes(59));
+    sw::detail::set_host_clock_step_probe([] { return true; });
+    CHECK(off_host() < std::chrono::minutes(1));
+    sw::detail::set_host_clock_step_probe({});
+    CHECK(off_host() < std::chrono::minutes(1));  // dropped, not just skipped once
+    driver->set_connected(false);
+}
+
+// #2889: a getter is served from the status poll's frame. Before any frame it is a DriverException, and DeviceState
+// with no frame is stamped at the request.
+TEST_CASE("SkyWatcher async - a getter before the first polled frame is refused", "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, {}, clock);
+    sw::set_status_poll_paused_for_testing(*driver, true);
+    mount.answer_next('j', "!0");  // the connect's warm-up read: no frame is published
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_right_ascension(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message.find("the first status poll has not been answered") != std::string::npos);
+    CHECK_FALSE(driver->get_device_state().empty());
+    driver->set_connected(false);
+}
+
+// #2889: a forced position read that the board refuses fails while the cache holds nothing usable: an invalidated
+// cache (the UTCDate write's read-back), or one older than the stale limit (a Dec pulse's pier-side read).
+TEST_CASE("SkyWatcher async - a refused position read fails with no cache or a stale one", "[skywatcher][async]") {
+    struct Restore {
+        ~Restore() { sw::detail::set_host_synchronized_probe({}); }
+    } restore;
+    sw::detail::set_host_synchronized_probe([] { return false; });
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    sw::set_status_poll_paused_for_testing(*driver, true);  // the case's reads are the only ':j' traffic
+    std::string message;
+    SECTION("an invalidated cache: the read-back says why it failed") {
+        std::mutex logged_mutex;
+        std::vector<std::string> messages;
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Debug,
+                                           [&](alpacacore::logging::LogLevel, std::string_view m) {
+                                               std::lock_guard<std::mutex> lock(logged_mutex);
+                                               messages.emplace_back(m);
+                                           });
+        mount.answer_next('j', "!0");
+        driver->set_utc_date(std::chrono::system_clock::now());
+        std::lock_guard<std::mutex> lock(logged_mutex);
+        CHECK(std::any_of(messages.begin(), messages.end(),
+                          [](const std::string& m) { return m.rfind("Position read-back failed: ", 0) == 0; }));
+    }
+    SECTION("a cache past the stale limit: the pulse that needs it is refused") {
+        clock.advance(std::chrono::seconds(11));
+        mount.answer_next('j', "!0");
+        const int starts = mount.frames_seen('J');
+        CHECK(alpacacore::test::error_code_of([&] { driver->pulse_guide(0, 200); }, &message) != 0);
+        CHECK(mount.frames_seen('J') == starts);
+    }
+    driver->set_connected(false);
+}
+
+// #2889: a slew start the slot refuses after its claim displaced a running goto stops both axes itself. A stop
+// that throws something that is no std::exception ends that best-effort stop; the refusal still reaches the
+// caller and the drive reads stopped.
+TEST_CASE("SkyWatcher async - a refused slew start whose stop throws a non-standard exception still refuses",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    const double lst = driver->get_sidereal_time();
+    driver->slew_to_coordinates_async(std::fmod(lst - 3.0 + 24.0, 24.0), 30.0);
+    REQUIRE(run_clock_until(clock, [&] { return mount.axis_in_goto(1) || mount.axis_in_goto(2); }, 10000ms));
+    sw::set_slew_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    std::atomic<bool> thrown{false};
+    const int instant_stops = mount.frames_seen('L');
+    {
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                           [&](alpacacore::logging::LogLevel, std::string_view m) {
+                                               if (m.rfind("MC :L1 -> ", 0) == 0 && !thrown.exchange(true)) {
+                                                   throw 7;
+                                               }
+                                           });
+        require_alpaca_error([&] { driver->slew_to_coordinates_async(std::fmod(lst - 1.0 + 24.0, 24.0), 40.0); },
+                             alpacacore::AlpacaError::DriverException);
+    }
+    CHECK(thrown.load());
+    CHECK(mount.frames_seen('L') == instant_stops + 1);  // the throw ended the stop before Dec's
+    CHECK_FALSE(driver->get_tracking());
+    driver->set_connected(false);
+}
+
+// #2889: a failed Park stops both axes; a stop that throws something that is no std::exception is reported as an
+// unknown stop error in the stored failure, and the next connect owes the axes a stop.
+TEST_CASE("SkyWatcher async - a failed Park whose stop throws a non-standard exception reports an unknown stop error",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.jump_axis_degrees(2, 20.0);
+    mount.reject_start_motion(2, 1);
+    std::atomic<bool> thrown{false};
+    std::mutex logged_mutex;
+    std::vector<std::string> errors;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel level, std::string_view m) {
+                                           if (m.rfind("MC :L1 -> ", 0) == 0 && !thrown.exchange(true)) {
+                                               throw 7;
+                                           }
+                                           if (level == alpacacore::logging::LogLevel::Error) {
+                                               std::lock_guard<std::mutex> lock(logged_mutex);
+                                               errors.emplace_back(m);
+                                           }
+                                       });
+    driver->park();
+    const auto failed = [&] {
+        try {
+            return !driver->get_slewing();
+        } catch (const alpacacore::AlpacaException&) {
+            return true;  // the stored failure (#575)
+        }
+    };
+    REQUIRE(run_clock_until(clock, failed, std::chrono::milliseconds(10000)));
+    CHECK(thrown.load());
+    std::lock_guard<std::mutex> lock(logged_mutex);
+    CHECK(std::any_of(errors.begin(), errors.end(), [](const std::string& m) {
+        return m.find("Stop after async motion failure failed: axis 1: unknown stop error") == 0;
+    }));
+}
+
+namespace {
+// Fills this thread's LockGate table (decision 0016 Rule 6) with locks on gates of its own and keeps them until the
+// thread exits, so the driver's next lock on this thread is refused with a DriverException.
+void fill_lock_table_until_thread_exit() {
+    struct Held {
+        std::array<std::mutex, 2 * alpacacore::util::kLockGateTableSize> mutexes;
+        std::vector<std::unique_ptr<alpacacore::util::LockGate>> gates;
+        std::vector<std::unique_ptr<alpacacore::util::StateLock>> locks;
+    };
+    thread_local Held held;
+    for (std::size_t i = 0; i < alpacacore::util::kLockGateTableSize; ++i) {
+        held.gates.push_back(
+            std::make_unique<alpacacore::util::LockGate>(held.mutexes[2 * i], held.mutexes[2 * i + 1], "filler"));
+        held.locks.push_back(std::make_unique<alpacacore::util::StateLock>(*held.gates.back()));
+    }
+}
+}  // namespace
+
+// #2889: a synchronous SlewToCoordinates whose lock is refused when it takes it back after a wait leaves the wait
+// with the lock released. The claim scope's destructor takes it back to end the claim, and when that is refused
+// too it gives up quietly: the refusal reaches the caller.
+TEST_CASE("SkyWatcher async - a synchronous slew whose lock is refused after a wait ends with the refusal",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    const double ra = std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0);
+    std::atomic<std::thread::id> worker{};
+    std::atomic<bool> armed{true};
+    clock.set_before_sleep([&] {
+        if (std::this_thread::get_id() == worker.load() && armed.exchange(false)) {
+            fill_lock_table_until_thread_exit();
+        }
+    });
+    std::atomic<int> code{-2};
+    std::string message;
+    REQUIRE(call_on_clock(
+        clock,
+        [&] {
+            worker = std::this_thread::get_id();
+            code = alpacacore::test::worker_code_of([&] {
+                try {
+                    driver->slew_to_coordinates(ra, 40.0);
+                } catch (const alpacacore::AlpacaException& e) {
+                    message = e.what();
+                    throw;
+                }
+            });
+        },
+        10000ms));
+    CHECK_FALSE(armed.load());
+    CHECK(code.load() == static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message.find("lock table full") != std::string::npos);
+    driver->set_connected(false);
+    clock.set_before_sleep(nullptr);
+}
+
+// #2889: the same for a MoveAxis whose dispatch stop-wait takes the lock back: the PulseGuide refusal count it
+// raised still drops, so a PulseGuide on that axis is accepted once the jog is over.
+TEST_CASE("SkyWatcher async - a MoveAxis whose lock is refused after its stop-wait ends with the refusal",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);  // RA runs, so the jog's dispatch stop-wait sleeps
+    mount.hold_running(1, true);
+    std::atomic<std::thread::id> worker{};
+    std::atomic<bool> armed{true};
+    clock.set_before_sleep([&] {
+        if (std::this_thread::get_id() == worker.load() && armed.exchange(false)) {
+            fill_lock_table_until_thread_exit();
+        }
+    });
+    std::atomic<int> code{-2};
+    REQUIRE(call_on_clock(
+        clock,
+        [&] {
+            worker = std::this_thread::get_id();
+            code = alpacacore::test::worker_code_of([&] { driver->move_axis(0, 1.0); });
+        },
+        10000ms));
+    mount.hold_running(1, false);
+    CHECK_FALSE(armed.load());
+    CHECK(code.load() == static_cast<int>(alpacacore::AlpacaError::DriverException));
+    driver->set_tracking(false);
+    CHECK_NOTHROW(driver->pulse_guide(2, 100));  // East: RA
+    driver->set_connected(false);
+    clock.set_before_sleep(nullptr);
 }
 
 TEST_CASE("SkyWatcher async - Tracking=false as a reversing pulse restore ends stops RA",

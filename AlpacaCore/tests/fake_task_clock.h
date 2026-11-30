@@ -81,6 +81,17 @@ public:
         before_block_ = std::move(stored);
     }
 
+    /// Test-only hook, null by default: called at the start of each
+    /// sleep_for(), on the sleeping thread, before the fake's mutex is taken.
+    /// The SkyWatcher cases on a lock refused after a stop-wait (#2889) fill
+    /// that thread's lock table from it. The same lifetime rule as
+    /// set_before_block(): clear it once no thread can still be sleeping.
+    void set_before_sleep(std::function<void()> hook) {
+        auto stored = hook ? std::make_shared<const std::function<void()>>(std::move(hook)) : nullptr;
+        std::lock_guard<std::mutex> guard(mutex_);
+        before_sleep_ = std::move(stored);
+    }
+
     /// The virtual time. Each call is counted (now_calls()) under the same
     /// lock that reads the time, so a call counted after an advance() has
     /// returned saw the advanced time.
@@ -187,6 +198,14 @@ public:
     /// Blocks until the virtual time reaches now() + duration, on the fake's
     /// own mutex and condition variable. It counts as a waiter.
     void sleep_for(std::chrono::nanoseconds duration) override {
+        std::shared_ptr<const std::function<void()>> before_sleep;
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            before_sleep = before_sleep_;
+        }
+        if (before_sleep) {
+            (*before_sleep)();
+        }
         std::unique_lock<std::mutex> guard(mutex_);
         if (duration <= std::chrono::nanoseconds::zero()) {
             return;
@@ -421,7 +440,8 @@ private:
     std::uint64_t next_id_ = 0;
     std::map<std::uint64_t, Entry> waiters_;
     std::shared_ptr<WokenTracker> tracker_ = std::make_shared<WokenTracker>();
-    std::shared_ptr<const BeforeBlock> before_block_;  // guarded by mutex_
+    std::shared_ptr<const BeforeBlock> before_block_;            // guarded by mutex_
+    std::shared_ptr<const std::function<void()>> before_sleep_;  // guarded by mutex_
 };
 
 }  // namespace alpacacore::test

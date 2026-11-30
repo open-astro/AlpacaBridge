@@ -3736,8 +3736,8 @@ private:
         if (!client_clock_.has_offset) {
             return false;
         }
-        if (detail::host_clock_stepped(system_now - client_clock_.anchor_system,
-                                       std::chrono::steady_clock::now() - client_clock_.anchor_steady)) {
+        if (detail::host_clock_stepped_since_write(system_now - client_clock_.anchor_system,
+                                                   std::chrono::steady_clock::now() - client_clock_.anchor_steady)) {
             client_clock_.has_offset = false;
             client_clock_.offset = {};
             ALPACA_LOG_INFO("SkyWatcher",
@@ -4019,9 +4019,6 @@ private:
     // the read they used to make lazily after an invalidation happens here
     // instead. A failure is left to the poll and the link latch.
     void read_back_position_locked() const {
-        if (!connected_) {
-            return;
-        }
         try {
             refresh_position_cache_locked(true);
         } catch (const std::exception& e) {
@@ -6983,9 +6980,9 @@ private:
         tracking_ = false;
     }
 
-    std::string stop_axes_after_operation_failure_locked() {
+    // `errors` is a by-value parameter only so the caller owns the returned string: an empty default.
+    std::string stop_axes_after_operation_failure_locked(std::string errors = {}) {
         cancel_rate_verify_locked();
-        std::string errors;
         const auto stop = [&](int axis, int index) {
             try {
                 wire().instant_stop(axis);
@@ -7904,6 +7901,28 @@ std::chrono::milliseconds relink_motion_preserve_window() {
 bool host_clock_stepped(std::chrono::system_clock::duration system_elapsed,
                         std::chrono::steady_clock::duration steady_elapsed, std::chrono::milliseconds tolerance) {
     return alpacacore::util::HostClock::clock_was_stepped(system_elapsed, steady_elapsed, tolerance);
+}
+
+namespace {
+std::function<bool()>& step_probe_slot() {
+    static std::function<bool()> probe;
+    return probe;
+}
+}  // namespace
+
+void set_host_clock_step_probe(std::function<bool()> probe) {
+    std::lock_guard<std::mutex> lock(probe_mutex());
+    step_probe_slot() = std::move(probe);
+}
+
+bool host_clock_stepped_since_write(std::chrono::system_clock::duration system_elapsed,
+                                    std::chrono::steady_clock::duration steady_elapsed) {
+    std::function<bool()> probe;
+    {
+        std::lock_guard<std::mutex> lock(probe_mutex());
+        probe = step_probe_slot();
+    }
+    return probe ? probe() : host_clock_stepped(system_elapsed, steady_elapsed);
 }
 
 bool pointing_uses_client_offset(bool offset_survives, bool host_was_synchronized) {

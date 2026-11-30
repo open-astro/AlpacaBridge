@@ -622,6 +622,23 @@ TEST_CASE("TaskClock fake - advance cannot lose a wakeup between check and block
     }
 }
 
+TEST_CASE("TaskClock fake - the before_sleep hook runs on the sleeping thread before each sleep",
+          "[util][taskclock][unit]") {
+    FakeTaskClock fake;
+    int calls = 0;
+    std::thread::id caller;
+    fake.set_before_sleep([&] {
+        ++calls;
+        caller = std::this_thread::get_id();
+    });
+    fake.sleep_for(std::chrono::nanoseconds::zero());
+    CHECK(calls == 1);
+    CHECK(caller == std::this_thread::get_id());
+    fake.set_before_sleep(nullptr);
+    fake.sleep_for(std::chrono::nanoseconds::zero());
+    CHECK(calls == 1);
+}
+
 TEST_CASE("TaskClock real adapter - steady clock and condition variable", "[util][taskclock][unit]") {
     RealTaskClock real;
     TaskClock& clock = real;

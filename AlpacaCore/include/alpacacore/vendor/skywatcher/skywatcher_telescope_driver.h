@@ -90,6 +90,12 @@ int limit_guard_bodies_running();
 bool host_clock_stepped(std::chrono::system_clock::duration system_elapsed,
                         std::chrono::steady_clock::duration steady_elapsed,
                         std::chrono::milliseconds tolerance = std::chrono::milliseconds(1000));
+// What the driver asks after a client's UTCDate write: host_clock_stepped(), unless a test installed a step
+// probe (#2889), whose answer it takes instead so a case can step the host clock without stepping the build
+// host's. Process-wide; tests clear the probe afterwards with an empty function.
+void set_host_clock_step_probe(std::function<bool()> probe);
+bool host_clock_stepped_since_write(std::chrono::system_clock::duration system_elapsed,
+                                    std::chrono::steady_clock::duration steady_elapsed);
 
 // Whether the driver's one time source (UTCDate, LST, SiderealTime,
 // DestinationSideOfPier, every goto; decision 0001) applies the client's
