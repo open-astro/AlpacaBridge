@@ -4809,9 +4809,11 @@ TEST_CASE("OnStep limit stop - a synchronous slew whose stop-code position read 
             stage = 2;
         }
     });
+    const LineCount read_failed(alpacacore::logging::LogLevel::Warn, "Position read after a GOTO end failed");
     const auto [code, message] = thrown_by([&] { synchronous_slew(rig, 2.0, 20.0); });
     rig.mount->set_on_command(nullptr);
     CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(read_failed.count() == 0);  // the lost link went up as it is, not as a failed read
     CHECK(rig.mount->count(":Te#") == 0);
 }
 

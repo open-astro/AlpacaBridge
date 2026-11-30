@@ -472,6 +472,7 @@ TEST_CASE("OnStep host clock - a re-sync against a faulted mount or a refused ti
 TEST_CASE("OnStep host clock - a re-sync superseded before its lock leaves the write to the newer one",
           "[onstep][clock]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
+    OnStepLog log;
     Rig rig;
     rig.connect();
     alpacacore::util::HostClockTrust::mark_set("test step");
@@ -489,6 +490,7 @@ TEST_CASE("OnStep host clock - a re-sync superseded before its lock leaves the w
     onstep::set_clock_resync_before_lock_hook_for_testing(*rig.driver, {});
     CHECK(second_seen.load());
     CHECK(rig.time_writes() == 1);
+    CHECK_FALSE(log.contains("a client wrote UTCDate since"));  // the newer re-sync wrote, not the superseded one
 }
 
 // A re-sync whose slot refuses to start (no thread) is logged, and the mount clock is left to the next change.
