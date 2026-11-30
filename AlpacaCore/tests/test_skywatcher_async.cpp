@@ -9511,17 +9511,27 @@ TEST_CASE("SkyWatcher UDP - a send the kernel refuses rebuilds a stale socket an
 
 TEST_CASE("SkyWatcher UDP - a reply wait that runs out on a stray datagram retransmits after a settle and resync",
           "[skywatcher][async][udp]") {
-    // The UDP waits run on the seam's clock: the empty datagram that comes first uses up the whole reply wait, so
-    // the real reply behind it arrives "late" and the settle drain of the retransmission absorbs it.
+    // The UDP waits run on the seam's clock: the empty datagram that comes first uses up the whole reply wait, and
+    // the retransmission settles first. The first blocking read of that settle gets a stray datagram from the seam
+    // (the non-blocking drain before it may already have taken the late reply), and the settle absorbs it.
     FakeSkyWatcherMount mount;
     REQUIRE(mount.ok());
     std::atomic<int> skew_ms{0};
     std::atomic<bool> armed{false};
+    std::atomic<bool> stray{false};
     sw::SkyWatcherOsCalls os;
     os.now = [&] { return std::chrono::steady_clock::now() + std::chrono::milliseconds(skew_ms.load()); };
     os.recv = [&](int fd, char* buf, std::size_t len, int flags) -> std::ptrdiff_t {
+        if (flags == 0 && stray.exchange(false)) {
+            const std::string_view late = "=452381\r";
+            std::copy(late.begin(), late.end(), buf);
+            return static_cast<std::ptrdiff_t>(late.size());
+        }
         const auto n = ::recv(fd, buf, len, flags);
-        if (n == 0 && armed.exchange(false)) skew_ms += 10000;
+        if (n == 0 && armed.exchange(false)) {
+            skew_ms += 10000;
+            stray = true;
+        }
         return n;
     };
     sw::SkyWatcherProtocolWrapper proto{{}, {}, {}, os};
@@ -9533,6 +9543,7 @@ TEST_CASE("SkyWatcher UDP - a reply wait that runs out on a stray datagram retra
     armed = true;
     CHECK(proto.inquire_position(1) == 0x812345);
     CHECK_FALSE(armed.load());
+    CHECK_FALSE(stray.load());
     CHECK(mount.frames_seen('j') == j_frames + 2);  // retransmitted once
     CHECK(mount.frames_seen('e') == e_frames + 1);  // after a resync probe
     CHECK_FALSE(proto.link_faulted());
