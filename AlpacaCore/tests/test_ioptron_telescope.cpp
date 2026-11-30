@@ -4903,3 +4903,234 @@ TEST_CASE("iOptron DestinationSideOfPier - after a +1 h Sync it names the side t
     CHECK(driver->get_side_of_pier() == landed);
     driver->set_connected(false);
 }
+
+namespace {
+
+// Runs a member that may wait on the task clock (a synchronous GOTO's completion wait) on another thread, stepping
+// the fake clock until it returns. The error it threw, or none.
+std::exception_ptr run_stepping(FakeTaskClock& clock, const std::function<void()>& call) {
+    auto done = std::async(std::launch::async, [&]() -> std::exception_ptr {
+        try {
+            call();
+        } catch (...) {
+            return std::current_exception();
+        }
+        return nullptr;
+    });
+    for (int i = 0; i < 2000 && done.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready; ++i) {
+        clock.advance(std::chrono::milliseconds(500));
+    }
+    return done.get();
+}
+
+int error_code_of(const std::exception_ptr& error, std::string* message) {
+    try {
+        if (error) std::rethrow_exception(error);
+    } catch (const alpacacore::AlpacaException& e) {
+        *message = e.what();
+        return e.error_code();
+    }
+    return 0;
+}
+
+}  // namespace
+
+// Issue #2995: a Sync near one pole leaves a 2 degree Dec offset; a GOTO near the other pole then asks the mount for a
+// physical Dec past +-90. The wrapper clamps the :Sd write to the pole, so the mount moved there and the landing gate
+// failed the GOTO 1.5 degrees short. Every equatorial initiator now refuses it with InvalidValue before the mount
+// moves.
+TEST_CASE(
+    "iOptron Telescope Driver - a GOTO whose Sync-corrected Dec is past the pole is refused before the mount moves",
+    "[ioptron][telescope][unit][fake][goto-safety]") {
+    struct Pole {
+        double mount_dec, sync_dec, goto_dec;
+    };
+    struct Initiator {
+        const char* name;
+        std::function<void(alpacacore::TelescopeDriver&, double)> call;
+    };
+    const std::vector<Initiator> initiators = {
+        {"SlewToCoordinates", [](auto& d, double dec) { d.slew_to_coordinates(12.0, dec); }},
+        {"SlewToCoordinatesAsync", [](auto& d, double dec) { d.slew_to_coordinates_async(12.0, dec); }},
+        {"SlewToTarget",
+         [](auto& d, double dec) {
+             d.set_target_right_ascension(12.0);
+             d.set_target_declination(dec);
+             d.slew_to_target();
+         }},
+        {"SlewToTargetAsync",
+         [](auto& d, double dec) {
+             d.set_target_right_ascension(12.0);
+             d.set_target_declination(dec);
+             d.slew_to_target_async();
+         }},
+    };
+    for (const Pole pole : {Pole{86.0, 88.0, -89.5}, Pole{-86.0, -88.0, 89.5}}) {
+        for (const auto& initiator : initiators) {
+            CAPTURE(pole.mount_dec, pole.sync_dec, pole.goto_dec, initiator.name);
+            FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+            REQUIRE(mount.ok());
+            mount.set_position(12.0, pole.mount_dec);
+            FakeTaskClock clock;
+            auto driver = hold_driver(mount, clock);
+            driver->sync_to_coordinates(12.0, pole.sync_dec);
+
+            std::string message;
+            const int code =
+                error_code_of(run_stepping(clock, [&] { initiator.call(*driver, pole.goto_dec); }), &message);
+            if (code == 0) {
+                static_cast<void>(wait_for_goto_dispatch(mount));  // an accepted async GOTO: let it reach the mount
+            }
+            for (const auto& cmd : mount.commands()) {
+                if (cmd.rfind(":Sd", 0) == 0) UNSCOPED_INFO("sent to the mount: " << cmd);
+            }
+            INFO("error: '" << message << "'");
+            CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+            CHECK(message.find("Sync offset") != std::string::npos);
+            CHECK(mount.count(":MS1#") == 0);
+            CHECK(mount.dec_degrees() == Catch::Approx(pole.mount_dec));
+            driver->set_connected(false);
+        }
+    }
+}
+
+// Issue #3004: SlewToAltAz and SlewToAltAzAsync converted the Alt/Az to RA/Dec and sent it with no Sync offset taken
+// off, while the equatorial GOTOs take it off, so after a Sync an Alt/Az GOTO landed off by the offset. Two rigs at
+// the same pinned UTC and a made-up site: the GOTO sent after a +0.3 h / +0.5 deg Sync is the one sent with no Sync,
+// less the offset.
+namespace {
+
+// The RA (hours) and Dec (degrees), in the mount's frame, that the Alt/Az GOTO to Alt 45 Az 90 lands the fake on
+// after a Sync that leaves the given offset (none when both are zero).
+std::pair<double, double> altaz_goto_after_sync(bool async, double ra_offset_hours, double dec_offset_degrees) {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, -40.0, 170.0);  // made-up site
+    mount.set_system_status(0);      // stopped, Tracking off: an Alt/Az slew needs it (#1377)
+    mount.set_position(6.0, -30.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_utc_date(kPierUtc);
+    if (ra_offset_hours != 0.0 || dec_offset_degrees != 0.0) {
+        driver->sync_to_coordinates(6.0 + ra_offset_hours, -30.0 + dec_offset_degrees);
+    }
+    std::string message;
+    const int code = error_code_of(run_stepping(clock,
+                                                [&] {
+                                                    if (async) {
+                                                        driver->slew_to_alt_az_async(45.0, 90.0);
+                                                    } else {
+                                                        driver->slew_to_alt_az(45.0, 90.0);
+                                                    }
+                                                }),
+                                   &message);
+    INFO("error: '" << message << "'");
+    CHECK(code == 0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    const std::pair<double, double> sent{mount.ra_hours(), mount.dec_degrees()};  // the fake lands on the GOTO
+    driver->abort_slew();
+    driver->set_connected(false);
+    return sent;
+}
+
+}  // namespace
+
+TEST_CASE("iOptron SlewToAltAz - after a Sync the GOTO it sends carries the Sync offset",
+          "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
+    const bool async = GENERATE(false, true);
+    CAPTURE(async);
+    const auto sky = altaz_goto_after_sync(async, 0.0, 0.0);  // no offset: the RA/Dec of Alt 45 Az 90 itself
+    const auto synced = altaz_goto_after_sync(async, 0.3, 0.5);
+    INFO("RA/Dec of the Alt/Az: " << sky.first << " h, " << sky.second << " deg; sent after the Sync: " << synced.first
+                                  << " h, " << synced.second << " deg");
+    CHECK(synced.first == Catch::Approx(alpacacore::util::wrap_hours(sky.first - 0.3)).margin(1e-3));
+    CHECK(synced.second == Catch::Approx(sky.second - 0.5).margin(1e-3));
+}
+
+// Issues #2995 and #3004: the Alt/Az GOTOs take the Sync offset off too, so they refuse an Alt/Az whose Dec, less the
+// offset, is past the pole, before the mount moves; the async form refuses in the initiator, not later through
+// Slewing. Made-up site at latitude +85: Alt 84.5 Az 0 is Dec +89.5, and a -2 deg Sync offset puts it at +91.5.
+TEST_CASE("iOptron SlewToAltAz - an Alt/Az whose Sync-corrected Dec is past the pole is refused before the mount moves",
+          "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
+    const bool async = GENERATE(false, true);
+    CAPTURE(async);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, 85.0, 170.0);  // made-up site
+    mount.set_system_status(0);     // stopped, Tracking off: an Alt/Az slew needs it (#1377)
+    mount.set_position(12.0, 86.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_utc_date(kPierUtc);
+    driver->sync_to_coordinates(12.0, 84.0);
+
+    std::string message;
+    const int code = error_code_of(run_stepping(clock,
+                                                [&] {
+                                                    if (async) {
+                                                        driver->slew_to_alt_az_async(84.5, 0.0);
+                                                    } else {
+                                                        driver->slew_to_alt_az(84.5, 0.0);
+                                                    }
+                                                }),
+                                   &message);
+    if (code == 0) {
+        static_cast<void>(wait_for_goto_dispatch(mount));  // an accepted async GOTO: let it reach the mount
+    }
+    INFO("error: '" << message << "'");
+    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(message.find("Sync offset") != std::string::npos);
+    CHECK(mount.count(":MS1#") == 0);
+    CHECK(mount.dec_degrees() == Catch::Approx(86.0));
+    driver->set_connected(false);
+}
+
+// Issue #3005: one flag stood for both site coordinates and each setter set it on its own. With no site cached (the
+// connect's site read failed), a SiteLatitude write alone made the site known, and SideOfPier and SiteLongitude then
+// used a longitude nobody set (the 0.0 default) for the cache TTL. The mount stores a made-up longitude of 120
+// degrees: SideOfPier must read the mount's site, and SiteLongitude must serve the mount's 120.
+TEST_CASE("iOptron Telescope Driver - a SiteLatitude write alone does not make an unset longitude known",
+          "[ioptron][telescope][unit][fake][site-half-set]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, 45.0, 120.0);  // made-up stored site
+    mount.set_utc_reply("bad#");    // the connect's site read (:GLS# then :GUT#) fails
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    mount.set_utc_reply("+00000000000000000#");
+
+    driver->set_site_latitude(45.0);
+
+    const int gut_before = mount.count(":GUT");
+    static_cast<void>(driver->get_side_of_pier());
+    CHECK(mount.count(":GUT") > gut_before);  // SideOfPier read the mount's site, not the unset longitude
+    CHECK(driver->get_site_longitude() == Catch::Approx(120.0).margin(1e-6));
+    driver->set_connected(false);
+}
+
+// Issue #3005 and decision 0019 rule 2: a coordinate the client wrote is served as written while the other is still
+// unknown, even when the mount does not answer a site read (the read-back used to need a full site read and threw
+// DriverException).
+TEST_CASE(
+    "iOptron Telescope Driver - a site coordinate written alone reads back as written when the mount's site read fails",
+    "[ioptron][telescope][unit][fake][site-half-set]") {
+    const bool latitude = GENERATE(true, false);
+    CAPTURE(latitude);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, 45.0, 120.0);  // made-up stored site
+    mount.set_utc_reply("bad#");    // every site read (:GLS# then :GUT#) fails, the connect's too
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+
+    double read_back = 0.0;
+    if (latitude) {
+        driver->set_site_latitude(-41.0);
+        CHECK_NOTHROW(read_back = driver->get_site_latitude());
+    } else {
+        driver->set_site_longitude(174.0);
+        CHECK_NOTHROW(read_back = driver->get_site_longitude());
+    }
+    CHECK(read_back == Catch::Approx(latitude ? -41.0 : 174.0).margin(1e-6));
+    driver->set_connected(false);
+}
