@@ -106,6 +106,8 @@ constexpr auto kSiteInfoRetryDelay = std::chrono::seconds(2);
 // location never reads; 30 s leaves one tick in about eight.
 constexpr auto kSitePollRetryDelay = std::chrono::seconds(30);
 constexpr double kMaxMoveAxisRateDegPerSec = 4.0;
+// The landing gate's 120 s deadline (await_landing()): its stop is verified, as the slew wait's 120 s stop is (#2699).
+constexpr std::string_view kSlewNoRestText = "Slew did not come to rest within 120s";
 constexpr double kDefaultGuideRateDegPerSec = 7.5 / 3600.0;
 constexpr double kSiderealDegPerSec = 15.0411 / 3600.0;
 constexpr auto kPulseGuideCompletionDelay = std::chrono::milliseconds(1000);
@@ -1908,8 +1910,8 @@ public:
         }
     }
 
-    // `verify_stop` (the 120 s slew deadline, #2699): as fail_park()'s, an answered stop is checked by the shared
-    // verified stop (start_stop_check()) before Slewing reads false.
+    // `verify_stop` (the 120 s slew deadline or the landing gate's, #2699): as fail_park()'s, an answered stop is
+    // checked by the shared verified stop (start_stop_check()) before Slewing reads false.
     void fail_slew(std::unique_lock<std::mutex>& lock, const std::string& message, util::OperationContext& ctx,
                    bool verify_stop = false) {
         const auto owns = [this, &ctx] { return body_owns_locked(ctx); };
@@ -2597,7 +2599,7 @@ public:
                         return;
                     }
                     if (!landing->empty()) {
-                        fail_slew(lock, *landing, ctx);
+                        fail_slew(lock, *landing, ctx, /*verify_stop=*/*landing == kSlewNoRestText);
                         return;
                     }
                     restore_tracking_after_slew(lock, owns);
@@ -4929,7 +4931,7 @@ private:
                     break;
             }
             if (clock_.now() >= give_up_at) {
-                return std::string("Slew did not come to rest within 120s");
+                return std::string(kSlewNoRestText);
             }
             if (!wait()) {
                 return std::nullopt;
@@ -4998,7 +5000,7 @@ private:
             return false;
         }
         if (!landing->empty()) {
-            fail_blocking_slew_locked(lock, *landing, mine);
+            fail_blocking_slew_locked(lock, *landing, mine, /*verify_stop=*/*landing == kSlewNoRestText);
             throw AlpacaException(*landing, AlpacaError::DriverException);
         }
         // The position is read first; Slewing then flips beside it in one locked step.
