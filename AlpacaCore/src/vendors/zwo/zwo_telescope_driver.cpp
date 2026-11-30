@@ -3269,6 +3269,7 @@ private:
         move_axis_cap_[0].cancel();
         move_axis_cap_[1].cancel();
         clock_resync_slot_.cancel();
+        stop_verify_slot_.cancel();  // #2966: it sends nothing once connected_ is false; end its rounds now
         protocol_.cancel_pending_io();
         lock.unlock();
         // A GOTO body waiting at the send gate re-reads connected_ and leaves.
