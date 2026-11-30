@@ -890,6 +890,31 @@ TEST_CASE("iOptron polled state - DestinationSideOfPier with no site throws Inva
     CHECK(mount.dec_degrees() == dec);
 }
 
+// A SiteLatitude write alone does not make the site known: with no site cached (the connect's site read failed),
+// writing only the latitude must leave SideOfPier on the no-site answer (the raw pier digit) and SiteLongitude on the
+// mount's stored longitude, not on a longitude nobody set. The mount stores a made-up longitude of 120 degrees; the
+// pier digit 2 (indeterminate) is never what the hour angle gives.
+TEST_CASE("iOptron polled state - a SiteLatitude write alone does not make an unset longitude known",
+          "[ioptron][telescope][polled]") {
+    auto rig = make_tcp_rig();
+    auto& mount = rig.fake();
+    mount.set_alt_az(45.0, 180.0);
+    mount.set_gps(0, 45.0, 120.0);  // made-up stored site
+    mount.set_system_status(6);     // parked: an unknown old latitude counts as a hemisphere change (#2765)
+    mount.set_pier_side(2);
+    mount.fail_next_reads(1);  // the connect's site read; the seed's reads after it answer
+    static_cast<void>(rig.connect());
+    REQUIRE(rig.driver().get_connected());
+    auto& driver = rig.driver();
+    tick(rig.clock());
+    REQUIRE(driver.get_side_of_pier() == 2);
+
+    driver.set_site_latitude(45.0);
+
+    CHECK(driver.get_side_of_pier() == 2);
+    CHECK(driver.get_site_longitude() == Catch::Approx(120.0).margin(1e-6));
+}
+
 // Issue #2491 rule 4 and INVARIANT 14: a client's Tracking or TrackingRate write holds for its 2 s read-back window
 // over any status a poll samples meanwhile, and the poll's own sample serves once the window has closed. At +1.3 s the
 // poll has read the mount's old status (the fake does not model the write); the getter still says what the client
