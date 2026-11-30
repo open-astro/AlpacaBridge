@@ -26,6 +26,7 @@
 #include <alpacahttp/util/logging_adapter.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -41,7 +42,9 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -425,6 +428,100 @@ bool peer_closed(int fd, int ms) {
     }
     return closed;
 }
+
+// Captures every log line from construction to destruction and lets a case
+// wait for one on a condition variable, so a case that waits for a delayed
+// management callback or a listener never sleeps or polls.
+class LogWaiter {
+public:
+    LogWaiter() {
+        alpacahttp::Config logging_config;
+        logging_config.set_log_level(alpacahttp::LogLevel::INFO);
+        alpacahttp::util::init_logging(logging_config);
+        alpacahttp::util::set_external_log_sink(
+            [this](alpacacore::logging::LogLevel, std::string_view, std::string_view message) {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    lines_.emplace_back(message);
+                }
+                cv_.notify_all();
+            });
+    }
+    ~LogWaiter() { alpacahttp::util::set_external_log_sink(nullptr); }
+
+    LogWaiter(const LogWaiter&) = delete;
+    LogWaiter& operator=(const LogWaiter&) = delete;
+
+    std::size_t count(std::string_view text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return count_locked(text);
+    }
+
+    // True once at least `n` lines containing `text` were logged.
+    bool wait_for_count(std::string_view text, std::size_t n) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return cv_.wait_for(lock, std::chrono::seconds(10) * kSlowRunnerFactor,
+                            [&] { return count_locked(text) >= n; });
+    }
+
+    // The port of the n-th "Server listening on port" line, 0 if it never came.
+    std::uint16_t wait_listening_port(std::size_t n) {
+        constexpr std::string_view kListening = "Server listening on port ";
+        if (!wait_for_count(kListening, n)) {
+            return 0;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::size_t seen = 0;
+        for (const auto& line : lines_) {
+            const std::size_t at = line.find(kListening);
+            if (at != std::string::npos && ++seen == n) {
+                return static_cast<std::uint16_t>(std::stoul(line.substr(at + kListening.size())));
+            }
+        }
+        return 0;
+    }
+
+private:
+    std::size_t count_locked(std::string_view text) const {
+        return static_cast<std::size_t>(std::count_if(lines_.begin(), lines_.end(), [&](const std::string& line) {
+            return line.find(text) != std::string::npos;
+        }));
+    }
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::vector<std::string> lines_;
+};
+
+// One request on a fresh connection; the response, or "" if none came.
+std::string request_once(std::uint16_t port, const std::string& request) {
+    const int fd = connect_local(port);
+    if (fd < 0) {
+        return "";
+    }
+    send_all(fd, request);
+    std::string carry;
+    std::string response = read_one_response(fd, carry);
+    ::close(fd);
+    return response;
+}
+
+alpacahttp::Config lifecycle_config(const char* name) {
+    alpacahttp::Config config;
+    config.set_http_port(0);
+    config.set_discovery_enabled(false);
+    config.set_server_name(name);
+    return config;
+}
+
+constexpr const char* kShutdownRequest =
+    "PUT /management/shutdown HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+constexpr const char* kRestartRequest =
+    "PUT /management/restart HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+constexpr const char* kApiVersionsRequest =
+    "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+
+bool is_ok(const std::string& response) { return response.rfind("HTTP/1.1 200 ", 0) == 0; }
 
 }  // namespace
 
@@ -2841,6 +2938,277 @@ int main() {
             }
             EXPECT(saw_fallback_error);
         }
+    }
+
+    {
+        // case: is_running reads true inside a restart's own stop
+        // The restart's stop() has cleared running_ when it joins the RTC
+        // probe thread, so the read there is the restart epoch's answer, every
+        // run (#2942: a poll from outside hit it in some runs only).
+        Watchdog watchdog(std::chrono::seconds(20), "is_running inside a restart");
+        LogWaiter logs;
+        alpacahttp::Server view_server(lifecycle_config("TestServerRestartView"));
+        std::atomic<int> reads_inside_restart{0};
+        std::atomic<int> false_reads{0};
+        {
+            alpacahttp::detail::ScopedJoinHooksForTest hooks(
+                [&](std::thread& t, const char* context) {
+                    if (std::strcmp(context, "stop (rtc_probe_thread_)") == 0 &&
+                        view_server.restart_in_progress_for_test()) {
+                        ++reads_inside_restart;
+                        if (!view_server.is_running()) {
+                            ++false_reads;
+                        }
+                    }
+                    t.join();
+                },
+                [](std::thread& t, const char*) { t.detach(); });
+            view_server.start_async();
+            const std::uint16_t view_port = logs.wait_listening_port(1);
+            EXPECT(view_port != 0);
+            if (view_port != 0) {
+                EXPECT(is_ok(request_once(view_port, kRestartRequest)));
+                // The next generation listening means the restart's stop() is done.
+                EXPECT(logs.wait_for_count("Server listening on port", 2));
+            }
+        }
+        EXPECT(reads_inside_restart.load() == 1);
+        EXPECT(false_reads.load() == 0);
+        // ~Server joins the restart thread before it stops the server.
+    }
+
+    {
+        // case: stop hands a request that lands at the reactor's last look to a worker
+        Watchdog watchdog(std::chrono::seconds(20), "request at the reactor's last look");
+        LogWaiter logs;
+        alpacahttp::Config look_config = lifecycle_config("TestServerLastLook");
+        look_config.set_thread_pool_size(1);
+        alpacahttp::Server look_server(look_config);
+        look_server.start_async();
+        const std::uint16_t look_port = logs.wait_listening_port(1);
+        EXPECT(look_port != 0);
+        if (look_port != 0) {
+            const int parked = connect_local(look_port);
+            EXPECT(parked >= 0);
+            std::string parked_carry;
+            send_all(parked, "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            EXPECT(is_ok(read_one_response(parked, parked_carry)));
+            // The one worker parks `parked` before it takes the next request,
+            // so once this one is answered `parked` belongs to the reactor.
+            EXPECT(is_ok(request_once(look_port, kApiVersionsRequest)));
+            std::size_t idle_at_last_look = 0;
+            {
+                alpacahttp::detail::ScopedReactorLastLookHookForTest hook([&](const std::vector<int>& idle_fds) {
+                    idle_at_last_look = idle_fds.size();
+                    send_all(parked, "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                    for (const int fd : idle_fds) {
+                        struct pollfd pfd {
+                            fd, POLLIN, 0
+                        };
+                        EXPECT(::poll(&pfd, 1, 10000 * kSlowRunnerFactor) == 1);
+                    }
+                });
+                look_server.stop();
+            }
+            EXPECT(idle_at_last_look == 1);
+            std::string late = read_one_response(parked, parked_carry);
+            EXPECT(is_ok(late));
+            std::transform(late.begin(), late.end(), late.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            EXPECT(late.find("connection: close") != std::string::npos);
+            ::close(parked);
+        }
+    }
+
+    {
+        // case: a shutdown request with no callback stops the server
+        Watchdog watchdog(std::chrono::seconds(20), "shutdown with no callback");
+        LogWaiter logs;
+        alpacahttp::Server lone_server(lifecycle_config("TestServerShutdownLone"));
+        lone_server.start_async();
+        const std::uint16_t lone_port = logs.wait_listening_port(1);
+        EXPECT(lone_port != 0);
+        if (lone_port != 0) {
+            EXPECT(is_ok(request_once(lone_port, kShutdownRequest)));
+            EXPECT(logs.wait_for_count("HTTP server stopped", 1));
+            EXPECT(!lone_server.is_running());
+        }
+    }
+
+    {
+        // case: a second shutdown request is ignored
+        Watchdog watchdog(std::chrono::seconds(20), "second shutdown request");
+        LogWaiter logs;
+        alpacahttp::Server twice_server(lifecycle_config("TestServerShutdownTwice"));
+        std::atomic<int> shutdown_calls{0};
+        twice_server.set_shutdown_callback([&shutdown_calls] {
+            ++shutdown_calls;
+            alpacahttp::util::log_info("test shutdown callback ran");
+        });
+        twice_server.start_async();
+        const std::uint16_t twice_port = logs.wait_listening_port(1);
+        EXPECT(twice_port != 0);
+        if (twice_port != 0) {
+            EXPECT(is_ok(request_once(twice_port, kShutdownRequest)));
+            EXPECT(logs.wait_for_count("test shutdown callback ran", 1));
+            EXPECT(is_ok(request_once(twice_port, kShutdownRequest)));
+            EXPECT(logs.wait_for_count("Shutdown request already in progress", 1));
+            EXPECT(shutdown_calls.load() == 1);
+            EXPECT(twice_server.is_running());
+        }
+        twice_server.stop();
+    }
+
+    {
+        // case: a shutdown callback that throws leaves the server running
+        Watchdog watchdog(std::chrono::seconds(20), "throwing shutdown callback");
+        LogWaiter logs;
+        alpacahttp::Server throw_server(lifecycle_config("TestServerShutdownThrow"));
+        throw_server.set_shutdown_callback([] { throw std::runtime_error("shutdown callback boom"); });
+        throw_server.start_async();
+        const std::uint16_t throw_port = logs.wait_listening_port(1);
+        EXPECT(throw_port != 0);
+        if (throw_port != 0) {
+            EXPECT(is_ok(request_once(throw_port, kShutdownRequest)));
+            EXPECT(logs.wait_for_count("Shutdown callback threw exception: shutdown callback boom", 1));
+            EXPECT(throw_server.is_running());
+        }
+        throw_server.stop();
+    }
+
+    {
+        // case: a shutdown callback that throws a non-exception is contained
+        Watchdog watchdog(std::chrono::seconds(20), "shutdown callback throwing a non-exception");
+        LogWaiter logs;
+        alpacahttp::Server odd_server(lifecycle_config("TestServerShutdownOdd"));
+        odd_server.set_shutdown_callback([] { throw 7; });
+        odd_server.start_async();
+        const std::uint16_t odd_port = logs.wait_listening_port(1);
+        EXPECT(odd_port != 0);
+        if (odd_port != 0) {
+            EXPECT(is_ok(request_once(odd_port, kShutdownRequest)));
+            EXPECT(logs.wait_for_count("Shutdown callback threw unknown exception", 1));
+            EXPECT(odd_server.is_running());
+        }
+        odd_server.stop();
+    }
+
+    {
+        // case: a second restart request during a restart is ignored
+        Watchdog watchdog(std::chrono::seconds(20), "second restart request");
+        LogWaiter logs;
+        alpacahttp::Server held_server(lifecycle_config("TestServerRestartTwice"));
+        std::mutex held_mutex;
+        std::condition_variable held_cv;
+        bool released = false;
+        int restart_calls = 0;
+        // The first restart waits in its callback, so the second request lands
+        // while the first is still in progress.
+        held_server.set_restart_callback([&] {
+            std::unique_lock<std::mutex> lock(held_mutex);
+            const int call = ++restart_calls;
+            alpacahttp::util::log_info("test restart callback " + std::to_string(call));
+            if (call == 1) {
+                held_cv.wait(lock, [&] { return released; });
+            }
+        });
+        held_server.start_async();
+        const std::uint16_t held_port = logs.wait_listening_port(1);
+        EXPECT(held_port != 0);
+        if (held_port != 0) {
+            EXPECT(is_ok(request_once(held_port, kRestartRequest)));
+            EXPECT(logs.wait_for_count("test restart callback 1", 1));
+            EXPECT(is_ok(request_once(held_port, kRestartRequest)));
+            EXPECT(logs.wait_for_count("Restart request already in progress", 1));
+            {
+                std::lock_guard<std::mutex> lock(held_mutex);
+                EXPECT(restart_calls == 1);
+                released = true;
+            }
+            held_cv.notify_all();
+            EXPECT(logs.wait_for_count("Server listening on port", 2));
+        }
+        // ~Server joins the restart thread before it stops the server.
+    }
+
+    {
+        // case: a restart callback that throws still restarts the server
+        Watchdog watchdog(std::chrono::seconds(20), "throwing restart callback");
+        LogWaiter logs;
+        alpacahttp::Server boom_server(lifecycle_config("TestServerRestartThrow"));
+        boom_server.set_restart_callback([] { throw std::runtime_error("restart callback boom"); });
+        boom_server.start_async();
+        const std::uint16_t boom_port = logs.wait_listening_port(1);
+        EXPECT(boom_port != 0);
+        if (boom_port != 0) {
+            EXPECT(is_ok(request_once(boom_port, kRestartRequest)));
+            EXPECT(logs.wait_for_count("Restart callback threw exception: restart callback boom", 1));
+            EXPECT(logs.wait_for_count("Server listening on port", 2));
+        }
+    }
+
+    {
+        // case: a restart callback that throws a non-exception still restarts the server
+        Watchdog watchdog(std::chrono::seconds(20), "restart callback throwing a non-exception");
+        LogWaiter logs;
+        alpacahttp::Server odd_restart_server(lifecycle_config("TestServerRestartOdd"));
+        odd_restart_server.set_restart_callback([] { throw 7; });
+        odd_restart_server.start_async();
+        const std::uint16_t odd_restart_port = logs.wait_listening_port(1);
+        EXPECT(odd_restart_port != 0);
+        if (odd_restart_port != 0) {
+            EXPECT(is_ok(request_once(odd_restart_port, kRestartRequest)));
+            EXPECT(logs.wait_for_count("Restart callback threw unknown exception", 1));
+            EXPECT(logs.wait_for_count("Server listening on port", 2));
+        }
+    }
+
+    {
+        // case: blocking start serves until stop
+        Watchdog watchdog(std::chrono::seconds(20), "blocking start");
+        LogWaiter logs;
+        alpacahttp::Server blocking_server(lifecycle_config("TestServerBlockingStart"));
+        std::thread runner([&blocking_server] { blocking_server.start(); });
+        const std::uint16_t blocking_port = logs.wait_listening_port(1);
+        EXPECT(blocking_port != 0);
+        if (blocking_port != 0) {
+            EXPECT(is_ok(request_once(blocking_port, kApiVersionsRequest)));
+        }
+        blocking_server.stop();
+        runner.join();  // start() returns once stop() ends its accept loop
+        EXPECT(!blocking_server.is_running());
+    }
+
+    {
+        // case: blocking start on a running server returns at once
+        Watchdog watchdog(std::chrono::seconds(20), "blocking start on a running server");
+        LogWaiter logs;
+        alpacahttp::Server busy_server(lifecycle_config("TestServerStartRunning"));
+        busy_server.start_async();
+        const std::uint16_t busy_port = logs.wait_listening_port(1);
+        EXPECT(busy_port != 0);
+        if (busy_port != 0) {
+            busy_server.start();  // returns: the running server is left alone
+            EXPECT(is_ok(request_once(busy_port, kApiVersionsRequest)));
+            EXPECT(logs.count("Server listening on port") == 1);
+        }
+        busy_server.stop();
+    }
+
+    {
+        // case: start_async on a running server keeps the running server
+        Watchdog watchdog(std::chrono::seconds(20), "start_async on a running server");
+        LogWaiter logs;
+        alpacahttp::Server again_server(lifecycle_config("TestServerStartTwice"));
+        again_server.start_async();
+        const std::uint16_t again_port = logs.wait_listening_port(1);
+        EXPECT(again_port != 0);
+        if (again_port != 0) {
+            again_server.start_async();
+            EXPECT(is_ok(request_once(again_port, kApiVersionsRequest)));
+            EXPECT(logs.count("Server listening on port") == 1);
+        }
+        again_server.stop();
     }
 
     std::cout << "All server socket tests passed!\n";

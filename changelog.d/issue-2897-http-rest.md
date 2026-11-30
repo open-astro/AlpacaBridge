@@ -1,0 +1,2 @@
+### Added (tests)
+- **AlpacaHTTP server lifecycle** (issue #2897) has deterministic coverage for a blocking start, a repeated start, the management shutdown and restart requests (no callback, a repeated request, a callback that throws), `is_running()` inside a restart, and a request that arrives at the reactor's last look during stop. `is_running()` no longer retries its read in a loop: a restart that overlaps the read now reads as running (#2942).
