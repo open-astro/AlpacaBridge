@@ -29,6 +29,7 @@
 
 #include <functional>
 #include <memory>
+#include <thread>
 
 namespace alpacacore::vendor::remotealpaca {
 
@@ -60,5 +61,14 @@ void set_command_hook_for_testing(TelescopeDriver& driver, std::function<void()>
 // Runs `hook` in a command's caller that finds an earlier command still running, before it waits for it (commands
 // reach the upstream in caller order), so a test knows the caller is waiting. Set it while no command runs.
 void set_command_waiting_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
+// Test seam: replaces the thread factory of the command slot, so a case can make a command's start fail (a Disconnect's
+// jog stops, for one). Set it while no command runs.
+void set_command_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+
+// Test seam: replaces the thread factory of the three MoveAxis cap slots, so a case can make a cap's start fail. Set it
+// while no MoveAxis runs.
+void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
+                                         const std::function<std::thread(std::function<void()>)>& spawn);
 
 }  // namespace alpacacore::vendor::remotealpaca
