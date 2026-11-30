@@ -2940,30 +2940,22 @@ TEST_CASE("Bisque motion safety - a stored motion failure ends at the next motio
     rig.move(0, 0.5);
     rig.advance_caps(std::chrono::seconds(61));
     REQUIRE_FALSE(slewing_failure(*rig.driver).empty());
-    REQUIRE_NOTHROW(rig.driver->set_connected(false));
-    REQUIRE_NOTHROW(rig.driver->set_connected(true));
-    pause_poll(*rig.driver);
-    CHECK(slewing_failure(*rig.driver).empty());
-    CHECK_FALSE(rig.driver->get_slewing());
-
-    rig.move(0, 0.5);
-    rig.advance_caps(std::chrono::seconds(61));
-    REQUIRE_FALSE(slewing_failure(*rig.driver).empty());
-    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
-    CHECK(slewing_failure(*rig.driver).empty());
-    CHECK(rig.driver->get_slewing());
-
-    // FindHome and Park are motion commands too.
-    REQUIRE_NOTHROW(rig.driver->abort_slew());
-    rig.move(0, 0.5);
-    rig.advance_caps(std::chrono::seconds(61));
-    REQUIRE_FALSE(slewing_failure(*rig.driver).empty());
-    REQUIRE_NOTHROW(rig.driver->find_home());
-    CHECK(slewing_failure(*rig.driver).empty());
-    rig.move(0, 0.5);
-    rig.advance_caps(std::chrono::seconds(61));
-    REQUIRE_FALSE(slewing_failure(*rig.driver).empty());
-    REQUIRE_NOTHROW(rig.driver->park());
+    SECTION("reconnect") {
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+        REQUIRE_NOTHROW(rig.driver->set_connected(true));
+        pause_poll(*rig.driver);
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("SlewToCoordinatesAsync") {
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+        CHECK(rig.driver->get_slewing());
+    }
+    SECTION("FindHome") {
+        REQUIRE_NOTHROW(rig.driver->find_home());
+    }
+    SECTION("Park") {
+        REQUIRE_NOTHROW(rig.driver->park());
+    }
     CHECK(slewing_failure(*rig.driver).empty());
 }
 
@@ -4999,17 +4991,20 @@ TEST_CASE("Bisque PulseGuide - a guide AbortSlew retired during its position rea
     CHECK(std::fabs(rig.driver->get_right_ascension() - 5.5) < 1e-6);
 }
 
-TEST_CASE("Bisque an unconfirmed slew whose first Abort is refused keeps the stop failure",
+TEST_CASE("Bisque an unconfirmed slew that keeps moving through refused Aborts retains the verification failure",
           "[bisque][telescope][goto-safety]") {
     ClockedBisque rig;
     rig.mount.drop_slew_reply = true;
+    rig.mount.slew_polls_needed = 100000;
     rig.mount.fail_abort = true;
     CHECK_THROWS_WITH(rig.driver->slew_to_coordinates_async(6.0, 21.0),
-                      Catch::Matchers::ContainsSubstring("stopping the mount failed: Abort failed"));
-    CHECK(rig.mount.abort_commands.load() == 1);
+                      Catch::Matchers::ContainsSubstring("TheSkyX did not confirm the slew"));
+    rig.settle_slew_stop();
+    CHECK(contains(slewing_failure(*rig.driver), "stopping it failed"));
+    CHECK(rig.mount.abort_commands.load() == 3);
 }
 
-TEST_CASE("Bisque an unconfirmed slew whose second Abort is refused keeps the stop failure",
+TEST_CASE("Bisque an unconfirmed slew whose second Abort reply is refused verifies the stopped position",
           "[bisque][telescope][goto-safety]") {
     ClockedBisque rig;
     rig.mount.drop_slew_reply = true;
@@ -5021,7 +5016,10 @@ TEST_CASE("Bisque an unconfirmed slew whose second Abort is refused keeps the st
         return reply;
     });
     CHECK_THROWS_WITH(rig.driver->slew_to_coordinates_async(6.0, 21.0),
-                      Catch::Matchers::ContainsSubstring("stopping the mount failed: Abort failed"));
+                      Catch::Matchers::ContainsSubstring("TheSkyX did not confirm the slew"));
+    rig.settle_slew_stop();
+    CHECK(contains(slewing_failure(*rig.driver), "the driver stopped the mount"));
+    CHECK_FALSE(rig.mount.slewing.load());
     CHECK(rig.mount.abort_commands.load() == 2);
 }
 
@@ -5033,8 +5031,9 @@ TEST_CASE("Bisque a slew send that fails with a plain std::exception is stopped 
     });
     StaleByteThrow stale(1, [] { throw std::runtime_error("plain slew send failure"); });
     CHECK_THROWS_WITH(rig.driver->slew_to_coordinates_async(6.0, 21.0),
-                      Catch::Matchers::ContainsSubstring(
-                          "did not confirm the slew (plain slew send failure); the driver stopped the mount"));
+                      Catch::Matchers::ContainsSubstring("did not confirm the slew (plain slew send failure)"));
+    rig.settle_slew_stop();
+    CHECK(contains(slewing_failure(*rig.driver), "the driver stopped the mount"));
     CHECK(stale.thrown.load() == 1);
     CHECK(rig.mount.slew_commands.load() == 0);
     CHECK(rig.mount.abort_commands.load() == 1);
