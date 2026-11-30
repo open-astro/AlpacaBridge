@@ -485,8 +485,7 @@ gpiod_request_config* gpiod_request_config_new(void) {
     return real != nullptr ? real() : nullptr;
 }
 
-int gpiod_line_config_set_output_values(gpiod_line_config* config, const gpiod_line_value* values,
-                                        size_t num_values) {
+int gpiod_line_config_set_output_values(gpiod_line_config* config, const gpiod_line_value* values, size_t num_values) {
     if (take_fault(StubGpiodFault::SetOutputValues)) {
         return -1;
     }
