@@ -4016,30 +4016,10 @@ private:
     // here.
     void remember_command_branch_locked(double commanded_a2) { pointing_branch_ = std::signbit(commanded_a2) ? -1 : 1; }
 
-    // Pure RA/Dec to Alt/Az for a site and sidereal time; shared by the position
-    // getters and the goto target check.
-    static std::pair<double, double> alt_az_from_ra_dec(double ra, double dec, double lst, double latitude_deg) {
-        double ha_rad = util::wrap_hour_angle(lst - ra) * kHoursToDegrees * std::numbers::pi / 180.0;
-        double dec_rad = dec * std::numbers::pi / 180.0;
-        double lat_rad = latitude_deg * std::numbers::pi / 180.0;
-        double sin_alt =
-            std::sin(dec_rad) * std::sin(lat_rad) + std::cos(dec_rad) * std::cos(lat_rad) * std::cos(ha_rad);
-        sin_alt = std::clamp(sin_alt, -1.0, 1.0);
-        double alt_rad = std::asin(sin_alt);
-        double cos_az =
-            (std::sin(dec_rad) - std::sin(alt_rad) * std::sin(lat_rad)) / (std::cos(alt_rad) * std::cos(lat_rad));
-        cos_az = std::clamp(cos_az, -1.0, 1.0);
-        double az_deg = std::acos(cos_az) * 180.0 / std::numbers::pi;
-        if (std::sin(ha_rad) > 0.0) {
-            az_deg = 360.0 - az_deg;
-        }
-        return {alt_rad * 180.0 / std::numbers::pi, util::wrap_degrees(az_deg)};
-    }
-
     std::pair<double, double> compute_alt_az_locked() const {
         auto [ra, dec] = compute_ra_dec_locked();
         double lst = local_sidereal_hours();
-        return alt_az_from_ra_dec(ra, dec, lst, site_latitude_);
+        return util::alt_az_from_ra_dec(ra, dec, lst, site_latitude_);
     }
 
     // open-astro#436: refuse a goto whose target sits below the configured
@@ -4048,7 +4028,7 @@ private:
     void check_target_altitude_locked(double ra, double dec, const char* context) const {
         if (!motion_limits_.altitude_limit_enabled()) return;
         double lst = local_sidereal_hours();
-        auto [alt, az] = alt_az_from_ra_dec(ra, dec, lst, site_latitude_);
+        auto [alt, az] = util::alt_az_from_ra_dec(ra, dec, lst, site_latitude_);
         if (auto refusal = util::check_target(motion_limits_, alt, az)) {
             throw AlpacaException(std::string(context) + ": " + *refusal, AlpacaError::InvalidValue);
         }

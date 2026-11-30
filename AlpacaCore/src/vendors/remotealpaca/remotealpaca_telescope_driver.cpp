@@ -19,6 +19,7 @@
 //   served advanced by the frame's age, UTCDate through util::UtcOffset anchored where it was read (decision 0014).
 //   While this server's RightAscensionRate or DeclinationRate offset runs, RightAscension and Declination serve the
 //   rate-offset model (util/rate_offset_model.h, #2923): the frame's position plus the offsets times its age.
+//   Altitude and Azimuth then move with that position (#2968).
 // - What the Connect reads once (Settings): the capabilities, CanMoveAxis and AxisRates per axis, the alignment, the
 //   optics, the site, the rates, the targets, DoesRefraction and SlewSettleTime. They change only by a write, so this
 //   server's writes write them through; a change another client makes upstream shows at the next Connect.
@@ -508,8 +509,9 @@ public:
     double get_declination() const override {
         return served_position(&Frame::declination, &util::RateOffsetAnchor::dec_degrees);
     }
-    double get_altitude() const override { return served(&Frame::altitude); }
-    double get_azimuth() const override { return served(&Frame::azimuth); }
+    // Altitude and Azimuth: the frame as read, or moved with the model's position while it runs (#2968).
+    double get_altitude() const override { return served_horizontal(&Frame::altitude, true); }
+    double get_azimuth() const override { return served_horizontal(&Frame::azimuth, false); }
     bool get_tracking() const override { return served(&Frame::tracking); }
     bool get_at_park() const override { return served(&Frame::at_park); }
     bool get_at_home() const override { return served(&Frame::at_home); }
@@ -875,6 +877,31 @@ private:
             if (!offsets_set_locked()) return measured;
             const auto model = offset_model_position_locked(reading, proxy_.clock().now());
             return model ? (*model).*coordinate : measured;
+        });
+    }
+
+    // Altitude or Azimuth: the frame member's refusals first, then, while the model runs, the frame's value plus the
+    // change from the frame's position at the frame's SiderealTime to the model's position at the served SiderealTime,
+    // both at the site latitude (#2968). The difference keeps what the upstream's own conversion adds (refraction, the
+    // equatorial system), so the value does not jump where the model starts. Else the frame as read.
+    double served_horizontal(Answer<double> Frame::*member, bool altitude) const {
+        return proxy_.with_connected([this, member, altitude](const Proxy::State& state) {
+            const auto reading = state.served();
+            const Frame& frame = reading.value;
+            const double measured = (frame.*member).get();
+            if (!offsets_set_locked() || !frame.sidereal_time.value || !settings_.site_latitude.value) return measured;
+            const auto now = proxy_.clock().now();
+            const auto model = offset_model_position_locked(reading, now);
+            if (!model) return measured;
+            const double latitude = *settings_.site_latitude.value;
+            const double lst = *frame.sidereal_time.value;
+            const double age_s = std::chrono::duration<double>(now - reading.measured_at).count();
+            const auto then =
+                util::alt_az_from_ra_dec(*frame.right_ascension.value, *frame.declination.value, lst, latitude);
+            const auto served = util::alt_az_from_ra_dec(model->ra_hours, model->dec_degrees,
+                                                         lst + age_s * kSiderealPerSolar / 3600.0, latitude);
+            if (altitude) return std::clamp(measured + served.first - then.first, -90.0, 90.0);
+            return util::wrap_degrees(measured + served.second - then.second);
         });
     }
 
