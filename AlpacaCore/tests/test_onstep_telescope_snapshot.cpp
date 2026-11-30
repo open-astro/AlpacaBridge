@@ -36,6 +36,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -733,6 +734,157 @@ TEST_CASE("OnStep snapshot - a poll body cancelled mid-sample sends no tracking 
     REQUIRE(disconnect.wait_for(seconds(20)) == std::future_status::ready);
     disconnect.get();
     CHECK(rig.mount->count(":Te#") == 0);
+}
+
+namespace {
+
+// Pauses the status poll from another thread, which cancels it as a Disconnect does (stop_status_poller()), from inside
+// the poll's own tick (a mount reply hook or the after-sample hook). Returns once the cancel is set while the tick
+// still runs; the pause's join ends with the tick. `seen` reads false when the cancel never showed (#2942).
+std::future<void> pause_poll_inside_its_tick(alpacacore::TelescopeDriver& driver, std::atomic<bool>& seen) {
+    auto pause =
+        std::async(std::launch::async, [&driver] { onstep::set_status_poll_paused_for_testing(driver, true); });
+    seen = alpacacore::test::wait_until([&driver] { return !onstep::status_poll_running_for_testing(driver); },
+                                        seconds(5));
+    return pause;
+}
+
+// Steps the poll one period at a time, each step once what it woke has settled, until `fired` (at most `ticks`).
+bool tick_until(Rig& rig, const std::atomic<bool>& fired, int ticks = 6) {
+    for (int i = 0; i < ticks && !fired.load(); ++i) {
+        rig.clock.advance(seconds(1));
+        if (!rig.clock.wait_for_woken_settled(seconds(5))) return false;
+    }
+    return fired.load();
+}
+
+// Every :GU# reads a tracking state the last one did not, so every tick has rate offsets to read (rate_watch_of()).
+void flip_tracking_on_status(SnapshotMount& mount, const std::string& command, std::atomic<bool>& tracking) {
+    if (command.rfind(":GU", 0) == 0) {
+        tracking = !tracking.load();
+        mount.set_status(tracking.load() ? "NpEW180#" : "nNpEW180#");
+    }
+}
+
+}  // namespace
+
+// A tick cancelled during its site read (a full tick, with the site still unknown) reads no rates after it (decision
+// 0006 rule 6), although its :GU# saw a tracking change that reads them (#2942).
+TEST_CASE("OnStep snapshot - a poll tick cancelled in its site read reads no rates", "[onstep][telescope][snapshot]") {
+    Rig rig(/*with_site=*/false);
+    rig.mount->garble_site = true;  // the site stays unknown, so a full tick reads it again
+    rig.connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));
+    std::atomic<bool> tracking{true};
+    std::atomic<bool> fired{false};
+    std::atomic<bool> seen{false};
+    std::future<void> pause;
+    rig.mount->set_on_command([&](const std::string& command) {
+        flip_tracking_on_status(*rig.mount, command, tracking);
+        if (command.rfind(":Gt", 0) == 0 && !fired.load()) {
+            pause = pause_poll_inside_its_tick(*rig.driver, seen);
+            fired = true;
+        }
+    });
+    REQUIRE(tick_until(rig, fired));
+    REQUIRE(seen.load());
+    pause.get();
+    rig.mount->set_on_command(nullptr);
+    const auto log = rig.mount->commands();
+    const auto site_read =
+        std::find_if(log.rbegin(), log.rend(), [](const std::string& c) { return c.rfind(":Gt", 0) == 0; });
+    REQUIRE(site_read != log.rend());
+    CHECK(std::none_of(log.rbegin(), site_read, [](const std::string& c) { return c.rfind(":GXT", 0) == 0; }));
+}
+
+// A tick cancelled during its rate reads ends there: it reaches neither the pier-side refresh nor its publish (#2942).
+TEST_CASE("OnStep snapshot - a poll tick cancelled in its rate reads ends before its publish",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));
+    std::atomic<bool> tracking{true};
+    std::atomic<bool> fired{false};
+    std::atomic<bool> seen{false};
+    std::atomic<int> after_cancel{0};
+    std::future<void> pause;
+    rig.mount->set_on_command([&](const std::string& command) {
+        flip_tracking_on_status(*rig.mount, command, tracking);
+        if (command.rfind(":GXTR", 0) == 0 && !fired.load()) {
+            pause = pause_poll_inside_its_tick(*rig.driver, seen);
+            fired = true;
+        }
+    });
+    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+        if (fired.load()) after_cancel.fetch_add(1);
+    });
+    REQUIRE(tick_until(rig, fired));
+    REQUIRE(seen.load());
+    pause.get();
+    rig.mount->set_on_command(nullptr);
+    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    CHECK(after_cancel.load() == 0);
+}
+
+// A tick cancelled between its sample and its publish publishes nothing: the getters keep the frame from before it
+// (decision 0006 rule 6, #2942).
+TEST_CASE("OnStep snapshot - a poll tick cancelled between its sample and its publish publishes nothing",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));
+    const double ra_before = rig.driver->get_right_ascension();
+    rig.mount->ra_seconds = 7;  // what the cancelled tick samples
+    std::atomic<bool> fired{false};
+    std::atomic<bool> seen{false};
+    std::future<void> pause;
+    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+        if (!fired.load()) {
+            pause = pause_poll_inside_its_tick(*rig.driver, seen);
+            fired = true;
+        }
+    });
+    REQUIRE(tick_until(rig, fired));
+    REQUIRE(seen.load());
+    pause.get();
+    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    CHECK(rig.driver->get_right_ascension() == Approx(ra_before));
+}
+
+// A MoveAxis re-send whose body has left its wait and waits for the operation lock, which a poll tick holds inside its
+// :GU#, ends when it gets the lock if the move was cancelled meanwhile (a Slewing read that found the move ended at the
+// mount): it re-sends nothing, though the mount would show the move again (#1378, #2942).
+TEST_CASE("OnStep snapshot - a re-send cancelled while it waits for the operation lock re-sends nothing",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));  // the poll body
+    rig.mount->set_status("NpgEW180#");                  // the mount shows a move ('g')
+    rig.driver->move_axis(0, 1.0);                       // the re-send is due in 7 s; the cap waits 60 s
+    REQUIRE(rig.clock.wait_for_waiters(3, seconds(2)));
+    REQUIRE(rig.mount->count(":Me#") == 1);
+    const auto tick_with = [&rig](const std::string& status) {
+        rig.mount->set_status(status);
+        const auto polls = rig.mount->count(":GU#");
+        rig.clock.advance(seconds(1));
+        REQUIRE(rig.clock.wait_for_woken_settled(seconds(5)));
+        REQUIRE(rig.mount->count(":GU#") == polls + 1);
+    };
+    tick_with("NpgEW180#");              // a tick sees 'g': the firmware reports the move
+    tick_with("NpEW180#");               // the next one publishes the move ended
+    rig.mount->set_status("NpgEW180#");  // what the re-send would read if it ran
+
+    const auto polls = rig.mount->count(":GU#");
+    rig.mount->block_status = true;
+    rig.clock.advance(seconds(1));  // the next tick holds the operation lock inside its :GU#
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.mount->count(":GU#") == polls + 1; }, seconds(5)));
+    REQUIRE(rig.clock.waiter_count() == 2);  // the re-send and the cap
+    rig.clock.advance(seconds(4));           // the re-send is due: its body leaves its wait for the lock
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.clock.waiter_count() == 1; }, seconds(5)));
+    CHECK_FALSE(rig.driver->get_slewing());  // reads the move ended, which cancels it and its re-send
+    rig.mount->block_status = false;
+    REQUIRE(rig.clock.wait_for_woken_settled(seconds(5)));
+    CHECK(rig.mount->count(":Me#") == 1);
 }
 
 TEST_CASE("OnStep snapshot - IsPulseGuiding stays true until a frame sampled after the pulse is published",
@@ -4431,16 +4583,16 @@ TEST_CASE("OnStep Telescope Driver - the connect's identity, longitude and slew-
     SECTION("the link drops at the slew-rate preset: the connect fails") {
         Rig rig;
         REQUIRE(rig.server.ok());
-        rig.server.hang_up_on(":RS#");
+        rig.server.hang_up_on(":RS#");  // the server hangs up before the mount sees it
         CHECK(error_code_of([&] { rig.driver->set_connected(true); }) != 0);
         CHECK_FALSE(rig.driver->get_connected());
-        CHECK(rig.mount->count(":RS#") == 1);
+        CHECK(rig.mount->count(":GC#") == 1);  // the mount clock read just before the preset went out
     }
 }
 
 // #2406: every stop the driver sends on its own is tried even when the link drops under it, and each failure is
-// logged at ERROR with what it was: after an unanswered :MS#, at the 120 s GOTO bound, in an AbortSlew re-send round
-// and in the relink after a link loss.
+// logged at ERROR with what it was: after an unanswered :MS#, at the 120 s GOTO bound and in the relink after a link
+// loss (the stop check's re-send: "an AbortSlew re-send that fails is logged at ERROR").
 TEST_CASE("OnStep goto-safety - a stop the driver sends that fails is logged at ERROR",
           "[onstep][telescope][snapshot][goto-safety]") {
     Rig rig;
@@ -4461,16 +4613,6 @@ TEST_CASE("OnStep goto-safety - a stop the driver sends that fails is logged at 
         rig.server.hang_up_on(":Q#");
         LevelCounter logged("Stop of a GOTO failed");
         rig.clock.advance(seconds(120));
-        (void)rig.tick();
-        CHECK(logged.error() >= 1);
-    }
-    SECTION("in an AbortSlew re-send round") {
-        goto_started(rig);
-        show(rig, kGotoStatus);
-        rig.driver->abort_slew();  // the mount brakes and still shows the GOTO
-        rig.server.hang_up_on(":Q#");
-        LevelCounter logged("AbortSlew re-send failed");
-        rig.clock.advance(milliseconds(2100));
         (void)rig.tick();
         CHECK(logged.error() >= 1);
     }
@@ -4582,4 +4724,325 @@ TEST_CASE("OnStepX rates - a link lost on a rate read is reported", "[onstep][te
         CHECK_FALSE(rig.tick());
     }
     CHECK_FALSE(rig.driver->get_connected());
+}
+
+// ── #2885: the poll's and the driver's own failure paths, each reached on purpose ─────────────────────────────────
+
+namespace {
+
+// Throws once, from the first log line that contains `needle` (the wrapper's TRACE "CMD <command> ..." line, or one the
+// driver logs), so the call that logs it throws what `thrower` throws: a std::exception for an arm that catches one,
+// an int for a catch (...) arm (#2877 ruling on catch arms). Records the OnStep lines it does not throw at; restores
+// the sink and the level when it goes.
+class ThrowAtLog {
+public:
+    ThrowAtLog(std::string needle, std::function<void()> thrower)
+        : needle_(std::move(needle)), thrower_(std::move(thrower)) {
+        alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Trace);
+        alpacacore::logging::set_log_sink(
+            [this](alpacacore::logging::LogLevel, std::string_view component, std::string_view message) {
+                if (message.find(needle_) != std::string_view::npos && armed_.exchange(false)) {
+                    thrower_();
+                }
+                if (component != "OnStep") return;
+                const std::lock_guard<std::mutex> lock(mutex_);
+                lines_.emplace_back(message);
+            });
+    }
+    ~ThrowAtLog() {
+        alpacacore::logging::set_log_sink(previous_sink_);
+        alpacacore::logging::set_log_level(previous_level_);
+    }
+    ThrowAtLog(const ThrowAtLog&) = delete;
+    ThrowAtLog& operator=(const ThrowAtLog&) = delete;
+
+    bool fired() const { return !armed_.load(); }
+    bool saw(const std::string& text) const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return std::any_of(lines_.begin(), lines_.end(),
+                           [&](const std::string& line) { return line.find(text) != std::string::npos; });
+    }
+
+private:
+    alpacacore::logging::LogSink previous_sink_ = alpacacore::logging::get_log_sink();
+    alpacacore::logging::LogLevel previous_level_ = alpacacore::logging::get_log_level();
+    std::string needle_;
+    std::function<void()> thrower_;
+    std::atomic<bool> armed_{true};
+    mutable std::mutex mutex_;
+    std::vector<std::string> lines_;  // under mutex_
+};
+
+// Counts the log lines at `level` and above that contain `needle`, for the case's lifetime.
+class LineCount {
+public:
+    LineCount(alpacacore::logging::LogLevel level, std::string needle)
+        : needle_(std::move(needle)), sink_(level, [this](alpacacore::logging::LogLevel, std::string_view message) {
+              if (message.find(needle_) != std::string_view::npos) count_.fetch_add(1);
+          }) {}
+    int count() const { return count_.load(); }
+
+private:
+    std::string needle_;
+    std::atomic<int> count_{0};
+    alpacacore::test::CaseLogSink sink_;
+};
+
+}  // namespace
+
+// A stop code at a GOTO's end whose position read finds the link gone reports the lost link, not a stop (#2296).
+TEST_CASE("OnStep limit stop - a synchronous slew whose stop-code position read loses the link reports it",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    std::atomic<int> stage{-1};  // -1: the :MS# has not gone out
+    rig.mount->set_on_command([&](const std::string& chunk) {
+        if (chunk.rfind(":MS", 0) == 0) {
+            stage = 0;
+        } else if (chunk.rfind(":GU", 0) == 0 && stage.load() == 0) {
+            rig.mount->set_status("npEW180#");  // the GOTO runs
+            stage = 1;
+        } else if (chunk.rfind(":GU", 0) == 0 && stage.load() == 1) {
+            rig.mount->set_status("nNpEW182#");  // it ends with a stop code
+            rig.server.hang_up_on(":GRa#");      // and the controller hangs up on the position read that follows
+            stage = 2;
+        }
+    });
+    const auto [code, message] = thrown_by([&] { synchronous_slew(rig, 2.0, 20.0); });
+    rig.mount->set_on_command(nullptr);
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(rig.mount->count(":Te#") == 0);
+}
+
+// A tracking restore after a GOTO that fails for any reason but a lost link is logged and given up: the tick goes on.
+TEST_CASE("OnStep snapshot - a tracking restore after a GOTO that fails is logged and given up",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    goto_started(rig);  // with tracking on: a restore is owed
+    const ThrowAtLog at("CMD :Te#", [] { throw std::runtime_error("restore refused"); });
+    show(rig, "nNpEW180#");  // the GOTO ended with tracking off: the tick restores it
+    CHECK(at.fired());
+    CHECK(at.saw("Tracking restore after the GOTO failed: restore refused"));
+    CHECK(rig.driver->get_connected());
+}
+
+// A tick cancelled while its sample fails gives no verdict: the module counts no failed poll (decision 0006 rule 6).
+TEST_CASE("OnStep snapshot - a poll tick cancelled in a sample that fails counts no failed poll",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));
+    const LineCount failed(alpacacore::logging::LogLevel::Debug, "State poll failed");
+    std::atomic<bool> fired{false};
+    std::atomic<bool> seen{false};
+    std::future<void> pause;
+    rig.mount->set_on_command([&](const std::string& command) {
+        if (command.rfind(":GRa", 0) == 0 && !fired.load()) {
+            pause = pause_poll_inside_its_tick(*rig.driver, seen);
+            rig.mount->garble_position = true;  // and the read the cancel lands in fails
+            fired = true;
+        }
+    });
+    REQUIRE(tick_until(rig, fired));
+    REQUIRE(seen.load());
+    pause.get();
+    rig.mount->set_on_command(nullptr);
+    rig.mount->garble_position = false;
+    CHECK(failed.count() == 0);
+}
+
+// A tick whose site read (a full tick, the site still unknown) loses the link ends there: no publish (#1783).
+TEST_CASE("OnStep snapshot - a full tick whose site read loses the link ends there", "[onstep][telescope][snapshot]") {
+    Rig rig(/*with_site=*/false);
+    rig.mount->garble_site = true;  // the site stays unknown, so a full tick reads it again
+    connect_paused(rig);
+    rig.mount->garble_site = false;
+    rig.clock.advance(seconds(3));  // past the site retry delay
+    std::atomic<int> published{0};
+    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] { published.fetch_add(1); });
+    rig.server.hang_up_on(":Gt#");
+    CHECK_FALSE(rig.tick(true));
+    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    CHECK(rig.mount->count(":Gt#") == 1);  // the connect's; the tick's never reached the mount
+    CHECK(published.load() == 0);
+    CHECK_FALSE(rig.driver->get_connected());
+}
+
+// The tenth tick's pier-side refresh that loses the link ends the tick: no publish (#2179).
+TEST_CASE("OnStep pier side - a tenth-tick refresh that loses the link ends the tick",
+          "[onstep][telescope][pierside]") {
+    Rig rig(false);
+    set_pier(rig, "B");
+    connect_paused(rig);
+    std::atomic<int> published{0};
+    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] { published.fetch_add(1); });
+    rig.server.hang_up_on(":GX96#");
+    CHECK_FALSE(onstep::poll_status_tick_for_testing(*rig.driver, 10));
+    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    CHECK(published.load() == 0);
+    CHECK_FALSE(rig.driver->get_connected());
+}
+
+// A pulse-end measurement whose read fails is logged; IsPulseGuiding still ends at its bound.
+TEST_CASE("OnStep snapshot - a pulse-end measurement whose read fails is logged", "[onstep][telescope][snapshot]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));
+    const LineCount logged(alpacacore::logging::LogLevel::Debug, "Pulse-end measurement failed: ");
+    const auto waits = rig.clock.wait_count();
+    rig.driver->pulse_guide(2, 500);  // East, 0.5 s
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, seconds(2)));
+    rig.mount->silent_status = true;  // the measurement's :GU# times out
+    rig.clock.advance(milliseconds(550));
+    REQUIRE(rig.clock.wait_for_woken_settled(seconds(5)));
+    rig.mount->silent_status = false;
+    CHECK(logged.count() == 1);
+}
+
+// A pulse-end measurement that cannot start (its slot refused a thread) is logged; the PulseGuide itself went out.
+TEST_CASE("OnStep snapshot - a pulse-end measurement that cannot start is logged", "[onstep][telescope][snapshot]") {
+    Rig rig;
+    rig.connect();
+    onstep::set_pulse_measurement_spawn_for_testing(
+        *rig.driver, [](std::function<void()>) -> std::thread { throw std::runtime_error("no thread"); });
+    const LineCount logged(alpacacore::logging::LogLevel::Info, "Pulse-end measurement did not start: no thread");
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(2, 500));
+    CHECK(logged.count() == 1);
+    CHECK(rig.mount->count(":Mge") == 1);
+}
+
+// A site read that throws something other than an AlpacaException keeps the site unknown and says why.
+TEST_CASE("OnStep snapshot - a site read that throws anything else keeps the site unknown",
+          "[onstep][telescope][snapshot]") {
+    Rig rig(/*with_site=*/false);
+    std::function<void()> thrower;
+    std::string why;
+    SECTION("a std::exception") {
+        thrower = [] { throw std::runtime_error("site parse"); };
+        why = "(site parse)";
+    }
+    SECTION("anything else") {
+        thrower = [] { throw 7; };
+        why = "(unknown error)";
+    }
+    {
+        const ThrowAtLog at("CMD :Gt#", thrower);
+        rig.connect();  // its site read throws
+        REQUIRE(at.fired());
+    }
+    rig.pause();
+    const auto [code, message] = thrown_by([&] { (void)rig.driver->get_site_latitude(); });
+    CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(contains(message, why.c_str()));
+}
+
+// A mount clock read at connect that throws something other than a std::exception leaves UTCDate refusing, with why.
+TEST_CASE("OnStep snapshot - a mount clock read that throws anything else leaves UTCDate unknown",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    {
+        const ThrowAtLog at("CMD :GL#", [] { throw 7; });
+        rig.connect();
+        REQUIRE(at.fired());
+    }
+    rig.pause();
+    const auto [code, message] = thrown_by([&] { (void)rig.driver->get_utc_date(); });
+    CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(contains(message, "could not be read at connect: unknown error"));
+}
+
+// An AbortSlew stop that throws something other than a std::exception is a failed stop: the others still go out and
+// the call reports it.
+TEST_CASE("OnStep snapshot - an AbortSlew stop that throws anything else fails the call",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    connect_paused(rig);
+    std::pair<int, std::string> refused;
+    {
+        const ThrowAtLog at("CMD :Q#", [] { throw 7; });
+        refused = thrown_by([&] { rig.driver->abort_slew(); });
+    }
+    CHECK(refused.first == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(refused.second, "AbortSlew stop failed: unknown exception"));
+    CHECK(rig.mount->count(":Qe#") == 1);  // the per-axis stops still went out
+}
+
+// AbortSlew's tracking decision reads :GU#; a read that throws something other than an AlpacaException gives the
+// restore up, so the GOTO's end gets none.
+TEST_CASE("OnStep snapshot - an AbortSlew whose tracking read throws anything else gives the restore up",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    goto_started(rig);  // with tracking on: a restore is owed
+    {
+        const ThrowAtLog at("CMD :GU#", [] { throw 7; });
+        REQUIRE_NOTHROW(rig.driver->abort_slew());
+        REQUIRE(at.fired());
+    }
+    show(rig, "nNpEW180#");  // the GOTO ended with tracking off
+    CHECK(rig.mount->count(":Te#") == 0);
+}
+
+// A relink that keeps a park running watches it; a seed status that ends the watch with a failure whose log line
+// throws (anything but a lost link) leaves the connect to the link check below it: the connect goes on (#2296).
+TEST_CASE("OnStep snapshot - a relink seed whose park verdict throws still connects", "[onstep][telescope][snapshot]") {
+    Rig rig;
+    connect_paused(rig);
+    REQUIRE_NOTHROW(rig.driver->park());  // taken at once: the park is watched
+    rig.mount->set_status("nIpEW180#");   // and runs
+    REQUIRE(rig.server.drop_connections());
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }));
+    std::atomic<int> reads{0};
+    rig.mount->set_on_command([&](const std::string& chunk) {
+        if (chunk.rfind(":GU", 0) == 0 && reads.fetch_add(1) == 1) {
+            rig.mount->set_status("nNpFEW180#");  // the relink's first read sees it parking, the seed's a failed park
+        }
+    });
+    {
+        const ThrowAtLog at("the park failed", [] { throw std::runtime_error("log sink refused"); });
+        REQUIRE_NOTHROW(rig.driver->set_connected(true));
+        CHECK(at.fired());
+    }
+    rig.mount->set_on_command(nullptr);
+    CHECK(rig.driver->get_connected());
+}
+
+// A synchronous slew that ends with no stop code reads the mount once more to publish its end; a lost link there is
+// reported, not swallowed (#1783).
+TEST_CASE("OnStep snapshot - a synchronous slew whose end read loses the link reports it",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    std::atomic<int> stage{-1};  // -1: the :MS# has not gone out
+    rig.mount->set_on_command([&](const std::string& chunk) {
+        if (chunk.rfind(":MS", 0) == 0) {
+            stage = 0;
+        } else if (chunk.rfind(":GU", 0) == 0 && stage.load() == 0) {
+            rig.mount->set_status("pEW180#");  // the GOTO runs
+            stage = 1;
+        } else if (chunk.rfind(":GU", 0) == 0 && stage.load() == 1) {
+            rig.mount->set_status("NpEW180#");  // it ends, no stop code
+            rig.server.hang_up_on(":GRa#");     // and the controller hangs up on the end read's position
+            stage = 2;
+        }
+    });
+    const auto [code, message] = thrown_by([&] { synchronous_slew(rig, 2.0, 20.0); });
+    rig.mount->set_on_command(nullptr);
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+}
+
+// A rate write over a frame with no position yet (the connect could not read it) anchors no model: the first frame
+// that reads a position starts it, with nothing to correct (#2241).
+TEST_CASE("OnStepX rates - a rate write before any position was read anchors no model",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    rig.mount->garble_position = true;  // the connect reads the status, not the position
+    connect_rates(rig);
+    rig.mount->garble_position = false;
+    const LineCount reanchored(alpacacore::logging::LogLevel::Debug, "Rate-offset model re-anchored");
+    REQUIRE_NOTHROW(rig.driver->set_right_ascension_rate(ascom_rate(true, 40.0)));
+    rig.clock.advance(milliseconds(500));
+    REQUIRE(rig.tick(false));
+    CHECK(reanchored.count() == 0);
 }

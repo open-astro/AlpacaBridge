@@ -35,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -4822,6 +4823,65 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew the mount obeys is not sent ag
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// #2698: a stop the check sends again that fails is logged at ERROR with what it was (#2406), and the check ends there.
+TEST_CASE("OnStep Telescope Driver - an AbortSlew re-send that fails is logged at ERROR",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(12.0, 45.0));
+    rig.mount->set_status("pEW180#");  // still slewing after the stop
+    observe_slewing(*rig.driver, *rig.mount, rig.clock);
+    REQUIRE(rig.start_and_wait_parked([&] { rig.driver->abort_slew(); }));
+    std::atomic<int> errors{0};
+    const alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&errors](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Error &&
+                message.find("AbortSlew re-send failed (") != std::string_view::npos) {
+                errors.fetch_add(1);
+            }
+        });
+    rig.server.hang_up_on(":Q#");  // the re-send's first stop finds the controller gone
+    for (int step = 0; step < 16 && errors.load() == 0; ++step) {
+        rig.poll_after(std::chrono::milliseconds(250), /*tick_fails=*/true);
+    }
+    CHECK(errors.load() >= 1);
+}
+
+// A stop check that cannot start (its slot refused, or anything else thrown at its start) is logged, and the AbortSlew
+// that asked for it still returns: its stops went out.
+TEST_CASE("OnStep Telescope Driver - an AbortSlew whose stop check cannot start logs it",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(12.0, 45.0));
+    rig.mount->set_status("pEW180#");
+    observe_slewing(*rig.driver, *rig.mount, rig.clock);
+    std::string expected;
+    SECTION("a std::exception") {
+        rig.set_case_hook([](const char* where) {
+            if (std::string(where) == "before_start") throw std::runtime_error("no thread");
+        });
+        expected = "The AbortSlew stop check did not start: no thread";
+    }
+    SECTION("anything else") {
+        rig.set_case_hook([](const char* where) {
+            if (std::string(where) == "before_start") throw 7;
+        });
+        expected = "The AbortSlew stop check did not start: unknown exception";
+    }
+    std::atomic<int> logged{0};
+    {
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Warn,
+            [&logged, &expected](alpacacore::logging::LogLevel, std::string_view message) {
+                if (message == expected) logged.fetch_add(1);
+            });
+        REQUIRE_NOTHROW(rig.driver->abort_slew());
+    }
+    rig.set_case_hook({});
+    CHECK(logged.load() == 1);
+    CHECK(rig.mount->count(":Q#") == 1);
+    CHECK(rig.checks_started() == 0);
+}
+
 // #2698: AbortSlew runs util::run_verified_stop(): a :GU# that reads "no motion" while the position still moves is not
 // a verified stop. The stops go out again, and after the third Slewing raises util::kStopNotVerifiedText.
 TEST_CASE("OnStep Telescope Driver - an AbortSlew whose status reads stopped while the position moves is not verified",
@@ -5053,6 +5113,32 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis on firmware without status g is 
         message = ex.what();
     }
     CHECK(message.find("MoveAxis on axis 0 ran 60 s, the longest allowed; the driver stopped it") != std::string::npos);
+    driver->set_connected(false);
+}
+
+// A MoveAxis(axis, 0) that lands after the cap's stop verified and before the body keeps its outcome owns the axis: the
+// cap keeps nothing, so Slewing raises no cap text (#2651). The seam lands it in that gap every time.
+TEST_CASE("OnStep Telescope Driver - a stop that lands before the cap keeps its outcome leaves none",
+          "[onstep][telescope][unit][goto-safety]") {
+    MoveAxisFake fake(false);
+    REQUIRE(fake.server.ok());
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    std::atomic<int> landed{0};
+    alpacacore::vendor::onstep::set_move_axis_cap_before_outcome_hook_for_testing(*driver, [&] {
+        driver->move_axis(0, 0.0);  // the client stops the axis itself
+        landed.fetch_add(1);
+    });
+    fake.start_move(*driver, 0, 1.0);
+    fake.advance(std::chrono::seconds(7));   // the re-send body's first tick ends it: no 'g'
+    fake.advance(std::chrono::seconds(53));  // 60 s from the start: the cap stops the axis
+    for (int i = 0; i < 6; ++i) {
+        fake.advance(std::chrono::milliseconds(500));  // the verify's reads, one per round
+    }
+    REQUIRE(landed.load() == 1);
+    REQUIRE(alpacacore::vendor::onstep::poll_status_now_for_testing(*driver));  // a fresh frame after 60 s
+    CHECK_NOTHROW(driver->get_slewing());
+    alpacacore::vendor::onstep::set_move_axis_cap_before_outcome_hook_for_testing(*driver, {});
     driver->set_connected(false);
 }
 
@@ -5790,6 +5876,47 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew during the Park body ends it w
     driver->set_connected(false);
 }
 
+// A Park retried after an "in motion" refusal that the mount then answers "already parked" (9, OnStep 4.x) ends there
+// as the no-op it is: no further try and no failure kept.
+TEST_CASE("OnStep Telescope Driver - a Park retry the mount answers already parked ends as a no-op",
+          "[onstep][telescope][unit]") {
+    auto mount = std::make_shared<ParkHomeFake>();
+    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    REQUIRE(server.ok());
+    auto driver = connect_park_home_fake(server, *mount);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    {
+        std::lock_guard<std::mutex> lock(mount->mutex);
+        mount->refuse_in_motion = 1;  // the first :hP# is refused as in motion; the body retries in 200 ms
+        mount->refuse_code = 9;       // and the retry is answered "already parked"
+    }
+    auto body_thread = std::make_shared<std::promise<std::thread::id>>();
+    auto body_id = body_thread->get_future();
+    alpacacore::vendor::onstep::set_park_home_spawn_for_testing(*driver, [body_thread](std::function<void()> body) {
+        std::thread t(std::move(body));
+        body_thread->set_value(t.get_id());
+        return t;
+    });
+    driver->park();
+    REQUIRE(body_id.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    REQUIRE(mount->clock.wait_for_waiter_thread(body_id.get(), std::chrono::seconds(5)));
+    for (int i = 0; i < 40; ++i) {  // 4 s of fake time, past the 3 s retry window
+        mount->clock.advance(std::chrono::milliseconds(100));
+        REQUIRE(mount->clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    }
+    CHECK(mount->count(":hP#") == 2);
+    CHECK_NOTHROW(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+// The deferred factory needs the resolver that finds the port at connect time.
+TEST_CASE("OnStep Telescope Driver - a deferred factory without a resolver is InvalidValue",
+          "[onstep][telescope][unit]") {
+    alpacacore::test::require_alpaca_error(
+        [] { (void)alpacacore::vendor::onstep::create_onstep_telescope_deferred(0, {}); },
+        alpacacore::AlpacaError::InvalidValue);
+}
+
 // SlewToTarget and SlewToAltAz block until the GOTO ends and then the settle time has passed on the driver's clock.
 TEST_CASE("OnStep Telescope Driver - the synchronous target and Alt/Az slews wait for the end and the settle time",
           "[onstep][telescope][unit]") {
@@ -5850,6 +5977,31 @@ TEST_CASE("OnStep Telescope Driver - a throwing transition seam does not end the
     driver->set_connected(false);
 }
 
+// A synchronous Disconnect that lands while a Connect is in flight but has not reached its transition yet is recorded
+// against that Connect and returns at once (AsyncConnectable obligation 4); the Connect then stays down and sends
+// nothing. The spawn seam holds the connect task, so the Disconnect always lands in that window (#2942).
+TEST_CASE("OnStep Telescope Driver - a synchronous Disconnect before an in-flight Connect starts keeps it down",
+          "[onstep][telescope][unit]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    Controller ctl;
+    auto held = std::make_shared<alpacacore::test::Latch>();
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, ctl.info(), clock);
+    alpacacore::vendor::onstep::set_connection_spawn_for_testing(*driver, [held](std::function<void()> body) {
+        return std::thread([held, body = std::move(body)] {
+            held->block();
+            body();
+        });
+    });
+    driver->connect();
+    REQUIRE(held->wait_entered());
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);  // recorded against the held Connect
+    held->release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(ctl.state->commands().empty());  // the Connect never opened the link
+}
+
 // A connected driver that is destroyed disconnects as it goes; a disconnect that throws there ends nothing, and the
 // shared link is still let go of, so the controller's port closes.
 TEST_CASE("OnStep Telescope Driver - a destructor whose disconnect throws still lets the link go",
@@ -5895,11 +6047,12 @@ TEST_CASE("OnStep Telescope Driver - the MoveAxis cap verifies its own axis",
     fake.start_move(*driver, 0, 1.0);
     fake.advance(std::chrono::seconds(7));  // the re-send body ends at its first tick: no 'g'
     if (!alt_az) {
-        fake.start_move(*driver, 1, 1.0);  // axis 1 jogs on past axis 0's cap (its own is 7 s later)
+        fake.start_move(*driver, 1, 1.0);       // axis 1 jogs on past axis 0's cap (its own is 7 s later)
+        fake.advance(std::chrono::seconds(7));  // axis 1's re-send body ends at its first tick too
     }
     const auto azimuth_reads = fake.count(":GZ#");
     const auto status_reads = fake.count(":GU#");
-    fake.advance(std::chrono::seconds(53));  // 60 s from the start: axis 0's cap
+    fake.advance(std::chrono::seconds(alt_az ? 53 : 46));  // 60 s from the start: axis 0's cap
     CHECK(fake.count(":Qe#") == 1);
     for (int i = 0; i < 6; ++i) {
         fake.advance(std::chrono::milliseconds(500));  // the verify's reads
