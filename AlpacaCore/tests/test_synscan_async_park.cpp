@@ -1236,7 +1236,7 @@ TEST_CASE("SynScan - Connected=false cancels a queued Connect before the handsha
     CHECK(disconnect_error == 0);
     REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 5s));
     CHECK_FALSE(driver->get_connected());
-    CHECK(handset->command_count('K') == 0);
+    CHECK(handset->requests.load() == 0);
 }
 
 TEST_CASE("SynScan - a failed Park status read after AbortSlew leaves no Park warning", "[park][synscan][send-fault]") {
