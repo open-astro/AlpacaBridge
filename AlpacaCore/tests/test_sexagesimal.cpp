@@ -190,3 +190,13 @@ TEST_CASE("Sexagesimal - the strict angle parse takes a sign when asked and thre
         check_parse(util::parse_angle_triplet(row.parse.text, row.require_sign), row.parse);
     }
 }
+
+// open-astro#2896
+TEST_CASE("Sexagesimal - the lenient parse refuses a field that is only dots", "[sexagesimal][unit]") {
+    CHECK_FALSE(alpacacore::util::parse_sexagesimal("..:30:00").has_value());
+}
+
+TEST_CASE("Sexagesimal - the strict angle parse refuses a last field of ten digits", "[sexagesimal][unit]") {
+    CHECK_FALSE(alpacacore::util::parse_angle_triplet("12:34:0000000005", false).has_value());
+    CHECK(alpacacore::util::parse_angle_triplet("12:34:000000005", false).has_value());  // nine digits read
+}

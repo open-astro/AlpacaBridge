@@ -14,16 +14,20 @@
 
 #include <alpacacore/util/tcp_connect.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "catch2_compat.h"
 #include "fake_mount_server.h"
@@ -186,4 +190,116 @@ TEST_CASE("TCP connect - a cancel ends a pending host name lookup", "[util][tcp]
     CHECK(t.result.fd == -1);
     CHECK(t.took < std::chrono::milliseconds(500));
     CHECK(t.result.error == "cancelled");
+}
+
+// open-astro#2896
+TEST_CASE("TCP connect - a port outside 1-65535 is refused before any lookup", "[util][tcp]") {
+    std::atomic<int> resolves{0};
+    const auto count = [&resolves](const std::string&, int, int) {
+        ++resolves;
+        return TcpLookup{};
+    };
+    const auto lookup = alpacacore::util::lookup_tcp_host("mount.example", 0, AF_UNSPEC,
+                                                          alpacacore::util::TcpDeadline::in(2000), nullptr, count);
+    CHECK(lookup.error == "the TCP port is outside 1-65535");
+    CHECK(resolves == 0);
+}
+
+TEST_CASE("TCP connect - an IPv6 literal needs no lookup and a connect the kernel refuses at once says why",
+          "[util][tcp]") {
+    std::atomic<int> resolves{0};
+    const auto count = [&resolves](const std::string&, int, int) {
+        ++resolves;
+        return TcpLookup{};
+    };
+    const auto lookup = alpacacore::util::lookup_tcp_host("fe80::1", 4030, AF_UNSPEC,
+                                                          alpacacore::util::TcpDeadline::in(2000), nullptr, count);
+    REQUIRE(lookup.error.empty());
+    REQUIRE(lookup.addresses.size() == 1);
+    CHECK(lookup.addresses[0].storage.ss_family == AF_INET6);
+    CHECK(lookup.addresses[0].length == sizeof(sockaddr_in6));
+    CHECK(resolves == 0);
+    // A link-local address with no scope: connect() fails at once (EINVAL), not as a pending connect.
+    const auto result =
+        alpacacore::util::connect_tcp_address(lookup.addresses[0], alpacacore::util::TcpDeadline::in(2000));
+    CHECK(result.fd == -1);
+    CHECK(result.error == alpacacore::util::errno_string(EINVAL));
+}
+
+namespace {
+
+std::atomic<int> g_2896_sends{0};
+
+ssize_t eintr_once_send(int fd, const void* buf, std::size_t len, int flags) {
+    if (g_2896_sends.fetch_add(1) == 0) {
+        errno = EINTR;
+        return -1;
+    }
+    return ::send(fd, buf, len, flags);
+}
+
+// Two bytes, then one EAGAIN, then the rest: the backpressure a SO_SNDTIMEO socket gives after a partial send.
+ssize_t partial_then_eagain_send(int fd, const void* buf, std::size_t len, int flags) {
+    const int call = g_2896_sends.fetch_add(1);
+    if (call == 0) return ::send(fd, buf, std::min<std::size_t>(len, 2), flags);
+    if (call == 1) {
+        errno = EAGAIN;
+        return -1;
+    }
+    return ::send(fd, buf, len, flags);
+}
+
+ssize_t zero_send(int, const void*, std::size_t, int) { return 0; }
+
+std::string drain(int fd) {
+    std::string got;
+    char buf[64];
+    ssize_t n = 0;
+    while ((n = ::recv(fd, buf, sizeof(buf), MSG_DONTWAIT)) > 0) got.append(buf, static_cast<std::size_t>(n));
+    return got;
+}
+
+// send_all() over one end of a socket pair with @p send installed; returns its result and what the peer got.
+std::pair<bool, std::string> send_through(alpacacore::util::SendFn send, int* err = nullptr) {
+    int fds[2];
+    REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) == 0);
+    g_2896_sends = 0;
+    alpacacore::util::send_syscall_for_testing().store(send);
+    errno = 0;
+    const bool ok = alpacacore::util::send_all(fds[0], ":GR#", 4, MSG_NOSIGNAL);
+    if (err != nullptr) *err = errno;
+    alpacacore::util::send_syscall_for_testing().store(nullptr);
+    std::string got = drain(fds[1]);
+    ::close(fds[0]);
+    ::close(fds[1]);
+    return {ok, got};
+}
+
+}  // namespace
+
+TEST_CASE("send_all - an interrupted send is sent again", "[util][tcp]") {
+    const auto [ok, got] = send_through(eintr_once_send);
+    CHECK(ok);
+    CHECK(got == ":GR#");
+    CHECK(g_2896_sends == 2);
+}
+
+TEST_CASE("send_all - backpressure after a partial send is retried within its budget", "[util][tcp]") {
+    const auto [ok, got] = send_through(partial_then_eagain_send);
+    CHECK(ok);
+    CHECK(got == ":GR#");  // the half-sent command completes, framing intact
+    CHECK(g_2896_sends == 3);
+}
+
+TEST_CASE("send_all - a send that returns 0 fails with EIO", "[util][tcp]") {
+    int err = 0;
+    const auto [ok, got] = send_through(zero_send, &err);
+    CHECK_FALSE(ok);
+    CHECK(err == EIO);
+    CHECK(got.empty());
+}
+
+TEST_CASE("fcntl helpers - an fd that is not open is refused, not fed to F_SETFL", "[util][tcp]") {
+    CHECK_FALSE(alpacacore::util::clear_nonblocking(-1));
+    CHECK_FALSE(alpacacore::util::set_nonblocking(-1));
 }

@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "power_port_test_dir.h"
 
 using alpacacore::util::plan_power_on;
@@ -159,4 +160,60 @@ TEST_CASE("Power port state store - begin_server_start tells a reboot from a ser
     dir.set_boot_id("boot-2");
     CHECK(PowerPortStateStore::begin_server_start());  // rebooted
     CHECK_FALSE(PowerPortStateStore::begin_server_start());
+}
+
+// open-astro#2896: keys that are not "<UniqueID>/<port of 1-4 digits>" are skipped, not read as a port.
+TEST_CASE("Power port state store - malformed keys load nothing", "[power-port][unit]") {
+    alpacacore::test::TempPowerPortDir dir;
+    std::filesystem::create_directories(dir.file().parent_path());
+    {
+        std::ofstream(dir.file(), std::ios::trunc)
+            << R"({"A/0": 50, "A": 1, "A/": 1, "/3": 1, "A/12345": 1, "A/x1": 1})";
+    }
+    CHECK(PowerPortStateStore::load("A") == std::map<int, double>{{0, 50.0}});
+}
+
+TEST_CASE("Power port state store - an unreadable kernel boot ID counts as a service restart", "[power-port][unit]") {
+    alpacacore::test::TempPowerPortDir dir;
+    const auto kernel = dir.file().parent_path() / "kernel_boot_id";
+    std::filesystem::create_directories(kernel.parent_path());
+    dir.set_boot_id("");  // read the kernel file, which the seam points at
+    const std::string previous = PowerPortStateStore::set_kernel_boot_id_path_for_testing(kernel.string());
+    const bool missing = PowerPortStateStore::begin_server_start();
+    { std::ofstream(kernel) << "   \n"; }
+    const bool blank = PowerPortStateStore::begin_server_start();
+    { std::ofstream(kernel, std::ios::trunc) << "boot-9\n"; }
+    const bool read = PowerPortStateStore::begin_server_start();
+    PowerPortStateStore::set_kernel_boot_id_path_for_testing(previous);
+    CHECK_FALSE(missing);
+    CHECK_FALSE(blank);
+    CHECK(read);  // nothing recorded yet: a first start
+}
+
+TEST_CASE("Power port state store - a read that throws a non-std exception is swallowed", "[power-port][unit]") {
+    alpacacore::test::TempPowerPortDir dir;
+    std::filesystem::create_directories(dir.file().parent_path());
+    { std::ofstream(dir.file(), std::ios::trunc) << "not json"; }  // the reader logs a WARN, which throws
+    const alpacacore::test::ThrowingLogSink sink(alpacacore::test::ThrowingLogSink::Kind::NonStd, 3);
+    std::map<int, double> loaded{{9, 9.0}};
+    bool saved = true;
+    std::size_t pruned = 9;
+    CHECK_NOTHROW(loaded = PowerPortStateStore::load("A"));
+    CHECK_NOTHROW(saved = PowerPortStateStore::save("A", 0, 100.0));
+    CHECK_NOTHROW(pruned = PowerPortStateStore::prune_unknown_unique_ids({}));
+    CHECK(sink.thrown() == 3);
+    CHECK(loaded.empty());
+    CHECK_FALSE(saved);
+    CHECK(pruned == 0);
+}
+
+TEST_CASE("Power port state store - a prune whose read throws logs why and removes nothing", "[power-port][unit]") {
+    alpacacore::test::TempPowerPortDir dir;
+    std::filesystem::create_directories(dir.file().parent_path());
+    { std::ofstream(dir.file(), std::ios::trunc) << "not json"; }
+    const alpacacore::test::ThrowingLogSink sink(alpacacore::test::ThrowingLogSink::Kind::StdException);
+    CHECK(PowerPortStateStore::prune_unknown_unique_ids({}) == 0);
+    const auto messages = sink.messages();
+    REQUIRE(messages.size() == 1);
+    CHECK(messages[0].find("Could not prune power port states") != std::string::npos);
 }

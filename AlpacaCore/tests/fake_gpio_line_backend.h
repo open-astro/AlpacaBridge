@@ -37,7 +37,8 @@ namespace alpacacore::test {
  *
  * open() returns the levels set by set_level() (every line high by default, the boot's level), or nothing after
  * set_unreadable() (the RK3568). fail_open() and fail_write(line) make the next open, or every write to a line,
- * fail the way a kernel refusal does. Harsher than libgpiod where they differ (decision 0015 rule 4): a second
+ * fail the way a kernel refusal does; fail_close() makes the next close() throw once, and short_read() makes open()
+ * read one level fewer than it claimed. Harsher than libgpiod where they differ (decision 0015 rule 4): a second
  * open() while the lines are held throws, and a write while closed or past the claimed lines fails (ok=false).
  * No method blocks unless a case sets the before_write hook or open_delay (a connect held open, through
  * connect_hold_gate.h). Thread-safe: the engine's workers write while the test thread reads the record.
@@ -75,7 +76,7 @@ public:
         if (!readable_) {
             return {};
         }
-        std::vector<int> levels(lines.size(), 1);
+        std::vector<int> levels(lines.size() - (short_read_ && !lines.empty() ? 1 : 0), 1);
         for (const auto& [index, level] : levels_) {
             if (index < levels.size()) {
                 levels[index] = level;
@@ -105,6 +106,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         events_.push_back({Event::Kind::Close, 0, false, true, clock_.now()});
         is_open_ = false;
+        if (fail_close_) {
+            fail_close_ = false;  // one-shot: the release happened, the kernel reported an error
+            throw AlpacaException("fake GPIO lines could not be released", AlpacaError::DriverException);
+        }
     }
 
     // Level the line at @p line_index (a position in the opened vector) holds at the next open().
@@ -127,6 +132,17 @@ public:
         } else {
             failing_.erase(line_index);
         }
+    }
+
+    // The next close() releases the lines and then throws once, as a kernel error on the release would.
+    void fail_close() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        fail_close_ = true;
+    }
+    // open() reads one level fewer than the lines it claimed: a backend whose read and request disagree.
+    void short_read(bool on = true) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        short_read_ = on;
     }
 
     /// Test-only hook, null by default (the shape of FakeQHYSDK::before_call): called inside write() before it is
@@ -194,6 +210,8 @@ private:
     std::function<void()> before_write_;
     bool readable_ = true;
     bool fail_open_ = false;
+    bool fail_close_ = false;
+    bool short_read_ = false;
     bool is_open_ = false;
 };
 

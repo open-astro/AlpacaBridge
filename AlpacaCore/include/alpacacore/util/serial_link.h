@@ -149,6 +149,24 @@ inline bool restore_serial_line_settings(int fd) {
 }
 
 /**
+ * @brief Test seams for tty_read() and tty_write_all(): the read() and write() they call.
+ *
+ * Null, the default, is the system call. No real fd makes read() report EAGAIN after poll() said it
+ * was readable (another reader took the byte), or write() return 0, so those two paths have no
+ * hardware-free test without them (#2896). A test installs one, and resets it to null before it ends.
+ */
+using TtyReadFn = ssize_t (*)(int fd, void* buf, std::size_t len);
+using TtyWriteFn = ssize_t (*)(int fd, const void* buf, std::size_t len);
+inline std::atomic<TtyReadFn>& tty_read_syscall_for_testing() {
+    static std::atomic<TtyReadFn> fn{nullptr};
+    return fn;
+}
+inline std::atomic<TtyWriteFn>& tty_write_syscall_for_testing() {
+    static std::atomic<TtyWriteFn> fn{nullptr};
+    return fn;
+}
+
+/**
  * @brief Read up to @p len bytes from @p fd, waiting at most @p timeout_ms.
  * @return bytes read (> 0); 0 when nothing arrived in time; -1 on an error
  *         (errno set). A 0 return from read() itself (hangup, a pty whose
@@ -182,7 +200,9 @@ inline ssize_t tty_read(int fd, void* buf, std::size_t len, int timeout_ms) {
         }
         // Callers hold their wrapper mutex across I/O. This read cannot block: the fd is
         // non-blocking and poll() just reported data (or it returns EAGAIN at once).
-        const ssize_t n = ::read(fd, buf, len);  // NOLINT(clang-analyzer-unix.BlockInCriticalSection): non-blocking fd
+        const TtyReadFn read_fn = tty_read_syscall_for_testing().load();
+        // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): non-blocking fd
+        const ssize_t n = read_fn != nullptr ? read_fn(fd, buf, len) : ::read(fd, buf, len);
         if (n > 0) return n;
         if (n == 0) {
             errno = EIO;
@@ -209,7 +229,9 @@ inline bool tty_write_all(int fd, const void* data, std::size_t len, int timeout
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 0);
     std::size_t total = 0;
     while (total < len) {
-        const ssize_t n = ::write(fd, p + total, len - total);
+        const TtyWriteFn write_fn = tty_write_syscall_for_testing().load();
+        const ssize_t n =
+            write_fn != nullptr ? write_fn(fd, p + total, len - total) : ::write(fd, p + total, len - total);
         if (n > 0) {
             total += static_cast<std::size_t>(n);
             continue;

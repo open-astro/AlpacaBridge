@@ -82,6 +82,8 @@ public:
     static std::string set_default_path(const std::string& path);
     static std::string set_boot_id_path(const std::string& path);
     static std::string set_current_boot_id_for_testing(const std::string& boot_id);
+    // The file read for the kernel boot ID when no boot ID override is set.
+    static std::string set_kernel_boot_id_path_for_testing(const std::string& path);
 
     // Saved percent of each port of @p unique_id; empty when none or unreadable.
     static std::map<int, double> load(const std::string& unique_id);

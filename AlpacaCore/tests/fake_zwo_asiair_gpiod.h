@@ -58,6 +58,24 @@ bool stub_claimed();
 // zero, the default, is no hold.
 void stub_set_request_hold(std::chrono::milliseconds hold);
 
+// One libgpiod call the next claim or write fails (#2896): ErrorLevel makes the level read report
+// GPIOD_LINE_VALUE_ERROR for the first line; every other fault makes its call fail with EIO. One-shot.
+enum class StubGpiodFault {
+    None,
+    SettingsNew,
+    SetDirection,
+    LineConfigNew,
+    AddLineSettings,
+    RequestConfigNew,
+    RequestLines,
+    GetValues,
+    ErrorLevel,
+    SetOutputValues,
+    Reconfigure,
+    SetValue,
+};
+void stub_fail_next(StubGpiodFault fault);
+
 // The ASIAIR Pro board profile on the stub chip: the default port table and lines, with kStubChip for
 // /dev/gpiochip0.
 inline vendor::zwo::AsiairSwitchConfig stub_asiair_pro_config() {
