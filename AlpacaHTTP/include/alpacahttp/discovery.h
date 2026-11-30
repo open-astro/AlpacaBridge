@@ -12,19 +12,32 @@
 
 #pragma once
 
-#include "config.h"
 #include <alpacahttp/util/socket_utils.h>
-#include <memory>
-#include <thread>
+
 #include <atomic>
-#include <string>
 #include <cstdint>
+#include <functional>
+#include <string>
+#include <thread>
+
+#include "config.h"
 
 namespace alpacahttp {
 
 class Discovery {
 public:
+    // Per-listener socket calls allow tests to inject a failed syscall while
+    // the rest of the responder uses real UDP.
+    struct SocketCalls {
+        std::function<int(int, int, int)> create = ::socket;
+        std::function<int(int, int, int, const void*, util::SocketLen)> set_option = ::setsockopt;
+        std::function<int(util::SocketHandle, fd_set*, fd_set*, fd_set*, timeval*)> select = util::socket_select;
+        std::function<ssize_t(int, void*, std::size_t, int, sockaddr*, util::SocketLen*)> receive = ::recvfrom;
+        std::function<ssize_t(int, const void*, std::size_t, int, const sockaddr*, util::SocketLen)> send = ::sendto;
+    };
+
     explicit Discovery(const Config& config);
+    Discovery(const Config& config, SocketCalls socket_calls);
     ~Discovery();
 
     // Start discovery service
@@ -44,6 +57,7 @@ public:
 
 private:
     Config config_;
+    const SocketCalls socket_calls_;
     std::atomic<bool> running_{false};
     std::atomic<std::uint16_t> advertised_port_;
     std::thread discovery_thread_;

@@ -25,7 +25,9 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <iostream>
 #include <mutex>
@@ -33,6 +35,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "test_assert.h"
@@ -106,6 +109,73 @@ bool host_can_listen_ephemeral() {
 
 std::string port_reply(std::uint16_t port) { return "{\"AlpacaPort\":" + std::to_string(port) + "}"; }
 
+struct BoundUdpPort {
+    int socket;
+    std::uint16_t port;
+};
+
+BoundUdpPort bind_loopback_udp() {
+    const int socket = ::socket(AF_INET, SOCK_DGRAM, 0);
+    EXPECT(socket >= 0);
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    EXPECT(::bind(socket, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0);
+    socklen_t size = sizeof(local);
+    EXPECT(::getsockname(socket, reinterpret_cast<sockaddr*>(&local), &size) == 0);
+    const auto port = ntohs(local.sin_port);
+    EXPECT(port != 0);
+    return {socket, port};
+}
+
+std::uint16_t available_udp_port() {
+    const auto bound = bind_loopback_udp();
+    EXPECT(::close(bound.socket) == 0);
+    return bound.port;
+}
+
+class ExpectedLog {
+public:
+    explicit ExpectedLog(std::string_view expected) {
+        using namespace alpacacore::logging;
+        set_log_level(LogLevel::Info);
+        set_log_sink([this, expected](LogLevel, std::string_view, std::string_view message) {
+            if (message.find(expected) == std::string_view::npos) {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(mutex_);
+            received_ = true;
+            cv_.notify_all();
+        });
+    }
+
+    ~ExpectedLog() {
+        alpacacore::logging::set_log_sink(previous_sink_);
+        alpacacore::logging::set_log_level(previous_level_);
+    }
+
+    bool received() {
+        std::unique_lock lock(mutex_);
+        return cv_.wait_for(lock, std::chrono::seconds(5), [this] { return received_; });
+    }
+
+private:
+    alpacacore::logging::LogLevel previous_level_ = alpacacore::logging::get_log_level();
+    alpacacore::logging::LogSink previous_sink_ = alpacacore::logging::get_log_sink();
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool received_ = false;
+};
+
+std::optional<std::string> wait_for_reply(std::uint16_t port) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    std::optional<std::string> reply;
+    do {
+        reply = send_probe("alpacadiscovery1", 200, port);
+    } while (!reply && std::chrono::steady_clock::now() < deadline);
+    return reply;
+}
+
 // Start `discovery` and wait briefly for it to bind; false if it could not
 // (32227 held by another process), so the caller skips.
 bool start_and_wait(alpacahttp::Discovery& discovery) {
@@ -137,35 +207,142 @@ int main() {
 
     {
         // case: discovery answers again after a transient bind failure
-        const int blocker = ::socket(AF_INET, SOCK_DGRAM, 0);
-        EXPECT(blocker >= 0);
-        sockaddr_in local{};
-        local.sin_family = AF_INET;
-        local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        EXPECT(::bind(blocker, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0);
-        socklen_t local_size = sizeof(local);
-        EXPECT(::getsockname(blocker, reinterpret_cast<sockaddr*>(&local), &local_size) == 0);
-        const auto port = ntohs(local.sin_port);
-        EXPECT(port != 0);
-
+        const auto blocker = bind_loopback_udp();
         alpacahttp::Config retry = config;
-        retry.set_discovery_port(port);
+        retry.set_discovery_port(blocker.port);
+        ExpectedLog failed_bind("Failed to bind discovery socket");
         alpacahttp::Discovery discovery(retry);
         discovery.start();
-        const auto failed_bind_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (discovery.is_running() && std::chrono::steady_clock::now() < failed_bind_deadline) {
-            std::this_thread::yield();
-        }
+        EXPECT(failed_bind.received());
         EXPECT(!discovery.is_running());
-        EXPECT(::close(blocker) == 0);
+        EXPECT(::close(blocker.socket) == 0);
 
         discovery.start();
-        const auto reply_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        std::optional<std::string> reply;
-        do {
-            reply = send_probe("alpacadiscovery1", 200, port);
-        } while (!reply && std::chrono::steady_clock::now() < reply_deadline);
-        EXPECT(reply == port_reply(11111));
+        EXPECT(wait_for_reply(blocker.port) == port_reply(11111));
+    }
+
+    {
+        // case: a fatal discovery select error leaves the listener stopped
+        alpacahttp::Config ephemeral = config;
+        ephemeral.set_discovery_port(0);
+        alpacahttp::Discovery::SocketCalls calls;
+        calls.select = [](int, fd_set*, fd_set*, fd_set*, timeval*) {
+            errno = EIO;
+            return -1;
+        };
+        ExpectedLog failure("Discovery service stopped");
+        alpacahttp::Discovery discovery(ephemeral, std::move(calls));
+        discovery.start();
+        EXPECT(failure.received());
+        EXPECT(!discovery.is_running());
+    }
+
+    {
+        // case: a discovery socket creation failure leaves the listener stopped
+        alpacahttp::Discovery::SocketCalls calls;
+        calls.create = [](int, int, int) {
+            errno = EMFILE;
+            return -1;
+        };
+        ExpectedLog failure("Failed to create discovery socket");
+        alpacahttp::Discovery discovery(config, std::move(calls));
+        discovery.start();
+        EXPECT(failure.received());
+        EXPECT(!discovery.is_running());
+    }
+
+    {
+        // case: discovery can answer unicast when socket options fail
+        alpacahttp::Config ephemeral = config;
+        const auto port = available_udp_port();
+        ephemeral.set_discovery_port(port);
+        alpacahttp::Discovery::SocketCalls calls;
+        calls.set_option = [](int, int, int, const void*, socklen_t) {
+            errno = ENOPROTOOPT;
+            return -1;
+        };
+        alpacahttp::Discovery discovery(ephemeral, std::move(calls));
+        discovery.start();
+        EXPECT(wait_for_reply(port) == port_reply(11111));
+    }
+
+    {
+        // case: discovery retries an interrupted select
+        alpacahttp::Config ephemeral = config;
+        const auto port = available_udp_port();
+        ephemeral.set_discovery_port(port);
+        alpacahttp::Discovery::SocketCalls calls;
+        calls.select = [interrupted = false](int socket, fd_set* read, fd_set* write, fd_set* errors,
+                                             timeval* time) mutable {
+            if (!std::exchange(interrupted, true)) {
+                errno = EINTR;
+                return -1;
+            }
+            return alpacahttp::util::socket_select(socket, read, write, errors, time);
+        };
+        alpacahttp::Discovery discovery(ephemeral, std::move(calls));
+        discovery.start();
+        EXPECT(wait_for_reply(port) == port_reply(11111));
+    }
+
+    {
+        // case: discovery retries an interrupted or temporarily empty receive
+        alpacahttp::Config ephemeral = config;
+        const auto port = available_udp_port();
+        ephemeral.set_discovery_port(port);
+        alpacahttp::Discovery::SocketCalls calls;
+        calls.receive = [attempt = 0](int socket, void* buffer, std::size_t size, int flags, sockaddr* address,
+                                      socklen_t* length) mutable -> ssize_t {
+            switch (attempt++) {
+                case 0:
+                    errno = EINTR;
+                    return -1;
+                case 1:
+                    errno = EAGAIN;
+                    return -1;
+                default:
+                    return ::recvfrom(socket, buffer, size, flags, address, length);
+            }
+        };
+        alpacahttp::Discovery discovery(ephemeral, std::move(calls));
+        discovery.start();
+        EXPECT(wait_for_reply(port) == port_reply(11111));
+    }
+
+    {
+        // case: a fatal discovery receive error leaves the listener stopped
+        alpacahttp::Config ephemeral = config;
+        ephemeral.set_discovery_port(0);
+        alpacahttp::Discovery::SocketCalls calls;
+        calls.select = [](int, fd_set*, fd_set*, fd_set*, timeval*) { return 1; };
+        calls.receive = [](int, void*, std::size_t, int, sockaddr*, socklen_t*) -> ssize_t {
+            errno = EIO;
+            return -1;
+        };
+        ExpectedLog failure("Discovery service stopped");
+        alpacahttp::Discovery discovery(ephemeral, std::move(calls));
+        discovery.start();
+        EXPECT(failure.received());
+        EXPECT(!discovery.is_running());
+    }
+
+    {
+        // case: discovery answers later probes after a response send fails
+        alpacahttp::Config ephemeral = config;
+        const auto port = available_udp_port();
+        ephemeral.set_discovery_port(port);
+        alpacahttp::Discovery::SocketCalls calls;
+        calls.send = [failed = false](int socket, const void* buffer, std::size_t size, int flags,
+                                      const sockaddr* address, socklen_t length) mutable -> ssize_t {
+            if (!std::exchange(failed, true)) {
+                errno = EIO;
+                return -1;
+            }
+            return ::sendto(socket, buffer, size, flags, address, length);
+        };
+        alpacahttp::Discovery discovery(ephemeral, std::move(calls));
+        discovery.start();
+        EXPECT(wait_for_reply(port) == port_reply(11111));
     }
 
     {
