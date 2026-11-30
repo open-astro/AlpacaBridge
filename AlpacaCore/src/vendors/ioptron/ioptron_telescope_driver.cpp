@@ -1470,7 +1470,10 @@ public:
 
         StateLock lock(lock_gate_);
         util::check_move_axis_state(kCommandLimits, abs_rate == 0.0, GateChecks{*this, "MoveAxis"});
-        if (abs_rate > 0.0) refuse_unchecked_jog_locked();  // #2770: a stop is never refused
+        if (abs_rate > 0.0) {  // #2770: a stop is never refused
+            refuse_unchecked_jog_locked();
+            refuse_jog_past_floor_locked(axis, rate);
+        }
 
         const bool was_any_axis_active = axis_move_active_primary_ || axis_move_active_secondary_;
         const Wire protocol = wire();
@@ -1531,6 +1534,7 @@ public:
         } else {
             // #2770: a new jog starts the floor afresh; a renewal keeps its baseline.
             if (!axis_move_active_locked(axis)) jog_floor_[axis] = JogFloor{clock_.now(), std::nullopt};
+            jog_floor_[axis].direction = rate > 0.0 ? 1 : -1;
             if (axis == 0) {
                 axis_move_active_primary_ = true;
             } else {
@@ -3841,6 +3845,9 @@ private:
         const bool falling = last && *altitude < *last;
         last = altitude;
         if (falling && *altitude < *altitude_limit_deg_) {
+            // #2967: the first mark wins. A stop of the other (raising) jog is tracking's fall, and replacing the mark
+            // would re-open the lowering direction.
+            if (jog_floor_stopped_[axis] == 0) jog_floor_stopped_[axis] = floor.direction;
             return "MoveAxis stopped at the mount's altitude limit " + std::to_string(*altitude_limit_deg_) + "°";
         }
         return std::nullopt;
@@ -4134,6 +4141,30 @@ private:
         const std::string message = "MoveAxis refused: " + reason + ", so the altitude of the move cannot be checked";
         ALPACA_LOG_INFO("iOptron", message);
         throw AlpacaException(message, code);
+    }
+
+    // Issue #2967: after the floor stopped a jog, the same direction on that axis is refused while the altitude is
+    // below the :GAL# limit or unknown, since each restart would run about two polls lower before the floor stops it
+    // again. The other direction runs, so the tube can be brought back up. Call after refuse_unchecked_jog_locked().
+    void refuse_jog_past_floor_locked(int axis, double rate) const {
+        const std::optional<int> limit = altitude_limit_deg_;
+        if (!limit || jog_floor_stopped_[axis] != (rate > 0.0 ? 1 : -1)) return;
+        const std::optional<double> altitude = jog_altitude_locked(held_frame_locked());
+        if (altitude && *altitude >= *limit) {
+            jog_floor_stopped_[axis] = 0;
+            return;
+        }
+        if (!altitude) {  // a value only the mount supplies (decision 0010 rule 8)
+            const std::string message =
+                "MoveAxis refused: this direction was stopped at the altitude limit and the position is unknown";
+            ALPACA_LOG_INFO("iOptron", message);
+            throw AlpacaException(message, AlpacaError::DriverException);
+        }
+        const std::string message =
+            "MoveAxis refused: a jog in this direction was stopped at the mount's altitude limit " +
+            std::to_string(*limit) + "°; move the axis the other way";
+        ALPACA_LOG_INFO("iOptron", message);
+        throw AlpacaException(message, AlpacaError::InvalidOperation);
     }
 
     // Issue #2770: the altitude of a polled position at the cached site, at the frame's own sample time, or empty when
@@ -4895,8 +4926,10 @@ private:
     struct JogFloor {
         std::chrono::steady_clock::time_point started{};
         std::optional<double> altitude;
+        int direction = 0;  // the sign of the jog's rate
     };
     mutable std::array<JogFloor, 2> jog_floor_{};
+    mutable std::array<int, 2> jog_floor_stopped_{};  // #2967: per axis, the direction the floor stopped, or 0
     std::function<void()> jog_floor_check_hook_;  // test seam; set before the jog starts
 
     mutable bool dec_guide_calibration_attempted_ = false;
