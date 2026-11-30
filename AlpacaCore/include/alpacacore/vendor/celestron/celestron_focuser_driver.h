@@ -15,6 +15,7 @@
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -39,7 +40,7 @@ std::unique_ptr<FocuserDriver> create_celestron_focuser(int device_number, const
 std::unique_ptr<FocuserDriver> create_celestron_focuser(int device_number, const std::string& port_path,
                                                         util::TaskClock& clock);
 
-enum class FocuserCalibrationStartStep { BeforeCommandLock, BeforePublication };
+enum class FocuserCalibrationStartStep : std::uint8_t { BeforeCommandLock, BeforePublication };
 
 /// Install before issuing calibration commands. The second step runs with the
 /// calibration command lock held after the wire exchange has released its lock.
