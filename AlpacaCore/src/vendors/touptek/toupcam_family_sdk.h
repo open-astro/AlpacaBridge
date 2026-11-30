@@ -40,6 +40,7 @@
 // generated from them and cannot omit an entry without failing to compile.
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/touptek/shared_open_refs.h>
 #include <alpacacore/vendor/touptek/touptek_sdk_wrapper.h>
 
@@ -248,8 +249,8 @@ public:
             }
             ToupCameraInfo info;
             info.index = camera_index++;
-            info.id = arr[i].id;
-            info.name = arr[i].displayname;
+            info.id = util::sdk_text(arr[i].id);
+            info.name = util::sdk_text(arr[i].displayname);
             // model is guaranteed non-null by the guard at the top of the loop.
             info.model_name = arr[i].model->name ? arr[i].model->name : "";
             info.flags = arr[i].model->flag;
@@ -635,11 +636,12 @@ public:
     // Camera metadata --------------------------------------------------------
     std::string get_serial_number(HToupcam handle) override {
         std::lock_guard<std::mutex> lock(mutex_);
+        // The SDK writes at most sn[32] and does not promise a terminator.
         char sn[32] = {};
         if (Api::get_SerialNumber(handle, sn) < 0) {
             return "";
         }
-        return std::string(sn);
+        return util::sdk_text(sn);
     }
 
     // The SDK writes at most fwver[16], hwver[16], fpgaver[16] and pdate[10] (the
@@ -732,8 +734,8 @@ public:
             }
             ToupFocuserInfo info;
             info.index = focuser_index++;
-            info.id = arr[i].id;
-            info.name = arr[i].displayname;
+            info.id = util::sdk_text(arr[i].id);
+            info.name = util::sdk_text(arr[i].displayname);
             info.model_name = arr[i].model->name ? arr[i].model->name : "";
             info.flags = flags;
             result.push_back(std::move(info));
@@ -789,8 +791,8 @@ public:
             }
             ToupFilterWheelInfo info;
             info.index = wheel_index++;
-            info.id = arr[i].id;
-            info.name = arr[i].displayname;
+            info.id = util::sdk_text(arr[i].id);
+            info.name = util::sdk_text(arr[i].displayname);
             info.model_name = arr[i].model->name ? arr[i].model->name : "";
             info.flags = flags;
             result.push_back(std::move(info));
