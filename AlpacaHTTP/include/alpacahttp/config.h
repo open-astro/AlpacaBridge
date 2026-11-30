@@ -20,7 +20,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace alpacahttp {
@@ -217,7 +216,6 @@ private:
     std::string config_path_;
 
     // Device enable/disable map: "devicetype:number" -> enabled
-    std::unordered_map<std::string, bool> device_enable_map_;
 
     LogLevel parse_log_level(const std::string& level_str);
     void apply_environment_overrides();

@@ -191,14 +191,12 @@ const char* role_to_string(Role role) {
     return "Plain";
 }
 
+// field_to_json calls this for string and record lists.
 bool default_is_empty_list(const FieldRef& f) {
     if (f.kind == FieldRef::Kind::StringList) {
         return std::get<std::vector<std::string>>(f.default_value).empty();
     }
-    if (f.kind == FieldRef::Kind::RecordList) {
-        return std::get<std::vector<DeviceConfig>>(f.default_value).empty();
-    }
-    return false;
+    return std::get<std::vector<DeviceConfig>>(f.default_value).empty();
 }
 
 nlohmann::json field_to_json(const FieldRef& f) {
