@@ -101,8 +101,8 @@ static_assert(kSnapshotMaxAge < util::kLinkStalenessBound, "freshness must under
 // position are read on every tick), so a mount that never answers it adds one reply timeout per four probes.
 constexpr int kAltAzBackoffTicks = 4;
 // Issue #2766: a :GAL# altitude limit at or below this lets the firmware GOTO the tube into the ground or the tripod
-// (builds before 5.0.0-beta.1 wrote -89 on a refused GOTO), so equatorial GOTOs are refused until the hand controller
-// raises it or the device's "Accept a low altitude limit" setting is on.
+// (builds before 5.0.0-beta.1 wrote -89 on a refused GOTO), so GOTOs (equatorial and Alt/Az) are refused until the hand
+// controller raises it or the device's "Accept a low altitude limit" setting is on.
 constexpr int kLowAltitudeLimitDeg = -30;
 // Issue #2770: how often the MoveAxis cap body checks the jog's altitude against the :GAL# limit, the poll period.
 constexpr auto kJogFloorCheckInterval = kStatePollPeriod;
@@ -3794,7 +3794,8 @@ private:
                 if (!ctx.wait_for(std::min<std::chrono::nanoseconds>(window.until() - now, kJogFloorCheckInterval))) {
                     return;
                 }
-                const std::optional<std::string> floor = jog_floor_crossed(axis);
+                if (jog_floor_check_hook_) jog_floor_check_hook_();
+                const std::optional<std::string> floor = jog_floor_crossed(axis, ctx);
                 if (!floor) continue;
                 stopped = *floor;
                 failure_prefix = *floor;
@@ -3814,9 +3815,12 @@ private:
     // frame the poll sampled after the jog began counts, so motion from before the jog (a GOTO's landing the poll has
     // not read yet) is not taken for the jog's. A frame's altitude is taken at its own sample time, so a frame read
     // twice gives the same altitude and the sky turning meanwhile does not read as the jog falling.
-    std::optional<std::string> jog_floor_crossed(int axis) const {
+    // A body a renewal or a stop superseded writes nothing (decision 0006 rule 6): the initiator cancels it under the
+    // operation lock, so the check under this lock orders it.
+    std::optional<std::string> jog_floor_crossed(int axis, util::OperationContext& ctx) const {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (!connected_ || link_lost()) return std::nullopt;  // a disconnect or the relink stop owns the axis
+        if (ctx.stop_reason() != util::StopReason::None) return std::nullopt;
         JogFloor& floor = jog_floor_[axis];
         const PolledFrame frame = held_frame_locked();
         if (frame.status_sampled_at <= floor.started) return std::nullopt;
@@ -4660,6 +4664,7 @@ public:
         motion_bound_watchdog_.set_spawn_for_testing(std::move(spawn));
     }
     bool motion_bound_watchdog_running_for_testing() const { return motion_bound_watchdog_.running(); }
+    void set_jog_floor_check_hook_for_testing(std::function<void()> hook) { jog_floor_check_hook_ = std::move(hook); }
     void set_move_axis_cap_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         move_axis_cap_[0].set_spawn_for_testing(spawn);
         move_axis_cap_[1].set_spawn_for_testing(std::move(spawn));
@@ -4887,6 +4892,7 @@ private:
         std::optional<double> altitude;
     };
     mutable std::array<JogFloor, 2> jog_floor_{};
+    std::function<void()> jog_floor_check_hook_;  // test seam; set before the jog starts
 
     mutable bool dec_guide_calibration_attempted_ = false;
     mutable bool dec_guide_calibrated_ = false;
@@ -5272,6 +5278,12 @@ void set_motion_bound_watchdog_spawn_for_testing(TelescopeDriver& driver,
 void set_accept_low_altitude_limit(TelescopeDriver& driver, bool accept) {
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_accept_low_altitude_limit(accept);
+    }
+}
+
+void set_jog_floor_check_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
+        ioptron->set_jog_floor_check_hook_for_testing(std::move(hook));
     }
 }
 

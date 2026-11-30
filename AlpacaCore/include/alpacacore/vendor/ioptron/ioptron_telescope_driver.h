@@ -125,6 +125,10 @@ void set_motion_bound_watchdog_spawn_for_testing(TelescopeDriver& driver,
 void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
                                          std::function<std::thread(std::function<void()>)> spawn);
 
+/// Test seam (issue #2770): `hook` runs on a MoveAxis cap body each time it wakes, before its altitude floor check,
+/// with no driver lock held (it may block). Set it before the jog starts. A driver not from the factories is ignored.
+void set_jog_floor_check_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
 /// Test seam (issue #2396): whether the motion bound watchdog has a body running. False for a driver not from the
 /// factories.
 bool motion_bound_watchdog_running_for_testing(TelescopeDriver& driver);

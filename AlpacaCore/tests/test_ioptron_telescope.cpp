@@ -5838,9 +5838,9 @@ TEST_CASE("iOptron motionsafety reports no raw motion filter while raw motion co
 // ── Issues #2766 and #2770: the mount's own altitude limit (:GAL#) ──────────────────────────────────────────────
 //
 // The driver reads :GAL# and :GMT# once at connect and never writes them. A limit at or below -30 degrees (builds
-// before 5.0.0-beta.1 wrote -89 on a refused GOTO) refuses equatorial GOTOs unless the device's "Accept a low altitude
-// limit" setting is on; an unread limit is "not verified" and refuses them too. The firmware's limit does not apply to
-// arrow motion, so a MoveAxis whose altitude falls below it is stopped with the verified per-axis stop.
+// before 5.0.0-beta.1 wrote -89 on a refused GOTO) refuses GOTOs (equatorial and Alt/Az) unless the device's "Accept a
+// low altitude limit" setting is on; an unread limit is "not verified" and refuses them too. The firmware's limit does
+// not apply to arrow motion, so a MoveAxis whose altitude falls below it is stopped with the verified per-axis stop.
 
 namespace {
 
@@ -6111,6 +6111,7 @@ TEST_CASE("iOptron altitude limit - SlewToAltAz is refused for a -89 degree or a
         FakeTaskClock clock;
         auto driver = hold_driver(mount, clock);
         driver->set_tracking(false);  // an Alt/Az slew needs Tracking off
+        mount.set_system_status(0);   // and the mount reports it off past the 2 s read-back window
 
         CHECK(alpacacore::test::error_code_of([&] { driver->slew_to_alt_az_async(-60.0, 180.0); }) == code);
         CHECK(sync_slew_code(clock, [&] { driver->slew_to_alt_az(-60.0, 180.0); }) == code);
@@ -6119,7 +6120,7 @@ TEST_CASE("iOptron altitude limit - SlewToAltAz is refused for a -89 degree or a
         CHECK(mount.ra_hours() == Catch::Approx(2.0).margin(1e-6));
         CHECK(mount.dec_degrees() == Catch::Approx(10.0).margin(1e-6));
 
-        io::set_accept_low_altitude_limit(*driver, true);  // the override lifts it, as for the equatorial GOTOs
+        io::set_accept_low_altitude_limit(*driver, true);  // the override lifts it, as for the other GOTOs
         CHECK(alpacacore::test::error_code_of([&] { driver->slew_to_alt_az_async(45.0, 180.0); }) == 0);
         REQUIRE(wait_for_goto_dispatch(mount));
         driver->abort_slew();
@@ -6210,6 +6211,48 @@ TEST_CASE("iOptron MoveAxis - renewing a jog every 300 ms does not hide a fall b
         if (i == 2) mount.set_position(6.0, 9.0);  // below the 10 degree limit
         if (mount.count(":qD#") == 0) jog(*driver, clock, cap, 1, rate);
     }
+    CHECK(mount.count(":qD#") == 1);
+    poll_ticks(clock, 4);
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    CHECK(contains(slewing_failure(*driver), "MoveAxis stopped at the mount's altitude limit 10"));
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
+// Decision 0006 rule 6: a cap body that a renewal superseded between its wake and its floor check writes nothing, so
+// the new body still sees the fall from the jog's own baseline. The hook holds the old body after its wake while the
+// client renews; the frame below the limit is already published.
+TEST_CASE("iOptron MoveAxis - a cap body superseded before its floor check leaves the baseline to the renewal",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_altitude_limit_reply("+10#");
+    at_north_pole(mount, 15.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
+    alpacacore::test::Latch held;
+    std::atomic<bool> armed{false};
+    io::set_jog_floor_check_hook_for_testing(*driver, [&] {
+        if (armed.exchange(false)) held.block();
+    });
+    const double rate = -driver->get_axis_rate_range(1).second;  // Dec falls: the altitude falls
+
+    jog(*driver, clock, cap, 1, rate);
+    poll_ticks(clock, 2);  // the baseline: 15 degrees
+    REQUIRE(mount.count(":qD#") == 0);
+    mount.set_position(6.0, 9.0);
+    io::poll_state_now_for_testing(*driver);  // the frame below the 10 degree limit is published
+    armed = true;
+    clock.advance(std::chrono::milliseconds(250));  // the old body wakes and is held before its check
+    REQUIRE(held.wait_entered());
+    driver->move_axis(1, rate);    // the renewal supersedes the held body
+    mount.set_position(6.0, 9.0);  // undo the scripted arrow step, so no later frame falls further
+    held.release();
+    REQUIRE(clock.wait_for_waiter_thread(cap.current(), std::chrono::seconds(5)));
+    poll_until_sent(clock, mount, ":qD#");
     CHECK(mount.count(":qD#") == 1);
     poll_ticks(clock, 4);
     REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
