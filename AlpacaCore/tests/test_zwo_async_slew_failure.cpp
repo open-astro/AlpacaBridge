@@ -2271,6 +2271,37 @@ TEST_CASE("ZWO goto-safety - a second AbortSlew during the first stop check's re
     rig.mount.ignore_stops(0);
 }
 
+// A second AbortSlew lands while the first AbortSlew's stop check waits to start (its epoch read, no lock held). The
+// first start must not replace the second check: the first check owns nothing any more, and the second one must run.
+TEST_CASE("ZWO goto-safety - a second AbortSlew in the first stop check's start gap keeps its own check",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    std::atomic<bool> fired{false};
+    std::atomic<bool> second_done{false};
+    std::jthread second;
+    alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*rig.driver, [&](std::string_view where) {
+        if (where != "before_start" || fired.exchange(true)) return;
+        second = std::jthread([&] {
+            rig.driver->abort_slew();
+            second_done.store(true);
+        });
+        // The second AbortSlew starts its check first when nothing orders the starts; a fixed driver may hold it.
+        static_cast<void>(wait_until([&] { return second_done.load(); }, 2s));
+    });
+    rig.connect();
+    start_held_goto(rig);
+    rig.mount.ignore_stops(10);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    REQUIRE(fired.load());
+    REQUIRE(wait_until([&] { return second_done.load(); }, 5s));
+    run_stop_check(rig, std::chrono::seconds(5));
+    CHECK(count_exact(rig.mount, ":Q") == 4);  // two AbortSlews, then the second check's two resends
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
+    rig.mount.ignore_stops(0);
+}
+
 // #2966: a motion claim ends the stop check at once, before the command clears the stored failure. A jog held after
 // its claim (before its ":Rv" and jog command) while the check's rounds pass gets no ":Q" from the check.
 TEST_CASE("ZWO goto-safety - a MoveAxis claimed during the stop check ends the check before its own command",
