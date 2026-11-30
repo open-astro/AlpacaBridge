@@ -16,16 +16,24 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 #include <alpacacore/version.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <numbers>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -55,6 +63,112 @@ std::unique_ptr<alpacacore::TelescopeDriver> make_connected_driver(const alpacac
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     return driver;
 }
+
+// A driver on the scripted handset and the fake task clock: no poll tick runs unless a case advances the clock.
+struct HandsetRigOptions {
+    int model = 50;
+    alpacacore::vendor::synscan::SynScanAlignmentSetting alignment =
+        alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto;
+    std::optional<double> latitude;
+    std::optional<double> longitude;
+    std::string position = "12AB0500,20000500#";
+    // A command this returns true for gets no reply (set before the server starts; it is not changed after).
+    std::function<bool(const std::string&)> unanswered;
+    bool connect = true;
+};
+
+// The variable-rate P command the wrapper sends, "P" 3 dev code hi lo 0 0.
+std::string variable_rate(int dev, int code, int rate) {
+    return std::string{'P',
+                       3,
+                       static_cast<char>(dev),
+                       static_cast<char>(code),
+                       static_cast<char>((rate >> 8) & 0xFF),
+                       static_cast<char>(rate & 0xFF),
+                       0,
+                       0};
+}
+
+// Fails every TCP send the hook picks with `err` (the wrapper's #2753 seam), for one case.
+struct SendFault {
+    explicit SendFault(std::function<bool(const std::string&)> pick, int err = EHOSTUNREACH) {
+        alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_send_fault_for_testing(
+            [pick = std::move(pick), err](const std::string& command) { return pick(command) ? err : 0; });
+    }
+    ~SendFault() { alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_send_fault_for_testing({}); }
+    SendFault(const SendFault&) = delete;
+    SendFault& operator=(const SendFault&) = delete;
+};
+
+// Records the SynScan component's log lines for one case and restores the sink and level after.
+class SynScanLogLines {
+public:
+    SynScanLogLines() {
+        alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Info);
+        alpacacore::logging::set_log_sink(
+            [this](alpacacore::logging::LogLevel, std::string_view component, std::string_view message) {
+                if (component != "SynScan") return;
+                std::lock_guard<std::mutex> lock(mutex_);
+                lines_.emplace_back(message);
+            });
+    }
+    ~SynScanLogLines() {
+        alpacacore::logging::set_log_sink(previous_sink_);
+        alpacacore::logging::set_log_level(previous_level_);
+    }
+    SynScanLogLines(const SynScanLogLines&) = delete;
+    SynScanLogLines& operator=(const SynScanLogLines&) = delete;
+    int count(std::string_view text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return static_cast<int>(std::count_if(lines_.begin(), lines_.end(), [&](const std::string& line) {
+            return line.find(text) != std::string::npos;
+        }));
+    }
+
+private:
+    alpacacore::logging::LogSink previous_sink_ = alpacacore::logging::get_log_sink();
+    alpacacore::logging::LogLevel previous_level_ = alpacacore::logging::get_log_level();
+    std::mutex mutex_;
+    std::vector<std::string> lines_;
+};
+
+HandsetRigOptions rig_options(const std::function<void(HandsetRigOptions&)>& edit) {
+    HandsetRigOptions options;
+    edit(options);
+    return options;
+}
+
+struct HandsetRig {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSynScanHandset handset;
+    std::function<bool(const std::string&)> unanswered;
+    std::unique_ptr<alpacacore::test::FakeMountServer> server;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+
+    explicit HandsetRig(HandsetRigOptions options = {})
+        : handset(clock, alpacacore::test::SynScanGotoLanding::OnTarget, options.position),
+          unanswered(std::move(options.unanswered)) {
+        handset.model_id.store(static_cast<unsigned char>(options.model));
+        server = std::make_unique<alpacacore::test::FakeMountServer>(
+            [this, inner = handset.responder()](const std::string& chunk) {
+                if (unanswered && unanswered(chunk)) return std::string();
+                return inner(chunk);
+            });
+        REQUIRE(server->ok());
+        alpacacore::vendor::synscan::ConnectionInfo conn;
+        conn.type = alpacacore::vendor::synscan::ConnectionType::Network;
+        conn.host = "127.0.0.1";
+        conn.tcp_port = server->port();
+        conn.response_timeout_ms = 300;
+        driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
+            0, conn, alpacacore::vendor::synscan::SynScanVersion::V4, options.latitude, options.longitude, std::nullopt,
+            std::nullopt, options.alignment, clock);
+        if (options.connect) driver->set_connected(true);
+    }
+    ~HandsetRig() { driver->set_connected(false); }
+    HandsetRig(const HandsetRig&) = delete;
+    HandsetRig& operator=(const HandsetRig&) = delete;
+};
 
 } // namespace
 
@@ -1372,4 +1486,476 @@ TEST_CASE("FakeSynScanHandset ConformU mode: a fixed-rate move runs its axis at 
     const double stopped = rig.dec_degrees();
     rig.advance(seconds(10));
     CHECK(rig.dec_degrees() == Catch::Approx(stopped).margin(1e-6));
+}
+
+TEST_CASE("SynScan Telescope Driver - the optics, settle time, firmware and axis members answer from the driver",
+          "[synscan][telescope][unit]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.connect = false; }));
+    auto& d = *rig.driver;
+    CHECK_FALSE(d.get_device_firmware().has_value());  // nothing read before a connect
+    require_alpaca_error([&] { d.set_aperture_diameter(-0.1); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.set_focal_length(-0.1); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.set_slew_settle_time(-1); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { (void)d.get_can_move_axis(3); }, AlpacaError::InvalidValue);
+    d.set_connected(true);
+    REQUIRE(d.get_device_firmware().has_value());
+    CHECK(*d.get_device_firmware() == "4.42.0");  // the V reply 042A00, as decimal fields
+    d.set_aperture_diameter(0.2);
+    CHECK(d.get_aperture_area() == Catch::Approx(std::numbers::pi * 0.01));
+    d.set_aperture_diameter(0.0);
+    CHECK(d.get_aperture_area() == 0.0);
+    CHECK_FALSE(d.get_can_set_pier_side());
+    d.set_slew_settle_time(3);
+    CHECK(d.get_slew_settle_time() == 3);
+    CHECK_FALSE(d.get_can_move_axis(2));
+    const auto ranges = d.get_axis_rate_ranges(0);
+    REQUIRE(ranges.size() == 1);
+    CHECK(ranges[0] == d.get_axis_rate_range(0));
+    CHECK(ranges[0].second > 0.0);
+}
+
+TEST_CASE("SynScan Telescope Driver - the name carries the model the handset reports", "[synscan][telescope][unit]") {
+    const std::vector<std::pair<int, std::string>> models = {
+        {0, "EQ6 Pro"}, {1, "HEQ5 Pro"}, {2, "EQ5"},       {3, "EQ3"},       {4, "EQ8"},
+        {5, "AZ-EQ6"},  {6, "AZ-EQ5"},   {56, "HEQ5 Pro"}, {160, "AllView"}, {200, ""}};
+    for (const auto& [model, name] : models) {
+        INFO(model);
+        HandsetRig rig(rig_options([&](HandsetRigOptions& o) { o.model = model; }));
+        CHECK(rig.driver->get_name() == (name.empty() ? "Sky-Watcher Telescope" : "Sky-Watcher " + name));
+    }
+}
+
+TEST_CASE("SynScan Telescope Driver - SideOfPier maps a west pointing state and refuses an unread one",
+          "[synscan][telescope][unit]") {
+    {
+        HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.connect = false; }));
+        rig.handset.pointing_state.store('W');
+        rig.driver->set_connected(true);
+        CHECK(rig.driver->get_side_of_pier() == 0);  // pointing west: the OTA is east of the pier
+    }
+    HandsetRig rig(
+        rig_options([](HandsetRigOptions& o) { o.unanswered = [](const std::string& c) { return c == "p"; }; }));
+    alpacacore::test::require_alpaca_error([&] { (void)rig.driver->get_side_of_pier(); },
+                                           alpacacore::AlpacaError::DriverException);
+}
+
+TEST_CASE(
+    "SynScan Telescope Driver - SlewToTargetAsync and SyncToTarget use the target, an RA just short of 24 h "
+    "encodes as 0",
+    "[synscan][telescope][unit]") {
+    HandsetRig rig(rig_options(
+        [](HandsetRigOptions& o) { o.position = "FFFFF000,20000000#"; }));  // RA just short of 24 h, Dec +45
+    auto& d = *rig.driver;
+    d.set_target_right_ascension(23.99999999);
+    d.set_target_declination(45.0);
+    d.sync_to_target();
+    const auto commands = rig.handset.command_snapshot();
+    REQUIRE_FALSE(commands.empty());
+    CHECK(commands.back() == "s00000000,20000000");  // 23.99999999 h rounds to the full circle, which is 0
+    CHECK(d.get_right_ascension() == 23.99999999);
+
+    rig.handset.goto_never_ends.store(true);
+    d.set_target_right_ascension(0.5);
+    d.set_target_declination(40.0);
+    REQUIRE_NOTHROW(d.slew_to_target_async());
+    CHECK(d.get_slewing());  // the body's GOTO never ends; the rig's disconnect cancels it
+}
+
+TEST_CASE("SynScan Telescope Driver - the deferred factory refuses an empty resolver", "[synscan][telescope][unit]") {
+    alpacacore::test::require_alpaca_error(
+        [] {
+            (void)alpacacore::vendor::synscan::create_synscan_telescope_deferred(
+                0, alpacacore::util::ConnectionResolver<alpacacore::vendor::synscan::ConnectionInfo>{});
+        },
+        alpacacore::AlpacaError::InvalidValue);
+}
+
+TEST_CASE("SynScan Telescope Driver - an unread site is read again when Tracking or a site write needs it",
+          "[synscan][telescope][unit]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.connect = false; }));
+    rig.handset.no_location.store(true);
+    auto& d = *rig.driver;
+    d.set_connected(true);                                                          // the connect's `w` goes unanswered
+    rig.clock.advance(std::chrono::seconds(3));                                     // past the site retry delay
+    require_alpaca_error([&] { d.set_tracking(true); }, AlpacaError::ValueNotSet);  // the retry is unanswered too
+    rig.handset.no_location.store(false);
+    rig.clock.advance(std::chrono::seconds(3));
+    d.set_tracking(true);  // the retry reads the handset's 0/0 site, so equatorial tracking goes on
+    CHECK(rig.handset.tracking_mode.load() == 2);
+    CHECK(d.get_site_latitude() == 0.0);
+}
+
+TEST_CASE("SynScan Telescope Driver - a site write with no site known reads the other coordinate from the handset",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.connect = false; }));
+    rig.handset.no_location.store(true);
+    rig.driver->set_connected(true);
+    rig.handset.no_location.store(false);
+    rig.driver->set_site_latitude(-33.5);  // reads `w` for the longitude, then writes both
+    CHECK(rig.handset.command_count('W') == 1);
+    CHECK(rig.driver->get_site_latitude() == -33.5);
+    CHECK(rig.driver->get_site_longitude() == 0.0);
+}
+
+TEST_CASE("SynScan Telescope Driver - a refused pulse timer whose stop fails leaves the axis reading as moving",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
+    });
+    SendFault fault([](const std::string& c) { return c == variable_rate(17, 6, 0); });  // the Dec stop
+    CHECK_THROWS(d.pulse_guide(0, 200));  // North: Dec; the refusal goes to the caller
+    CHECK(d.get_slewing());               // the stop never went out: the axis may still be moving
+}
+
+TEST_CASE(
+    "SynScan Telescope Driver - an RA pulse on an AZ-EQ mount of unknown geometry runs the guide rate, then "
+    "stops and restores tracking",
+    "[synscan][telescope][unit]") {
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.model = 5; }));  // AZ-EQ6, alignment not configured
+    auto& d = *rig.driver;
+    rig.handset.tracking_mode.store(1);
+    rig.handset.log_status_reads.store(false);
+    d.pulse_guide(3, 100);  // West
+    const auto start = rig.handset.command_snapshot();
+    REQUIRE_FALSE(start.empty());
+    CHECK(start.back() == variable_rate(16, 6, 30));  // 7.5"/s, the guide rate itself: no sidereal base
+    REQUIRE(rig.clock.drain_until([&] { return rig.handset.command_count('T') >= 1; }, std::chrono::milliseconds(10),
+                                  std::chrono::seconds(10)));
+    const auto end = rig.handset.command_snapshot();
+    const std::vector<std::string> after(end.begin() + static_cast<std::ptrdiff_t>(start.size()), end.end());
+    REQUIRE_FALSE(after.empty());
+    CHECK(after.front() == variable_rate(16, 6, 0));  // the stop first
+    CHECK(after.back() == std::string{'T', 1});       // then the mode the pulse found
+}
+
+TEST_CASE("SynScan Telescope Driver - a Dec pulse on a mount pointing west runs the other way",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    rig.handset.pointing_state.store('W');
+    rig.driver->pulse_guide(0, 100);  // North
+    const auto commands = rig.handset.command_snapshot();
+    REQUIRE_FALSE(commands.empty());
+    CHECK(commands.back() == variable_rate(17, 7, 30));  // north is the negative motor direction west of the meridian
+}
+
+TEST_CASE("SynScan Telescope Driver - an AbortSlew resend that fails to send is logged and the next resend verifies",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    rig.handset.goto_never_ends.store(true);
+    rig.handset.ignore_cancels.store(1);  // the first M is answered but the GOTO runs on: the round is unverified
+    d.slew_to_coordinates_async(2.0, 46.0);
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
+    std::atomic<int> cancels{0};
+    SendFault fault([&](const std::string& c) { return c == "M" && cancels.fetch_add(1) == 1; });  // the first resend
+    std::atomic<bool> done{false};
+    std::atomic<int> code{-1};
+    std::thread abort([&] {
+        code = alpacacore::test::worker_code_of([&] { d.abort_slew(); });
+        done = true;
+    });
+    rig.clock.drain_until([&] { return done.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(30));
+    abort.join();
+    CHECK(code.load() == 0);                     // the second resend landed and the stop verified
+    CHECK(cancels.load() == 3);                  // the stop, the resend that failed to send, the one that landed
+    CHECK(rig.handset.command_count('M') == 2);  // only two reached the handset
+    CHECK_FALSE(d.get_slewing());
+}
+
+TEST_CASE("SynScan Telescope Driver - a refused slew start whose tracking restore fails leaves Tracking false",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    rig.handset.goto_never_ends.store(true);
+    d.slew_to_coordinates_async(2.0, 46.0);  // a body in flight, which the second slew displaces
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
+    });
+    rig.handset.reject_tracking.store(true);  // the restore after the stop times out
+    std::atomic<bool> done{false};
+    std::atomic<int> code{-1};
+    std::thread second([&] {
+        try {
+            d.slew_to_coordinates_async(2.1, 46.0);
+            code = 0;
+        } catch (...) {
+            code = 1;
+        }
+        done = true;
+    });
+    rig.clock.drain_until([&] { return done.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(30));
+    second.join();
+    CHECK(code.load() == 1);  // the refusal reaches the caller
+    rig.handset.reject_tracking.store(false);
+    CHECK_FALSE(d.get_tracking());  // the RA stop ended tracking and the restore never landed
+}
+
+TEST_CASE(
+    "SynScan Telescope Driver - a MoveAxis whose time limit cannot start stops the axis and says how the stop "
+    "went",
+    "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    rig.handset.tracking_mode.store(2);
+    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
+    });
+    std::string message;
+    SECTION("the stop and the tracking restore land") {
+        CHECK(alpacacore::test::error_code_of([&] { d.move_axis(0, 1.0); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(message.find("; the axis was stopped") != std::string::npos);
+        CHECK(d.get_tracking());  // the RA stop's restore landed
+        CHECK_FALSE(d.get_slewing());
+    }
+    SECTION("the restore does not land") {
+        rig.handset.reject_tracking.store(true);
+        CHECK(alpacacore::test::error_code_of([&] { d.move_axis(0, 1.0); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(message.find("; the axis was stopped") != std::string::npos);
+        rig.handset.reject_tracking.store(false);
+        CHECK_FALSE(d.get_tracking());  // the RA motor is stopped under a cached mode until a restore lands
+    }
+    SECTION("the stop does not go out") {
+        SendFault fault([](const std::string& c) { return c == variable_rate(17, 6, 0); });
+        CHECK(alpacacore::test::error_code_of([&] { d.move_axis(1, 1.0); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(message.find("; stopping the axis failed: ") != std::string::npos);
+        CHECK(d.get_slewing());  // the axis may still be moving
+    }
+}
+
+TEST_CASE(
+    "SynScan Telescope Driver - a MoveAxis rate command that fails with no time limit available throws its own "
+    "error",
+    "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
+    });
+    SendFault fault([](const std::string& c) { return c.size() == 8 && c[0] == 'P' && c[1] == 3 && c[2] == 17; });
+    std::string message;
+    (void)alpacacore::test::error_code_of([&] { d.move_axis(1, 1.0); }, &message);
+    CHECK(message == "Failed to send command to mount");  // the rate command's error, not the time limit's
+    CHECK(d.get_slewing());                               // its outcome is unknown: the axis reads as moving
+}
+
+TEST_CASE("SynScan Telescope Driver - a relink stop resend that fails to send is logged and the next resend verifies",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    rig.handset.goto_never_ends.store(true);
+    d.slew_to_coordinates_async(2.0, 46.0);
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
+    rig.server->reset_connections();
+    alpacacore::vendor::synscan::poll_status_now_for_testing(d);  // the probe meets the reset: the link is lost
+    REQUIRE_FALSE(d.get_connected());
+    rig.handset.ignore_cancels.store(1);  // the relink's first M is answered but the GOTO runs on
+    std::atomic<int> cancels{0};
+    SendFault fault([&](const std::string& c) { return c == "M" && cancels.fetch_add(1) == 1; });  // the first resend
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    CHECK(d.get_connected());    // the second resend landed and the stop verified
+    CHECK(cancels.load() == 3);  // the stop, the resend that failed to send, the one that landed
+}
+
+TEST_CASE(
+    "SynScan Telescope Driver - a Park on a parking or parked mount sends nothing and AbortSlew is refused "
+    "while parked",
+    "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.park();
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
+    d.park();  // still parking: harmless, no second GOTO
+    REQUIRE(rig.clock.drain_until([&] { return d.get_at_park(); }, std::chrono::milliseconds(50),
+                                  std::chrono::seconds(30)));
+    d.park();  // parked: harmless too
+    CHECK(rig.handset.goto_count.load() == 1);
+    alpacacore::test::require_alpaca_error([&] { d.abort_slew(); }, alpacacore::AlpacaError::InvalidWhileParked);
+    CHECK(d.get_at_park());
+}
+
+TEST_CASE("SynScan Telescope Driver - a Sync whose command fails to send throws and keeps the served position",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    const double ra_before = d.get_right_ascension();
+    SendFault fault([](const std::string& c) { return !c.empty() && c[0] == 's'; });
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { d.sync_to_coordinates(ra_before + 0.01, 45.0); }, &message) != 0);
+    CHECK(message == "Failed to send command to mount");
+    CHECK(d.get_right_ascension() == ra_before);
+}
+
+TEST_CASE("SynScan Telescope Driver - a serial connect to a node that is not a tty names the failure",
+          "[synscan][telescope][unit]") {
+    const auto path =
+        std::filesystem::temp_directory_path() / ("alpacacore-synscan-notatty-" + std::to_string(::getpid()));
+    std::ofstream(path).put('\0');
+    struct Remove {
+        std::filesystem::path p;
+        ~Remove() {
+            std::error_code ec;
+            std::filesystem::remove(p, ec);
+        }
+    } remove{path};
+    alpacacore::vendor::synscan::ConnectionInfo conn;
+    conn.type = alpacacore::vendor::synscan::ConnectionType::Serial;
+    conn.port_path = path.string();
+    auto driver =
+        alpacacore::vendor::synscan::create_synscan_telescope(0, conn, alpacacore::vendor::synscan::SynScanVersion::V4);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) != 0);
+    CHECK(message.rfind("Failed to connect to SynScan mount: ", 0) == 0);
+    CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("SynScan Telescope Driver - a relink whose stops cannot be sent fails the Connect and keeps the record",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    rig.handset.goto_never_ends.store(true);
+    d.slew_to_coordinates_async(2.0, 46.0);
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
+    rig.server->reset_connections();
+    alpacacore::vendor::synscan::poll_status_now_for_testing(d);  // the probe meets the reset: the link is lost
+    REQUIRE_FALSE(d.get_connected());
+    std::string message;
+    {
+        SendFault fault([](const std::string& c) { return c == "M"; });
+        CHECK(alpacacore::test::error_code_of([&] { d.set_connected(true); }, &message) != 0);
+    }
+    CHECK(message.find("the stop for the motion running when the link dropped did not take: Failed to send command "
+                       "to mount") != std::string::npos);
+    CHECK_FALSE(d.get_connected());
+    // The record stays: the next Connect sends the stops.
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    CHECK(d.get_connected());
+    CHECK(rig.handset.command_count('M') >= 1);
+}
+
+TEST_CASE("SynScan Telescope Driver - a destructor whose disconnect throws does not throw",
+          "[synscan][telescope][unit]") {
+    {
+        HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.connect = false; }));
+        auto driver = std::move(rig.driver);
+        rig.driver = alpacacore::vendor::synscan::create_synscan_telescope(
+            1, alpacacore::vendor::synscan::ConnectionInfo{}, alpacacore::vendor::synscan::SynScanVersion::V4);
+        driver->set_connected(true);
+        auto calls = std::make_shared<std::atomic<int>>(0);
+        // The destructor runs the hook itself, then once more inside its set_connected(false): that one throws.
+        alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [calls] {
+            if (calls->fetch_add(1) == 1) throw std::runtime_error("closing hook");
+        });
+        REQUIRE_NOTHROW(driver.reset());
+        CHECK(calls->load() == 2);
+    }
+    // The throw cut the teardown short of the wrapper's close: close it for the next case.
+    alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().disconnect();
+}
+
+TEST_CASE(
+    "SynScan Telescope Driver - a capped RA MoveAxis on an AZ-EQ mount of unknown geometry whose restore fails "
+    "leaves Tracking false",
+    "[synscan][telescope][unit]") {
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.model = 5; }));  // AZ-EQ6, alignment not configured
+    auto& d = *rig.driver;
+    rig.handset.tracking_mode.store(1);
+    d.move_axis(0, 1.0);
+    rig.handset.reject_tracking.store(true);  // the cap's restore after its stop times out
+    std::string message;
+    REQUIRE(rig.clock.drain_until(
+        [&] { return alpacacore::test::error_code_of([&] { (void)d.get_slewing(); }, &message) != 0; },
+        std::chrono::milliseconds(500), std::chrono::seconds(60)));
+    CHECK(message.find("MoveAxis on axis 0 ran 60 s, the longest allowed; the driver stopped it") != std::string::npos);
+    rig.handset.reject_tracking.store(false);
+    CHECK_FALSE(d.get_tracking());  // the RA stop ended tracking and its restore never landed
+}
+
+TEST_CASE("SynScan Telescope Driver - a Park while a slew body runs and no position is served reads the handset",
+          "[synscan][telescope][unit]") {
+    auto drop = std::make_shared<std::atomic<char>>('e');  // the connect's seed finds no equatorial pair
+    HandsetRig rig(rig_options([drop](HandsetRigOptions& o) {
+        o.unanswered = [drop](const std::string& c) { return !c.empty() && c[0] == drop->load(); };
+    }));
+    auto& d = *rig.driver;
+    alpacacore::test::require_alpaca_error([&] { (void)d.get_right_ascension(); },
+                                           alpacacore::AlpacaError::DriverException);  // not known yet
+    drop->store('\0');
+    rig.handset.goto_never_ends.store(true);
+    d.slew_to_coordinates_async(2.0, 46.0);
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
+    // Report a declination distinct from the first GOTO's target.
+    rig.handset.set_position("12AB0500,20000500#");
+    const int reads_before = rig.handset.command_count('e');
+    REQUIRE_NOTHROW(d.park());  // the park position comes from an `e` read, not from a frame
+    CHECK(rig.handset.command_count('e') > reads_before);
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 2; }, std::chrono::seconds(5)));
+    CHECK(rig.handset.goto_snapshot().back().substr(9) == ",20000500");  // the park GOTO goes to the Dec read
+}
+
+TEST_CASE(
+    "SynScan Telescope Driver - an Alt-Az Park while a slew body runs and no altitude is served reads the "
+    "handset, and a failed read fails the Park",
+    "[synscan][telescope][unit]") {
+    auto drop = std::make_shared<std::atomic<char>>('z');  // the connect's seed finds no alt/az pair
+    HandsetRig rig(rig_options([drop](HandsetRigOptions& o) {
+        o.model = 128;  // AZ GOTO
+        o.unanswered = [drop](const std::string& c) { return !c.empty() && c[0] == drop->load(); };
+    }));
+    auto& d = *rig.driver;
+    rig.handset.goto_never_ends.store(true);
+    d.slew_to_coordinates_async(2.0, 46.0);
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
+    SECTION("the read answers") {
+        drop->store('\0');
+        REQUIRE_NOTHROW(d.park());
+        REQUIRE(
+            alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 2; }, std::chrono::seconds(5)));
+        CHECK(rig.handset.goto_snapshot().back()[0] == 'b');  // an Alt-Az park GOTO
+    }
+    SECTION("the read fails") {
+        CHECK(alpacacore::test::error_code_of([&] { d.park(); }) != 0);
+        CHECK(rig.handset.goto_count.load() == 1);
+        CHECK_FALSE(d.get_at_park());
+    }
+}
+
+TEST_CASE("SynScan Telescope Driver - a slew whose stop of the pulse it supersedes fails logs it and still slews",
+          "[synscan][telescope][unit]") {
+    SynScanLogLines log;
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.pulse_guide(0, 5000);  // North: a Dec pulse that is still running when the slew comes
+    SendFault fault([](const std::string& c) { return c == variable_rate(17, 6, 0); });  // the Dec stop it owed
+    rig.handset.goto_never_ends.store(true);
+    REQUIRE_NOTHROW(d.slew_to_coordinates_async(2.0, 46.0));
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
+    CHECK(log.count("stop of a pulse superseded by a slew failed on axis 1") == 1);
+}
+
+TEST_CASE("SynScan Telescope Driver - an Alt-Az Park whose landing read has no altitude fails the Park",
+          "[synscan][telescope][unit]") {
+    auto drop = std::make_shared<std::atomic<char>>('\0');
+    HandsetRig rig(rig_options([drop](HandsetRigOptions& o) {
+        o.model = 128;  // AZ GOTO
+        o.unanswered = [drop](const std::string& c) { return !c.empty() && c[0] == drop->load(); };
+    }));
+    auto& d = *rig.driver;
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(d, true);
+    d.park();
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
+    drop->store('z');  // from the GOTO on, the handset does not answer the alt/az read
+    std::string message;
+    REQUIRE(rig.clock.drain_until(
+        [&] { return alpacacore::test::error_code_of([&] { (void)d.get_slewing(); }, &message) != 0; },
+        std::chrono::milliseconds(100), std::chrono::seconds(60)));
+    CHECK(message.find("Park: the mount did not report its altitude and azimuth") != std::string::npos);
+    CHECK_FALSE(d.get_at_park());
 }
