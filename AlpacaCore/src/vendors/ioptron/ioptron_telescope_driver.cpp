@@ -1280,9 +1280,9 @@ public:
     }
     
     double get_site_latitude() const override {
-        return serve_cached_or_refill([&] { return site_info_fresh_locked(); },
+        return serve_cached_or_refill([&] { return site_info_fresh_locked() || written_alone_locked(site_latitude_known_); },
                                       [&] {
-                                          ensure_site_info_cached_locked();
+                                          if (!written_alone_locked(site_latitude_known_)) ensure_site_info_cached_locked();
                                           return site_latitude_cached_;
                                       });
     }
@@ -1301,9 +1301,9 @@ public:
     }
 
     double get_site_longitude() const override {
-        return serve_cached_or_refill([&] { return site_info_fresh_locked(); },
+        return serve_cached_or_refill([&] { return site_info_fresh_locked() || written_alone_locked(site_longitude_known_); },
                                       [&] {
-                                          ensure_site_info_cached_locked();
+                                          if (!written_alone_locked(site_longitude_known_)) ensure_site_info_cached_locked();
                                           return site_longitude_cached_;
                                       });
     }
@@ -2477,6 +2477,9 @@ private:
         site_info_valid_ = site_latitude_known_ && site_longitude_known_;
         last_site_info_fetch_ = clock_.now();
     }
+    // Decision 0019 rule 2 (#3005): a coordinate the client wrote, while the other is still unknown, is served as
+    // written with no site read, so its read-back does not depend on the mount answering one.
+    bool written_alone_locked(bool known) const { return known && !site_info_valid_; }
     bool site_info_fresh_locked() const {
         const auto now = clock_.now();
         return site_info_valid_ && (now < fast_cache_until_ || (now - last_site_info_fetch_) < kSiteInfoCacheTtl);
