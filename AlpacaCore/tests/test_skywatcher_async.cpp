@@ -4981,6 +4981,24 @@ TEST_CASE("SkyWatcher async - a MoveAxis whose lock is refused after its stop-wa
     clock.set_before_sleep(nullptr);
 }
 
+// #2889 (#2942): a MoveAxis(axis, 0) stop check polls the axis status until it reads at rest. A status read that
+// fails is retried at the next poll, and the check still ends the jog.
+TEST_CASE("SkyWatcher async - a MoveAxis stop check whose status read fails polls again", "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->move_axis(1, 1.0);                              // a Dec jog
+    sw::set_status_poll_paused_for_testing(*driver, true);  // the stop check's reads are the only ':f' traffic
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
+    mount.answer_next('f', "!0");
+    const int reads = mount.frames_seen('f');
+    driver->move_axis(1, 0.0);
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_slewing(); }, 5000ms));
+    CHECK(mount.frames_seen('f') >= reads + 2);  // the refused read, then the one that saw the axis at rest
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - Tracking=false as a reversing pulse restore ends stops RA",
           "[skywatcher][async][pulseguide]") {
     // The restore at pulse end takes the stop-and-restart branch (the guide

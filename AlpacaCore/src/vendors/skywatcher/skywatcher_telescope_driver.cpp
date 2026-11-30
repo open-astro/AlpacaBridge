@@ -8085,6 +8085,16 @@ std::unique_ptr<TelescopeDriver> create_skywatcher_telescope_deferred(
         std::move(connection_resolver), motion_limits, clock, dec_axis_sense, backlash);
 }
 
+namespace {
+// `conn` is a by-value parameter filled in place, so no local is left for a cleanup-only brace.
+ConnectionInfo serial_endpoint(ConnectionInfo conn, const SkyWatcherPortInfo& port) {
+    conn.type = ConnectionType::Serial;
+    conn.port_path = port.port_path;
+    conn.baud_rate = port.baud_rate;
+    return conn;
+}
+}  // namespace
+
 ConnectionInfo resolve_skywatcher_auto(int mount_index, const catalog::AttachedDeviceRoots& roots,
                                        const SkyWatcherDiscoveryTargets& targets) {
     auto ports = enumerate_skywatcher_ports(roots);
@@ -8096,13 +8106,9 @@ ConnectionInfo resolve_skywatcher_auto(int mount_index, const catalog::AttachedD
         const auto& port = ports[static_cast<std::size_t>(mount_index)];
         ALPACA_LOG_INFO("SkyWatcher", "Auto-detected " + port.model_name + " on " + port.port_path + " (MC fw " +
                                           port.firmware_version + ", " + std::to_string(port.baud_rate) + " baud)");
-        ConnectionInfo conn;
-        conn.type = ConnectionType::Serial;
-        conn.port_path = port.port_path;
         // The probe already proved which baud this board answers at; dropping
         // it here would reopen an EQM-35 Pro's 115200 port at the 9600 default.
-        conn.baud_rate = port.baud_rate;
-        return conn;
+        return serial_endpoint({}, port);
     }
 
     auto hosts = discover_skywatcher_hosts(1500, targets);
