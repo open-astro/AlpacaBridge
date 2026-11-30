@@ -2050,10 +2050,13 @@ private:
     // A session that ends on a lost link while the driver had a slew or a MoveAxis running leaves the matching stop
     // for the next connect to send first: Abort() for a slew, DoCommand(10) for a MoveAxis. Under mutex_.
     void note_relink_stop_if_moving_locked() {
-        if (slewing_cached_) {
+        // #2966: an AbortSlew whose stop check has not ended has not verified its stop: the mount may still move.
+        const bool owed = abort_verify_owed_.has_value();
+        if (slewing_cached_ || owed) {
             relink_abort_pending_ = true;
         }
-        if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
+        if (manual_axis_slewing_[0] || manual_axis_slewing_[1] ||
+            (owed && (abort_verify_owed_->axes[0] || abort_verify_owed_->axes[1]))) {
             relink_move_stop_pending_ = true;
         }
     }
