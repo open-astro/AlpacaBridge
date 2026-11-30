@@ -127,6 +127,8 @@ public:
         return ended_.load() || clock.wait_for_waiter_thread(id_.load(), std::chrono::seconds(5));
     }
 
+    bool on_body_thread() const { return std::this_thread::get_id() == id_.load(); }
+
 private:
     std::atomic<std::thread::id> id_{};
     std::atomic<bool> ended_{false};
@@ -1208,6 +1210,58 @@ void move_mount_away(alpacacore::test::FakeTaskClock& clock, alpacacore::Telesco
                      FakeSynScanHandset& st) {
     st.set_position("20000000,00000000#");
     REQUIRE(advance_until(clock, [&] { return std::abs(driver.get_right_ascension() - 3.0) < 0.01; }));
+}
+
+TEST_CASE("SynScan - a failed Park status read after AbortSlew leaves no Park warning", "[park][synscan][send-fault]") {
+    using alpacacore::logging::LogLevel;
+    std::atomic<int> park_poll_warnings{0};
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
+    } sink_guard;
+    alpacacore::logging::set_log_sink([&](LogLevel level, std::string_view component, std::string_view message) {
+        if (level == LogLevel::Warn && component == "SynScan" &&
+            message.starts_with("Park slew status poll failed (")) {
+            ++park_poll_warnings;
+        }
+    });
+
+    alpacacore::test::FakeTaskClock clock;
+    auto handset = make_handset(clock);
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    alpacacore::test::Latch held_read;
+    std::atomic<bool> abort_claimed{false};
+    std::atomic<bool> failed_after_claim{false};
+    SynScanSendFault fail_poll(EHOSTUNREACH, [&](const std::string& command) {
+        if (command != "L" || !park_body.on_body_thread()) return false;
+        held_read.block();
+        failed_after_claim.store(abort_claimed.load());
+        return true;
+    });
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_park();
+    park_body.install(*driver);
+    fail_poll.arm();
+    driver->park();
+    REQUIRE(park_body.parked(clock));
+    clock.advance(8s);  // Park's Slewing hold expires before the body reads the handset.
+    REQUIRE(held_read.wait_entered());
+
+    // AbortSlew claims the slew slot before taking its wire turn. Only then may the old read fail.
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        abort_claimed.store(true);
+        held_read.release();
+    });
+    alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    driver->set_connected(false);  // Join the old Park body before inspecting its logs.
+    CHECK(fail_poll.failed() == 1);
+    CHECK(failed_after_claim.load());
+    CHECK(park_poll_warnings.load() == 0);
 }
 
 // #1105: the park GOTO runs no landing refinement, so the handset's far miss gets one repeat GOTO here.
