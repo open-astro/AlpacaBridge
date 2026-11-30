@@ -3053,6 +3053,35 @@ TEST_CASE("Bisque AbortSlew - a disconnect during the stop check leaves Abort() 
     CHECK(since[1] == "IsParked");
 }
 
+// #2966 review: an AbortSlew that stopped a jog over a running slew owes the jog's stop too. A lost link or a client
+// disconnect during its check leaves both stops to the next connect: Abort(), then DoCommand(10).
+TEST_CASE("Bisque AbortSlew - a stop check that owes a jog's stop leaves Abort() and the MoveAxis stop to the next "
+          "connect",
+          "[bisque][telescope][goto-safety][taskclock][link-lost]") {
+    const bool clean_disconnect = GENERATE(false, true);
+    CAPTURE(clean_disconnect);
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    rig.mount.ignore_aborts = 100;  // the slew goes on: the check cannot verify the stop
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.move(0, 0.5);
+    rig.abort();
+    if (clean_disconnect) {
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    } else {
+        lose_link(rig);
+    }
+    rig.mount.ignore_aborts = 0;
+    const auto before = rig.mount.ledger().size();
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    pause_poll(*rig.driver);
+    const auto since = ledger_since(rig.mount, before);
+    REQUIRE(since.size() >= 3);
+    CHECK(since[0] == "Abort");
+    CHECK(since[1] == "MoveStop");
+    CHECK(since[2] == "IsParked");
+}
+
 TEST_CASE("Bisque AbortSlew - a running MoveAxis is stopped too", "[bisque][telescope][goto-safety][taskclock]") {
     ClockedBisque rig;
     REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.5));
