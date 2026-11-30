@@ -256,6 +256,7 @@ StubDeviceFile::StubDeviceFile(const StubDeviceOptions& options) : char_device_(
     stub.refused.clear();
     stub.off_writes = 0;
     stub.requests = 0;
+    stub.fail_request = 0;
 }
 
 StubDeviceFile::~StubDeviceFile() {
@@ -264,6 +265,7 @@ StubDeviceFile::~StubDeviceFile() {
         std::lock_guard<std::mutex> lock(st.m);
         st.path.clear();
         st.module = StubModule::Legacy;
+        st.fail_request = 0;
     }
     if (!char_device_) {
         ::unlink(path);
@@ -419,6 +421,11 @@ int ioctl(int fd, unsigned long request, ...) {
         auto& st = alpacacore::test::ioctl_stub();
         std::lock_guard<std::mutex> lock(st.m);
         const auto* words = static_cast<const std::int32_t*>(arg);
+        if (st.fail_request != 0 && request == st.fail_request) {  // a module that fails this command (#2895)
+            ++st.requests;
+            errno = EIO;
+            return -1;
+        }
         if (st.module == alpacacore::test::StubModule::Compat) {
             ++st.requests;
             const int rc = alpacacore::test::compat_ioctl_locked(st, request, words);

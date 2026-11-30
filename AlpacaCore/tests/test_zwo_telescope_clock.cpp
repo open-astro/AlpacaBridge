@@ -1875,3 +1875,72 @@ TEST_CASE("ZWO telescope clock - a slew after Unpark is allowed at once and refu
                              AlpacaError::InvalidWhileParked);
     }
 }
+
+// ---- #2895: reply, refusal and argument paths of the driver ----------------------------------------------------
+
+TEST_CASE("ZWO telescope - CommandBool reads 1, T and Y as true and an empty or other reply as false",
+          "[zwo][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.override_reply(":GTa", "1#", 1);
+    CHECK(rig.driver->command_bool(":GTa", false));
+    rig.mount.override_reply(":GTa", "y#", 1);
+    CHECK(rig.driver->command_bool(":GTa", false));
+    rig.mount.override_reply(":GTa", "0#", 1);
+    CHECK_FALSE(rig.driver->command_bool(":GTa", false));
+    rig.mount.override_reply(":GTa", "#", 1);
+    CHECK_FALSE(rig.driver->command_bool(":GTa", false));
+}
+
+TEST_CASE("ZWO telescope - AlignmentMode reads AltAz on a mount in alt-az mode", "[zwo][telescope][unit]") {
+    Rig rig;
+    rig.mount.set_alt_az(true);
+    rig.connect();
+    CHECK(rig.driver->get_alignment_mode() == alpacacore::AlignmentMode::AltAz);
+}
+
+TEST_CASE("ZWO telescope - a negative or non-finite ApertureDiameter or FocalLength is InvalidValue",
+          "[zwo][telescope][unit]") {
+    Rig rig;
+    require_alpaca_error([&] { rig.driver->set_aperture_diameter(-0.1); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { rig.driver->set_aperture_diameter(std::nan("")); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { rig.driver->set_focal_length(-1.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { rig.driver->set_focal_length(std::nan("")); }, AlpacaError::InvalidValue);
+}
+
+// The write is refused with a mount error, and the status read either shows tracking still off or fails: the
+// mount's own error reaches the client.
+TEST_CASE("ZWO telescope - a refused Tracking write raises the mount's error", "[zwo][telescope][unit]") {
+    const bool status_fails = GENERATE(false, true);
+    CAPTURE(status_fails);
+    Rig rig;
+    rig.mount.set_tracking(false);
+    rig.connect();
+    rig.mount.override_reply(":Te", "e2#", 1);
+    if (status_fails) rig.mount.override_reply(":GU", "e2#", 1);
+    std::string message;
+    try {
+        rig.driver->set_tracking(true);
+    } catch (const AlpacaException& ex) {
+        message = ex.what();
+    }
+    CHECK_FALSE(message.empty());
+    CHECK_FALSE(rig.mount.tracking());
+}
+
+// A UTCDate before 1970 counts its day from the floor of the division, so the mount gets 23:00 on the last day of
+// 1969, not an hour of -1.
+TEST_CASE("ZWO telescope - a UTCDate before 1970 is written as the previous day", "[zwo][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->set_utc_date(std::chrono::system_clock::time_point{} - std::chrono::hours(1));
+    CHECK(rig.mount.count(":SMTI12/31/69&23:00:00") == 1);
+}
+
+TEST_CASE("ZWO telescope - a PulseGuide of 0 ms sends no pulse", "[zwo][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->pulse_guide(0, 0);
+    CHECK(rig.mount.count(":Mg") == 0);
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+}

@@ -18,9 +18,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <functional>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -853,4 +855,125 @@ TEST_CASE("ZWO dew heater - a heater fault standing past the staleness bound los
     rig.heater->set_connected(true);
     REQUIRE(rig.heater->get_connected());
     CHECK(rig.heater->get_switch_value(0) == Catch::Approx(0.0));
+}
+
+// ---- #2895: argument refusals, async members and SDK errors that are not a lost link ----
+
+TEST_CASE("ZWO Dew Heater Switch Driver - async members, SetSwitchName and value refusals", "[zwo][switch][unit]") {
+    FakeDewSdk sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(0, 3, sdk);
+    driver->set_connected(true);
+    CHECK_FALSE(driver->get_can_async(0));
+    require_alpaca_error([&] { driver->set_async(0, true); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { driver->set_async_value(0, 1.0); }, alpacacore::AlpacaError::NotImplemented);
+    driver->set_switch_name(0, "Front heater");
+    CHECK(driver->get_switch_name(0) == "Front heater");
+    require_alpaca_error([&] { driver->set_switch_value(0, std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->set_switch_value(0, 101.0); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sdk.heater == 40);
+}
+
+TEST_CASE("ZWO Dew Heater Switch Driver - a read-only heater refuses a write", "[zwo][switch][unit]") {
+    FakeDewSdk sdk;
+    sdk.heater_writable = false;
+    auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(0, 3, sdk);
+    driver->set_connected(true);
+    require_alpaca_error([&] { driver->set_switch_value(0, 10.0); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(sdk.heater == 40);
+}
+
+// An SDK error that is not a lost link reaches the client as it is, and leaves the switch connected.
+TEST_CASE("ZWO Dew Heater Switch Driver - a read or write error that is not a lost link is raised as it is",
+          "[zwo][switch][unit]") {
+    FakeDewSdk sdk;
+    std::string failing;
+    sdk.before_call = [&](const std::string& call) {
+        if (call == failing)
+            throw alpacacore::AlpacaException("heater busy", alpacacore::AlpacaError::InvalidOperation);
+    };
+    auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(0, 3, sdk);
+    driver->set_connected(true);
+    failing = "read";
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, alpacacore::AlpacaError::InvalidOperation);
+    failing = "write";
+    require_alpaca_error([&] { driver->set_switch_value(0, 10.0); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(driver->get_connected());
+    failing.clear();
+    CHECK(driver->get_switch_value(0) == 40.0);
+}
+
+// A Disconnect raises a failed close; the switch still reads disconnected after it.
+TEST_CASE("ZWO Dew Heater Switch Driver - a failed close is raised by Disconnect", "[zwo][switch][unit]") {
+    FakeDewSdk sdk;
+    bool fail_close = false;
+    sdk.before_call = [&](const std::string& call) {
+        if (fail_close && call == "close") throw std::runtime_error("close failed");
+    };
+    auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(0, 3, sdk);
+    driver->set_connected(true);
+    fail_close = true;
+    std::string message;
+    try {
+        driver->set_connected(false);
+    } catch (const std::exception& e) {
+        message = e.what();
+    }
+    CHECK(message.find("close failed") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    fail_close = false;
+}
+
+// A by-index connect lists the cameras first. A camera whose caps read fails there is listed without a heater, so the
+// connect is refused for that and not for the SDK error.
+TEST_CASE("ZWO Dew Heater Switch Driver - a listing whose caps read fails lists the camera without a heater",
+          "[zwo][switch][unit]") {
+    FakeDewSdk sdk;
+    sdk.cameras = {dew_camera(7, 0, "ZWO ASI290MM Mini")};
+    sdk.before_call = [](const std::string& call) {
+        if (call == "caps") throw std::runtime_error("sdk call failed");
+    };
+    auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch_by_index(0, 0, sdk);
+    std::string message;
+    try {
+        driver->set_connected(true);
+    } catch (const std::exception& e) {
+        message = e.what();
+    }
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(message.empty());
+    CHECK(message.find("sdk call failed") == std::string::npos);
+}
+
+// A listing close that fails is logged; the connect goes on and binds the camera.
+TEST_CASE("ZWO Dew Heater Switch Driver - a listing close that fails does not fail the connect",
+          "[zwo][switch][unit]") {
+    FakeDewSdk sdk;
+    sdk.cameras = {dew_camera(7, 0, "ZWO ASI290MM Mini")};
+    int closes = 0;
+    sdk.before_call = [&](const std::string& call) {
+        if (call == "close" && ++closes == 1) throw std::runtime_error("close failed");
+    };
+    auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch_by_index(0, 0, sdk);
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(closes == 1);
+    driver->set_connected(false);
+}
+
+// The destructor disconnects a connected switch; a close that fails there is logged, never thrown out of it.
+TEST_CASE("ZWO Dew Heater Switch Driver - a failed close in the destructor is logged", "[zwo][switch][unit]") {
+    FakeDewSdk sdk;
+    int failed_closes = 0;
+    bool fail_close = false;
+    sdk.before_call = [&](const std::string& call) {
+        if (fail_close && call == "close") {
+            ++failed_closes;
+            throw std::runtime_error("close failed");
+        }
+    };
+    auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(0, 3, sdk);
+    driver->set_connected(true);
+    fail_close = true;
+    CHECK_NOTHROW(driver.reset());
+    CHECK(failed_closes == 1);
 }

@@ -652,12 +652,9 @@ private:
             throw AlpacaException("Rotator index not found", AlpacaError::InvalidValue);
         }
 
+        // Every factory passes an SDK id whenever it passes no index, and only an index binding forgets its id.
         std::lock_guard<std::mutex> lock(mutex_);
-        if (rotator_id_.has_value()) {
-            return rotator_id_.value();
-        }
-
-        throw AlpacaException("Rotator ID not specified", AlpacaError::InvalidValue);
+        return rotator_id_.value();
     }
 
     // Reads the connect-time state from the device, then publishes it: the id an index binding resolved to, the info,
@@ -749,10 +746,7 @@ private:
 
     double normalize_angle(double angle) const {
         const double max_degree = max_degree_.load();
-        double wrap = max_degree > 0.0 ? max_degree : 360.0;
-        if (wrap <= 0.0) {
-            return angle;
-        }
+        const double wrap = max_degree > 0.0 ? max_degree : 360.0;  // never 0 or below: NaN takes 360 too
         double normalized = std::fmod(angle, wrap);
         if (normalized < 0.0) {
             normalized += wrap;

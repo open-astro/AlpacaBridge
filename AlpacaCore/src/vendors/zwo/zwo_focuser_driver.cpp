@@ -710,12 +710,9 @@ private:
             throw AlpacaException("Focuser index not found", AlpacaError::InvalidValue);
         }
 
+        // Every factory passes an SDK id whenever it passes no index, and only an index binding forgets its id.
         std::lock_guard<std::mutex> lock(mutex_);
-        if (focuser_id_.has_value()) {
-            return focuser_id_.value();
-        }
-
-        throw AlpacaException("Focuser ID not specified", AlpacaError::InvalidValue);
+        return focuser_id_.value();
     }
 
     ZWOEAFSDK& sdk_;

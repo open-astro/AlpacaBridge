@@ -2080,6 +2080,66 @@ TEST_CASE("ZWO goto-safety - a MoveAxis whose cap cannot start stops the axis an
     CHECK(read_slewing(*rig.driver) == SlewingRead::False);
 }
 
+// #2895: the Dec axis has the same cap refusal as the RA axis: its stops are ":Qn" and ":Qs".
+TEST_CASE("ZWO goto-safety - a Dec MoveAxis whose cap cannot start stops north and south and throws",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    std::string message;
+    try {
+        rig.driver->move_axis(1, -1.0);
+        FAIL("Expected the MoveAxis to fail");
+    } catch (const alpacacore::AlpacaException& ex) {
+        message = ex.what();
+    }
+    CHECK(message.find("could not start its time limit") != std::string::npos);
+    CHECK(message.find("; the axis was stopped") != std::string::npos);
+    CHECK(rig.mount.count(":Ms") == 1);  // a negative Dec rate jogs south
+    CHECK(rig.mount.count(":Qn") == 1);
+    CHECK(rig.mount.count(":Qs") == 1);
+    CHECK_FALSE(rig.mount.jogging());
+}
+
+// #2895: a cap refusal whose stop cannot reach the mount says so in the error, and the axis is not marked stopped.
+TEST_CASE("ZWO goto-safety - a MoveAxis whose cap cannot start on a dropped link names the failed stop",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(
+        *rig.driver, [&](std::function<void()>) -> std::thread {
+            REQUIRE(rig.mount.drop_link());
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    std::string message;
+    try {
+        rig.driver->move_axis(0, -1.0);
+        FAIL("Expected the MoveAxis to fail");
+    } catch (const alpacacore::AlpacaException& ex) {
+        message = ex.what();
+    }
+    CHECK(rig.mount.count(":Mw") == 1);  // a negative RA rate jogs west
+    CHECK(message.find("could not start its time limit") != std::string::npos);
+    CHECK(message.find("; stopping the axis failed: ") != std::string::npos);
+}
+
+// #2895: the 60 s dead-man stops a Dec jog with ":Qn" and ":Qs".
+TEST_CASE("ZWO goto-safety - a Dec MoveAxis that is not renewed is stopped north and south after 60 s",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 1.0));
+    run_polls(rig, std::chrono::seconds(56));
+    CHECK(rig.mount.count(":Qn") == 0);
+    run_polls(rig, std::chrono::seconds(8), std::chrono::milliseconds(250));
+    REQUIRE(wait_until([&] { return rig.mount.count(":Qn") == 1 && rig.mount.count(":Qs") == 1; }, 5s));
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("MoveAxis on axis 1 ran 60 s") != std::string::npos);
+}
+
 // #2651: a cap stop on one axis verifies while the other axis keeps jogging: the status is the mount's, so it reads
 // stopped, and the position read is the stopped axis's own coordinate, on an equatorial and an alt-az mount.
 TEST_CASE("ZWO goto-safety - a cap stop on one axis verifies while the other axis keeps jogging",
@@ -2605,4 +2665,90 @@ TEST_CASE("ZWO motionsafety reports no raw motion filter while raw motion comman
           "\"driver_limits\":false}");
     CHECK(rig.mount.commands().size() == sent);
     driver->set_connected(false);
+}
+
+// ---- #2895: Park refusals and the no-op Park ---------------------------------------------------------------
+
+TEST_CASE("ZWO telescope - Park on a parked mount sends nothing", "[zwo][telescope][async]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->park());
+    run_polls(rig, std::chrono::seconds(64));
+    REQUIRE(rig.driver->get_at_park());
+    const int parks = rig.mount.count(":hP");
+    const int tracking_offs = rig.mount.count(":Td");
+    REQUIRE_NOTHROW(rig.driver->park());
+    CHECK(rig.mount.count(":hP") == parks);
+    CHECK(rig.mount.count(":Td") == tracking_offs);
+}
+
+TEST_CASE("ZWO telescope - Park is refused on a mount in alt-az mode", "[zwo][telescope][async]") {
+    Rig rig;
+    rig.mount.set_alt_az(true);
+    rig.connect();
+    std::string message;
+    try {
+        rig.driver->park();
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::InvalidOperation);
+        message = ex.what();
+    }
+    CHECK(message == "Park is only supported by the mount in equatorial (GEM) mode");
+    CHECK(rig.mount.count(":hP") == 0);
+}
+
+TEST_CASE("ZWO telescope - Park fails without a park command when the mode read fails", "[zwo][telescope][async]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.override_reply(":GU", "e2#");  // every status read from here fails
+    CHECK_THROWS_AS(rig.driver->park(), alpacacore::AlpacaException);
+    CHECK(rig.mount.count(":hP") == 0);
+    CHECK(rig.mount.count(":Td") == 0);
+}
+
+TEST_CASE("ZWO telescope - SlewToTargetAsync with no target set is ValueNotSet and sends no GOTO",
+          "[zwo][telescope][async]") {
+    Rig rig;
+    rig.connect();
+    int code = 0;
+    try {
+        rig.driver->slew_to_target_async();
+    } catch (const alpacacore::AlpacaException& ex) {
+        code = ex.error_code();
+    }
+    CHECK(code == alpacacore::AlpacaError::ValueNotSet);
+    CHECK(rig.mount.count(":MS") == 0);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+}
+
+// #2895: the destructor disconnects a connected driver; a teardown that cannot start is logged there, not thrown.
+TEST_CASE("ZWO telescope - a teardown the destructor cannot start is logged, not thrown", "[zwo][telescope][async]") {
+    Rig rig;
+    rig.connect();
+    alpacacore::vendor::zwo::set_teardown_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK_NOTHROW(rig.driver.reset());
+}
+
+// #2895: a driver with no configured site whose mount answers no readable site has no SiteLatitude or SiteLongitude.
+TEST_CASE("ZWO telescope - SiteLatitude and SiteLongitude are ValueNotSet when the mount site cannot be read",
+          "[zwo][telescope][async]") {
+    Rig rig;
+    rig.mount.override_reply(":GMGE", "e2#");
+    rig.connect();
+    int latitude_code = 0;
+    int longitude_code = 0;
+    try {
+        (void)rig.driver->get_site_latitude();
+    } catch (const alpacacore::AlpacaException& ex) {
+        latitude_code = ex.error_code();
+    }
+    try {
+        (void)rig.driver->get_site_longitude();
+    } catch (const alpacacore::AlpacaException& ex) {
+        longitude_code = ex.error_code();
+    }
+    CHECK(latitude_code == alpacacore::AlpacaError::ValueNotSet);
+    CHECK(longitude_code == alpacacore::AlpacaError::ValueNotSet);
 }

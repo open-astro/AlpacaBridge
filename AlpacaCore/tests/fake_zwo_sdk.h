@@ -1005,6 +1005,14 @@ public:
     std::map<int, std::string> serial_by_id;
     // What get_camera_info_by_id() names an id-bound camera; empty = the info read fails.
     std::string info_name;
+    // The heater control's IsWritable.
+    bool heater_writable{true};
+    // The slots enumerate_cameras_reporting_unreadable() reports it could not read.
+    std::vector<vendor::zwo::ZwoUnreadableSlot> unreadable;
+    // Null by default. Called first in every per-camera call with its name ("open", "close", "caps", "read", "write",
+    // "serial"); a hook that throws fails that call, after the table checked the caller's link. Set it before the
+    // driver calls in; it runs on the calling thread.
+    std::function<void(const std::string&)> before_call;
 
     /// Every camera id any per-camera call (info, open, init, close, caps,
     /// value read, serial) was made with.
@@ -1017,6 +1025,11 @@ public:
         ++enumerations;
         return cameras;
     }
+    std::vector<vendor::zwo::ZWOCameraInfo> enumerate_cameras_reporting_unreadable(
+        std::vector<vendor::zwo::ZwoUnreadableSlot>* slots) override {
+        if (slots != nullptr) *slots = unreadable;
+        return enumerate_cameras();
+    }
     bool get_camera_info_by_id(int id, vendor::zwo::ZWOCameraInfo& info) override {
         touch(id);
         if (info_name.empty()) return false;
@@ -1027,12 +1040,14 @@ public:
     vendor::zwo::SharedOpenTable::Opened open_camera_link(int id) override {
         const InFlight in_flight(*this, open_delay_ms, open_entered);
         touch(id);
+        hook("open");
         return table_.open(id);
     }
     void close_camera_link(int id, std::uint64_t link) override {
         if (busy.load() > 0) closed_while_busy = true;
         touch(id);
         table_.close(id, link);
+        hook("close");
     }
     void with_link(int id, std::uint64_t link, const std::function<void()>& fn) override {
         table_.with_link(id, link, fn);
@@ -1040,6 +1055,7 @@ public:
     std::vector<vendor::zwo::ZWOControlCaps> get_control_caps(int id) override {
         table_.call(id, [] {});
         touch(id);
+        hook("caps");
         if (!heater_by_id.empty()) {
             const auto it = heater_by_id.find(id);
             if (it == heater_by_id.end() || !it->second) {
@@ -1049,7 +1065,7 @@ public:
         vendor::zwo::ZWOControlCaps cap;
         cap.type = vendor::zwo::ZWOControlType::AntiDewHeater;
         cap.max_value = 100;
-        cap.is_writable = true;
+        cap.is_writable = heater_writable;
         return {cap};
     }
     bool get_control_value(int id, vendor::zwo::ZWOControlType, long& value, bool& is_auto) override {
@@ -1058,6 +1074,7 @@ public:
         touch(id);
         ++reads;
         last_read_id = id;
+        hook("read");
         if (fail_reads) {
             return false;
         }
@@ -1069,12 +1086,14 @@ public:
         table_.call(id, [] {});
         const InFlight in_flight(*this, write_delay_ms, write_entered);
         touch(id);
+        hook("write");
         heater = value;
     }
     std::string get_serial_number(int id) override {
         table_.call(id, [] {});
         touch(id);
         ++serial_reads;
+        hook("serial");
         const auto it = serial_by_id.find(id);
         return it == serial_by_id.end() ? "FAKE1" : it->second;
     }
@@ -1096,6 +1115,9 @@ private:
     void touch(int id) {
         std::lock_guard<std::mutex> lock(call_mutex_);
         touched_.insert(id);
+    }
+    void hook(const std::string& call) const {
+        if (before_call) before_call(call);
     }
 
     mutable std::mutex call_mutex_;

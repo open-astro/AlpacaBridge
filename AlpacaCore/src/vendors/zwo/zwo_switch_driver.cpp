@@ -73,9 +73,10 @@ struct ZwoDewHeaterCamera {
 // TODO: confirm on hardware that ASIGetControlCaps and ASIGetSerialNumber on a
 // camera the camera driver is exposing leave the frame intact; the web UI's
 // picker can list cameras mid-session.
+// The result is a by-value parameter the caller owns, so this frame holds no local to destroy on its way out.
 std::vector<ZwoDewHeaterCamera> list_dew_heater_cameras(ZWODewHeaterSdk& sdk,
-                                                        std::vector<ZwoUnreadableSlot>* unreadable) {
-    std::vector<ZwoDewHeaterCamera> result;
+                                                        std::vector<ZwoUnreadableSlot>* unreadable,
+                                                        std::vector<ZwoDewHeaterCamera> result = {}) {
     for (const auto& info : sdk.enumerate_cameras_reporting_unreadable(unreadable)) {
         ZwoDewHeaterCamera camera;
         camera.camera_id = info.camera_id;
@@ -112,8 +113,8 @@ std::vector<ZwoDewHeaterCamera> list_dew_heater_cameras(ZWODewHeaterSdk& sdk,
     return result;
 }
 
-std::vector<util::ThermalCameraCandidate> candidates_of(const std::vector<ZwoDewHeaterCamera>& cameras) {
-    std::vector<util::ThermalCameraCandidate> candidates;
+std::vector<util::ThermalCameraCandidate> candidates_of(const std::vector<ZwoDewHeaterCamera>& cameras,
+                                                        std::vector<util::ThermalCameraCandidate> candidates = {}) {
     candidates.reserve(cameras.size());
     for (const auto& camera : cameras) {
         candidates.push_back(camera.candidate);
@@ -288,6 +289,7 @@ public:
         // EFW/CAA/EAF siblings, per the driver-lifecycle.instructions.md
         // disconnect rule.
         std::optional<int> close_id;
+        std::function<void()> published_hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             close_id = camera_id_;
@@ -295,7 +297,9 @@ public:
             dew_caps_.reset();
             lost_reason_.clear();
             connected_.store(false);
+            published_hook = disconnect_hook_;
         }
+        if (published_hook) published_hook();  // test seam: the window before the cache reset
         status_cache_.reset();
         std::lock_guard<std::mutex> io(io_mutex_);
         if (close_id.has_value()) {
@@ -489,6 +493,11 @@ public:
         return 1.0;
     }
 
+    void set_disconnect_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        disconnect_hook_ = std::move(hook);
+    }
+
 private:
     void ensure_connected() const {
         if (!connected_.load()) {
@@ -589,9 +598,8 @@ private:
             throw AlpacaException(lost_reason_.empty() ? "Dew heater not connected" : lost_reason_,
                                   AlpacaError::NotConnected);
         }
-        if (!dew_caps_.has_value()) {
-            throw AlpacaException("Dew heater not supported", AlpacaError::NotImplemented);
-        }
+        // Set whenever connected_ is: a connect publishes the caps before connected_, and every path that clears
+        // them (a Disconnect, a loss) stores connected_ false in the same mutex_ hold.
         return dew_caps_.value();
     }
 
@@ -607,11 +615,9 @@ private:
     // rule 3).
     int resolve_camera_id(std::vector<ZwoDewHeaterCamera>& listing, std::string& listed_name) {
         if (camera_bound_by_id_only()) {
+            // An id-only binding is the id factory's (no index, no serial), and forget_camera_locked() keeps its id.
             std::lock_guard<std::mutex> lock(mutex_);
-            if (camera_id_.has_value()) {
-                return camera_id_.value();
-            }
-            throw AlpacaException("Camera ID not specified", AlpacaError::InvalidValue);
+            return camera_id_.value();
         }
 
         std::vector<ZwoUnreadableSlot> unreadable;
@@ -641,10 +647,8 @@ private:
     // Caller holds io_mutex_. Drops this driver's open, if any; a link the camera driver's loss retired is a no-op.
     // A failed connect and a staleness loss pass quiet (their own error or loss wins); a disconnect lets a close error
     // surface.
+    // open_link_ is never 0 here (a loss that zeroes it also reads disconnected), and the table ignores link 0 anyway.
     void release_open_locked(bool quiet = false) const {
-        if (open_link_ == 0) {
-            return;
-        }
         const std::uint64_t link = open_link_;
         open_link_ = 0;
         try {
@@ -745,6 +749,8 @@ private:
     mutable std::mutex mutex_;
     std::string switch_name_;
     std::string switch_description_;
+    // Guarded by mutex_. Test seam (set_dew_heater_disconnect_hook_for_testing); empty in production.
+    std::function<void()> disconnect_hook_;
 };
 
 std::unique_ptr<SwitchDriver> create_zwo_dew_heater_switch(int device_number, int camera_id) {
@@ -770,6 +776,12 @@ std::unique_ptr<SwitchDriver> create_zwo_dew_heater_switch_by_index(int device_n
                                                                     const std::string& camera_serial) {
     return std::make_unique<ZWODewHeaterSwitchDriver>(device_number, std::nullopt, camera_index, camera_serial,
                                                       production_sdk(), util::default_task_clock());
+}
+
+void set_dew_heater_disconnect_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
+    if (auto* heater = dynamic_cast<ZWODewHeaterSwitchDriver*>(&driver)) {
+        heater->set_disconnect_hook_for_testing(std::move(hook));
+    }
 }
 
 std::vector<util::ThermalCameraCandidate> list_zwo_dew_heater_cameras() {
