@@ -87,6 +87,9 @@ struct SkyWatcherDiscoveryTargets {
     std::string ap_host = "192.168.4.1";
     int port = 11880;
     std::vector<std::string> broadcast = {"255.255.255.255"};
+    // Test seam: runs before each receive wait, with true for the AP probe's
+    // reply and false for one broadcast reply. Empty in production.
+    std::function<void(bool ap_probe)> on_receive_wait;
 };
 
 // Probe the AP-mode address and broadcast on local subnets for a responding

@@ -198,6 +198,11 @@ void set_limit_guard_spawn_for_testing(TelescopeDriver& driver,
 void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
                                        std::function<std::thread(std::function<void()>)> spawn);
 
+/// Test seam: replaces the thread the async Connect/Disconnect task runs on (AsyncConnectable), so a case can hold
+/// a connect task before it starts. Call before the first connect. `driver` must come from the factories above;
+/// anything else is ignored.
+void set_connection_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+
 /// Test seam: replaces the thread factory of the RA rate-applied check slot, so a case can make the check fail to
 /// start. Call only while no start is in flight. `driver` must come from the factories above; anything else is
 /// ignored.

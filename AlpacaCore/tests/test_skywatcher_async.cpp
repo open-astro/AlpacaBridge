@@ -7492,34 +7492,36 @@ TEST_CASE("SkyWatcher Wi-Fi discovery - a reply that is not a version reads as u
 TEST_CASE("SkyWatcher Wi-Fi discovery - no socket, no probe and no wait", "[skywatcher][async][discovery]") {
     FakeSkyWatcherMount mount;
     REQUIRE(mount.ok());
-    const auto targets = loopback_targets(mount, "127.0.0.1", {"127.0.0.1"});
+    auto targets = loopback_targets(mount, "127.0.0.1", {"127.0.0.1"});
+    int waits = 0;
+    targets.on_receive_wait = [&](bool) { ++waits; };
     std::vector<sw::SkyWatcherHostInfo> hosts;
     bool limited = false;
-    std::chrono::steady_clock::duration elapsed{};
     {
         NoFreeDescriptors none;
         limited = none.ok();
-        const auto start = std::chrono::steady_clock::now();
         if (limited) hosts = sw::discover_skywatcher_hosts(300, targets);
-        elapsed = std::chrono::steady_clock::now() - start;
     }
     REQUIRE(limited);
     CHECK(hosts.empty());
     CHECK(mount.frames_seen('e') == 0);
-    CHECK(elapsed < std::chrono::milliseconds(250));  // the broadcast window is not waited out with no socket
+    CHECK(waits == 0);  // the broadcast window is not waited out with no socket
 }
 
 TEST_CASE("SkyWatcher Wi-Fi discovery - an AP address the socket may not send to is not waited on",
           "[skywatcher][async][discovery]") {
     FakeSkyWatcherMount mount;
     REQUIRE(mount.ok());
-    const auto start = std::chrono::steady_clock::now();
     // A datagram to the limited broadcast address without SO_BROADCAST is refused by sendto().
-    const auto hosts = sw::discover_skywatcher_hosts(300, loopback_targets(mount, "255.255.255.255", {"127.0.0.1"}));
-    const auto elapsed = std::chrono::steady_clock::now() - start;
+    auto targets = loopback_targets(mount, "255.255.255.255", {"127.0.0.1"});
+    int ap_waits = 0;
+    int broadcast_waits = 0;
+    targets.on_receive_wait = [&](bool ap_probe) { ++(ap_probe ? ap_waits : broadcast_waits); };
+    const auto hosts = sw::discover_skywatcher_hosts(300, targets);
     REQUIRE(hosts.size() == 1);
     CHECK(hosts[0].host == "127.0.0.1");
-    CHECK(elapsed < std::chrono::milliseconds(700));  // the 300 ms broadcast window, not a 500 ms AP wait on top
+    CHECK(ap_waits == 0);  // no reply wait for a probe that never left
+    CHECK(broadcast_waits > 0);
 }
 
 TEST_CASE("SkyWatcher Wi-Fi discovery - the resolver falls back to Wi-Fi when no serial port answers",
@@ -7732,6 +7734,45 @@ TEST_CASE("SkyWatcher slot - a Park body cancelled before it starts sends no got
     driver->set_connected(true);
     CHECK_FALSE(driver->get_at_park());
     driver->set_connected(false);
+}
+
+// #2889 (#2942): a Disconnect that runs while an async Connect's task has not started yet records itself against
+// the connect and returns; the connect task then finds it and stays down, sending nothing.
+TEST_CASE("SkyWatcher slot - a Disconnect before the async Connect task runs keeps the mount down",
+          "[skywatcher][async][slot]") {
+    SlotGate gate;
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, {}, clock);
+    gate.close();
+    sw::set_connection_spawn_for_testing(*driver, gate.spawn());
+    driver->connect();
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);  // the connect task is held before it starts
+    gate.release();
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 5s));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(mount.frames_seen() == 0);
+}
+
+// #2889 (#2942): a Disconnect while a Park's goto runs cancels the Park body, which stops both axes with ":L"
+// before the disconnect's own ":K" pair (stop_axes_if_cancelled_locked()): the link is still up when it ends.
+TEST_CASE("SkyWatcher slot - a Disconnect during a Park stops both axes from the cancelled body",
+          "[skywatcher][async][slot]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.jump_axis_degrees(1, 30.0);
+    mount.jump_axis_degrees(2, 20.0);
+    driver->park();
+    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, 10s));
+    const int instant_stops = mount.frames_seen('L');
+    driver->set_connected(false);
+    CHECK(mount.frames_seen('L') == instant_stops + 2);
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
 }
 
 // #2889 (#2942): a pulse superseded by a newer pulse on its axis before its body ran sends nothing; only the newer

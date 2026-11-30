@@ -532,7 +532,9 @@ std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports(const catalog::Attach
 namespace {
 
 // Probe one host with ":e1\r" over UDP. Returns firmware string or empty.
-std::string probe_skywatcher_udp(const std::string& host, int port, int timeout_ms) {
+std::string probe_skywatcher_udp(const SkyWatcherDiscoveryTargets& discovery, int timeout_ms) {
+    const std::string& host = discovery.ap_host;
+    const int port = discovery.port;
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) {
         return "";
@@ -557,6 +559,7 @@ std::string probe_skywatcher_udp(const std::string& host, int port, int timeout_
     char buf[64] = {};
     sockaddr_in from{};
     socklen_t from_len = sizeof(from);
+    if (discovery.on_receive_wait) discovery.on_receive_wait(true);
     ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&from), &from_len);
     close(fd);
     if (n < 7 || buf[0] != kReplyOk) {
@@ -619,6 +622,7 @@ void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, const SkyWatch
         char buf[64] = {};
         sockaddr_in from{};
         socklen_t from_len = sizeof(from);
+        if (discovery.on_receive_wait) discovery.on_receive_wait(false);
         ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&from), &from_len);
         if (n < 7 || buf[0] != kReplyOk) {
             continue;
@@ -645,7 +649,7 @@ void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, const SkyWatch
 
 std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms, const SkyWatcherDiscoveryTargets& targets) {
     std::vector<SkyWatcherHostInfo> results;
-    std::string fw = probe_skywatcher_udp(targets.ap_host, targets.port, 500);
+    std::string fw = probe_skywatcher_udp(targets, 500);
     if (!fw.empty()) {
         results.push_back({targets.ap_host, targets.port, fw});
         ALPACA_LOG_INFO("SkyWatcher", "Found motor controller at " + targets.ap_host + " (MC firmware " + fw + ")");
@@ -1870,14 +1874,22 @@ std::string SkyWatcherProtocolWrapper::send_command(char command, int axis, cons
                           "': '" + reply + "'");
 }
 
-std::string SkyWatcherProtocolWrapper::send_raw_command(const std::string& frame, int timeout_ms_override) {
-    int timeout = timeout_ms_override > 0 ? timeout_ms_override : pimpl_->default_timeout();
-    std::string reply = pimpl_->exchange(frame, timeout);
+namespace {
+
+// The reply is taken by value and handed back, so no local outlives a throwing trace (no cleanup-only brace).
+std::string traced_raw_reply(const std::string& frame, std::string reply) {
     if (trace_enabled()) {
         ALPACA_LOG_TRACE("SkyWatcher",
                          "MC raw " + frame.substr(0, frame.empty() ? 0 : frame.size() - 1) + " -> " + reply);
     }
     return reply;
+}
+
+}  // namespace
+
+std::string SkyWatcherProtocolWrapper::send_raw_command(const std::string& frame, int timeout_ms_override) {
+    const int timeout = timeout_ms_override > 0 ? timeout_ms_override : pimpl_->default_timeout();
+    return traced_raw_reply(frame, pimpl_->exchange(frame, timeout));
 }
 
 std::string SkyWatcherProtocolWrapper::get_motor_board_version() { return get_motor_board_info().firmware_version; }
