@@ -19,6 +19,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -90,6 +91,13 @@ public:
     // whether open or not), NotConnected while closed, DriverException when the write failed.
     void set_value(std::size_t index, int value);
 
+    // Test seam (#2896): replaces the std::thread each PWM port's worker runs on, as AsyncOperation's
+    // set_spawn_for_testing() does. A spawn that throws stands in for an OS that refuses a thread. Set while closed.
+    void set_worker_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        std::lock_guard<std::mutex> lifecycle(lifecycle_mutex_);
+        spawn_ = std::move(spawn);
+    }
+
 private:
     struct PortState {
         int value = 0;               // under mutex_
@@ -112,6 +120,7 @@ private:
     const PortsConfig config_;
     GpioLineBackend& backend_;
     TaskClock& clock_;
+    std::function<std::thread(std::function<void()>)> spawn_;  // test seam; under lifecycle_mutex_
     const std::chrono::nanoseconds period_;
 
     std::mutex lifecycle_mutex_;

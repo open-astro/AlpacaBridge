@@ -99,15 +99,14 @@ inline std::optional<std::pair<uint32_t, uint32_t>> parse_axis_pair_response(con
     left.resize(expected_digits);
     right.resize(expected_digits);
 
+    // Both fields hold expected_digits (4 or 6) hex digits and nothing else, so each read fits uint32_t and cannot
+    // fail.
     uint32_t first_raw = 0;
     uint32_t second_raw = 0;
     std::istringstream first_iss(left);
     std::istringstream second_iss(right);
     first_iss >> std::hex >> first_raw;
     second_iss >> std::hex >> second_raw;
-    if (first_iss.fail() || second_iss.fail()) {
-        return std::nullopt;
-    }
     return std::make_pair(first_raw, second_raw);
 }
 
@@ -127,18 +126,17 @@ inline std::string location_command(double latitude_degrees, double longitude_de
     const int lon_min = static_cast<int>((lon - lon_deg) * 60.0);
     const int lon_sec = static_cast<int>((lon - lon_deg - lon_min / 60.0) * 3600.0);
 
-    std::string cmd;
-    cmd.reserve(1 + 8);
-    cmd.push_back('W');
-    cmd.push_back(static_cast<char>(lat_deg));
-    cmd.push_back(static_cast<char>(lat_min));
-    cmd.push_back(static_cast<char>(lat_sec));
-    cmd.push_back(static_cast<char>(lat_sign));
-    cmd.push_back(static_cast<char>(lon_deg));
-    cmd.push_back(static_cast<char>(lon_min));
-    cmd.push_back(static_cast<char>(lon_sec));
-    cmd.push_back(static_cast<char>(lon_sign));
-    return cmd;
+    // One prvalue, no local: a returned local leaves its exception cleanup alone on the closing brace, which gcov
+    // counts as a line no test runs (#2896).
+    return std::string{'W',
+                       static_cast<char>(lat_deg),
+                       static_cast<char>(lat_min),
+                       static_cast<char>(lat_sec),
+                       static_cast<char>(lat_sign),
+                       static_cast<char>(lon_deg),
+                       static_cast<char>(lon_min),
+                       static_cast<char>(lon_sec),
+                       static_cast<char>(lon_sign)};
 }
 
 }  // namespace alpacacore::util

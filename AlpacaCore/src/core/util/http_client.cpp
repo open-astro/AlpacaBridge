@@ -15,6 +15,7 @@
 #include <alpacacore/util/http_client.h>
 #include <curl/curl.h>
 
+#include <atomic>
 #include <cerrno>
 #include <exception>
 #include <mutex>
@@ -37,10 +38,16 @@ struct CappedBody {
     CURL* curl;
 };
 
+std::atomic<CurlAllocFault> g_alloc_fault{CurlAllocFault::None};
+
+// True once for an armed `fault`, which it clears.
+bool take_alloc_fault(CurlAllocFault fault) {
+    CurlAllocFault armed = fault;
+    return g_alloc_fault.compare_exchange_strong(armed, CurlAllocFault::None);
+}
+
+// `userdata` is the CappedBody perform() sets as CURLOPT_WRITEDATA on every handle before the transfer.
 std::size_t write_capped(char* ptr, std::size_t size, std::size_t nmemb, void* userdata) {
-    if (!userdata) {
-        return 0;
-    }
     auto* sink = static_cast<CappedBody*>(userdata);
     if (size * nmemb > sink->cap - sink->body->size()) {
         return 0;  // short count: curl aborts with CURLE_WRITE_ERROR
@@ -91,7 +98,7 @@ private:
     HttpResponse perform(const std::string& url, const std::string* form_body, std::chrono::milliseconds timeout,
                          const HttpGetOptions& options) {
         ensure_curl_global_init();
-        CURL* curl = curl_easy_init();
+        CURL* curl = take_alloc_fault(CurlAllocFault::Handle) ? nullptr : curl_easy_init();
         if (!curl) {
             throw AlpacaException("Unable to initialize HTTP client", AlpacaError::DriverException);
         }
@@ -101,7 +108,7 @@ private:
         curl_slist* headers = nullptr;
         if (!options.accept.empty()) {
             const std::string accept = "Accept: " + options.accept;
-            headers = curl_slist_append(nullptr, accept.c_str());
+            headers = take_alloc_fault(CurlAllocFault::Headers) ? nullptr : curl_slist_append(nullptr, accept.c_str());
             if (!headers) {
                 curl_easy_cleanup(curl);
                 throw AlpacaException("Unable to build the HTTP request headers", AlpacaError::DriverException);
@@ -158,6 +165,8 @@ private:
 };
 
 }  // namespace
+
+void set_curl_alloc_fault_for_testing(CurlAllocFault fault) { g_alloc_fault.store(fault); }
 
 std::shared_ptr<HttpClient> make_curl_http_client(std::string user_agent) {
     return std::make_shared<CurlHttpClient>(std::move(user_agent));

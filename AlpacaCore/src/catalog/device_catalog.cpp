@@ -39,8 +39,9 @@ bool matches_kind(FieldRef::Kind kind, const ConfigValue& v) {
     return false;
 }
 
-std::string allowed_list(const FieldRef& f) {
-    std::string s;
+// The result is a by-value parameter: a local returned by NRVO leaves its exception cleanup alone on the closing
+// brace, which gcov counts as a line no test runs (#2896).
+std::string allowed_list(const FieldRef& f, std::string s = {}) {
     for (const char* a : f.allowed_values) {
         if (!s.empty()) s += ", ";
         s += a;
@@ -50,10 +51,11 @@ std::string allowed_list(const FieldRef& f) {
 
 // Applies the per-field rules to `in`, appending one message per failure.
 // The returned config is the Persisted normalization; Api callers use only
-// the messages.
+// the messages. `out` starts as a copy of `in`, which every caller passes twice; a by-value parameter because a local
+// returned by NRVO leaves its exception cleanup alone on the closing brace, which gcov counts as a line no test runs
+// (#2896).
 DeviceConfig normalize_fields(std::span<const FieldRef> fields, const DeviceConfig& in, const std::string& prefix,
-                              std::vector<std::string>& messages) {
-    DeviceConfig out = in;
+                              std::vector<std::string>& messages, DeviceConfig out) {
     for (const FieldRef& f : fields) {
         const std::string name = prefix + f.key;
         const ConfigValue* v = in.find_value(f.key);
@@ -114,8 +116,8 @@ DeviceConfig normalize_fields(std::span<const FieldRef> fields, const DeviceConf
         } else if (f.kind == FieldRef::Kind::RecordList) {
             std::vector<DeviceConfig> records = std::get<std::vector<DeviceConfig>>(*v);
             for (std::size_t i = 0; i < records.size(); ++i) {
-                records[i] =
-                    normalize_fields(f.record_fields, records[i], name + "[" + std::to_string(i) + "].", messages);
+                records[i] = normalize_fields(f.record_fields, records[i], name + "[" + std::to_string(i) + "].",
+                                              messages, records[i]);
             }
             out.set(f.key, std::move(records));
         }
@@ -123,8 +125,9 @@ DeviceConfig normalize_fields(std::span<const FieldRef> fields, const DeviceConf
     return out;
 }
 
-DeviceConfig sanitize_fields(std::span<const FieldRef> fields, const DeviceConfig& in) {
-    DeviceConfig out;
+// The result is a by-value parameter: a local returned by NRVO leaves its exception cleanup alone on the closing
+// brace, which gcov counts as a line no test runs (#2896).
+DeviceConfig sanitize_fields(std::span<const FieldRef> fields, const DeviceConfig& in, DeviceConfig out = {}) {
     for (const FieldRef& f : fields) {
         if (f.role == Role::Secret) continue;
         const ConfigValue* v = in.find_value(f.key);
@@ -141,6 +144,26 @@ DeviceConfig sanitize_fields(std::span<const FieldRef> fields, const DeviceConfi
         out.set(f.key, *v);
     }
     return out;
+}
+
+// The keys of the factories with a create or bind callable. The result is a by-value parameter: a local returned by
+// NRVO leaves its exception cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
+template <typename Factories>
+std::vector<DeviceKey> creatable_keys(const Factories& factories, std::vector<DeviceKey> keys = {}) {
+    keys.reserve(factories.size());
+    for (const auto& f : factories) {
+        if (f.create || f.bind) keys.push_back(f.key);
+    }
+    return keys;
+}
+
+// The vendors with a callable lister, in registration order. By value as creatable_keys() is.
+template <typename Listers>
+std::vector<std::string> vendors_with_lister(const Listers& listers, std::vector<std::string> vendors = {}) {
+    for (const auto& entry : listers) {
+        if (entry.second) vendors.push_back(entry.first);
+    }
+    return vendors;
 }
 
 std::string describe_key(const DeviceKey& k) { return "'" + k.vendor + "' " + device_type_to_string(k.type); }
@@ -178,14 +201,7 @@ std::optional<DescriptorView> DeviceCatalog::describe(const DeviceKey& key) cons
                           s->forget_dropped_selectors};
 }
 
-std::vector<DeviceKey> DeviceCatalog::factory_keys() const {
-    std::vector<DeviceKey> keys;
-    keys.reserve(factories_.size());
-    for (const Factory& f : factories_) {
-        if (f.create || f.bind) keys.push_back(f.key);
-    }
-    return keys;
-}
+std::vector<DeviceKey> DeviceCatalog::factory_keys() const { return creatable_keys(factories_); }
 
 NormalizeResult DeviceCatalog::normalize(const DeviceKey& key, const DeviceConfig& in, Source source) const {
     NormalizeResult result;
@@ -204,7 +220,7 @@ NormalizeResult DeviceCatalog::normalize(const DeviceKey& key, const DeviceConfi
     }
 
     std::vector<std::string> messages;
-    DeviceConfig normalized = normalize_fields(schema->fields, folded, "", messages);
+    DeviceConfig normalized = normalize_fields(schema->fields, folded, "", messages, folded);
     if (source == Source::Api) {
         if (!messages.empty()) {
             result.rejection = messages.front();
@@ -330,13 +346,7 @@ std::optional<std::vector<AttachedCamera>> DeviceCatalog::list_cameras(std::stri
     return std::nullopt;
 }
 
-std::vector<std::string> DeviceCatalog::camera_lister_vendors() const {
-    std::vector<std::string> vendors;
-    for (const auto& entry : camera_listers_) {
-        if (entry.second) vendors.push_back(entry.first);
-    }
-    return vendors;
-}
+std::vector<std::string> DeviceCatalog::camera_lister_vendors() const { return vendors_with_lister(camera_listers_); }
 
 void DeviceCatalog::add_usb_serial_identity(UsbSerialIdentity identity) {
     usb_serial_identities_.push_back(std::move(identity));

@@ -108,7 +108,8 @@ void SoftPwmPorts::open() {
     try {
         for (std::size_t i = 0; i < states_.size(); ++i) {
             if (states_[i]->claimed && config_.ports[i].pwm) {
-                states_[i]->worker = std::thread(&SoftPwmPorts::pwm_loop, this, i);
+                states_[i]->worker =
+                    spawn_ ? spawn_([this, i] { pwm_loop(i); }) : std::thread(&SoftPwmPorts::pwm_loop, this, i);
             }
         }
     } catch (...) {

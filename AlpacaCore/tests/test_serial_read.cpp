@@ -618,3 +618,36 @@ TEST_CASE("read_until_socket - late_byte_grace: a peer that closes during the gr
     CHECK(r.bytes == "12");
     CHECK(r.err == ECONNRESET);
 }
+
+// open-astro#2896
+TEST_CASE("read_until_socket - an fd that is not open reads as a lost link", "[serial][serial_read]") {
+    alpacacore::util::ReadSpec spec;
+    spec.stop = alpacacore::util::ReadSpec::Stop::Terminator;
+    spec.terminators = "#";
+    constexpr int kNotOpen = 1 << 20;  // above any fd this process holds: poll() answers POLLNVAL
+    const auto res = read_until_socket(kNotOpen, spec, std::chrono::steady_clock::now() + 200ms);
+    CHECK(res.outcome == alpacacore::util::ReadOutcome::LinkDead);
+    CHECK(res.err == EBADF);
+}
+
+TEST_CASE("read_until - a cancel raised as the read times out ends the late-byte grace at once",
+          "[serial][serial_read]") {
+    std::atomic<bool> cancel{false};
+    alpacacore::util::ReadSpec spec;
+    spec.stop = alpacacore::util::ReadSpec::Stop::Terminator;
+    spec.terminators = "#";
+    spec.cancel = &cancel;
+    spec.late_byte_grace = std::chrono::milliseconds(5000);
+    const auto deadline = std::chrono::steady_clock::now();  // already passed: the first empty read times out
+    int reads = 0;
+    const auto read_byte = [&](char*, int) -> ssize_t {
+        ++reads;
+        cancel = true;  // the disconnect lands while the main read ends
+        return 0;
+    };
+    const auto started = std::chrono::steady_clock::now();
+    const auto res = alpacacore::util::detail::read_until_impl(read_byte, [](int) { return false; }, spec, deadline);
+    CHECK(res.outcome == alpacacore::util::ReadOutcome::Cancelled);
+    CHECK(reads == 1);  // the grace read nothing: it saw the cancel first
+    CHECK(std::chrono::steady_clock::now() - started < 2s);
+}
