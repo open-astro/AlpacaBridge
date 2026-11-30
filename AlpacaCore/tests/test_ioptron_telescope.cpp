@@ -4945,15 +4945,19 @@ TEST_CASE(
 
 // The same refusal for an Alt/Az GOTO: on a made-up site at 40 S, Alt 39.5 Az 180 is Dec -89.5, and a +2 degree Sync
 // offset puts the GOTO at -91.5. Both Alt/Az initiators refuse it with InvalidValue from the call, as the equatorial
-// ones do; the async one used to accept it and raise the refusal only through Slewing.
+// ones do; the async one used to accept it and raise the refusal only through Slewing. With a -89 :GAL# limit the
+// target also trips the altitude-limit refusal: the pole check runs first on both, so both still answer InvalidValue.
 // Falsified by: ioptron_telescope_driver.cpp slew_to_alt_az_async() checking the pole only in its slew body, or
-// slew_to_alt_az() dispatching with no physical_goto_dec_locked() check (the InvalidValue and :MS1# checks fail).
+// slew_to_alt_az() dispatching with no physical_goto_dec_locked() check, or calling
+// refuse_goto_on_altitude_limit_locked() before it (the InvalidValue and :MS1# checks fail).
 TEST_CASE("iOptron Telescope Driver - an Alt/Az GOTO whose Sync-corrected Dec is past the pole is refused by the call",
           "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
     const bool synchronous = GENERATE(false, true);
-    CAPTURE(synchronous);
+    const bool low_altitude_limit = GENERATE(false, true);
+    CAPTURE(synchronous, low_altitude_limit);
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
+    if (low_altitude_limit) mount.set_altitude_limit_reply("-89#");
     mount.set_gps(0, -40.0, 170.0);
     mount.set_system_status(0);  // stopped, Tracking off: an Alt/Az slew needs it
     FakeTaskClock clock;

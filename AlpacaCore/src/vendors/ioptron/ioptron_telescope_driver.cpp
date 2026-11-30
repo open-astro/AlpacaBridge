@@ -2423,7 +2423,6 @@ public:
         {
             StateLock lock(lock_gate_);
             util::check_alt_az_slew_state(kCommandLimits, GateChecks{*this, "SlewToAltAz"});
-            refuse_goto_on_altitude_limit_locked("SlewToAltAz");
             auto converted = alt_az_to_ra_dec(
                 altitude, azimuth, site_latitude_cached_, site_longitude_cached_, current_utc_time_locked());
             ra_hours = converted.first;
@@ -2431,6 +2430,7 @@ public:
             // Issue #3004: the Alt/Az is a sky point, so the GOTO takes the Sync offset off.
             const double phys_ra = util::wrap_hours(ra_hours - sync_offset_ra_hours_);
             const double phys_dec = physical_goto_dec_locked(dec_degrees, "SlewToAltAz");
+            refuse_goto_on_altitude_limit_locked("SlewToAltAz");
             prepare_slew_state_locked(ra_hours, dec_degrees, phys_ra, phys_dec, "SlewToAltAz");
             dispatch_slew_command_locked(phys_ra, phys_dec, nullptr, "SlewToAltAz");
             claim = slew_claim_;
