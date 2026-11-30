@@ -96,10 +96,6 @@ constexpr double kMaxSiteElevationMeters = 10000.0;
 constexpr auto kDefaultSlewTimeout = std::chrono::minutes(15);
 // #2408 (#2396 AB-7): a GOTO that comes to rest farther than this from its target failed; it did not land.
 constexpr double kSlewFarMissArcsec = 600.0;
-// #2408 (#2396 AB-4): while the mount still reports motion after AbortSlew, the poll loop sends ":Q" again, one per
-// kAbortVerifyInterval, up to kAbortStopRounds ":Q" in all, then Slewing raises the failure.
-constexpr int kAbortStopRounds = 3;
-constexpr auto kAbortVerifyInterval = std::chrono::seconds(1);
 constexpr auto kParkMotionSettle = std::chrono::seconds(2);
 constexpr auto kPulseGuideHold = std::chrono::milliseconds(500);
 
@@ -278,6 +274,7 @@ public:
         teardown_slot_.cancel_all_and_join();
         stop_pulse_drain();
         stop_poll_thread();
+        stop_verify_slot_.cancel_all_and_join();  // after the poll, whose bounds may start it (#2966)
     }
 
     int get_device_number() const override {
@@ -386,6 +383,7 @@ public:
             move_axis_cap_[1].cancel_all_and_join();
             // A host clock re-sync sends nothing once connected_ is false; join it before the link closes.
             clock_resync_slot_.cancel_all_and_join();
+            stop_verify_slot_.cancel_all_and_join();  // the stop check sends nothing once connected_ is false (#2966)
 
             // The teardown runs in its own slot, never detached: the destructor
             // (and the next connect) reaps it, so it can never touch a destroyed
@@ -422,6 +420,7 @@ public:
                     clear_last_slew_error_locked();
                 }
                 stop_poll_thread();
+                stop_verify_slot_.cancel_all_and_join();  // after the poll, whose bounds may start it (#2966)
                 stop_pulse_drain();
                 try {
                     protocol_.disconnect();
@@ -708,6 +707,7 @@ public:
             move_axis_cap_[0].cancel_all_and_join();
             move_axis_cap_[1].cancel_all_and_join();
             clock_resync_slot_.cancel_all_and_join();  // a re-sync of the lost session never reaches this one
+            stop_verify_slot_.cancel_all_and_join();   // nor a stop check of it (#2966); the poll is stopped above
             reset_session_state_for_connect();
             if (!protocol.connect(connection_info_, connect_cancel())) {
                 if (const std::string cancelled = connect_cancel_message("ZWO mount"); !cancelled.empty()) {
@@ -835,6 +835,7 @@ public:
                 }
                 protocol.cancel_pending_io();
                 stop_poll_thread();
+                stop_verify_slot_.cancel_all_and_join();  // after the poll, whose bounds may start it (#2966)
                 stop_pulse_drain();
                 protocol.disconnect();
                 throw;
@@ -2059,6 +2060,8 @@ public:
     }
 
     void abort_slew() override {
+        // The stop check (#2966) starts once the locks below are released: declared first, destroyed last.
+        const StopVerifyStarter start_stop_verify_after{*this};
         check_connected(/*skip_fault=*/true);
         ensure_not_parked("AbortSlew");
         stop_axes(util::MotionOwner::kBothAxes);
@@ -2084,9 +2087,8 @@ public:
         // slew failure -- the client acted on the error, so the next
         // Slewing read must answer normally again.
         clear_last_slew_error_locked();
-        // #2408 (#2396 AB-4): the poll loop checks that the mount stopped and sends ":Q" again if not.
-        abort_stops_sent_ = 1;
-        abort_verify_at_ = clock_.now() + kAbortVerifyInterval;
+        // #2408 (#2396 AB-4): a stop the mount did not hear counted as done. The stop check verifies it (#2966).
+        request_stop_verify_locked();
     }
 
     void pulse_guide(int direction, int duration) override {
@@ -2965,6 +2967,9 @@ private:
             slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);
             home_claimed_ = home;
             pending.count_locked();
+            // #2966: the claim owns the mount, so an older stop check sends nothing from here on; a resend already past
+            // its gate counts in cap_stops_in_flight_, which end_pulses() waits for before the claim's command.
+            end_stop_verify_locked();
         });
     }
 
@@ -2972,6 +2977,7 @@ private:
         return end_pulses(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis), [&] {
             static_cast<void>(motion_owner_.claim(util::MotionCommand::MoveAxis, axis));
             pending.count_locked();
+            end_stop_verify_locked();  // #2966, as in claim_slew()
         });
     }
 
@@ -3746,8 +3752,7 @@ private:
     void clear_last_slew_error_locked() {
         last_slew_error_.clear();
         park_failed_ = false;
-        abort_stops_sent_ = 0;  // a newer command or a connect owns the motion: no AbortSlew is verified any more
-        bound_stop_.reset();    // nor the slew bound's stop
+        end_stop_verify_locked();      // a newer command or a connect owns the motion: no stop is verified any more
         home_command_active_ = false;  // FindHome sets it again after its own clear
         ++slew_error_epoch_;
         write_frame_locked();
@@ -3844,16 +3849,7 @@ private:
     // #2408 (#2396 AB-4, AB-8): run by the poll loop after each poll, so each bound holds while no client polls.
     // It decides under mutex_, then acts under initiator_mutex_ (try_lock: a held lock waits for the next poll), the
     // lock every motion initiator holds, after deciding again: a command that came in between owns the motion.
-    enum class BoundAction : std::uint8_t {
-        None,
-        GotoOverdue,
-        ParkOverdue,
-        HomeOverdue,
-        AbortResend,
-        AbortFailed,
-        BoundStopResend,
-        BoundStopFailed
-    };
+    enum class BoundAction : std::uint8_t { None, GotoOverdue, ParkOverdue, HomeOverdue };
 
     BoundAction decide_bound_locked() {
         const auto now = clock_.now();
@@ -3869,43 +3865,12 @@ private:
         if (home_command_active_ && now - home_command_started_ >= util::kMaxHomeSearchDuration) {
             return BoundAction::HomeOverdue;
         }
-        if (bound_stop_) {
-            std::optional<util::MotionStatusReading> status;
-            if (cached_status_)
-                status = util::MotionStatusReading{!cached_status_->stop_or_tracking, last_mandatory_at_};
-            std::optional<util::PositionReading> position;
-            if (cached_equatorial_) {
-                // The poll sets the position and last_mandatory_at_ together; a control path's read after it is
-                // newer than that stamp, which only makes the stillness check wait for the next poll.
-                position = util::PositionReading{{cached_equatorial_->ra_hours, cached_equatorial_->dec_degrees},
-                                                 last_mandatory_at_};
-            }
-            switch (bound_stop_->feed(now, status, position)) {
-                case util::StopStep::Verified:
-                    bound_stop_.reset();
-                    break;
-                case util::StopStep::Resend:
-                    return BoundAction::BoundStopResend;
-                case util::StopStep::Failed:
-                    return BoundAction::BoundStopFailed;
-                case util::StopStep::Wait:
-                    break;
-            }
-        }
-        // Verified needs a status read taken after the last ":Q" had a full interval to act; with none yet, wait.
-        // A read with no status is not evidence either way, so it waits too.
-        if (abort_stops_sent_ > 0 && now >= abort_verify_at_ && last_mandatory_at_ >= abort_verify_at_ &&
-            cached_status_) {
-            if (cached_status_->stop_or_tracking) {
-                abort_stops_sent_ = 0;
-                return BoundAction::None;
-            }
-            return abort_stops_sent_ < kAbortStopRounds ? BoundAction::AbortResend : BoundAction::AbortFailed;
-        }
         return BoundAction::None;
     }
 
     void enforce_motion_bounds() {
+        // A bound's stop is checked (#2966) once the locks below are released: declared first, destroyed last.
+        const StopVerifyStarter start_stop_verify_after{*this};
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (decide_bound_locked() == BoundAction::None) return;
@@ -3929,7 +3894,7 @@ private:
                     protocol_.abort_motion();
                     std::lock_guard<std::mutex> lock(mutex_);
                     goto_accepted_at_.reset();  // this GOTO's bound is spent
-                    bound_stop_.emplace(clock_.now());  // #2408: checked and sent again (util::StopVerifier)
+                    request_stop_verify_locked();  // #2408, #2966: checked and sent again (run_stop_verify())
                     last_slew_error_ =
                         "The slew did not end within " +
                         std::to_string(std::chrono::duration_cast<std::chrono::minutes>(kDefaultSlewTimeout).count()) +
@@ -3945,7 +3910,7 @@ private:
                     park_command_active_ = false;  // this Park's bound is spent
                     park_motion_seen_ = false;
                     park_failed_ = true;                // AtPark and Slewing raise it until the next command
-                    bound_stop_.emplace(clock_.now());  // checked and sent again (util::StopVerifier)
+                    request_stop_verify_locked();       // checked and sent again (run_stop_verify())
                     last_slew_error_ =
                         "Park did not end within " +
                         std::to_string(
@@ -3960,7 +3925,7 @@ private:
                     protocol_.abort_motion();
                     std::lock_guard<std::mutex> lock(mutex_);
                     home_command_active_ = false;       // this FindHome's bound is spent
-                    bound_stop_.emplace(clock_.now());  // checked and sent again (util::StopVerifier)
+                    request_stop_verify_locked();       // checked and sent again (run_stop_verify())
                     last_slew_error_ = "FindHome did not end within " +
                                        std::to_string(util::kMaxHomeSearchDuration.count()) +
                                        " s; the driver stopped it";
@@ -3969,42 +3934,116 @@ private:
                     ALPACA_LOG_WARN("ZWO", last_slew_error_);
                     return;
                 }
-                case BoundAction::AbortResend: {
-                    protocol_.abort_motion();
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    ++abort_stops_sent_;
-                    abort_verify_at_ = clock_.now() + kAbortVerifyInterval;
-                    ALPACA_LOG_WARN("ZWO", "AbortSlew: the mount still reports motion; sending :Q again");
-                    return;
-                }
-                case BoundAction::BoundStopResend: {
-                    protocol_.abort_motion();
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    if (bound_stop_) bound_stop_->stop_resent(clock_.now());
-                    ALPACA_LOG_WARN("ZWO", "Slew bound: the mount still reports motion; sending :Q again");
-                    return;
-                }
-                case BoundAction::BoundStopFailed: {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    bound_stop_.reset();
-                    last_slew_error_ = util::kStopNotVerifiedText;
-                    write_frame_locked();
-                    ALPACA_LOG_ERROR("ZWO", last_slew_error_);
-                    return;
-                }
-                case BoundAction::AbortFailed: {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    abort_stops_sent_ = 0;
-                    last_slew_error_ = "AbortSlew: the mount still reports motion after " +
-                                       std::to_string(kAbortStopRounds) + " stops";
-                    write_frame_locked();
-                    ALPACA_LOG_ERROR("ZWO", last_slew_error_);
-                    return;
-                }
             }
         } catch (const std::exception& e) {
             // The next poll decides again; a stop that never reaches the mount keeps the bound due.
             ALPACA_LOG_ERROR("ZWO", std::string("Could not stop the mount for a motion bound: ") + e.what());
+        }
+    }
+
+    // ── The stop check (#2408, #2966) ─────────────────────────────────────────────────────────────────────────────
+    // A ":Q" that went out (AbortSlew's, or the one a GOTO, Park or FindHome bound sent) is not a stopped mount, so the
+    // stop check follows it on its own slot (stop_verify_slot_), through util::run_verified_stop(). Under mutex_ a stop
+    // only notes the request with the motion epoch it belongs to; the caller starts the check with no driver lock held
+    // (StopVerifyStarter, decision 0006 rule 4). The next motion claim (claim_slew(), claim_move_axis()) or any clear
+    // of the stored failure (clear_last_slew_error_locked(): a new initiator, AbortSlew, a connect or a disconnect)
+    // ends it. A stop alone (Sync, SetPark, MoveAxis(axis, 0)) does not: a ":Q" after it stops nothing new.
+
+    void request_stop_verify_locked() { stop_verify_pending_ = stop_verify_epoch_; }
+
+    // The epoch a body owns moves on, so a body started late owns nothing. cancel() never blocks, so mutex_ may be
+    // held.
+    void end_stop_verify_locked() {
+        stop_verify_pending_.reset();
+        ++stop_verify_epoch_;
+        stop_verify_slot_.cancel();
+    }
+
+    // Starts the stop check a locked stop asked for. Call with no driver lock held. A start the slot refuses is logged:
+    // the stop went out, and the check is the safety net on top of it.
+    void start_pending_stop_verify() noexcept {
+        try {
+            std::uint64_t epoch = 0;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!stop_verify_pending_ || !connected_.load()) return;
+                epoch = *stop_verify_pending_;
+                stop_verify_pending_.reset();
+                if (epoch != stop_verify_epoch_) return;
+            }
+            if (stop_verify_hook_) stop_verify_hook_("before_start");  // test seam, no lock held
+            stop_verify_slot_.start([this, epoch](util::OperationContext& ctx) { run_stop_verify(ctx, epoch); });
+        } catch (const std::exception& ex) {
+            ALPACA_LOG_WARN("ZWO", std::string("The stop check did not start: ") + ex.what());
+        } catch (...) {
+            ALPACA_LOG_WARN("ZWO", "The stop check did not start: unknown exception");
+        }
+    }
+
+    // Starts the pending stop check when a scope that held the driver locks has ended.
+    struct StopVerifyStarter {
+        ZWOTelescopeDriver& driver;
+        ~StopVerifyStarter() { driver.start_pending_stop_verify(); }
+    };
+
+    // The body of the stop check: the ":Q" already went out, so the first send_stop is skipped. Every
+    // util::kStopVerifyPollInterval it reads ":GU" and RA/Dec; the stop is verified when ":GU" shows no motion and two
+    // position reads util::kStillSampleSpacing apart agree. ":Q" goes out again when a round ends unverified,
+    // util::kStopResendRounds stops in all; one that never verifies makes Slewing raise util::kStopNotVerifiedText.
+    // The hooks take mutex_ for the ownership check only, never across the wire (decision 0016), and send nothing once
+    // the body is cancelled or superseded, its `epoch` is over or the driver is disconnected (decision 0006 rule 6). A
+    // resend counts in cap_stops_in_flight_, which every claim waits for in end_pulses(), so a command that took
+    // the mount first is never followed by this ":Q". A body that owns nothing never cancels the slot: cancel()
+    // would reach a newer body.
+    void run_stop_verify(util::OperationContext& ctx, std::uint64_t epoch) {
+        const auto owns_locked = [&] {
+            return connected_.load() && ctx.stop_reason() == util::StopReason::None && stop_verify_epoch_ == epoch;
+        };
+        bool first_stop_already_sent = true;
+        util::StopVerifyHooks hooks;
+        hooks.send_stop = [&] {
+            if (std::exchange(first_stop_already_sent, false)) return;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!owns_locked()) return;
+                ++cap_stops_in_flight_;
+            }
+            struct EndStop {
+                ZWOTelescopeDriver& driver;
+                ~EndStop() {
+                    std::lock_guard<std::mutex> lock(driver.mutex_);
+                    --driver.cap_stops_in_flight_;
+                    driver.pulse_send_cv_.notify_all();
+                }
+            } end_stop{*this};
+            ALPACA_LOG_WARN("ZWO", "The mount still reports motion after a stop; sending :Q again");
+            protocol_.abort_motion();
+        };
+        hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
+            if (stop_verify_hook_) stop_verify_hook_("read_status");  // test seam, no lock held
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!owns_locked()) return std::nullopt;
+            }
+            const StatusInfo status = protocol_.get_status();
+            return util::MotionStatusReading{!status.stop_or_tracking, clock_.now()};
+        };
+        hooks.read_position = [&]() -> std::optional<util::PositionReading> {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!owns_locked()) return std::nullopt;
+            }
+            const EquatorialCoordinates equatorial = protocol_.get_current_equatorial();
+            return util::PositionReading{{equatorial.ra_hours, equatorial.dec_degrees}, clock_.now()};
+        };
+        try {
+            if (util::run_verified_stop(ctx, clock_, hooks)) ALPACA_LOG_DEBUG("ZWO", "The stop is verified");
+        } catch (const AlpacaException& ex) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!owns_locked()) return;
+            last_slew_error_ = ex.what();
+            write_frame_locked();
+            ALPACA_LOG_ERROR("ZWO", last_slew_error_);
         }
     }
 
@@ -4190,6 +4229,9 @@ public:
     void set_clock_resync_hook_for_testing(std::function<void(std::string_view)> hook) {
         clock_resync_hook_ = std::move(hook);
     }
+    void set_stop_verify_hook_for_testing(std::function<void(std::string_view)> hook) {
+        stop_verify_hook_ = std::move(hook);
+    }
     void set_goto_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         goto_slot_.set_spawn_for_testing(std::move(spawn));
     }
@@ -4316,11 +4358,10 @@ private:
     mutable std::optional<std::chrono::steady_clock::time_point> goto_accepted_at_;
     double goto_bound_ra_ = 0.0;
     double goto_bound_dec_ = 0.0;
-    // The ":Q" sent by the AbortSlew being verified (0 while none is) and when the next check is due.
-    int abort_stops_sent_ = 0;
-    // The slew bound's ":Q", checked and resent on the poll (#2408); empty when none is being verified.
-    std::optional<util::StopVerifier> bound_stop_;
-    std::chrono::steady_clock::time_point abort_verify_at_{};
+    // #2966: the motion epoch of a stop whose check was asked for and not yet started (request_stop_verify_locked()),
+    // and the epoch a stop check owns; every claim, stop and clear of the stored failure moves it on. Under mutex_.
+    std::optional<std::uint64_t> stop_verify_pending_;
+    std::uint64_t stop_verify_epoch_ = 0;
     // A link that dropped while a GOTO or a MoveAxis ran: the next connect stops the mount first (#2396 AB-9).
     mutable bool relink_stop_pending_ = false;
     // A FindHome this driver started that the poll has not yet seen end (refuse_while_moving()).
@@ -4411,6 +4452,8 @@ private:
     // the connect's untrusted-clock warning (#2480).
     util::HostClockWriteGate host_clock_gate_{"ZWO"};
     std::function<void(std::string_view)> clock_resync_hook_;  // test seam; set before connecting
+    std::function<void(std::string_view)> stop_verify_hook_;   // test seam (#2966); set before connecting
+    util::OperationGeneration stop_verify_generation_;
     // Declared last, so they are destroyed (and join) before any member their bodies touch; the teardown slot
     // first, because its body joins the pulse slot.
     mutable util::AsyncOperation goto_slot_{"ZWO SlewToTargetAsync", goto_generation_, clock_};
@@ -4422,6 +4465,8 @@ private:
                                                       {"ZWO MoveAxis cap (Dec)", move_axis_cap_generation_[1], clock_}};
     // open-astro#2419: the host clock re-sync (run_clock_resync()); started and joined under transition_mutex_.
     mutable util::AsyncOperation clock_resync_slot_{"ZWO clock re-sync", clock_resync_generation_, clock_};
+    // #2966: the stop check (run_stop_verify()); the poll body may start it, so it is joined after the poll.
+    mutable util::AsyncOperation stop_verify_slot_{"ZWO stop check", stop_verify_generation_, clock_};
 };
 
 std::optional<std::chrono::system_clock::time_point> utc_anchor_for_testing(const TelescopeDriver& driver) {
@@ -4469,6 +4514,12 @@ void set_initiator_hook_for_testing(TelescopeDriver& driver, std::function<void(
 void set_clock_resync_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook) {
     if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
         zwo->set_clock_resync_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_stop_verify_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook) {
+    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
+        zwo->set_stop_verify_hook_for_testing(std::move(hook));
     }
 }
 
