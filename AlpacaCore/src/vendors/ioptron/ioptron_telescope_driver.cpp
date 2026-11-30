@@ -2238,9 +2238,9 @@ public:
         util::MotionClaim claim;
         {
             StateLock lock(lock_gate_);
+            util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinates"});
             double phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
             double phys_dec = physical_goto_dec_locked(dec, "SlewToCoordinates");
-            util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinates"});
             refuse_goto_on_altitude_limit_locked("SlewToCoordinates");
             prepare_slew_state_locked(ra, dec, phys_ra, phys_dec, "SlewToCoordinates");
             equatorial_slew_ = true;
@@ -2260,10 +2260,10 @@ public:
         std::string previous_slew_error;
         {
             StateLock lock(lock_gate_);
-            phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
-            phys_dec = physical_goto_dec_locked(dec, "SlewToCoordinatesAsync");
             previous_slew_error = last_slew_error_;
             util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinatesAsync"});
+            phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
+            phys_dec = physical_goto_dec_locked(dec, "SlewToCoordinatesAsync");
             refuse_goto_on_altitude_limit_locked("SlewToCoordinatesAsync");
             prepare_slew_state_locked(ra, dec, phys_ra, phys_dec, "SlewToCoordinatesAsync");
             equatorial_slew_ = true;
@@ -2355,6 +2355,7 @@ public:
 
     // Issue #2995: the Dec a GOTO sends is the target less the Sync offset. One past a pole is refused before any wire
     // command: set_target_dec() would clamp it, so the mount would slew to the pole and the landing gate fail there.
+    // It needs the session's offset, so it runs after the state gate (like the Sync bound) and before any state change.
     double physical_goto_dec_locked(double dec, const char* label) const {
         const double phys_dec = dec - sync_offset_dec_degrees_;
         if (phys_dec < -90.0 || phys_dec > 90.0) {
@@ -2372,10 +2373,23 @@ public:
         std::lock_guard<std::mutex> handoff_lock(slew_handoff_mutex_);
         util::MotionClaim claim;
         std::string previous_slew_error;
+        double ra_hours = 0.0;
+        double dec_degrees = 0.0;
+        double phys_ra = 0.0;
+        double phys_dec = 0.0;
         {
             StateLock lock(lock_gate_);
             util::check_alt_az_slew_state(
                 kCommandLimits, GateChecks{*this, "SlewToAltAzAsync", /*fast_parked=*/false, /*refresh_site=*/false});
+            // The gate cached a site, and the conversion is arithmetic: done here, a target past the pole is refused
+            // by the call (InvalidValue), as on the other three initiators, not later through Slewing.
+            const auto converted = alt_az_to_ra_dec(altitude, azimuth, site_latitude_cached_, site_longitude_cached_,
+                                                    current_utc_time_locked());
+            ra_hours = converted.first;
+            dec_degrees = converted.second;
+            // Issue #3004: the Alt/Az is a sky point, so the GOTO takes the Sync offset off.
+            phys_ra = util::wrap_hours(ra_hours - sync_offset_ra_hours_);
+            phys_dec = physical_goto_dec_locked(dec_degrees, "SlewToAltAzAsync");
             refuse_goto_on_altitude_limit_locked("SlewToAltAzAsync");  // the same :MS1# as an equatorial GOTO
             previous_slew_error = last_slew_error_;
             claim_slew_locked();
@@ -2390,15 +2404,8 @@ public:
         }
 
         start_slew_body(claim, previous_slew_error, "Failed to start async Alt/Az slew",
-                        [this, altitude, azimuth, claim](util::OperationContext& ctx) {
+                        [this, ra_hours, dec_degrees, phys_ra, phys_dec, claim](util::OperationContext& ctx) {
                             run_slew_body(ctx, claim, "SlewToAltAzAsync", [&] {
-                                auto converted = alt_az_to_ra_dec(altitude, azimuth, site_latitude_cached_,
-                                                                  site_longitude_cached_, current_utc_time_locked());
-                                double ra_hours = converted.first;
-                                double dec_degrees = converted.second;
-                                // Issue #3004: the Alt/Az is a sky point, so the GOTO takes the Sync offset off.
-                                const double phys_ra = util::wrap_hours(ra_hours - sync_offset_ra_hours_);
-                                const double phys_dec = physical_goto_dec_locked(dec_degrees, "SlewToAltAzAsync");
                                 // The initiator already claimed both axes and published the state.
                                 prepare_slew_state_locked(ra_hours, dec_degrees, phys_ra, phys_dec, "SlewToAltAzAsync",
                                                           false);
