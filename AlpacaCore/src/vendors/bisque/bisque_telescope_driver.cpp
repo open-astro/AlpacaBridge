@@ -1700,8 +1700,7 @@ private:
     // True when the poll should ask TheSkyX whether an async slew is complete: one is in flight and no control-path
     // wait (SlewToCoordinates) is polling it already. The hold window is not read (decision 0022 rule 3, #2719).
     bool slew_poll_due_locked() const {
-        return slewing_cached_ && slew_waiters_ == 0 &&
-               !(manual_axis_slewing_[0] || manual_axis_slewing_[1]);
+        return slewing_cached_ && slew_waiters_ == 0 && !(manual_axis_slewing_[0] || manual_axis_slewing_[1]);
     }
 
     struct SlewWaitGuard {
