@@ -188,7 +188,8 @@ inline void reset() {
 
 /// The opaque handle the fake hands out for a slot.
 inline void* handle(int slot) {
-    return reinterpret_cast<void*>(static_cast<std::uintptr_t>(slot + 1) << 8U);  // NOLINT(performance-no-int-to-ptr)
+    return reinterpret_cast<void*>(static_cast<std::uintptr_t>(slot + 1)
+                                   << 8U);  // NOLINT(performance-no-int-to-ptr): an opaque handle, never dereferenced
 }
 
 inline int slot_of(const void* h) {

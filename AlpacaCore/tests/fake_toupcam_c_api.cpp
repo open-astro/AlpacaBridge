@@ -30,13 +30,18 @@ void* operator new(std::size_t size) {
         fake::allocation_failure_armed() = false;
         throw std::bad_alloc();
     }
-    if (void* p = std::malloc(size == 0 ? 1 : size)) {  // NOLINT(cppcoreguidelines-no-malloc)
+    if (void* p =
+            std::malloc(size == 0 ? 1 : size)) {  // NOLINT(cppcoreguidelines-no-malloc): the global allocator itself
         return p;
     }
     throw std::bad_alloc();
 }
-void operator delete(void* p) noexcept { std::free(p); }               // NOLINT(cppcoreguidelines-no-malloc)
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }  // NOLINT(cppcoreguidelines-no-malloc)
+void operator delete(void* p) noexcept {
+    std::free(p);
+}  // NOLINT(cppcoreguidelines-no-malloc): the global allocator itself
+void operator delete(void* p, std::size_t) noexcept {
+    std::free(p);
+}  // NOLINT(cppcoreguidelines-no-malloc): the global allocator itself
 
 extern "C" {
 
