@@ -68,6 +68,10 @@ void run_pulse_dispatch_failure_hook();
 // Process-wide; tests clear it afterwards.
 void set_pulse_release_hook(std::function<void()> hook);
 void run_pulse_release_hook();
+// Test-only (#2889): called by a pulse task at the start of each end-of-pulse stop attempt, before it takes the
+// lock that checks it still owns its axis, with no driver lock held. Default empty; process-wide; tests clear it.
+void set_pulse_stop_hook(std::function<void()> hook);
+void run_pulse_stop_hook();
 // open-astro#405: how often the pointing path re-samples discipline while a
 // client offset is armed on a host that was undisciplined at the write
 // (default 30 s; a test shortens it). Zero disables the re-sample.

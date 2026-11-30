@@ -237,6 +237,8 @@ constexpr int kMinPulseForRateVerifyMs = 1500;
 constexpr auto kRateVerifySettle = std::chrono::milliseconds(150);
 constexpr auto kRateVerifyMinWindow = std::chrono::milliseconds(300);
 constexpr auto kRateVerifyMaxWindow = std::chrono::milliseconds(3000);
+// A pulse long enough to verify outlasts the settle: its dispatch window is never negative.
+static_assert(std::chrono::milliseconds(kMinPulseForRateVerifyMs) > kRateVerifySettle);
 // AutoHome (home index sensor) constants — SynScan/EQMod ":q"/":W" extended
 // commands. Indexer reads: 0 = armed below the index, 0xFFFFFF = armed above,
 // anything else = the count at which the sensor edge latched.
@@ -2049,11 +2051,9 @@ public:
                         // does what the last applier left: the applier must stop a running offset first.
                         dec_offset_running_ = running;
                         try {
+                            // Holds the lock on every throw: it drops it only inside a stop-wait's sleep.
                             apply_dec_rate_offset_locked(lock);
                         } catch (const std::exception& e) {
-                            if (!lock.owns_lock()) {
-                                lock.lock();
-                            }
                             ALPACA_LOG_WARN("SkyWatcher",
                                             std::string("Pulse end: failed to apply the Dec rate offset: ") + e.what());
                             break;
@@ -2249,9 +2249,7 @@ public:
                 // can only shrink the remaining hold, never extend it -- so
                 // a window bigger than the pulse itself would let the axis
                 // overshoot its commanded on-time (round-1 review finding).
-                const auto dispatch_max_window = std::chrono::milliseconds(duration) > kRateVerifySettle
-                                                     ? std::chrono::milliseconds(duration) - kRateVerifySettle
-                                                     : std::chrono::milliseconds(0);
+                const auto dispatch_max_window = std::chrono::milliseconds(duration) - kRateVerifySettle;
                 verify_live_rate_or_rekick(kAxisRa, ra_restore_rate_deg_per_sec, ra_pulse_rate, ctx, may_resend_locked,
                                            dispatch_max_window);
                 verify_elapsed = clock_.now() - verify_start;
@@ -2296,17 +2294,16 @@ public:
                 // A pulse that ends on a faulted link or a restarted board only stops the axis: the stop stays
                 // ungated, the tracking-drive restore is a start. The Dec offset re-apply needs no gate here: its
                 // position read (refresh_position_cache_locked) already refuses a fault or a restarted board.
-                bool restore = restore_tracking;
-                bool faulted = false;
-                {
-                    StateLock lock(lock_gate_);
-                    if (lost_locked()) {
-                        return;
-                    }
-                    faulted = link_faulted_locked();
-                    restore = restore && !faulted && tracking_effectively_on_locked();
-                    restore_still_wanted = restore;
+                // One lock from the ownership check to the last write: nothing can take the axis between them.
+                // It is released only around the pulse-restore hook below, which re-checks after it.
+                detail::run_pulse_stop_hook();
+                StateLock lock(lock_gate_);
+                if (lost_locked()) {
+                    return;
                 }
+                const bool faulted = link_faulted_locked();
+                const bool restore = restore_tracking && !faulted && tracking_effectively_on_locked();
+                restore_still_wanted = restore;
                 // open-astro#821: the mirror case. A pulse dispatched with
                 // Tracking off, then Tracking=true landed mid-pulse; the end of
                 // the pulse must leave RA on the drive, not stop it. The drive
@@ -2315,15 +2312,9 @@ public:
                 // RA at the pulse rate. Decided and applied under one lock, so
                 // a Tracking=false after the read is the setter's stop to make
                 // (#770), not undone by this restart.
-                if (!restore && axis == kAxisRa && !faulted) {
-                    StateLock lock(lock_gate_);
-                    if (lost_locked()) {
-                        return;
-                    }
-                    if (tracking_effectively_on_locked()) {
-                        apply_ra_drive_locked(lock);
-                        return;
-                    }
+                if (!restore && axis == kAxisRa && !faulted && tracking_effectively_on_locked()) {
+                    apply_ra_drive_locked(lock);
+                    return;
                 }
                 // open-astro#1720: a RightAscensionRate written during the pulse can make the drive sub-floor. The
                 // same applier as Tracking=true and the not-restoring branch above stops RA and arms the duty
@@ -2339,10 +2330,6 @@ public:
                     stop_ra_if_tracking_off_locked();  // a Tracking=false inside the applier's stop-wait
                 };
                 if (restore) {
-                    StateLock lock(lock_gate_);
-                    if (lost_locked()) {
-                        return;
-                    }
                     if (ra_drive_needs_duty_locked()) {
                         restore_through_drive_applier(lock);
                         return;
@@ -2364,16 +2351,11 @@ public:
                     // the dispatch above, for the same reason, and skipped
                     // on the same boards. Each write in a lock that checks the
                     // pulse still owns RA; the hook between them runs unlocked.
-                    {
-                        StateLock lock(lock_gate_);
-                        if (lost_locked()) {
-                            return;
-                        }
-                        proto.set_step_period(kAxisRa, tracking_step_period_for(ra_restore_rate_deg_per_sec),
-                                              /*with_readback=*/false);
-                    }
+                    proto.set_step_period(kAxisRa, tracking_step_period_for(ra_restore_rate_deg_per_sec),
+                                          /*with_readback=*/false);
+                    lock.unlock();
                     detail::run_pulse_restore_hook();
-                    StateLock lock(lock_gate_);
+                    lock.lock();
                     if (lost_locked()) {
                         return;
                     }
@@ -2411,20 +2393,12 @@ public:
                 } else if (restore) {
                     // Reversed pulse, or a hemisphere change mid-pulse: full
                     // stop-and-restart back to the drive rate.
-                    StateLock lock(lock_gate_);
-                    if (lost_locked()) {
-                        return;
-                    }
                     applied_ra_restore_rate = restart_ra_in_current_direction_locked(lock);
                 } else {
                     // Zero the dead-reckoning rate: this direct stop bypasses
                     // stop_axis_and_wait_locked, and a stale rate kept the
                     // reads drifting after the pulse ended (ConformU 4.5 pulse
                     // displacement tests read phantom motion).
-                    StateLock lock(lock_gate_);
-                    if (lost_locked()) {
-                        return;
-                    }
                     proto.stop_motion(axis);
                     // Fold the motion since the last anchor into the model first: with the rate
                     // zeroed the getters serve the cached angle until the next status poll, and
@@ -7829,6 +7803,29 @@ void run_pulse_dispatch_failure_hook() {
     {
         std::lock_guard<std::mutex> lock(probe_mutex());
         hook = pulse_dispatch_failure_hook_slot();
+    }
+    if (hook) {
+        hook();
+    }
+}
+
+namespace {
+std::function<void()>& pulse_stop_hook_slot() {
+    static std::function<void()> hook;
+    return hook;
+}
+}  // namespace
+
+void set_pulse_stop_hook(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(probe_mutex());
+    pulse_stop_hook_slot() = std::move(hook);
+}
+
+void run_pulse_stop_hook() {
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(probe_mutex());
+        hook = pulse_stop_hook_slot();
     }
     if (hook) {
         hook();
