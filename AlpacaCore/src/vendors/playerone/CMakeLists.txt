@@ -46,6 +46,7 @@ if(ALPACACORE_ENABLE_PLAYERONE)
         playerone_pw_wrapper.cpp
         playerone_filterwheel_driver.cpp
         playerone_catalog.cpp
+        playerone_camera_listing.cpp
     )
 
     add_library(alpacacore_playerone STATIC ${PLAYERONE_SOURCES})
