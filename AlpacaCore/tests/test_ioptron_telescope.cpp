@@ -4873,6 +4873,49 @@ TEST_CASE("iOptron async landing gate - a GOTO that came to rest far from the ta
     driver->set_connected(false);
 }
 
+// A Sync near one pole leaves a 2 degree Dec offset; a GOTO near the other pole then asks the mount for a physical Dec
+// past +-90. The wrapper clamps the :Sd write to the pole, the mount moves there, and the landing gate fails the GOTO
+// 1.5 degrees short. A target the offset model cannot reach is refused with InvalidValue before the mount moves.
+// Falsified by: ioptron_telescope_driver.cpp slew_to_coordinates_async() dispatching phys_dec = dec - offset with no
+// range check (the InvalidValue and :MS1# checks fail).
+TEST_CASE("iOptron Telescope Driver - a GOTO whose Sync-corrected Dec is past the pole is refused before the mount moves",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    struct Pole {
+        double mount_dec, sync_dec, goto_dec;
+    };
+    const auto pole = GENERATE(Pole{86.0, 88.0, -89.5}, Pole{-86.0, -88.0, 89.5});
+    CAPTURE(pole.mount_dec, pole.sync_dec, pole.goto_dec);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+
+    mount.set_position(12.0, pole.mount_dec);
+    driver->sync_to_coordinates(12.0, pole.sync_dec);
+    std::string refusal;
+    int code = 0;
+    try {
+        driver->slew_to_coordinates_async(12.0, pole.goto_dec);
+    } catch (const alpacacore::AlpacaException& e) {
+        refusal = e.what();
+        code = e.error_code();
+    }
+    if (refusal.empty() && wait_for_goto_dispatch(mount)) {
+        for (const auto& cmd : mount.commands()) {
+            if (cmd.rfind(":Sd", 0) == 0) UNSCOPED_INFO("sent to the mount: " << cmd);
+        }
+        advance_polling(clock, std::chrono::seconds(5));
+        poll_ticks(clock, 2);
+        UNSCOPED_INFO("client sees Slewing failure: '" << slewing_failure(*driver) << "'");
+    }
+    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(mount.count(":MS1#") == 0);
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron async landing gate - a failed position read keeps Slewing true",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/300.0);  // off the target, inside the far miss
