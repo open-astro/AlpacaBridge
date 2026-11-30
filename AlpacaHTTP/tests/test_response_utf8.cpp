@@ -18,8 +18,12 @@
 #include <alpacahttp/response.h>
 #include <alpacahttp/wifi_manager.h>
 
+#include <cstdint>
 #include <iostream>
+#include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
 
 #include "test_assert.h"
 
@@ -155,6 +159,37 @@ int main() {
         EXPECT(head.find("DENY") == std::string::npos);
         EXPECT(head.find("'none'") == std::string::npos);
         EXPECT(head.find("nosniff") == std::string::npos);
+    }
+
+    {
+        // case: HTTP responses serialize default and caller-supplied reason phrases
+        constexpr std::pair<std::uint16_t, std::string_view> statuses[]{
+            {200, "OK"},
+            {400, "Bad Request"},
+            {404, "Not Found"},
+            {405, "Method Not Allowed"},
+            {500, "Internal Server Error"},
+            {501, "Not Implemented"},
+            {599, "Unknown"},
+        };
+
+        Response response;
+        for (const auto& [status, phrase] : statuses) {
+            response.set_status(status);
+            const auto line = "HTTP/1.1 " + std::to_string(status) + " " + std::string(phrase) + "\r\n";
+            EXPECT(response.to_header_string().starts_with(line));
+        }
+        response.set_status(202, "Accepted");
+        EXPECT(response.to_header_string().starts_with("HTTP/1.1 202 Accepted\r\n"));
+    }
+
+    {
+        // case: HTTP response serialization appends the shared body at the selected offset
+        const auto tail = std::make_shared<const std::string>("ignored-suffix");
+        Response response;
+        response.set_body("head", tail, 7);
+        EXPECT(response.get_header("content-length") == "11");
+        EXPECT(response.to_string().ends_with("\r\n\r\nhead-suffix"));
     }
 
     std::cout << "PASS\n";
