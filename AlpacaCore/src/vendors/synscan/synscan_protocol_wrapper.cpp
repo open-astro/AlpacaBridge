@@ -154,8 +154,8 @@ std::string probe_synscan_port(const std::string& port_path) {
 // unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
 // ttyUSB namespace -- not just SynScan-shaped USB-serial hardware. Filters
 // the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_synscan_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_synscan_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, synscan_usb_tokens());
 }
@@ -181,16 +181,24 @@ bool synscan_candidate_free(const std::string& resolved, const std::string& name
     return true;
 }
 
+SynScanScanHooks& scan_hooks() {
+    static SynScanScanHooks hooks;
+    return hooks;
+}
+
 } // anonymous namespace
 
+void set_synscan_scan_hooks_for_testing(SynScanScanHooks hooks) { scan_hooks() = std::move(hooks); }
+
 std::vector<SynScanPortInfo> enumerate_synscan_ports() {
+    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
     std::vector<SynScanPortInfo> results;
 
     // Resolved (canonical) paths already probed via by-id, so the raw-node
     // pass below never re-opens a port the by-id pass already tried.
     std::set<std::string> probed;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -235,14 +243,14 @@ std::vector<SynScanPortInfo> enumerate_synscan_ports() {
     // resolved canonical path so a port already tried via by-id isn't opened
     // a second time.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code canon_ec;
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_synscan_candidate(resolved)) continue;
+        if (!raw_port_looks_like_synscan_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         if (!synscan_candidate_free(resolved, "", results)) continue;
 
@@ -265,26 +273,23 @@ namespace {
 
 // Wire bytes for the TRACE log: the protocol mixes ASCII commands with raw
 // binary bytes (model id, echo payload), so escape anything non-printable.
-std::string printable(const std::string& bytes) {
+// Escapes in place: the copy is the parameter, so no local is left for an exception to clean up.
+std::string printable(std::string bytes) {
     static constexpr char kHex[] = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(bytes.size());
-    for (const unsigned char c : bytes) {
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        const auto c = static_cast<unsigned char>(bytes[i]);
         if (c >= 0x20 && c < 0x7f) {
-            out.push_back(static_cast<char>(c));
-        } else {
-            out += "\\x";
-            out.push_back(kHex[c >> 4]);
-            out.push_back(kHex[c & 0x0F]);
+            continue;
         }
+        const char escaped[] = {'\\', 'x', kHex[c >> 4], kHex[c & 0x0F]};
+        bytes.replace(i, 1, escaped, sizeof(escaped));
+        i += sizeof(escaped) - 1;
     }
-    return out;
+    return bytes;
 }
 
+// The caller has checked that value holds offset + 2 bytes.
 int parse_hex_pair(std::string_view value, std::size_t offset) {
-    if (offset + 2 > value.size()) {
-        return 0;
-    }
     int result = 0;
     std::istringstream iss(std::string(value.substr(offset, 2)));
     iss >> std::hex >> result;
@@ -540,19 +545,14 @@ public:
 
     int get_model_id() {
         // "m" returns chr(model) & "#" — a single binary byte.
+        // A binary read returns its one byte or throws.
         std::string response = send_command("m", true, 0, 1);
-        if (response.empty()) {
-            return -1;
-        }
         return static_cast<unsigned char>(response[0]);
     }
 
     bool is_aligned() {
         // "J" returns chr(1)/chr(0) (ASCII '1'/'0' on some firmware) & "#".
-        std::string response = send_command("J", true, 0, 1);
-        if (response.empty()) {
-            throw AlpacaException("Empty reply to SynScan alignment query", AlpacaError::DriverException);
-        }
+        std::string response = send_command("J", true, 0, 1);  // one byte, or it throws
         const unsigned char ch = static_cast<unsigned char>(response[0]);
         // Aligned is chr(1) or ASCII '1', not aligned chr(0) or ASCII '0'.
         // Any other byte is no answer, not "not aligned": the host clock
@@ -578,10 +578,7 @@ public:
 
     char get_pointing_state() {
         // "p" returns a single byte & "#".
-        std::string response = send_command("p", true, 0, 1);
-        if (response.empty()) {
-            return 'U';
-        }
+        std::string response = send_command("p", true, 0, 1);  // one byte, or it throws
         return response[0];
     }
 
@@ -739,10 +736,7 @@ public:
         // "w" returns 8 binary bytes & "#" — degree/minute/second/sign values of
         // 10, 13 or 35 would otherwise be eaten by the text framing (CR/LF strip
         // and '#' terminator detection) and corrupt the parsed coordinates.
-        std::string response = send_command("w", true, 0, 8);
-        if (response.size() < 8) {
-            throw AlpacaException("Invalid SynScan location response");
-        }
+        std::string response = send_command("w", true, 0, 8);  // eight bytes, or it throws
         auto to_u8 = [&](std::size_t index) {
             return static_cast<unsigned char>(response[index]);
         };
@@ -777,10 +771,7 @@ public:
     TimeInfo get_time() {
         // "h" returns 8 binary bytes & "#" — hour/minute/second/day values of
         // 10, 13 or 35 would otherwise be eaten by the text framing.
-        std::string response = send_command("h", true, 0, 8);
-        if (response.size() < 8) {
-            throw AlpacaException("Invalid SynScan time response");
-        }
+        std::string response = send_command("h", true, 0, 8);  // eight bytes, or it throws
         auto to_u8 = [&](std::size_t index) {
             return static_cast<unsigned char>(response[index]);
         };

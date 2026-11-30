@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <exception>
@@ -33,6 +34,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -766,4 +768,68 @@ TEST_CASE("SynScan host clock - a stepped call held in real time does not age th
     // The call never parked, so the clock must not have moved at all (the paused poll is a parked waiter, but it is
     // not the call): a bounded rate would still latch the loss on a call held for 13 s.
     CHECK(rig.clock.now() - start < milliseconds(50));
+}
+
+TEST_CASE("SynScan host clock - a re-sync whose clock write fails logs it and writes nothing", "[synscan][clock]") {
+    TrustGuard trust(true);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    REQUIRE(rig.handset.count('H') == 1);
+    struct ClearFault {
+        ~ClearFault() { sc::SynScanProtocolWrapper::instance().set_send_fault_for_testing({}); }
+    } clear_fault;
+    sc::SynScanProtocolWrapper::instance().set_send_fault_for_testing(
+        [](const std::string& command) { return !command.empty() && command[0] == 'H' ? EHOSTUNREACH : 0; });
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(false));
+    CHECK(rig.handset.count('H') == 1);  // the second write never left the host
+    CHECK(log.count(alpacacore::logging::LogLevel::Warn,
+                    "Host clock stepped by 5000 ms; the mount clock re-sync failed, the mount clock is left as it "
+                    "was: Failed to send command to mount") == 1);
+}
+
+TEST_CASE("SynScan host clock - a re-sync gives up once the mount has moved for the whole motion bound",
+          "[synscan][clock]") {
+    TrustGuard trust(false);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    rig.driver->move_axis(0, 0.5);
+    trust.set(true);
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::BecameTrusted, milliseconds(0)});
+    const auto body = log.wait_for_motion_waiter(kBound);
+    REQUIRE(body.has_value());
+    REQUIRE(rig.clock.wait_for_waiter_thread(*body, kBound));
+    // The MoveAxis is renewed inside its 60 s cap, so the mount moves for the whole bound; one-second steps let the
+    // re-sync look at every poll.
+    const auto bound_s = std::chrono::duration_cast<std::chrono::seconds>(alpacacore::util::kHostClockResyncMotionBound);
+    for (long s = 1; s <= bound_s.count() + 5 && rig.done.size() == 0; ++s) {
+        if (s % 30 == 0) rig.driver->move_axis(0, 0.5);
+        rig.clock.advance(std::chrono::seconds(1));
+        (void)rig.clock.wait_for_woken_settled(milliseconds(200));
+    }
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(false));
+    CHECK(rig.handset.count('H') == 0);
+    CHECK(log.count(alpacacore::logging::LogLevel::Warn, "so the re-sync gives up") == 1);
+    rig.driver->move_axis(0, 0.0);
+}
+
+TEST_CASE("SynScan host clock - a done hook that throws does not escape the re-sync body", "[synscan][clock]") {
+    TrustGuard trust(true);
+    Rig rig(true);
+    rig.connect();
+    std::atomic<int> calls{0};
+    sc::set_clock_resync_done_hook_for_testing(*rig.driver, [&calls](bool) {
+        ++calls;
+        throw std::runtime_error("done hook");
+    });
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
+    REQUIRE(alpacacore::test::wait_until([&] { return calls.load() == 1; }, kBound));
+    // The body ended normally: the next host clock change starts another one, which writes the clock again.
+    sc::set_clock_resync_done_hook_for_testing(*rig.driver, [this_rig = &rig](bool wrote) { this_rig->done.record(wrote); });
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
+    CHECK(rig.handset.count('H') == 3);
 }

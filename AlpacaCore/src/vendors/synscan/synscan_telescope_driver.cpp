@@ -209,13 +209,10 @@ uint32_t encode_angle(double degrees, int bits) {
     return raw;
 }
 
+// A raw field is at most `bits` wide (parse_axis_pair_response keeps 6 or 4 hex digits), so the result is below 24.
 double decode_ra_hours(uint32_t raw, int bits) {
     const double denom = bits == 24 ? 16777216.0 : 65536.0;
-    double hours = (static_cast<double>(raw) / denom) * 24.0;
-    if (hours >= 24.0) {
-        hours -= 24.0;
-    }
-    return hours;
+    return (static_cast<double>(raw) / denom) * 24.0;
 }
 
 uint32_t encode_ra_raw(double hours, int bits) { return encode_angle(util::wrap_hours(hours) * kHoursToDegrees, bits); }
@@ -767,8 +764,9 @@ public:
             throw;
         }
         if (!sent) {
-            check_connected();
-            return;
+            // The turn found the link down (the owns check is the connection check), so this is check_connected()'s
+            // refusal.
+            throw AlpacaException("Not connected to SynScan mount", AlpacaError::NotConnected);
         }
         // The `T` write ends a running RA pulse's variable-rate move (the tracking command alone ends it), so the
         // estimate keeps only what that pulse drove up to now (#2595).
@@ -1166,9 +1164,7 @@ public:
         {
             std::unique_lock<std::mutex> lock(mutex_);
             check_connected();
-            if (parked_ || parking_) {
-                return;  // ASCOM: Park on a parked (or parking) mount is harmless.
-            }
+            // Still not parked or parking: only a Park sets either, and initiator_mutex_ keeps every other one out.
             if (!park_position_set_) {
                 store_park_position(lock);
             }
@@ -1238,7 +1234,7 @@ public:
                         parking_ = false;
                     }
                 };
-                hooks.dispatch = [&] {
+                const auto dispatch = [&] {
                     if (park_altaz) {
                         do_slew_to_altaz_locked(park_target_second, park_target_first, lock,
                                                 [&ctx] { return !slot_stopped(&ctx); });
@@ -1247,11 +1243,11 @@ public:
                             park_target_first, park_target_second, lock, [&ctx] { return !slot_stopped(&ctx); }, false);
                     }
                 };
-                hooks.poll_slewing = [&] {
+                const auto poll_slewing = [&] {
                     return poll_hardware_slewing_locked(lock, true, std::nullopt,
                                                         [&ctx] { return slot_stopped(&ctx); });
                 };
-                hooks.stop_tracking = [&] {
+                const auto stop_tracking = [&] {
                     if (!send_in_turn(
                             lock, [&] { return !superseded(); },
                             [] { SynScanProtocolWrapper::instance().set_tracking_mode(0); }) ||
@@ -1269,7 +1265,7 @@ public:
                 double landed_miss_arcsec = 0.0;
                 double landed_first_arcsec = 0.0;   // RA or azimuth, unprojected
                 double landed_second_arcsec = 0.0;  // Dec or altitude
-                hooks.repeat_allowed = [&] {
+                const auto repeat_allowed = [&] {
                     return goto_repeat_allowed_locked(
                         landed_miss_arcsec, landed_first_arcsec, landed_second_arcsec, [&](double a, double b) {
                             return park_altaz
@@ -1279,7 +1275,7 @@ public:
                                                                          park_target_second);
                         });
                 };
-                hooks.verify_at_target = [&]() -> std::string {
+                const auto verify_at_target = [&]() -> std::string {
                     const RawSample raw =
                         without_lock(lock, [this] { return sample_raw(use_precise_commands_, true); });
                     if (superseded()) {
@@ -1316,7 +1312,7 @@ public:
                     ALPACA_LOG_WARN("SynScan", message);
                     return message;
                 };
-                hooks.complete = [&] {
+                const auto complete = [&] {
                     if (superseded()) {
                         return;
                     }
@@ -1332,6 +1328,14 @@ public:
                     parked_ = true;
                     parking_ = false;
                 };
+                // Held by reference: each lambda lives to the end of this body, past run_park_slew(), and a
+                // reference fits std::function's own storage, so the assignment allocates nothing.
+                hooks.dispatch = std::ref(dispatch);
+                hooks.poll_slewing = std::ref(poll_slewing);
+                hooks.stop_tracking = std::ref(stop_tracking);
+                hooks.repeat_allowed = std::ref(repeat_allowed);
+                hooks.verify_at_target = std::ref(verify_at_target);
+                hooks.complete = std::ref(complete);
                 util::run_park_slew(ctx, lock, clock_, slew_settle_time_seconds_, hooks);
             },
             displaced,
@@ -1637,8 +1641,6 @@ public:
                     SynScanProtocolWrapper::instance().move_axis_variable_rate(axis, 0.0);
                 } catch (const std::exception& e) {
                     stop_error = e.what();
-                } catch (...) {
-                    stop_error = "unknown error";
                 }
                 if (!stop_error.empty()) {
                     ALPACA_LOG_ERROR("SynScan", "PulseGuide stop after a cancelled pulse failed on axis " +
@@ -1722,8 +1724,6 @@ public:
                     stopped = true;
                 } catch (const std::exception& e) {
                     last_error = e.what();
-                } catch (...) {
-                    last_error = "unknown error";
                 }
                 if (!stopped && !ctx.wait_for(std::chrono::milliseconds(100))) {
                     break;
@@ -1899,18 +1899,6 @@ public:
                         last_slew_error_ = std::string("SlewToCoordinatesAsync failed: ") + ex.what();
                     }
                     ALPACA_LOG_WARN("SynScan", std::string("Async slew dispatch failed: ") + ex.what());
-                } catch (...) {
-                    if (ctx.stop_reason() == util::StopReason::Superseded) {
-                        ALPACA_LOG_WARN("SynScan", "Superseded slew dispatch failed with unknown exception");
-                        return;
-                    }
-                    set_slewing_locked(false);
-                    slew_hold_.clear();
-                    position_override_until_ = util::TaskClock::clock::time_point::min();
-                    if (ctx.stop_reason() == util::StopReason::None) {
-                        last_slew_error_ = "SlewToCoordinatesAsync failed with an unknown error";
-                    }
-                    ALPACA_LOG_WARN("SynScan", "Async slew dispatch failed with unknown exception");
                 }
             },
             displaced,
@@ -2042,10 +2030,8 @@ public:
                 const auto send_stop = [&] {
                     return send_in_turn(lock, owns, [&stop_error] { stop_error = stop_park_slew_wire(); });
                 };
-                if (!send_stop()) {
-                    check_connected();
-                    stop_error = "the stop was not sent";
-                }
+                // Always sent: connected_ turns false only under initiator_mutex_, which Unpark holds.
+                (void)send_stop();
                 if (stop_error.empty()) {
                     // Verified, resent while unverified, as AbortSlew's (#2412).
                     const auto verified = stop_verification_locked(lock, owns, [&] { (void)send_stop(); }, nullptr);
@@ -2148,22 +2134,21 @@ public:
         int restore_mode = 0;
         bool rate_sent = false;  // the rate command returned: its outcome is known, whatever the restore does
         try {
-            if (!send_in_turn(
-                    lock,
-                    [&] {
-                        restore_mode = !moving && axis == 0 ? tracking_mode_cached_ : 0;
-                        return (!claim || !claim_lost_locked(*claim)) && connected_;
-                    },
-                    [&] {
-                        protocol.move_axis_variable_rate(axis, moving ? rate : 0.0);
-                        rate_sent = true;
-                        if (restore_mode > 0) {
-                            protocol.set_tracking_mode(restore_mode);
-                        }
-                    })) {
-                check_connected();
-                return;  // overtaken before its turn (disconnect): the rate was never sent
-            }
+            // Always sent: a claim is lost and connected_ turns false only by an initiator or a disconnect, and each
+            // takes initiator_mutex_, which MoveAxis holds.
+            (void)send_in_turn(
+                lock,
+                [&] {
+                    restore_mode = !moving && axis == 0 ? tracking_mode_cached_ : 0;
+                    return (!claim || !claim_lost_locked(*claim)) && connected_;
+                },
+                [&] {
+                    protocol.move_axis_variable_rate(axis, moving ? rate : 0.0);
+                    rate_sent = true;
+                    if (restore_mode > 0) {
+                        protocol.set_tracking_mode(restore_mode);
+                    }
+                });
             if (moving) {
                 // The rate has landed and mutex_ has been held since: the pulse body on this axis, queued behind this
                 // turn or parked in its wait, has not run in between. It now sends this axis nothing; on a failed
@@ -2256,10 +2241,6 @@ public:
                     if (stop_error.empty()) {
                         stop_error = ex.what();
                     }
-                } catch (...) {
-                    if (stop_error.empty()) {
-                        stop_error = "unknown exception";
-                    }
                 }
             };
             // The stops and the tracking restore go out in one wire turn: after anything an older body is committed
@@ -2290,10 +2271,8 @@ public:
                         }
                     });
             };
-            if (!send_stops()) {
-                check_connected();
-                stop_error = "the stops were not sent";
-            }
+            // Always sent: connected_ turns false only under initiator_mutex_, which AbortSlew holds.
+            (void)send_stops();
             if (stop_error.empty() && was_moving) {
                 // A resend that fails is logged; the reads after it decide (util::run_verified_stop's rule).
                 const auto resend = [&] {
@@ -2396,10 +2375,9 @@ private:
         if (!utc_offset_.valid()) {
             std::chrono::system_clock::time_point mount_utc;
             try {
+                // Only the connect calls this, under transition_mutex_ and before Connected is true, so no UTCDate
+                // write or clock re-sync can land during the read.
                 TimeInfo info = without_lock(lock, [] { return SynScanProtocolWrapper::instance().get_time(); });
-                if (utc_offset_.valid()) {
-                    return;  // a write landed during the read; it is newer than this reading
-                }
                 timezone_offset_minutes_ = info.timezone_offset_minutes;
                 timezone_offset_valid_ = true;
                 dst_observed_ = info.dst_enabled;
@@ -2739,7 +2717,7 @@ private:
         // handset is asked, with mutex_ released.
         void check_tracking() const {
             driver.refresh_tracking_mode_locked(lock);
-            if (!driver.get_tracking_locked(lock)) {
+            if (!driver.tracking_on_locked()) {
                 throw AlpacaException(std::string(who) + " requires Tracking to be true",
                                       AlpacaError::InvalidOperation);
             }
@@ -2858,6 +2836,13 @@ private:
         int mode = 0;
         bool restored = false;
     };
+    // One cap body's stop: what its hooks need, held by the body for the life of run_motion_deadline().
+    struct CapStop {
+        int axis;
+        std::uint64_t move_id;
+        util::OperationContext& ctx;
+        CapStopRestore& restore;
+    };
 
     // True while the cap body of `axis` still owns its move: connected, not cancelled or superseded, the axis still
     // jogging and no newer MoveAxis on it (decision 0016 rule 6). Caller holds mutex_.
@@ -2869,8 +2854,9 @@ private:
     void run_move_axis_cap(int axis, util::HoldWindow window, std::uint64_t move_id, util::OperationContext& ctx) {
         const std::string expired = move_axis_cap_ran_text(axis) + "; the driver stopped it";
         CapStopRestore restore;
+        const CapStop stop{axis, move_id, ctx, restore};
         try {
-            util::run_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(axis, move_id, ctx, restore), expired);
+            util::run_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(stop), expired);
         } catch (const AlpacaException& ex) {
             keep_move_axis_cap_outcome(axis, move_id, ctx, restore, expired, ex);
         }
@@ -2882,10 +2868,14 @@ private:
     // reads that axis alone: the handset's GOTO flag is the whole mount's and reads false during a jog, and the
     // position is the axis's own coordinate (azimuth and altitude on an alt-az mount, RA and Dec otherwise) with the
     // other field pinned, so the other axis jogging on never reads as this axis moving.
-    util::StopVerifyHooks move_axis_cap_hooks(int axis, std::uint64_t move_id, util::OperationContext& ctx,
-                                              CapStopRestore& restore) {
+    // Each hook captures at most two words, so it fits std::function's own storage and no assignment below allocates.
+    util::StopVerifyHooks move_axis_cap_hooks(const CapStop& stop) {
         util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, move_id, &ctx, &restore] {
+        hooks.send_stop = [this, &stop] {
+            const int axis = stop.axis;
+            const std::uint64_t move_id = stop.move_id;
+            util::OperationContext& ctx = stop.ctx;
+            CapStopRestore& restore = stop.restore;
             std::unique_lock<std::mutex> lock(mutex_);
             const auto owns = [&] { return move_axis_cap_owns_locked(axis, move_id, ctx); };
             if (!owns()) return;
@@ -2912,7 +2902,7 @@ private:
             const bool moving = SynScanProtocolWrapper::instance().is_goto_in_progress();
             return util::MotionStatusReading{moving, clock_.now()};
         };
-        hooks.read_position = [this, axis]() -> std::optional<util::PositionReading> {
+        hooks.read_position = [this, axis = stop.axis]() -> std::optional<util::PositionReading> {
             if (closing_.load()) return std::nullopt;
             const bool precise = use_precise_commands_;  // fixed at construction
             const int bits = precise ? 24 : 16;
@@ -3051,8 +3041,6 @@ private:
                     SynScanProtocolWrapper::instance().move_axis_variable_rate(static_cast<int>(axis), 0.0);
                 } catch (const std::exception& e) {
                     errors[axis] = e.what();
-                } catch (...) {
-                    errors[axis] = "unknown error";
                 }
             }
         });
@@ -3198,8 +3186,6 @@ private:
                 SynScanProtocolWrapper::instance().set_tracking_mode(restore_mode);
             } catch (const std::exception& e) {
                 restore_error = e.what();
-            } catch (...) {
-                restore_error = "unknown exception";
             }
         }
         return stop_error;
@@ -3460,9 +3446,8 @@ private:
                     stop_error = stop_and_restore_tracking_wire(restore_mode, restore_error);
                 });
         };
-        if (!send_stop()) {
-            return;
-        }
+        // Always sent: the refused initiator holds initiator_mutex_, under which alone connected_ turns false.
+        (void)send_stop();
         note_tracking_restore_locked(stop_error, restore_error, restore_mode, "refused slew start");
         if (stop_error.empty()) {
             // Verified, resent while unverified (#2412).
@@ -4406,20 +4391,6 @@ private:
                 return true;
             }
             // Keep last known state if polling times out.
-        } catch (...) {
-            if (lost && lost()) {
-                return slewing_cached_;
-            }
-            if (propagate_error) {
-                const int failures = ++park_poll_failures_;
-                if (failures >= kParkPollFailureThreshold) {
-                    throw;
-                }
-                ALPACA_LOG_WARN("SynScan", "Park slew status poll failed (" + std::to_string(failures) + "/" +
-                                               std::to_string(kParkPollFailureThreshold) + ")");
-                return true;
-            }
-            // Keep last known state if polling times out.
         }
         if (was_slewing && !slewing_cached_) {
             guide_position_valid_ =
@@ -4494,15 +4465,8 @@ private:
         }
     }
 
-    bool get_tracking_locked(std::unique_lock<std::mutex>& lock) const {
-        if (!tracking_mode_valid_) {
-            const uint64_t generation = tracking_mode_generation_;
-            const int mode = without_lock(lock, [] { return SynScanProtocolWrapper::instance().get_tracking_mode(); });
-            if (tracking_mode_generation_ == generation) {  // else a write during the read is newer than it
-                tracking_mode_cached_ = mode;
-            }
-            tracking_mode_valid_ = true;
-        }
+    // After refresh_tracking_mode_locked(), which leaves the cache valid or throws.
+    bool tracking_on_locked() const {
         return tracking_mode_cached_ != 0 && !ra_stop_unconfirmed_;
     }
 
@@ -5106,8 +5070,6 @@ private:
             });
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("SynScan", std::string("Could not start the mount clock re-sync: ") + e.what());
-        } catch (...) {
-            ALPACA_LOG_WARN("SynScan", "Could not start the mount clock re-sync");
         }
     }
 
@@ -5233,8 +5195,6 @@ private:
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("SynScan",
                             why + "; the mount clock re-sync failed, the mount clock is left as it was: " + e.what());
-        } catch (...) {
-            ALPACA_LOG_WARN("SynScan", why + "; the mount clock re-sync failed, the mount clock is left as it was");
         }
     }
 
@@ -5574,10 +5534,8 @@ void set_clock_resync_done_hook_for_testing(TelescopeDriver& driver, std::functi
 }
 
 int clock_resync_starts_for_testing(const TelescopeDriver& driver) {
-    if (const auto* synscan = dynamic_cast<const SynScanTelescopeDriver*>(&driver)) {
-        return synscan->clock_resync_starts_for_testing();
-    }
-    return 0;
+    const auto* synscan = dynamic_cast<const SynScanTelescopeDriver*>(&driver);
+    return synscan != nullptr ? synscan->clock_resync_starts_for_testing() : 0;
 }
 
 void set_connect_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
