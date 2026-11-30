@@ -1332,8 +1332,8 @@ public:
         // (run_abort_verify()), started as this call returns.
         lock.lock();
         if (session == session_) {
-            abort_verify_owed_ = AbortVerifyRequest{{axes_were_active[0], axes_were_active[1]}, session,
-                                                    abort_verify_epoch_};
+            abort_verify_owed_ =
+                AbortVerifyRequest{{axes_were_active[0], axes_were_active[1]}, session, abort_verify_epoch_};
             abort_verify_pending_ = abort_verify_owed_;
         }
     }
@@ -2764,7 +2764,8 @@ private:
     std::function<void()> stop_sent_hook_;      // guarded by test_hook_mutex_
     std::function<void()> move_axis_cap_before_start_hook_;  // guarded by test_hook_mutex_
     std::function<void()> motion_start_hook_;                // guarded by test_hook_mutex_
-    std::function<void(const char*)> abort_verify_hook_;     // guarded by test_hook_mutex_ (#2966)
+    // #2966: guarded by test_hook_mutex_.
+    std::function<void(const char*)> abort_verify_hook_;
 
     double site_latitude_ = 0.0;
     double site_longitude_ = 0.0;
@@ -2828,7 +2829,7 @@ private:
     // The request of the check that has not ended yet (pending or running), so a second AbortSlew takes it over and
     // does not drop an unverified stop. Under mutex_.
     std::optional<AbortVerifyRequest> abort_verify_owed_;
-    uint64_t abort_verify_epoch_ = 0;                         // under mutex_
+    uint64_t abort_verify_epoch_ = 0;  // under mutex_
     util::OperationGeneration abort_verify_generation_;
     util::AsyncOperation abort_verify_{"Bisque AbortSlew stop check", abort_verify_generation_, clock_};
 
