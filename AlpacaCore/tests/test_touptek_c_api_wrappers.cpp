@@ -1,0 +1,146 @@
+// AlpacaCore
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaCore.
+//
+// AlpacaCore is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+// The ToupTek SDK wrapper (ToupcamFamilySDK over the Toupcam_* traits of touptek_sdk_wrapper.cpp) over the fake C API
+// of fake_toupcam_c_api.h (issue #2903), and the fake's own cases. The driver cases replace the wrapper whole with
+// FakeToupTekSDK, so these and test_altair_c_api_wrappers.cpp are the only cases that run the binding through a
+// brand's production traits. Built into alpacacore_touptek_c_api_tests, which links no vendor library.
+
+#include <alpacacore/vendor/touptek/touptek_sdk_wrapper.h>
+#include <toupcam.h>
+
+#include <stdexcept>
+
+#include "../src/vendors/touptek/toupcam_family_sdk.h"
+#include "catch2_compat.h"
+#include "fake_toupcam_c_api.h"
+#include "toupcam_family_c_api_cases.h"
+
+namespace {
+
+namespace cases = alpacacore::test::toupcam_family_cases;
+namespace fake = alpacacore::test::fake_toupcam_c;
+using alpacacore::vendor::touptek::ToupTekSDK;
+using alpacacore::vendor::touptek::ToupTekSDKWrapper;
+
+struct ToupcamBrand {
+    static constexpr const char* kPrefix = "Toupcam";
+    static ToupTekSDK& sdk() { return ToupTekSDKWrapper::instance(); }
+#define TOUPCAM_BRAND_CONSTANT(name) static constexpr auto name = TOUPCAM_##name;
+    ALPACACORE_TOUPCAM_FAMILY_CONSTANTS(TOUPCAM_BRAND_CONSTANT)
+#undef TOUPCAM_BRAND_CONSTANT
+};
+
+HToupcam raw(int slot) { return static_cast<HToupcam>(fake::handle(slot)); }
+
+}  // namespace
+
+TEST_CASE("FakeToupcamCApi - a per-device call needs an open listed unit, and a scripted code wins",
+          "[touptek][fake-toupcam-c]") {
+    fake::reset();
+    auto& unit = cases::add_unit("Cam", "id-a", TOUPCAM_FLAG_MONO);
+    int value = 0;
+    CHECK(Toupcam_get_Option(raw(5), TOUPCAM_OPTION_FAN, &value) == fake::kE_INVALIDARG);  // never handed out
+    CHECK(Toupcam_get_Option(raw(0), TOUPCAM_OPTION_FAN, &value) == fake::kE_INVALIDARG);  // not open
+    const HToupcam h = Toupcam_Open("id-a");
+    REQUIRE(h == raw(0));
+    CHECK(Toupcam_Open("id-a") == nullptr);  // one handle per device
+    CHECK(Toupcam_Open("id-none") == nullptr);
+    CHECK(Toupcam_get_Option(h, TOUPCAM_OPTION_FAN, &value) == fake::kE_NOTIMPL);  // the unit has no fan
+    unit.options[TOUPCAM_OPTION_FAN] = 2;
+    CHECK(Toupcam_get_Option(h, TOUPCAM_OPTION_FAN, &value) == fake::kS_OK);
+    CHECK(value == 2);
+    CHECK(fake::lib().last("get_Option").a == TOUPCAM_OPTION_FAN);
+
+    fake::lib().script("get_Option", {fake::kPass, fake::kE_UNEXPECTED});
+    CHECK(Toupcam_get_Option(h, TOUPCAM_OPTION_FAN, &value) == fake::kS_OK);
+    CHECK(Toupcam_get_Option(h, TOUPCAM_OPTION_FAN, &value) == fake::kE_UNEXPECTED);
+    CHECK(Toupcam_get_Option(h, TOUPCAM_OPTION_FAN, &value) == fake::kS_OK);
+
+    unit.listed = false;  // pulled
+    CHECK(Toupcam_get_Option(h, TOUPCAM_OPTION_FAN, &value) == fake::kE_GEN_FAILURE);
+    CHECK(Toupcam_EnumV2(nullptr) == 0);
+    Toupcam_Close(h);
+    CHECK(fake::lib().stray_closes == 0);
+    Toupcam_Close(h);
+    CHECK(fake::lib().stray_closes == 1);
+}
+
+TEST_CASE("FakeToupcamCApi - reset refuses a unit a case left open", "[touptek][fake-toupcam-c]") {
+    fake::reset();
+    cases::add_unit("Cam", "id-a", TOUPCAM_FLAG_MONO);
+    const HToupcam h = Toupcam_Open("id-a");
+    REQUIRE(h != nullptr);
+    CHECK_THROWS_AS(fake::reset(), std::logic_error);
+    Toupcam_Close(h);
+    CHECK_NOTHROW(fake::reset());
+}
+
+TEST_CASE("Toupcam C API - every SDK error code reaches the client with its name and Alpaca code",
+          "[touptek][touptek-c-api]") {
+    cases::every_error_code_reaches_the_client<ToupcamBrand>();
+}
+
+TEST_CASE("Toupcam C API - enumeration converts every field and keeps cameras, focusers and wheels apart",
+          "[touptek][touptek-c-api]") {
+    cases::enumeration_converts_every_field<ToupcamBrand>();
+}
+
+TEST_CASE("Toupcam C API - unterminated names, ids and serial numbers are read to their array size",
+          "[touptek][touptek-c-api]") {
+    cases::unterminated_texts_are_read_to_their_array_size<ToupcamBrand>();
+}
+
+TEST_CASE("Toupcam C API - one SDK open serves every holder on an id, and the last close closes it",
+          "[touptek][touptek-c-api]") {
+    cases::one_open_serves_every_holder<ToupcamBrand>();
+}
+
+TEST_CASE("Toupcam C API - an allocation failure after the SDK open closes the handle it opened",
+          "[touptek][touptek-c-api]") {
+    cases::an_allocation_failure_after_open_closes_the_handle<ToupcamBrand>();
+}
+
+TEST_CASE("Toupcam C API - pull mode, trigger, stop and pull_image pass every value through",
+          "[touptek][touptek-c-api]") {
+    cases::streaming_passes_every_value_through<ToupcamBrand>();
+}
+
+TEST_CASE("Toupcam C API - exposure, gain, ROI, frame size and raw format pass every value through",
+          "[touptek][touptek-c-api]") {
+    cases::exposure_gain_roi_and_format_pass_through<ToupcamBrand>();
+}
+
+TEST_CASE("Toupcam C API - each option accessor uses its own SDK option, and the black level maximum its bit depth",
+          "[touptek][touptek-c-api]") {
+    cases::each_option_accessor_uses_its_own_option<ToupcamBrand>();
+}
+
+TEST_CASE("Toupcam C API - temperature, serial, version texts, pixel size and SDK version, and their refusals",
+          "[touptek][touptek-c-api]") {
+    cases::metadata_reads_and_their_refusals<ToupcamBrand>();
+}
+
+TEST_CASE("Toupcam C API - ST4 pulse guide sends its direction, and the guide state reads S_OK as guiding",
+          "[touptek][touptek-c-api]") {
+    cases::st4_guide_and_its_state<ToupcamBrand>();
+}
+
+TEST_CASE("Toupcam C API - AAF writes, reads and range queries pass their action and value",
+          "[touptek][touptek-c-api]") {
+    cases::aaf_calls_pass_action_and_value<ToupcamBrand>();
+}
+
+TEST_CASE("Toupcam C API - filter wheel slot count, home and position use the wheel options",
+          "[touptek][touptek-c-api]") {
+    cases::filter_wheel_slot_home_and_position<ToupcamBrand>();
+}
