@@ -1895,7 +1895,8 @@ private:
         // once. Drop the tick in flight; the next poll publishes the position.
         drop_poll_in_flight_locked();
         slewing_cached_ = false;
-        rest_unpublished_ = true;  // no frame shows where it came to rest (#2719)
+        // No frame shows where it came to rest (#2719).
+        rest_unpublished_ = true;
         slew_hold_.clear();  // landed: decision 0022 rule 2
         slew_poll_error_.clear();
         return false;
