@@ -4873,6 +4873,142 @@ TEST_CASE("iOptron async landing gate - a GOTO that came to rest far from the ta
     driver->set_connected(false);
 }
 
+namespace {
+
+// Runs @p call (a slew initiator) and returns the error_code() it throws, or 0 when it is accepted. A synchronous slew
+// that is accepted blocks on the fake clock: the clock is stepped, and the slew aborted, until it returns.
+int slew_refusal_code(FakeIoptronMount& mount, FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,
+                      const std::function<void()>& call) {
+    auto done = std::async(std::launch::async, [&]() -> int {
+        try {
+            call();
+        } catch (const alpacacore::AlpacaException& e) {
+            return e.error_code();
+        } catch (const std::exception&) {
+            return -1;
+        }
+        return 0;
+    });
+    const auto real_bound = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    bool aborted = false;
+    while (done.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready &&
+           std::chrono::steady_clock::now() < real_bound) {
+        if (!aborted && mount.count(":MS1#") > 0) {
+            driver.abort_slew();
+            aborted = true;
+        }
+        advance_polling(clock, std::chrono::milliseconds(100));
+    }
+    REQUIRE(done.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+    const int code = done.get();
+    return aborted && code != 0 ? 0 : code;  // an aborted slew was accepted: what ended it does not count
+}
+
+}  // namespace
+
+// A Sync near one pole leaves a 2 degree Dec offset; a GOTO near the other pole then asks the mount for a physical Dec
+// past +-90. The wrapper clamps the :Sd write to the pole, the mount moves there, and the landing gate fails the GOTO
+// 1.5 degrees short. A target the offset model cannot reach is refused with InvalidValue from the call, before the
+// mount moves, on SlewToCoordinates and SlewToCoordinatesAsync alike.
+// Falsified by: ioptron_telescope_driver.cpp slew_to_coordinates_async() or slew_to_coordinates() dispatching
+// phys_dec = dec - offset with no range check (the InvalidValue and :MS1# checks fail).
+TEST_CASE(
+    "iOptron Telescope Driver - a GOTO whose Sync-corrected Dec is past the pole is refused before the mount moves",
+    "[ioptron][telescope][unit][fake][goto-safety]") {
+    struct Pole {
+        double mount_dec, sync_dec, goto_dec;
+    };
+    const auto pole = GENERATE(Pole{86.0, 88.0, -89.5}, Pole{-86.0, -88.0, 89.5});
+    const bool synchronous = GENERATE(false, true);
+    CAPTURE(pole.mount_dec, pole.sync_dec, pole.goto_dec, synchronous);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+
+    mount.set_position(12.0, pole.mount_dec);
+    driver->sync_to_coordinates(12.0, pole.sync_dec);
+    const int code = slew_refusal_code(mount, clock, *driver, [&] {
+        if (synchronous) {
+            driver->slew_to_coordinates(12.0, pole.goto_dec);
+        } else {
+            driver->slew_to_coordinates_async(12.0, pole.goto_dec);
+        }
+    });
+    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(mount.count(":MS1#") == 0);
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
+// The same refusal for an Alt/Az GOTO: on a made-up site at 40 S, Alt 39.5 Az 180 is Dec -89.5, and a +2 degree Sync
+// offset puts the GOTO at -91.5. Both Alt/Az initiators refuse it with InvalidValue from the call, as the equatorial
+// ones do; the async one used to accept it and raise the refusal only through Slewing.
+// Falsified by: ioptron_telescope_driver.cpp slew_to_alt_az_async() checking the pole only in its slew body, or
+// slew_to_alt_az() dispatching with no physical_goto_dec_locked() check (the InvalidValue and :MS1# checks fail).
+TEST_CASE("iOptron Telescope Driver - an Alt/Az GOTO whose Sync-corrected Dec is past the pole is refused by the call",
+          "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
+    const bool synchronous = GENERATE(false, true);
+    CAPTURE(synchronous);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, -40.0, 170.0);
+    mount.set_system_status(0);  // stopped, Tracking off: an Alt/Az slew needs it
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_utc_date(std::chrono::system_clock::from_time_t(1700000000));  // Az 180 is the meridian at any time
+    age_past_connect_grace(clock);
+
+    mount.set_position(12.0, 86.0);
+    driver->sync_to_coordinates(12.0, 88.0);
+    const int code = slew_refusal_code(mount, clock, *driver, [&] {
+        if (synchronous) {
+            driver->slew_to_alt_az(39.5, 180.0);
+        } else {
+            driver->slew_to_alt_az_async(39.5, 180.0);
+        }
+    });
+    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(mount.count(":MS1#") == 0);
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
+// The pole check needs the session's Sync offset, so it is a state-dependent value check and runs after the state
+// gate, like the Sync bound: a parked mount with an offset that would put the target past the pole still answers
+// InvalidWhileParked, not InvalidValue.
+// Falsified by: ioptron_telescope_driver.cpp slew_to_coordinates_async() or slew_to_coordinates() calling
+// physical_goto_dec_locked() before util::check_equatorial_slew_state() (the code is InvalidValue).
+TEST_CASE("iOptron Telescope Driver - a parked mount refuses a past-the-pole GOTO as parked, not as a bad target",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    const bool synchronous = GENERATE(false, true);
+    CAPTURE(synchronous);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+
+    mount.set_position(12.0, 86.0);
+    driver->sync_to_coordinates(12.0, 88.0);
+    mount.set_system_status(6);  // parked
+    age_past_connect_grace(clock);
+    REQUIRE(driver->get_at_park());
+    const int code = slew_refusal_code(mount, clock, *driver, [&] {
+        if (synchronous) {
+            driver->slew_to_coordinates(12.0, -89.5);
+        } else {
+            driver->slew_to_coordinates_async(12.0, -89.5);
+        }
+    });
+    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidWhileParked));
+    CHECK(mount.count(":MS1#") == 0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron async landing gate - a failed position read keeps Slewing true",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/300.0);  // off the target, inside the far miss
@@ -6449,4 +6585,81 @@ TEST_CASE("iOptron MoveAxis - a cap body superseded before its floor check leave
     CHECK(contains(slewing_failure(*driver), "MoveAxis stopped at the mount's altitude limit 10"));
     driver->abort_slew();
     driver->set_connected(false);
+}
+
+// SlewToAltAz after a Sync: the Alt/Az is a sky point, so the GOTO it sends must carry the Sync offset like the
+// equatorial GOTOs do (RA/Dec less the offset). Two rigs at the same pinned UTC: one with no Sync gives the RA/Dec of
+// the Alt/Az; the other, after a +0.3 h / +0.5 deg Sync, must send that RA/Dec less the offset.
+namespace {
+
+// The Dec, in degrees, of the last ":Sd" the mount received.
+double last_sent_dec_degrees(const FakeIoptronMount& mount) {
+    const auto sent = mount.commands();
+    for (auto it = sent.rbegin(); it != sent.rend(); ++it) {
+        if (it->rfind(":Sd", 0) == 0) return std::atoll(it->substr(3, 9).c_str()) / (3600.0 * 100.0);
+    }
+    return -999.0;
+}
+
+// Made-up site; the RA/Dec, in the mount's frame, of the GOTO SlewToAltAzAsync(45, 90) (or, with @p synchronous,
+// SlewToAltAz) sends after a Sync that leaves the given offset (none when both are zero).
+std::pair<double, double> altaz_goto_after_sync(double ra_offset_hours, double dec_offset_degrees,
+                                                bool synchronous = false) {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_gps(0, -40.0, 170.0);
+    mount.set_system_status(0);  // stopped, Tracking off: an Alt/Az slew needs it
+    mount.set_position(6.0, -30.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_utc_date(kPierUtc);
+    if (ra_offset_hours != 0.0 || dec_offset_degrees != 0.0) {
+        driver->sync_to_coordinates(6.0 + ra_offset_hours, -30.0 + dec_offset_degrees);
+    }
+    std::future<void> waiter;
+    if (synchronous) {
+        waiter = std::async(std::launch::async, [&] { driver->slew_to_alt_az(45.0, 90.0); });
+    } else {
+        driver->slew_to_alt_az_async(45.0, 90.0);
+    }
+    REQUIRE(wait_for_goto_dispatch(mount));
+    const std::pair<double, double> sent{last_sent_ra_hours(mount), last_sent_dec_degrees(mount)};
+    driver->abort_slew();
+    if (synchronous) {
+        // The wait sleeps on the fake clock on its own thread: step it until the aborted slew returns.
+        const auto real_bound = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (waiter.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready &&
+               std::chrono::steady_clock::now() < real_bound) {
+            advance_polling(clock, std::chrono::milliseconds(100));
+        }
+        REQUIRE(waiter.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+        try {
+            waiter.get();
+        } catch (const std::exception&) {  // the abort may end the wait with an error; only the GOTO sent matters
+        }
+    }
+    driver->set_connected(false);
+    return sent;
+}
+
+}  // namespace
+
+TEST_CASE("iOptron SlewToAltAzAsync - after a Sync the GOTO it sends carries the Sync offset",
+          "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
+    const auto sky = altaz_goto_after_sync(0.0, 0.0);  // no offset: the RA/Dec of Alt 45 Az 90 itself
+    const auto synced = altaz_goto_after_sync(0.3, 0.5);
+    INFO("RA/Dec of the Alt/Az: " << sky.first << " h, " << sky.second << " deg; sent after the Sync: " << synced.first
+                                  << " h, " << synced.second << " deg");
+    CHECK(synced.first == Catch::Approx(alpacacore::util::wrap_hours(sky.first - 0.3)).margin(1e-3));
+    CHECK(synced.second == Catch::Approx(sky.second - 0.5).margin(1e-3));
+}
+
+TEST_CASE("iOptron SlewToAltAz - after a Sync the GOTO it sends carries the Sync offset",
+          "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
+    const auto sky = altaz_goto_after_sync(0.0, 0.0, /*synchronous=*/true);
+    const auto synced = altaz_goto_after_sync(0.3, 0.5, /*synchronous=*/true);
+    INFO("RA/Dec of the Alt/Az: " << sky.first << " h, " << sky.second << " deg; sent after the Sync: " << synced.first
+                                  << " h, " << synced.second << " deg");
+    CHECK(synced.first == Catch::Approx(alpacacore::util::wrap_hours(sky.first - 0.3)).margin(1e-3));
+    CHECK(synced.second == Catch::Approx(sky.second - 0.5).margin(1e-3));
 }

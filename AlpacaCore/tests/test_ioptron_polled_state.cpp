@@ -890,6 +890,38 @@ TEST_CASE("iOptron polled state - DestinationSideOfPier with no site throws Inva
     CHECK(mount.dec_degrees() == dec);
 }
 
+// Issue #3005: one coordinate written does not make the site known. With no site cached (the connect's site read
+// failed), writing only SiteLatitude (or only SiteLongitude) must leave SideOfPier on the no-site refusal (#2764) and
+// the other coordinate on the mount's stored value, not on a value nobody set (the constructor's 0.0). The mount
+// stores a made-up site of 45 N, 120 E.
+TEST_CASE("iOptron polled state - a SiteLatitude write alone does not make an unset longitude known",
+          "[ioptron][telescope][polled]") {
+    const bool write_latitude = GENERATE(true, false);
+    CAPTURE(write_latitude);
+    auto rig = make_tcp_rig();
+    auto& mount = rig.fake();
+    mount.set_alt_az(45.0, 180.0);
+    mount.set_gps(0, 45.0, 120.0);  // made-up stored site
+    mount.set_system_status(6);     // parked: an unknown old latitude counts as a hemisphere change (#2765)
+    mount.set_pier_side(2);
+    mount.fail_next_reads(1);  // the connect's site read; the seed's reads after it answer
+    static_cast<void>(rig.connect());
+    REQUIRE(rig.driver().get_connected());
+    auto& driver = rig.driver();
+    tick(rig.clock());
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_side_of_pier(); }, AlpacaError::InvalidOperation);
+
+    if (write_latitude) {
+        driver.set_site_latitude(45.0);
+    } else {
+        driver.set_site_longitude(120.0);
+    }
+
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_side_of_pier(); }, AlpacaError::InvalidOperation);
+    CHECK(driver.get_site_longitude() == Catch::Approx(120.0).margin(1e-6));
+    CHECK(driver.get_site_latitude() == Catch::Approx(45.0).margin(1e-6));
+}
+
 // Issue #2491 rule 4 and INVARIANT 14: a client's Tracking or TrackingRate write holds for its 2 s read-back window
 // over any status a poll samples meanwhile, and the poll's own sample serves once the window has closed. At +1.3 s the
 // poll has read the mount's old status (the fake does not model the write); the getter still says what the client
