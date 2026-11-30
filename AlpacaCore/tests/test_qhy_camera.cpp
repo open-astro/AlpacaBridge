@@ -3080,6 +3080,83 @@ TEST_CASE("QHY Camera Driver - a Disconnect during a reserved StartExposure ends
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
 }
 
+// Decision 0020 rule 9, the AbortExposure sibling of the #2431 case above: an AbortExposure that finds only a
+// reservation records the abort and returns, and the StartExposure, parked in register_exposure_worker (its last SDK
+// call before session_.start()), then returns without error, runs no body and arms nothing (#2942).
+TEST_CASE("QHY Camera Driver - an AbortExposure during a reserved StartExposure ends it with no body (#2942)",
+          "[qhy][camera][unit][taskclock]") {
+    FakeTaskClock clock;
+    SdkGate gate;
+    auto fake = make_fake();
+    fake.read_directly = true;
+    gate.arm(fake, "register_exposure_worker");
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &gate};
+    driver->set_connected(true);
+    std::atomic<bool> ended_by_abort{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Debug, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.find("StartExposure ended by an AbortExposure") != std::string_view::npos) {
+                ended_by_abort = true;
+            }
+        });
+
+    std::atomic<int> start_error{-1};
+    std::thread starter([&] { start_error = worker_code_of([&] { driver->start_exposure(0.05, true); }); });
+    JoinPumped start_joiner{clock, starter, &gate};
+    REQUIRE(wait_until([&] { return gate.entered.load(); }));  // reserved, settings written, not yet Exposing
+    REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Idle);
+
+    driver->abort_exposure();  // finds only the reservation: records the abort and returns at once
+    CHECK(fake.call_count("cancel_exposure") == 0);
+    gate.release = true;
+    starter.join();
+    CHECK(start_error.load() == 0);
+    CHECK(ended_by_abort.load());
+    CHECK(fake.call_count("start_single_frame") == 0);
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK_FALSE(driver->get_image_ready());
+    CHECK_NOTHROW(driver->set_gain(12));  // the reservation was released: settings are writable
+    CHECK(disconnect_stepping(clock, *driver) < seconds(2));
+}
+
+// Decision 0020 rule 5: an AbortExposure that lands while the body is inside ExpQHYCCDSingleFrame finds nothing armed
+// yet to cancel. The body checks for the stop right after the arm, cancels what it started and returns before any
+// exposure poll or frame read (#2942).
+TEST_CASE("QHY Camera Driver - an AbortExposure during the arm call stops the body before its first poll (#2942)",
+          "[qhy][camera][unit][taskclock]") {
+    FakeTaskClock clock;
+    SdkGate gate;
+    auto fake = make_fake();
+    fake.read_directly = true;  // a body that missed the stop would go straight to get_exposure_remaining
+    gate.arm(fake, "start_single_frame");
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &gate};
+    driver->set_connected(true);
+    driver->start_exposure(0.05, true);
+    REQUIRE(wait_until([&] { return gate.entered.load(); }));  // the body is inside the arm call
+
+    std::atomic<bool> aborted{false};
+    std::thread aborter([&] {
+        driver->abort_exposure();
+        aborted = true;
+    });
+    JoinPumped joiner{clock, aborter, &gate};
+    REQUIRE(wait_until([&] { return fake.call_count("cancel_exposure") == 1; }));  // the stop is marked first
+    CHECK_FALSE(aborted.load());  // AbortExposure joins the body, which is still in the arm call
+    gate.release = true;
+    REQUIRE(wait_until([&] { return aborted.load(); }));
+    aborter.join();
+    CHECK(fake.call_count("cancel_exposure") == 2);  // the abort's, then the body's own after the arm
+    CHECK(fake.call_count("get_exposure_remaining") == 0);
+    CHECK(fake.call_count("get_single_frame") == 0);
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK_FALSE(driver->get_image_ready());
+    CHECK(disconnect_stepping(clock, *driver) < seconds(2));
+}
+
 TEST_CASE("QHY Camera Driver - destruction stops the SDK exposure and joins a body inside its frame call",
           "[qhy][camera][unit][taskclock]") {
     FakeTaskClock clock;

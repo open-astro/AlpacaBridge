@@ -992,7 +992,7 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates whose dispatch th
     rig.driver->set_connected(false);
 }
 
-// The blocking wait's 120 s timeout is the same failure: it stops the mount and clears Slewing on an answered stop.
+// The blocking wait's 120 s timeout is the same failure: it stops the mount and clears Slewing once the stop verifies.
 TEST_CASE("Celestron host clock - a blocking SlewToCoordinates that times out holds no later re-sync",
           "[celestron][clock][telescope][unit]") {
     alpacacore::test::HostClockTrustGuard trusted(true);
@@ -1019,6 +1019,13 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates that times out ho
     }
     REQUIRE(wait_until([&] { return done.load(); }));
     slewing.join();
+    // #2699: the timeout's stop is verified on its own slot, and Slewing holds until it is. The mount takes the stop
+    // (L reads no GOTO from here on); let the check finish.
+    rig.st->goto_held = false;
+    for (int step = 0; step < 20 && rig.clock.wait_for_waiters(2, std::chrono::milliseconds(200)); ++step) {
+        rig.clock.advance(std::chrono::milliseconds(250));
+        (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));
+    }
     rig.st->aligned = false;  // the re-sync leaves an aligned hand controller alone
     CHECK(error.find("Slew timed out") != std::string::npos);
     CHECK_THROWS(rig.driver->get_slewing());  // the failure is kept for Slewing

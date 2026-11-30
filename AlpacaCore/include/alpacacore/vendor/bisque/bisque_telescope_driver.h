@@ -62,6 +62,9 @@ void set_stop_sent_hook_for_testing(TelescopeDriver& driver, std::function<void(
 /// a cap body's start fail. Call only while no start is in flight. A driver not from the factories is ignored.
 void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
                                          std::function<std::thread(std::function<void()>)> spawn);
+/// Test seam (issue #2699): replaces the thread factory of the slew stop slot, so a case can make the slew stop's
+/// start fail. Call only while no start is in flight. A driver not from the factories is ignored.
+void set_slew_stop_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 /// Test seam (issue #2651): `hook` runs on the thread of a non-zero MoveAxis, with the initiator lock released and the
 /// axis's cap body not yet started, so a case can land a second MoveAxis on the axis in that window. Pass an empty
 /// function to clear it, and release anything the hook blocks on first.

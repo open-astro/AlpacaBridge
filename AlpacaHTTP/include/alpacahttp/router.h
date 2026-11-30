@@ -334,6 +334,14 @@ public:
         return delayed_threads_.size();
     }
 
+    // Test seam (#2897): the device dispatch without the route table's method and verb
+    // gate, so a test reaches each per-type dispatcher's answer for a method it does not
+    // serve. Through route() no request gets there (test_route_table check C).
+    Response dispatch_device_method_for_test(std::shared_ptr<alpacacore::AlpacaDriver> device,
+                                             const std::string& method_name, const DeviceCall& call) {
+        return dispatch_device_method(std::move(device), method_name, call);
+    }
+
     // Route request and generate response
     Response route(const Request& request, std::uint32_t server_transaction_id);
 
