@@ -16,6 +16,7 @@
 // retune a live port the way another program would, through a pty fake's
 // keep-alive fd (it shares the driver's termios), and bound a disconnect.
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <termios.h>
 
 #include <chrono>
@@ -26,6 +27,7 @@
 #include <thread>
 
 #include "catch2_compat.h"
+#include "fake_usb_serial_tree.h"
 
 namespace alpacacore::test::wanderer {
 
@@ -38,6 +40,20 @@ inline void retune_to_blocking_read(int keepalive_fd) {
     tty.c_cc[VTIME] = 0;
     REQUIRE(tcsetattr(keepalive_fd, TCSANOW, &tty) == 0);
 }
+
+/// Points one WandererAstro auto-detect scan at @p tree for the case's lifetime and restores the real paths after
+/// (#2893): pass the scan's set_*_scan_roots_for_testing().
+class ScopedScanRoots {
+public:
+    using Setter = void (*)(catalog::AttachedDeviceRoots);
+    ScopedScanRoots(Setter set, const FakeUsbSerialTree& tree) : set_(set) { set_(tree.roots()); }
+    ~ScopedScanRoots() { set_(catalog::AttachedDeviceRoots{}); }
+    ScopedScanRoots(const ScopedScanRoots&) = delete;
+    ScopedScanRoots& operator=(const ScopedScanRoots&) = delete;
+
+private:
+    Setter set_;
+};
 
 inline speed_t line_speed(int keepalive_fd) {
     struct termios tty {};
