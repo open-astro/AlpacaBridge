@@ -25,10 +25,13 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "fake_pty_write.h"
@@ -654,4 +657,100 @@ TEST_CASE("Serial link verdict - a getter thread reads the verdict while an exch
     stop.store(true);
     reader.join();
     CHECK(link.lost());
+}
+
+// open-astro#2896: the read()/write() paths no real fd gives, through the syscall seams, and the POLLOUT wait.
+namespace {
+
+std::atomic<int> g_2896_reads{0};
+ssize_t eagain_once_read(int fd, void* buf, std::size_t len) {
+    if (g_2896_reads.fetch_add(1) == 0) {
+        errno = EAGAIN;  // another reader took the byte between poll() and read()
+        return -1;
+    }
+    return ::read(fd, buf, len);
+}
+ssize_t zero_write(int, const void*, std::size_t) { return 0; }
+
+}  // namespace
+
+TEST_CASE("Serial link - a read that loses its byte after poll polls again and reads the next one",
+          "[serial][serial_link]") {
+    int fds[2];
+    REQUIRE(::pipe2(fds, O_NONBLOCK | O_CLOEXEC) == 0);
+    REQUIRE(::write(fds[1], "a", 1) == 1);
+    g_2896_reads = 0;
+    alpacacore::util::tty_read_syscall_for_testing().store(eagain_once_read);
+    char ch = 0;
+    const ssize_t n = tty_read(fds[0], &ch, 1, 1000);
+    alpacacore::util::tty_read_syscall_for_testing().store(nullptr);
+    ::close(fds[0]);
+    ::close(fds[1]);
+    CHECK(n == 1);
+    CHECK(ch == 'a');
+    CHECK(g_2896_reads == 2);
+}
+
+TEST_CASE("Serial link - a write that returns 0 fails with EIO", "[serial][serial_link]") {
+    int fds[2];
+    REQUIRE(::pipe2(fds, O_NONBLOCK | O_CLOEXEC) == 0);
+    alpacacore::util::tty_write_syscall_for_testing().store(zero_write);
+    errno = 0;
+    const bool ok = tty_write_all(fds[1], std::string("x"), 1000);
+    const int err = errno;
+    alpacacore::util::tty_write_syscall_for_testing().store(nullptr);
+    ::close(fds[0]);
+    ::close(fds[1]);
+    CHECK_FALSE(ok);
+    CHECK(err == EIO);
+}
+
+TEST_CASE("Serial link - a write to a full queue waits for room and then times out", "[serial][serial_link]") {
+    int fds[2];
+    REQUIRE(::pipe2(fds, O_NONBLOCK | O_CLOEXEC) == 0);
+    const std::string block(4096, 'x');
+    while (::write(fds[1], block.data(), block.size()) > 0) {
+    }
+    REQUIRE(errno == EAGAIN);  // nothing drains it: the next write must wait on POLLOUT
+    errno = 0;
+    const auto started = std::chrono::steady_clock::now();
+    const bool ok = tty_write_all(fds[1], std::string("y"), 30);  // a wire timeout, real time (decision 0005 rule 6)
+    const int err = errno;
+    const auto waited = std::chrono::steady_clock::now() - started;
+    ::close(fds[0]);
+    ::close(fds[1]);
+    CHECK_FALSE(ok);
+    CHECK(err == ETIMEDOUT);
+    CHECK(waited >= std::chrono::milliseconds(30));
+}
+
+TEST_CASE("Serial link - a node that is not a tty is refused after a lock warning", "[serial][serial_link]") {
+    const auto path = std::filesystem::temp_directory_path() / ("serial_link_2896_" + std::to_string(::getpid()));
+    { std::ofstream(path) << ""; }
+    std::vector<std::string> warnings;
+    const auto previous = alpacacore::logging::get_log_sink();
+    alpacacore::logging::set_log_sink(
+        [&warnings](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn) {
+                warnings.emplace_back(message);
+            }
+        });
+    std::string error;
+    auto link = SerialLink::open(path.string(), SerialClaimKind::Link, "Gemini focuser", raw_9600, &error);
+    alpacacore::logging::set_log_sink(previous);
+    std::filesystem::remove(path);
+    CHECK_FALSE(link);
+    CHECK(error.find("Failed to configure serial port " + path.string()) != std::string::npos);
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("Could not lock " + path.string() + " for exclusive use") != std::string::npos);
+    CHECK_FALSE(is_serial_port_in_use(path.string()));  // the failed open released its claim
+}
+
+TEST_CASE("Serial port claim - a port a probe holds is refused with a try-again message", "[serial][serial_link]") {
+    alpacacore::util::SerialPortHolder holder;
+    holder.kind = SerialClaimKind::Probe;
+    holder.owner = "SynScan hand controller check";
+    CHECK(alpacacore::util::serial_port_held_message("/dev/ttyUSB3", holder) ==
+          "Serial port /dev/ttyUSB3 is busy: the SynScan hand controller check auto-detect scan is still probing it. "
+          "Try again in a few seconds.");
 }

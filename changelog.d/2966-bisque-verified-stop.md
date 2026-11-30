@@ -1,0 +1,3 @@
+### Changed
+
+- **Bisque AbortSlew stop check on the shared verified stop**, issue #2966 (part of #2698, #2651). After AbortSlew stops a slew, the Bisque driver now checks the stop with `util::run_verified_stop()` on a slot of its own instead of its inline re-send loop. AbortSlew returns once its `Abort()` went out; it still throws when that send fails. `IsSlewComplete` reading true is no longer enough: two position reads 500 ms apart must also agree, and a failed read is not "stopped". `Abort()` goes out again each 1 s round, still 3 stops in all. A stop that never verifies makes Slewing raise "AbortSlew: the mount still reports motion after 3 stops" (it used to throw from AbortSlew with "the mount still reports a slew after 3 stops").

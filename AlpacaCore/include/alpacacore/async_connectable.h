@@ -16,9 +16,11 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace alpacacore {
 
@@ -207,7 +209,8 @@ protected:
         if (connect) connect_cancel_.store(false);
         conn_task_.store(connect ? kConnConnect : kConnDisconnect);
         try {
-            connection_thread_ = std::thread(&AsyncConnectable::run_connection_task, this, connect, request);
+            connection_thread_ = spawn_ ? spawn_([this, connect, request] { run_connection_task(connect, request); })
+                                        : std::thread(&AsyncConnectable::run_connection_task, this, connect, request);
         } catch (...) {
             // std::thread ctor can throw (e.g. OS thread limit). Roll back the
             // in-flight publish or conn_task_ stays non-Idle forever and every
@@ -228,6 +231,14 @@ protected:
         if (thread_to_join.joinable()) {
             thread_to_join.join();
         }
+    }
+
+    /// Test seam (#2896): replaces the std::thread the connection task runs on, as AsyncOperation's
+    /// set_spawn_for_testing() does. A spawn that throws stands in for an OS that refuses a thread. Set it before
+    /// the first connect or disconnect.
+    void set_connection_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        std::lock_guard<std::mutex> lock(connection_mutex_);
+        spawn_ = std::move(spawn);
     }
 
     /// Destructor helper — MUST be the derived destructor's first act:
@@ -519,6 +530,7 @@ private:
     std::string connecting_error_;    // under connect_error_mutex_
     std::uint64_t request_seq_ = 0;   // under connect_error_mutex_
     std::thread connection_thread_;
+    std::function<std::thread(std::function<void()>)> spawn_;  // test seam; guarded by connection_mutex_
 };
 
 }  // namespace alpacacore

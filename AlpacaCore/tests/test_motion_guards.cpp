@@ -20,7 +20,9 @@
 #include <alpacacore/util/hold_window.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_policy.h>
+#include <alpacacore/util/park_slew.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -30,6 +32,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -897,4 +900,251 @@ TEST_CASE("enforce_motion_deadline - an AbortSlew racing the deadline expiry lea
             CHECK(body_stops == 1);
         }
     }
+}
+
+// ── open-astro#2896: the shared Park flow (util/park_slew.h), run directly in a slot on the fake clock ─────────────
+namespace {
+
+using alpacacore::util::ParkSlewHooks;
+using alpacacore::util::run_park_slew;
+
+// What the hooks of one park saw. `superseded_after` names the hook after which superseded() turns true.
+struct ParkRecord {
+    std::vector<std::string> calls;
+    std::string failure;
+    std::string superseded_after;
+    int polls = 0;
+    bool done(const std::string& call) const { return std::find(calls.begin(), calls.end(), call) != calls.end(); }
+};
+
+// Hooks for a mount that ends its GOTO at once and lands on target; a case replaces the ones it scripts.
+ParkSlewHooks park_hooks(ParkRecord& r) {
+    ParkSlewHooks h;
+    h.still_parking = [] { return true; };
+    h.superseded = [&r] { return !r.superseded_after.empty() && r.done(r.superseded_after); };
+    h.abandon = [&r] { r.calls.emplace_back("abandon"); };
+    h.dispatch = [&r] { r.calls.emplace_back("dispatch"); };
+    h.poll_slewing = [&r] {
+        ++r.polls;
+        return false;
+    };
+    h.stop_tracking = [&r] { r.calls.emplace_back("stop_tracking"); };
+    h.fail = [&r](const std::string& why) {
+        r.calls.emplace_back("fail");
+        r.failure = why;
+    };
+    h.verify_at_target = [&r] {
+        r.calls.emplace_back("verify");
+        return std::string();
+    };
+    h.complete = [&r] { r.calls.emplace_back("complete"); };
+    return h;
+}
+
+// Runs one park body in a slot, the driver mutex held around it, stepping virtual time 250 ms (the poll) per wait.
+void run_park(FakeTaskClock& clock, int settle_seconds, const ParkSlewHooks& hooks) {
+    OperationGeneration generation;
+    AsyncOperation slot("park-slew-test", generation, clock);
+    std::mutex mutex;
+    slot.start([&](OperationContext& ctx) {
+        std::unique_lock<std::mutex> lock(mutex);
+        run_park_slew(ctx, lock, clock, settle_seconds, hooks);
+    });
+    step_until_returned(clock, slot, 250ms);
+}
+
+}  // namespace
+
+TEST_CASE("run_park_slew - a hook that throws fails the park and names its step", "[motion-guards][park-slew]") {
+    struct Step {
+        const char* hook;
+        bool std_exception;
+        const char* failure;
+    };
+    for (const Step& step : {Step{"dispatch", false, "Park slew dispatch failed with unknown exception"},
+                             Step{"poll", false, "Park slew status polling failed: unknown exception"},
+                             Step{"stop_tracking", false, "Park: stopping tracking failed with unknown exception"},
+                             Step{"verify", true, "Park: position check failed: encoder read failed"},
+                             Step{"verify", false, "Park: position check failed with unknown exception"}}) {
+        CAPTURE(step.hook, step.std_exception);
+        FakeTaskClock clock;
+        ParkRecord r;
+        ParkSlewHooks h = park_hooks(r);
+        const auto thrower = [&step] {
+            if (step.std_exception) throw std::runtime_error("encoder read failed");
+            throw 2896;
+        };
+        const std::string hook = step.hook;
+        if (hook == "dispatch") h.dispatch = thrower;
+        if (hook == "poll")
+            h.poll_slewing = [thrower]() -> bool {
+                thrower();
+                return false;
+            };
+        if (hook == "stop_tracking") h.stop_tracking = thrower;
+        if (hook == "verify")
+            h.verify_at_target = [thrower]() -> std::string {
+                thrower();
+                return {};
+            };
+        run_park(clock, 0, h);
+        CHECK(r.failure == step.failure);
+        CHECK_FALSE(r.done("complete"));
+    }
+}
+
+TEST_CASE("run_park_slew - a mount that has not reported slewing is polled through the start grace, then settles",
+          "[motion-guards][park-slew]") {
+    FakeTaskClock clock;
+    ParkRecord r;
+    ParkSlewHooks h = park_hooks(r);
+    const auto start = clock.now();
+    auto completed_at = start;
+    h.complete = [&] {
+        r.calls.emplace_back("complete");
+        completed_at = clock.now();
+    };
+    run_park(clock, 3, h);
+    CHECK(r.done("complete"));
+    CHECK(r.polls >= 8);                                     // 250 ms polls until the 2 s start grace ran out
+    CHECK(completed_at - start >= std::chrono::seconds(5));  // the grace, then the 3 s settle
+}
+
+TEST_CASE("run_park_slew - a cancel or an unpark during the settle abandons the park", "[motion-guards][park-slew]") {
+    for (const bool cancel : {true, false}) {
+        CAPTURE(cancel);
+        FakeTaskClock clock;
+        ParkRecord r;
+        ParkSlewHooks h = park_hooks(r);
+        std::atomic<bool> parking{true};
+        h.still_parking = [&parking] { return parking.load(); };
+        h.poll_slewing = [&r] { return ++r.polls == 1; };  // one slewing report, then stopped: the settle starts
+        OperationGeneration generation;
+        AsyncOperation slot("park-slew-test", generation, clock);
+        std::mutex mutex;
+        slot.start([&](OperationContext& ctx) {
+            std::unique_lock<std::mutex> lock(mutex);
+            run_park_slew(ctx, lock, clock, 30, h);
+        });
+        // Two polls, then the body parks in its 30 s settle wait.
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE(clock.wait_for_waiters(1, 2s));
+            clock.advance(250ms);
+            REQUIRE(clock.wait_for_woken_settled(2s));
+        }
+        REQUIRE(clock.wait_for_waiters(1, 2s));
+        if (cancel) {
+            slot.cancel_all_and_join();
+        } else {
+            parking = false;
+            clock.advance(30s);
+            step_until_returned(clock, slot, 250ms);
+        }
+        CHECK(r.done("abandon"));
+        CHECK_FALSE(r.done("stop_tracking"));
+        CHECK_FALSE(r.done("complete"));
+    }
+}
+
+TEST_CASE("run_park_slew - a newer operation after the tracking stop or the position check gets the park",
+          "[motion-guards][park-slew]") {
+    for (const char* after : {"stop_tracking", "verify"}) {
+        CAPTURE(after);
+        FakeTaskClock clock;
+        ParkRecord r;
+        r.superseded_after = after;
+        run_park(clock, 0, park_hooks(r));
+        CHECK(r.done("abandon"));
+        CHECK_FALSE(r.done("fail"));
+        CHECK_FALSE(r.done("complete"));
+    }
+}
+
+TEST_CASE("run_park_slew - an unpark during the last status poll leaves the park abandoned",
+          "[motion-guards][park-slew]") {
+    FakeTaskClock clock;
+    ParkRecord r;
+    auto hooks = park_hooks(r);
+    bool parking = true;
+    hooks.still_parking = [&] { return parking; };
+    hooks.poll_slewing = [&] {
+        if (++r.polls == 1) return true;
+        parking = false;
+        return false;
+    };
+
+    run_park(clock, 0, hooks);
+
+    CHECK(r.polls == 2);
+    CHECK(r.calls == std::vector<std::string>{"dispatch", "abandon"});
+}
+
+TEST_CASE("run_park_slew - a missed target repeats once at most", "[motion-guards][park-slew]") {
+    FakeTaskClock clock;
+    ParkRecord r;
+    auto hooks = park_hooks(r);
+    hooks.repeat_on_miss = true;
+    hooks.verify_at_target = [&] {
+        r.calls.emplace_back("verify");
+        return "park target missed";
+    };
+
+    run_park(clock, 0, hooks);
+
+    CHECK(r.calls == std::vector<std::string>{"dispatch", "stop_tracking", "verify", "dispatch", "stop_tracking",
+                                              "verify", "fail"});
+    CHECK(r.failure == "park target missed");
+}
+
+TEST_CASE("run_park_slew - a repeat refusal keeps the original miss and sends no second GOTO",
+          "[motion-guards][park-slew]") {
+    FakeTaskClock clock;
+    ParkRecord r;
+    auto hooks = park_hooks(r);
+    hooks.repeat_on_miss = true;
+    hooks.verify_at_target = [&] {
+        r.calls.emplace_back("verify");
+        return "park target missed";
+    };
+    hooks.repeat_allowed = [&] {
+        r.calls.emplace_back("repeat_allowed");
+        return false;
+    };
+
+    run_park(clock, 0, hooks);
+
+    CHECK(r.calls == std::vector<std::string>{"dispatch", "stop_tracking", "verify", "repeat_allowed", "fail"});
+    CHECK(r.failure == "park target missed; the GOTO was not repeated");
+}
+
+TEST_CASE("stop_goto_and_axes - every stop is tried and a non-std failure is reported as unknown",
+          "[motion-guards][park-slew]") {
+    struct Protocol {
+        std::vector<std::string> sent;
+        void cancel_goto() { sent.emplace_back("cancel"); }
+        void move_axis_fixed_rate(int axis, int) {
+            sent.emplace_back("axis" + std::to_string(axis));
+            if (axis == 0) throw 2896;
+        }
+    } protocol;
+    CHECK(alpacacore::util::stop_goto_and_axes(protocol) == "unknown exception");
+    CHECK(protocol.sent == std::vector<std::string>{"cancel", "axis0", "axis1"});
+}
+
+TEST_CASE("run_verified_stop - reads and stops that throw a non-std exception count as not verified",
+          "[motion-guards]") {
+    FakeTaskClock clock;
+    std::atomic<int> stops{0};
+    StopVerifyHooks hooks{
+        [&] {
+            ++stops;
+            throw 2896;
+        },
+        []() -> std::optional<MotionStatusReading> { throw 2896; },
+        []() -> std::optional<PositionReading> { throw 2896; },
+    };
+    const auto failure = run_in_slot(clock, [&](OperationContext& ctx) { run_verified_stop(ctx, clock, hooks); });
+    REQUIRE(failure.has_value());
+    CHECK(*failure == kStopNotVerifiedText);
+    CHECK(stops == 3);
 }

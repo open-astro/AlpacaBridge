@@ -213,8 +213,9 @@ inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& l
  * `Protocol` offers cancel_goto() and move_axis_fixed_rate(axis, rate).
  */
 template <typename Protocol>
-std::string stop_goto_and_axes(Protocol& protocol) {
-    std::string first_error;
+// `first_error` is the result, a by-value parameter callers leave at its default: a local returned by NRVO leaves its
+// exception cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
+std::string stop_goto_and_axes(Protocol& protocol, std::string first_error = {}) {
     const auto try_stop = [&first_error](auto&& stop) {
         try {
             stop();
