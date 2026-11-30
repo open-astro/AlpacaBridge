@@ -1882,6 +1882,36 @@ TEST_CASE("Bisque hold window - a retarget inside the hold asks TheSkyX about th
     rig.mount.tracking = true;
 }
 
+// #2719: a retarget's guard reads a "complete" with the mount still at its start, far from the target, as the slew
+// not started yet: the retarget is the driver's own slew and is not refused for Tracking.
+TEST_CASE("Bisque hold window - a retarget treats a complete read at the start position as its own slew in flight",
+          "[bisque][telescope][hold-window]") {
+    ClockedBisque rig;  // the fake stays at RA 5.5 h, Dec 20 deg and reports every slew complete at once
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 25.0));
+    rig.clock.advance(std::chrono::seconds(1));
+    rig.mount.tracking = false;  // an IsTracking read would refuse the retarget
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.2, 25.0));
+    CHECK(rig.mount.slew_complete_queries.load() == 1);
+    CHECK(rig.mount.slew_commands.load() == 2);
+    rig.mount.tracking = true;
+}
+
+// Rule 2: a retarget whose guard sees the earlier slew landed clears the window, even when the retarget is then
+// refused for Tracking.
+TEST_CASE("Bisque hold window - a retarget that finds the earlier slew landed clears the window",
+          "[bisque][telescope][hold-window]") {
+    ClockedBisque rig;  // the fake stays at RA 5.5 h, Dec 20 deg and reports every slew complete at once
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));  // on target already: lands at once
+    rig.clock.advance(std::chrono::seconds(1));
+    REQUIRE(alpacacore::vendor::bisque::slew_hold_active_for_testing(*rig.driver));
+    rig.mount.tracking = false;
+    require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(6.0, 25.0); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    CHECK(alpacacore::vendor::bisque::slew_hold_cleared_for_testing(*rig.driver));
+    CHECK_FALSE(rig.driver->get_slewing());
+    rig.mount.tracking = true;
+}
+
 // Decision 0022 rule 2: the window is armed before SlewToRaDec goes out, so a client that reads Slewing while the
 // command is on the wire already reads true, in both slew forms (#1832).
 TEST_CASE("Bisque hold window - Slewing reads true while SlewToRaDec is on the wire",
