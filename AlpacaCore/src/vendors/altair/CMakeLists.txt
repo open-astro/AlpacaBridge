@@ -43,6 +43,12 @@ if(ALPACACORE_ENABLE_ALTAIR)
         altair_catalog.cpp
     )
 
+    # The source that calls the vendor C API and the SDK header, for the fake C library tests, which compile it again
+    # against a fake in place of libaltaircam.so (testing instructions, #2878, #2903).
+    set_target_properties(alpacacore_altair PROPERTIES
+        ALPACACORE_SDK_WRAPPER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/altair_sdk_wrapper.cpp"
+        ALPACACORE_SDK_INCLUDE_DIRS "${ALTAIR_SDK_INCLUDE}")
+
     target_include_directories(alpacacore_altair PRIVATE
         ${CMAKE_SOURCE_DIR}/include
         ${ALTAIR_SDK_INCLUDE}

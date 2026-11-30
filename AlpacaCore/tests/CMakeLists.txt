@@ -544,3 +544,11 @@ endif()
 if(TARGET alpacacore_zwo)
     alpacacore_add_fake_c_api_tests(alpacacore_zwo fake_zwo_c_api.cpp test_zwo_c_api_wrappers.cpp)
 endif()
+
+if(TARGET alpacacore_touptek)
+    alpacacore_add_fake_c_api_tests(alpacacore_touptek fake_toupcam_c_api.cpp test_touptek_c_api_wrappers.cpp)
+endif()
+
+if(TARGET alpacacore_altair)
+    alpacacore_add_fake_c_api_tests(alpacacore_altair fake_altaircam_c_api.cpp test_altair_c_api_wrappers.cpp)
+endif()
