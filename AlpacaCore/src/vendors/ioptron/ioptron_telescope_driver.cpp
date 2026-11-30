@@ -3064,8 +3064,8 @@ private:
     // Issue #2769: the deadline of a GOTO to the physical @p phys_ra / @p phys_dec from the held position. A German
     // mount may take either route, so the distance is the longest axis turn of the two: on this side the RA axis
     // turns the RA difference and the Dec axis the Dec difference; across the meridian the RA axis turns the rest of
-    // 180 degrees and the Dec axis passes over the site's pole. The rate is the top axis rate. With no position or no
-    // site, only the 300 s cap applies.
+    // 180 degrees and the Dec axis passes over the site's pole. The rate is the mount's maximum slewing speed read at
+    // connect (max_slew_deg_per_sec_, :GSR#). With no position, no site or no :GSR# read, only the 300 s cap applies.
     std::chrono::nanoseconds goto_time_budget_locked(double phys_ra, double phys_dec) const {
         const PolledFrame frame = held_frame_locked();
         if (!frame.position_known || !site_info_valid_) return util::kMaxSlewDuration;
@@ -3073,20 +3073,18 @@ private:
         const double pole = site_latitude_cached_ >= 0.0 ? 90.0 : -90.0;
         const double distance = std::max({ra_turn, 180.0 - ra_turn, std::abs(phys_dec - frame.dec_degrees),
                                           std::abs(pole - phys_dec) + std::abs(pole - frame.dec_degrees)});
-        const auto& rates = axis_rate_steps_deg_per_sec();
-        return util::slew_time_budget(
-            distance,
-            rates.empty() ? std::nullopt : std::optional<double>(*std::max_element(rates.begin(), rates.end())));
+        return util::slew_time_budget(distance, max_slew_deg_per_sec_);
     }
 
-    // The GOTO deadline in whole seconds, for the stop messages.
+    // The deadline of the GOTO the bound was armed for, in whole seconds rounded up, for the stop messages.
     long long slew_budget_seconds() const {
-        return std::chrono::duration_cast<std::chrono::seconds>(slew_budget_).count();
+        return std::chrono::ceil<std::chrono::seconds>(slew_bound_budget_).count();
     }
 
     // Issue #2396 (AB-8): an async GOTO of @p claim that still moves slew_budget_ (#2769) after its start is stopped
     // by the motion bound watchdog (the synchronous waiter has its own bound).
     void arm_slew_bound_locked(const util::MotionClaim& claim) {
+        slew_bound_budget_ = slew_budget_;  // kept with the claim: a later GOTO's budget does not change its messages
         slew_bound_deadline_ = clock_.now() + slew_budget_;
         slew_bound_claim_ = claim;
         landing_gate_claim_ = claim;  // AB-7: the Slewing read waits for a confirmed landing
@@ -4168,6 +4166,24 @@ private:
             meridian_treatment_.clear();
             ALPACA_LOG_WARN("iOptron", std::string("Meridian treatment (:GMT#) unavailable on connect: ") + e.what());
         }
+        // Issue #2769: the hand controller can lower the maximum slewing speed; the GOTO deadline uses it. :GSR#
+        // answers 7 (256x), 8 (512x) or 9 (the maximum), the :SRn# steps of the AxisRates table. The model-dependent
+        // maximum is taken as the table's 6 degree/s: the slowest documented one, 900x (CEM70, 3.76 degree/s), stays
+        // inside the deadline's factor 2. Read only; the driver never sends :MSRn#.
+        max_slew_deg_per_sec_.reset();
+        try {
+            const std::string speed = protocol.send_command(":GSR");
+            if (speed == "7" || speed == "8" || speed == "9") {
+                max_slew_deg_per_sec_ = axis_rate_steps_deg_per_sec()[static_cast<std::size_t>(speed[0] - '1')];
+            } else {
+                ALPACA_LOG_WARN("iOptron", "Maximum slewing speed (:GSR#) reply \"" + speed +
+                                               "\" not understood; GOTOs get the 300 s deadline");
+            }
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN("iOptron", std::string("Maximum slewing speed (:GSR#) unavailable on connect; GOTOs get "
+                                                   "the 300 s deadline: ") +
+                                           e.what());
+        }
     }
 
     static std::string low_altitude_limit_text(int limit_deg) {
@@ -5057,6 +5073,10 @@ private:
     mutable std::optional<util::MotionClaim> slew_bound_claim_;
     // Issue #2769: the deadline of the latest GOTO (goto_time_budget_locked()), under mutex_.
     std::chrono::nanoseconds slew_budget_{util::kMaxSlewDuration};
+    // Issue #2769: slew_budget_ as arm_slew_bound_locked() armed it for slew_bound_claim_, under mutex_.
+    std::chrono::nanoseconds slew_bound_budget_{util::kMaxSlewDuration};
+    // Issue #2769: the maximum slewing speed :GSR# reported at connect, in degree/s; empty when it was not read.
+    std::optional<double> max_slew_deg_per_sec_;
     // Issue #2396 (AB-7): the async landing gate (async_goto_landed_locked()), under mutex_. The gate runs for the
     // GOTO of landing_gate_claim_ (empty: none) while that claim owns its axes, and keeps its last position sample.
     mutable std::optional<util::MotionClaim> landing_gate_claim_;

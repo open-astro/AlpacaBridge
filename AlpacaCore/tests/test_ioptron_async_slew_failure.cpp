@@ -898,7 +898,7 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO that settles far from the ta
     }
 }
 
-// Issue #2396: a synchronous GOTO the mount never finishes (status 2 past the 300 s bound) fails, and the mount is
+// Issue #2396: a synchronous GOTO the mount never finishes (status 2 past its deadline, #2769) fails, and the mount is
 // sent :Q# so it does not keep moving after the throw. The slew state, hold included, ends with it.
 TEST_CASE("iOptron goto-safety - a synchronous GOTO that times out stops the mount",
           "[ioptron][telescope][slewfailure][goto-safety]") {
@@ -958,8 +958,9 @@ TEST_CASE("iOptron goto-safety - a superseded synchronous GOTO that times out do
     auto driver = safety_driver(mount, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const int stops_before = mount.count(":Q#");
-    // The newer async GOTO starts with the synchronous one, so its own 300 s bound (#2396 AB-8, the motion bound
-    // watchdog) would stop it at the same moment. Refusing that slot leaves this case about the waiter alone.
+    // The newer async GOTO starts with the synchronous one, so its own deadline (#2396 AB-8, the motion bound
+    // watchdog) would stop it about when the waiter gives up. Refusing that slot leaves this case about the waiter
+    // alone.
     alpacacore::vendor::ioptron::set_motion_bound_watchdog_spawn_for_testing(
         *driver, [](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
@@ -1023,8 +1024,8 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO whose landing position canno
 }
 
 // Issue #2396: Slewing goes false, but the position keeps moving (over 30 arcsec a poll, so never stable) and never
-// comes within 60 arcsec of the target. The 300 s bound of the stability wait, on the task clock, fails the slew and
-// sends :Q#.
+// comes within 60 arcsec of the target. The GOTO deadline (#2769) of the stability wait, on the task clock, fails the
+// slew and sends :Q#.
 TEST_CASE("iOptron goto-safety - a synchronous GOTO whose position never settles times out and stops the mount",
           "[ioptron][telescope][slewfailure][goto-safety]") {
     // HEM27: no final-approach trim; the mount lands 3600 arcsec off and drifts further away on every read.

@@ -2425,7 +2425,7 @@ struct HeldSlewBody {
     ~HeldSlewBody() { release(); }
 };
 
-// Issue #2760: AbortSlew and the 300 s bound stop are followed by a stop check that polls on the task clock every
+// Issue #2760: AbortSlew and the GOTO deadline stop are followed by a stop check that polls on the task clock every
 // 250 ms. Steps the fake clock that way, letting every woken body settle, until done() or
 // `limit` of virtual time has passed: one big advance() would show the check a single read and make it send :Q#
 // again.
@@ -4792,11 +4792,11 @@ TEST_CASE("iOptron motion bound - an async GOTO still slewing at its deadline is
 
     advance_polling(clock, std::chrono::seconds(2));
     CHECK(wait_until([&] { return mount.count(":Q#") == 1; }));
-    CHECK(contains(slewing_failure(*driver), "did not end within 76 s"));
+    CHECK(contains(slewing_failure(*driver), "did not end within 77 s"));
     driver->set_connected(false);
 }
 
-TEST_CASE("iOptron motion bound - an async GOTO that landed is left alone at 300 s",
+TEST_CASE("iOptron motion bound - an async GOTO that landed is left alone past its deadline",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
@@ -4887,6 +4887,37 @@ TEST_CASE("iOptron GOTO deadline - an async GOTO that arrives within its deadlin
     CHECK_FALSE(driver->get_slewing());
     CHECK(std::abs(mount.ra_hours() - 6.0) < 1e-6);
     CHECK(std::abs(mount.dec_degrees() + 80.0) < 1e-6);
+    driver->set_connected(false);
+}
+
+// Issue #2769: the hand controller can lower the maximum slewing speed (:GSR# reads 7, 256x sidereal, 1.07
+// degree/s). The same 90 degree GOTO then takes about 84 s, so the deadline comes from the speed the mount reports
+// (2 x 90 / 1.07 + 10 = 179 s), not the 6 degree/s top rate (40 s). A :GSR# that cannot be read gives the 300 s cap.
+TEST_CASE("iOptron GOTO deadline - a mount set to a lower maximum slewing speed is not stopped before it arrives",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    SECTION("256x maximum") { mount.set_max_slew_speed_reply("7#"); }
+    SECTION(":GSR# unanswered") { mount.set_max_slew_speed_reply(""); }
+    mount.set_system_status(1);
+    mount.set_position(0.0, -80.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(6.0, -80.0));
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);  // slewing for 90 s at the lower speed
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(90));
+    CHECK(mount.count(":Q#") == 0);
+    mount.set_system_status(1);  // landed on the target, tracking
+    advance_polling(clock, std::chrono::seconds(5));
+    CHECK(mount.count(":Q#") == 0);
+    CHECK(slewing_failure(*driver).empty());
+    CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);
 }
 
@@ -5101,7 +5132,7 @@ TEST_CASE("iOptron async landing gate - a failed position read keeps Slewing tru
     driver->set_connected(false);
 }
 
-TEST_CASE("iOptron async landing gate - a mount that never settles is stopped at the 300 s bound",
+TEST_CASE("iOptron async landing gate - a mount that never settles is stopped at its deadline",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/300.0);  // off the target, inside the far miss
     REQUIRE(mount.ok());
@@ -5125,7 +5156,7 @@ TEST_CASE("iOptron async landing gate - a mount that never settles is stopped at
     // The bound's text, or, once the stop check (#2760) has resent its stops to a position that never reads still,
     // the check's own failure.
     const std::string failure = slewing_failure(*driver);
-    CHECK((contains(failure, "did not settle within 300 s") || contains(failure, "still reports motion")));
+    CHECK((contains(failure, "did not settle within 77 s") || contains(failure, "still reports motion")));
     CHECK(mount.count(":Q#") >= 1);
     CHECK(mount.count(":Q#") <= 3);  // the bound's stop and at most two resends
     driver->set_connected(false);
@@ -5155,7 +5186,7 @@ TEST_CASE("iOptron async landing gate - a deadline stop the mount ignored once i
     poll_ticks(clock, 3);
     CHECK(driver->get_slewing());
     advance_polling(clock, std::chrono::seconds(70));  // the state poll runs the landing gate to its bound
-    CHECK(contains(slewing_failure(*driver), "did not settle within 76 s"));
+    CHECK(contains(slewing_failure(*driver), "did not settle within 77 s"));
     REQUIRE(mount.count(":Q#") >= 1);  // the stop check may already have sent its resend while the clock ran on
     CHECK(advance_verify_until(clock, [&] { return mount.count(":Q#") >= 2; }));
     // Issue #2762: the equatorial GOTO's verified stop ends with Tracking on.
@@ -5190,7 +5221,7 @@ TEST_CASE("iOptron motion bound - an async Alt/Az GOTO still slewing at its dead
 
     advance_polling(clock, std::chrono::seconds(2));
     CHECK(wait_until([&] { return mount.count(":Q#") == 1; }));
-    CHECK(contains(slewing_failure(*driver), "The slew did not end within 62 s"));
+    CHECK(contains(slewing_failure(*driver), "The slew did not end within 63 s"));
     CHECK(mount.count(":Q#") == 1);
     driver->set_connected(false);
 }
@@ -5311,7 +5342,7 @@ TEST_CASE("iOptron motion bound - an async GOTO whose status cannot be read at i
     CHECK(wait_until([&] { return mount.count(":Q#") == 1; }));
     REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
     io::poll_state_now_for_testing(*driver);  // the paused poll's frame is 77 s old: one tick refreshes it
-    CHECK(contains(slewing_failure(*driver), "status could not be read at its 76 s bound"));
+    CHECK(contains(slewing_failure(*driver), "status could not be read at its 77 s bound"));
     CHECK(mount.count(":Q#") == 1);
     driver->set_connected(false);
 }
@@ -5339,11 +5370,11 @@ TEST_CASE("iOptron motion bound - a deadline stop the mount ignored once is sent
     CHECK(advance_verify_until(clock, [&] { return false; }, std::chrono::seconds(4)) == false);
     CHECK(mount.count(":Q#") == 2);
     CHECK_FALSE(mount.moving());
-    CHECK(contains(slewing_failure(*driver), "did not end within 76 s"));
+    CHECK(contains(slewing_failure(*driver), "did not end within 77 s"));
     driver->set_connected(false);
 }
 
-// Issue #2762: the async GOTO's 300 s bound stop restores Tracking the way AbortSlew does (#2000), once the stop check
+// Issue #2762: the async GOTO's deadline stop restores Tracking the way AbortSlew does (#2000), once the stop check
 // has verified the stop. FakeIoptronMount::set_goto_tracks_off models the HAE29C: :Q# leaves tracking off. (The
 // MoveAxis cap restores Tracking itself, #2651.)
 namespace {
@@ -5360,7 +5391,7 @@ int last_command_index(const FakeIoptronMount& mount, const std::string& prefix)
 
 // Review of #2821: a client's Tracking write while the stop check runs wins over the pending restore.
 // Falsified by: ioptron_telescope_driver.cpp set_tracking() not clearing stop_verify_restore_tracking_.
-TEST_CASE("iOptron motion bound - a Tracking write before the 300 s bound stop verifies cancels the restore",
+TEST_CASE("iOptron motion bound - a Tracking write before the deadline stop verifies cancels the restore",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
@@ -5410,7 +5441,7 @@ TEST_CASE("iOptron motion bound - a slew-bound stop of an equatorial GOTO leaves
     REQUIRE(wait_until([&] { return mount.count(":Q#") == 1; }));
     CHECK(advance_verify_until(clock, [&] { return mount.count(":ST1#") == restores_before + 1; }));
     CHECK(last_command_index(mount, ":ST1#") > last_command_index(mount, ":Q#"));
-    CHECK(contains(slewing_failure(*driver), "did not end within 76 s"));
+    CHECK(contains(slewing_failure(*driver), "did not end within 77 s"));
     driver->abort_slew();
     CHECK(driver->get_tracking());
     driver->set_connected(false);
