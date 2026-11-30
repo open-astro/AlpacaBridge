@@ -13,7 +13,7 @@ Symbol: `AsyncOperation`
 
 | Driver | Symbol | Source | State | Issue | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Sky-Watcher telescope | | `AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp` | adopted | #931, #2651 | slices K2, K3, K3b; MoveAxis cap per axis (`util::run_motion_deadline`, #2651) |
+| Sky-Watcher telescope | | `AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp` | adopted | #931, #2651, #2966 | slices K2, K3, K3b; MoveAxis cap per axis (`util::run_motion_deadline`, #2651); AbortSlew stop check (`abort_verify_`, `util::run_verified_stop`, #2966; a motion claim taken under the lock before the start, so a body started late sends nothing) |
 | Celestron telescope | | `AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp` | adopted | #1406, #2263, #2651 | claim protocol; send gate; `util::MotionOwner`; MoveAxis cap per axis (`util::run_motion_deadline`, #2651), started under `initiator_mutex_` |
 | SynScan telescope | | `AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp` | adopted | #1407, #2651 | claim protocol; bodies release `mutex_` per exchange; MoveAxis cap per axis (`util::run_motion_deadline`, #2651) |
 | iOptron telescope | | `AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp` | adopted | #1246, #2263, #2716, #2651 | `util::MotionOwner` claim; a newer async slew supersedes the body, never joins it; the body checks its claim under the operation lock it holds for the whole dispatch, so a newer initiator waits for that dispatch; only AbortSlew, disconnect and the destructor cancel and join; MoveAxis cap per axis (`util::run_motion_deadline`, #2651) |

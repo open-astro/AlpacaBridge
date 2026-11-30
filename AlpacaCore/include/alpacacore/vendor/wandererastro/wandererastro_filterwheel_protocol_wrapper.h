@@ -12,9 +12,11 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -86,6 +88,10 @@ struct FilterWheelStatus {
  * @return Vector of detected Wanderer filter wheel ports
  */
 std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports();
+
+/// Test seam for enumerate_wanderer_filterwheel_ports(): @p roots is where the scan looks. A default-constructed
+/// value restores the real paths.
+void set_wanderer_filterwheel_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
 
 /// The USB descriptor tokens of a Wanderer filter wheel adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
@@ -181,6 +187,10 @@ public:
      * homes itself; progress is visible via the streamed position.
      */
     void calibrate();
+
+    /// Test seam: @p hook runs on the reader thread with each byte it reads, before the link checks and the cache,
+    /// with no lock held, so a test can latch a loss in that window. Set it before connect(); null clears it.
+    void set_byte_hook_for_testing(std::function<void(char)> hook);
 
 private:
     class Impl;
