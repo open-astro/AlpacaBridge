@@ -260,6 +260,11 @@ void set_duty_before_exit_stop_hook_for_testing(TelescopeDriver& driver, std::fu
 /// anything the hook blocks on before the driver is destroyed.
 void set_stopped_body_wake_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
+/// Test seam: `hook` runs on the disconnecting thread once every operation slot is told to stop and before any is
+/// joined, with no driver lock held, so a case can release a body it holds in an exchange right after the cancel
+/// (#2889). Pass an empty function to clear it.
+void set_slots_cancelled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
 /// Endpoint resolved at connect time by `connection_resolver` (#659); the
 /// auto-detect factory below wraps it, tests inject a fake's endpoint.
 std::unique_ptr<TelescopeDriver> create_skywatcher_telescope_deferred(

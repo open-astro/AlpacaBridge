@@ -1680,11 +1680,11 @@ public:
                         // True AutoHome: hunt the home index sensors and re-anchor
                         // the count frame to the physical home mark.
                         run_autohome(lock);
+                        // No supersession check: run_autohome() throws "AutoHome cancelled" from every sleep of a
+                        // stopped body, and a newer command that takes the axes during the RA stop-wait below makes
+                        // it throw too.
                         set_tracking_locked(lock, false);
                         refresh_position_cache_locked(true);
-                        if (!owns_slew_state_locked(ctx)) {
-                            return;
-                        }
                         at_home_ = true;
                     } else {
                         // No sensors: goto the power-on index (counts kHomeCounts).
@@ -5562,10 +5562,9 @@ private:
     // `expected` is the synchronous slew's claim; each re-dispatch replaces it (claim_both_axes_locked()).
     bool refine_goto_landing(StateLock& lock, double ra, double dec, const util::MotionClaim* expected = nullptr) {
         const double deadband_seconds = kLandingDeadbandDeg / (kHoursToDegrees * kLstHoursPerSecond);
+        // `expected` is still held on entry and after each re-goto's wait: both waits end false once it is lost,
+        // and the hold returns false; nothing else here releases mutex_.
         for (int iter = 0;; ++iter) {
-            if (expected && claim_lost_locked(*expected)) {
-                return false;
-            }
             if (body_stopped()) {
                 break;  // AbortSlew/unpark/disconnect cancelled the slew, or a newer operation replaced it
             }
@@ -5604,9 +5603,6 @@ private:
             if (!wait_for_slew_complete(lock, expected)) {
                 return false;
             }
-        }
-        if (expected && claim_lost_locked(*expected)) {
-            return false;
         }
         if (body_stopped()) {
             return false;  // cancelled or replaced: the canceller/new slew owns Slewing
@@ -5727,12 +5723,6 @@ private:
         const Wire protocol = wire();
         const double expected_cps =
             std::abs(effective_ra_rate_locked()) * axis_params_[0].counts_per_revolution / 360.0;
-        if (expected_cps <= 0.0) {
-            ALPACA_LOG_INFO("SkyWatcher",
-                            "Post-slew tracking rate check skipped: the effective RA rate is zero (the offset "
-                            "cancels the drive), so the axis is meant to be stationary");
-            return;
-        }
         // ":j" is whole counts and both reads truncate, so a sample carries
         // up to ~2 counts of error -- the same limit verify_live_rate_or_rekick
         // reasons about above. If the window cannot accumulate enough counts
@@ -5744,7 +5734,8 @@ private:
         // 1 or 2 -- both outside 25%. That produced a stop, a restart, a
         // second failed sample and a "restart did not correct it" WARN on an
         // axis that was tracking correctly. Below the resolution floor there
-        // is nothing to verify, so say so once and leave the axis alone.
+        // is nothing to verify, so say so once and leave the axis alone. A
+        // zero effective rate (the offset cancels the drive) lands here too.
         constexpr double kMinResolvableDeltaCounts = 4.0;
         const double expected_counts_in_window =
             expected_cps * std::chrono::duration<double>(kPostSlewRateWindow).count();
@@ -5779,10 +5770,8 @@ private:
         // never be emitted, and a restart that also latched wrong ran at the
         // wrong rate for the rest of the session in silence -- the #432
         // symptom, from inside the check meant to catch it (round-1 review).
-        if (!slew_claim_) {
-            ALPACA_LOG_INFO("SkyWatcher", "Post-slew tracking rate check skipped: not inside a slew operation");
-            return;
-        }
+        // Both callers (the synchronous slew and the async slew body) run inside their SlewClaimScope.
+        assert(slew_claim_ && "the post-slew check runs inside a slew operation");
         util::MotionClaim entry_claim = *slew_claim_;
         auto sleep_unlocked = [&](std::chrono::milliseconds d) {
             lock.unlock();
@@ -5799,8 +5788,7 @@ private:
                 // .github/instructions/skywatcher.instructions.md tells the reader to grep for "rate check skipped"
                 // when a slew was never verified (review note on #448). Every
                 // exit that does NOT complete a measurement says so -- this
-                // one, the entry guards, the zero-rate and zero-interval
-                // guards, the three exits inside the attempt-0 recovery
+                // one, the entry guards, the three exits inside the attempt-0 recovery
                 // (including the restart throwing), the catch around the
                 // position reads, and the catch in the caller that wraps
                 // the whole check. A
@@ -5846,12 +5834,6 @@ private:
             int32_t delta = static_cast<int32_t>((after - before) & kCountsMask);
             if (delta > static_cast<int32_t>(kCountsMask >> 1)) {
                 delta -= static_cast<int32_t>(kCountsMask) + 1;
-            }
-            if (elapsed <= 0.0) {
-                ALPACA_LOG_INFO("SkyWatcher",
-                                "Post-slew tracking rate check skipped: the two position reads came back with no "
-                                "measurable interval between them");
-                return;
             }
             const double observed_cps = std::abs(static_cast<double>(delta)) / elapsed;
             if (std::abs(observed_cps - expected_cps) <= kPostSlewRateTolerance * expected_cps) {
@@ -6785,6 +6767,7 @@ private:
         pulse_ops_[1].cancel();
         rate_verify_.cancel();
         duty_.cancel();
+        run_slots_cancelled_hook();
         slew_.cancel_all_and_join();
         move_axis_cap_[0].cancel_all_and_join();
         move_axis_cap_[1].cancel_all_and_join();
@@ -7011,10 +6994,8 @@ private:
     // a supersession or a cancellation does, and that path is abandon_slew_body_locked(). No epoch check, then: a
     // MoveAxis during a FindHome used to make this return before homing_ dropped, and Slewing stayed true with
     // nothing moving.
+    // Every caller has checked under the lock it still holds that the body is neither cancelled nor superseded.
     void fail_async_phase_locked(util::OperationContext& ctx, bool& phase_flag, const std::string& message) {
-        if (!owns_slew_state_locked(ctx) || ctx.stop_reason() != util::StopReason::None) {
-            return;
-        }
         const std::string stop_error = stop_axes_after_operation_failure_locked();
         if (!owns_slew_state_locked(ctx) || ctx.stop_reason() != util::StopReason::None) {
             return;
@@ -7331,6 +7312,23 @@ public:
     void set_stopped_body_wake_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(stopped_body_wake_hook_mutex_);
         stopped_body_wake_hook_ = std::move(hook);
+    }
+
+    void set_slots_cancelled_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
+        slots_cancelled_hook_ = std::move(hook);
+    }
+
+    // Test seam: runs in cancel_async_tasks() once every slot is told to stop and before any is joined.
+    void run_slots_cancelled_hook() {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
+            hook = slots_cancelled_hook_;
+        }
+        if (hook) {
+            hook();
+        }
     }
 
     // Test seam: runs in body_sleep() when a stopped body's sleep returns, with no driver lock held (open-astro#2604).
@@ -7694,6 +7692,7 @@ private:
     std::function<void()> move_axis_cap_before_start_hook_;
     std::function<void()> disconnect_before_close_hook_;
     std::function<void()> duty_before_exit_stop_hook_;
+    std::function<void()> slots_cancelled_hook_;  // test seam, see set_slots_cancelled_hook_for_testing()
     mutable std::mutex stopped_body_wake_hook_mutex_;
     std::function<void()> stopped_body_wake_hook_;  // test seam, see set_stopped_body_wake_hook_for_testing()
     util::OperationGeneration status_poll_generation_;
@@ -8048,6 +8047,12 @@ void set_duty_before_exit_stop_hook_for_testing(TelescopeDriver& driver, std::fu
 void set_stopped_body_wake_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
         sw->set_stopped_body_wake_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_slots_cancelled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
+        sw->set_slots_cancelled_hook_for_testing(std::move(hook));
     }
 }
 
