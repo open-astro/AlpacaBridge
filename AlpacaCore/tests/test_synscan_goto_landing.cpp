@@ -2410,10 +2410,14 @@ struct HuntOnTheLine {
         driver = make_driver(server.port(), clock, 10000);  // longer than the 6 s the handset may hold the reply
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
         alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+        // The paused poll never renews the frame, so the slew may spend under kLinkStalenessBound (30 s) of virtual
+        // time before the driver calls the link lost. Step only while the slew waits on the clock, not while it is on
+        // the socket: the parked poll alone let virtual time grow with the real time a loaded host took.
+        const auto idle = parked_threads(clock);
         REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
         const auto deadline = Clock::now() + kRealLimit;
         while (!st->e_held.load() && Clock::now() < deadline) {
-            step_virtual(clock);
+            step_virtual(clock, 1, idle);
         }
         REQUIRE(st->e_held.load());
     }
