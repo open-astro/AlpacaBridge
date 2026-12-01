@@ -878,3 +878,78 @@ TEST_CASE("Player One Switch Driver - SetSwitch writes the maximum and the minim
     CHECK_FALSE(driver->get_switch(0));
     driver->set_connected(false);
 }
+
+// Falsified by: playerone_switch_driver.cpp:387, :395, :402 and :408 dropping validate_switch_id() in SetSwitchName,
+// GetSwitchDescription, MinSwitchValue and MaxSwitchValue (a disconnected out-of-range id is NotConnected); also :415
+// dropping ensure_connected() in SwitchStep (a disconnected SwitchStep answers 1).
+TEST_CASE(
+    "Player One Switch Driver - disconnected name and limit members check the id first and SwitchStep says "
+    "Switch not connected",
+    "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    require_alpaca_error([&] { driver->set_switch_name(2, "x"); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { (void)driver->get_switch_description(2); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { (void)driver->get_min_switch_value(2); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { (void)driver->get_max_switch_value(2); }, alpacacore::AlpacaError::InvalidValue);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_switch_step(0); }, &message) ==
+          alpacacore::AlpacaError::NotConnected);
+    CHECK(message == "Switch not connected");
+}
+
+// Falsified by: playerone_switch_driver.cpp:430 the connected check reads false, or the element count reads 42 (an id
+// past a connected heater-only camera's one switch is NotConnected, not out of range).
+TEST_CASE("Player One Switch Driver - an id past a connected heater-only camera's one switch is out of range",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, false);
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    driver->set_connected(true);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_switch_value(1); }, &message) ==
+          alpacacore::AlpacaError::InvalidValue);
+    CHECK(message == "Switch ID out of range");
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_switch_name(1); }, &message) ==
+          alpacacore::AlpacaError::InvalidValue);
+    CHECK(message == "Switch ID out of range");
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_switch_driver.cpp:458 `camera_id_ < 0` becomes `<=` (a write to a camera with SDK id 0 says
+// "Camera ID not available").
+TEST_CASE("Player One Switch Driver - a camera with SDK id 0 takes a heater write",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_camera_id(0);
+    sdk.set_thermal_controls(true, true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    driver->set_connected(true);
+    driver->set_switch_value(0, 10.0);
+    CHECK(driver->get_switch_value(0) == 10.0);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_switch_driver.cpp:474 the heater's writable flag assigned true (a read-only heater takes
+// writes); also :485 and :486 the fan's minimum and maximum assigned 42.
+TEST_CASE("Player One Switch Driver - the heater's write flag and the fan's range come from the camera",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    sdk.update_caps([](FakePlayerOneSDK::ConfigCaps& caps) {
+        caps.heater_power_writable = false;
+        caps.fan_power_min = 10;
+        caps.fan_power_max = 80;
+    });
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    driver->set_connected(true);
+    CHECK_FALSE(driver->get_can_write(0));
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_switch_value(0, 10.0); }, &message) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    CHECK(message == "DewHeater is read-only");
+    CHECK(driver->get_min_switch_value(1) == 10.0);
+    CHECK(driver->get_max_switch_value(1) == 80.0);
+    driver->set_connected(false);
+}
