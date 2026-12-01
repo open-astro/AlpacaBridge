@@ -114,7 +114,7 @@ jobs:
           name: mull-report-${{ matrix.vendor }}
           path: mull-report/
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 7  # weekly run; stored artifacts are billed
 
       - name: Compare the survivors with the baseline
         env:
