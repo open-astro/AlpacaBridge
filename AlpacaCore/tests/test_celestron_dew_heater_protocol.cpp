@@ -113,3 +113,138 @@ TEST_CASE("dew heater: percent and level conversions round trip", "[celestron][d
     CHECK(level_from_percent(0) == 0);
     CHECK(level_from_percent(100) == 255);
 }
+
+// ---- the pty fake controller ----
+
+#include <alpacacore/util/error_handling.h>
+#include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
+
+#include <chrono>
+#include <thread>
+
+#include "fake_celestron_dew_heater.h"
+
+namespace {
+
+using alpacacore::AlpacaException;
+using alpacacore::test::FakeCelestronDewHeater;
+using alpacacore::vendor::celestron::AuxFrame;
+using alpacacore::vendor::celestron::AuxLinkSpeed;
+using alpacacore::vendor::celestron::CelestronCgxProtocol;
+
+Bytes ask(CelestronCgxProtocol& wire, std::uint8_t destination, std::uint8_t command, Bytes payload = {}) {
+    return wire.exchange(AuxFrame{.source = 0x21, .destination = destination, .command = command, .payload = payload})
+        .payload;
+}
+
+}  // namespace
+
+TEST_CASE("dew heater fake: answers the identity and port commands and keeps set state",
+          "[celestron][dewheater][fake]") {
+    FakeCelestronDewHeater fake;
+    REQUIRE(fake.ok());
+    CelestronCgxProtocol wire("dew heater fake test");
+    wire.connect_serial(fake.slave_path(), AuxLinkSpeed::Baud9600);
+
+    CHECK(ask(wire, 0xBB, 0xFE) == Bytes{0x01, 0x01, 0x04, 0xf6});
+    CHECK(ask(wire, 0x17, 0xFE) == Bytes{0x01, 0x00});
+    CHECK(ask(wire, 0xBB, 0x05) == Bytes{0x01, 0x07});
+    CHECK(ask(wire, 0x17, 0x10) == Bytes{0x03});
+    CHECK(ask(wire, 0x17, 0x11, {0}) == Bytes{0x01});
+    CHECK(ask(wire, 0x17, 0x11, {1}) == Bytes{0x02});
+    CHECK(ask(wire, 0x17, 0x11, {2}) == Bytes{0x11, 0x01, 0x00, 0x00, 0x00, 0x2d, 0x95});
+    CHECK(ask(wire, 0x17, 0x12, {0}) == Bytes{0x01, 0x01, 0xff, 0x06, 0xe4, 0x03, 0x00, 0x00, 0xba, 0x72});
+    CHECK(ask(wire, 0x17, 0x12, {1}) == Bytes{0x02, 0x01, 0x00, 0x00, 0x00, 0x01});
+    CHECK(ask(wire, 0x17, 0x00) == Bytes{0x2d, 0x95, 0x06, 0x33, 0x00, 0x00});
+    CHECK(ask(wire, 0x17, 0x02) == Bytes{0x01});
+    CHECK(ask(wire, 0x17, 0x04) == Bytes{0x13, 0x88, 0x27, 0x10});
+    CHECK(ask(wire, 0x17, 0x1A) == Bytes{0x00});
+    const auto env = alpacacore::vendor::celestron::dew::decode_environment(ask(wire, 0x17, 0x18));
+    CHECK(env.ambient_c == Catch::Approx(23.123));
+    CHECK(env.dew_point_c == Catch::Approx(18.581));
+    CHECK(env.humidity_pct == 75);
+
+    // Manual keeps the aggression and sets the level; auto keeps the level and sets the aggression.
+    CHECK(ask(wire, 0x17, 0x17, {0, 26}).empty());
+    auto manual = alpacacore::vendor::celestron::dew::decode_heater_status(ask(wire, 0x17, 0x12, {0}));
+    CHECK_FALSE(manual.is_auto);
+    CHECK(manual.level_raw == 26);
+    CHECK(manual.aggression == 3);
+    CHECK(manual.watts == Catch::Approx(26 / 255.0 * 17.6).margin(0.01));
+    CHECK(ask(wire, 0x17, 0x16, {0, 0}).empty());
+    auto autom = alpacacore::vendor::celestron::dew::decode_heater_status(ask(wire, 0x17, 0x12, {0}));
+    CHECK(autom.is_auto);
+    CHECK(autom.level_raw == 26);
+    CHECK(autom.aggression == 0);
+    CHECK(autom.watts > 0.0);  // aggression 0 still heats on the hardware
+
+    // The 12 V port toggles with 0x14.
+    CHECK(ask(wire, 0x17, 0x14, {2, 0}).empty());
+    CHECK(alpacacore::vendor::celestron::dew::decode_power_port(ask(wire, 0x17, 0x11, {2})).enabled == false);
+
+    CHECK(fake.count(0x12) == 4);
+    CHECK(fake.requests().front().command == 0xFE);
+
+    // Unknown commands and other destinations get no reply.
+    CHECK_THROWS_AS(ask(wire, 0xBB, 0x77), AlpacaException);
+    wire.resync();
+    CHECK_THROWS_AS(ask(wire, 0x12, 0xFE), AlpacaException);
+}
+
+TEST_CASE("dew heater fake: knobs", "[celestron][dewheater][fake]") {
+    FakeCelestronDewHeater fake;
+    CelestronCgxProtocol wire("dew heater fake test");
+    wire.connect_serial(fake.slave_path(), AuxLinkSpeed::Baud9600);
+    using namespace alpacacore::vendor::celestron::dew;
+
+    fake.set_thermistor(1, true);
+    CHECK(ask(wire, 0x17, 0x12, {1}).size() == 10);
+    fake.set_shorted(0, true);
+    CHECK(ask(wire, 0x17, 0x12, {0})[1] == 0xFF);
+    fake.set_ambient_absent(true);
+    const auto env = decode_environment(ask(wire, 0x17, 0x18));
+    CHECK(env.ambient_c == Catch::Approx(-50.0));
+    CHECK(env.humidity_pct == 0);
+    fake.set_model(2);
+    CHECK(ask(wire, 0xBB, 0x05)[0] == 0x02);
+    fake.set_port_layout({0x01, 0x02, 0x11, 0x12});
+    CHECK(ask(wire, 0x17, 0x10) == Bytes{0x04});
+
+    fake.hold_values(true);
+    const auto before = ask(wire, 0x17, 0x12, {0});
+    ask(wire, 0x17, 0x17, {0, 100});
+    CHECK(ask(wire, 0x17, 0x12, {0}) == before);
+    fake.hold_values(false);
+    CHECK(ask(wire, 0x17, 0x12, {0}) != before);
+
+    fake.drop_next_reply(0x10, 1);
+    CHECK_THROWS_AS(ask(wire, 0x17, 0x10), AlpacaException);
+    wire.resync();
+    CHECK(ask(wire, 0x17, 0x10) == Bytes{0x04});
+    fake.truncate_next_reply(0x00, 3);
+    CHECK(ask(wire, 0x17, 0x00).size() == 3);
+    fake.set_muted(true);
+    CHECK_THROWS_AS(ask(wire, 0x17, 0x10), AlpacaException);
+    wire.resync();
+    fake.set_muted(false);
+
+    fake.gate_next(0x10);
+    std::thread releaser([&] {
+        if (fake.wait_gate_reached(std::chrono::seconds(5))) fake.release_gate();
+    });
+    CHECK(ask(wire, 0x17, 0x10) == Bytes{0x04});
+    releaser.join();
+}
+
+TEST_CASE("dew heater fake: acting as a CGX mount is silent at the controller addresses",
+          "[celestron][dewheater][fake]") {
+    FakeCelestronDewHeater fake;
+    fake.act_as_cgx(true);
+    CelestronCgxProtocol wire("dew heater fake test");
+    wire.connect_serial(fake.slave_path(), AuxLinkSpeed::Baud9600);
+    CHECK_THROWS_AS(ask(wire, 0xBB, 0xFE), AlpacaException);
+    wire.resync();
+    CHECK_THROWS_AS(ask(wire, 0x17, 0xFE), AlpacaException);
+    wire.resync();
+    CHECK_FALSE(ask(wire, 0x10, 0xFE).empty());
+}
