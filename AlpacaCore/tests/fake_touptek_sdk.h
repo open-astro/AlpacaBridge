@@ -175,6 +175,7 @@ public:
     // return 100000 so range validation is testable per action.
     std::map<std::pair<int, int>, int> aaf_range_script;
     bool taillight_supported = true;
+    int heat_max = 10;  // what get_heat_max() answers
     // What the version reads answer; set before the driver exists (the connect reads them, the SDK version is read
     // when the driver is built). An empty string is the wrapper's answer for a value the model refuses, and is the
     // default for the hardware, FPGA and production-date reads (decision 0015 item 4: the harsher answer; a case
@@ -525,7 +526,7 @@ public:
     int get_heat_max(HToupcam h) override {
         hit("get_heat_max");
         require_open(h);
-        return 10;
+        return heat_max;
     }
     int get_heat(HToupcam h) override {
         hit("get_heat");

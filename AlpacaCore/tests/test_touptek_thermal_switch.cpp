@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/touptek/touptek_camera_driver.h>
 #include <alpacacore/vendor/touptek/touptek_thermal_switch_driver.h>
 #include <alpacacore/version.h>
@@ -19,6 +20,8 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <string>
+#include <string_view>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -356,4 +359,205 @@ TEST_CASE("ToupTek Thermal Switch Driver - the production camera listing numbers
     for (std::size_t i = 0; i < listed.size(); ++i) {
         CHECK(listed[i].index == static_cast<int>(i));
     }
+}
+
+// --- Mutation survivors (#2959) ---
+
+namespace {
+
+alpacacore::test::FakeToupTekSDK make_fake_thermal() {
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+    return fake;
+}
+
+// Parks the async connect's thread in its first log line, before it reaches set_connected(true).
+class ParkConnectTask {
+public:
+    ParkConnectTask()
+        : previous_sink_(alpacacore::logging::get_log_sink()), previous_level_(alpacacore::logging::get_log_level()) {
+        alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Trace);
+        alpacacore::logging::set_log_sink([this](alpacacore::logging::LogLevel, std::string_view, std::string_view m) {
+            if (m == "run_connection_task: entry connect=true") latch_.block();
+        });
+    }
+    ~ParkConnectTask() { restore(); }
+    ParkConnectTask(const ParkConnectTask&) = delete;
+    ParkConnectTask& operator=(const ParkConnectTask&) = delete;
+    bool wait_entered() { return latch_.wait_entered(); }
+    void release() {
+        latch_.release();
+        restore();
+    }
+
+private:
+    void restore() {
+        alpacacore::logging::set_log_sink(previous_sink_);
+        alpacacore::logging::set_log_level(previous_level_);
+    }
+    alpacacore::test::Latch latch_;
+    alpacacore::logging::LogSink previous_sink_;
+    alpacacore::logging::LogLevel previous_level_;
+};
+
+}  // namespace
+
+// Falsified by: touptek_thermal_switch_driver.cpp:68 `max_fan_speed > 0` becomes `>=` (a fan that cannot spin counts
+// as a thermal control) or `<=` (a fan-only camera is listed without one).
+TEST_CASE("ToupTek Thermal Switch Driver - the camera picker counts a fan-only camera only when its fan has a speed",
+          "[touptek][switch][unit]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    for (const int speed : {0, 3}) {
+        auto info = alpacacore::test::FakeToupTekSDK::default_camera("fan-" + std::to_string(speed), "FanOnly");
+        info.supports_heat = false;
+        info.max_fan_speed = speed;
+        fake.cameras.push_back(info);
+    }
+    const auto listed = alpacacore::vendor::touptek::list_touptek_thermal_cameras(fake);
+    REQUIRE(listed.size() == 2);
+    CHECK_FALSE(listed[0].has_thermal);
+    CHECK(listed[1].has_thermal);
+}
+
+// Falsified by: touptek_thermal_switch_driver.cpp:120 fallback_unique_id() ignoring the serial (no SN-based ID while
+// connected), or :208 the disconnect keeping serial_number_ (the SN-based ID outlives the connection).
+TEST_CASE("ToupTek Thermal Switch Driver - a connected switch has the serial UniqueID and a disconnect drops it",
+          "[touptek][switch][unit]") {
+    auto fake = make_fake_thermal();
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    driver->set_connected(true);
+    CHECK(driver->get_unique_id() == "TOUPTEK_THERMALSW_SN_FAKESN0001");
+    driver->set_connected(false);
+    CHECK(driver->get_unique_id() == "TOUPTEK_THERMALSW_0");
+}
+
+// Falsified by: touptek_thermal_switch_driver.cpp:146 the disconnect gate's `connected_.load()` replaced with false (a
+// sync Disconnect during a no-op connect returns without closing the camera).
+TEST_CASE("ToupTek Thermal Switch Driver - a sync Disconnect during an in-flight no-op connect disconnects at once",
+          "[touptek][switch][unit]") {
+    auto fake = make_fake_thermal();
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    ParkConnectTask parked;
+    driver->connect();
+    const bool entered = parked.wait_entered();
+    driver->set_connected(false);
+    const bool connected_after = driver->get_connected();
+    parked.release();
+    REQUIRE(entered);
+    CHECK_FALSE(connected_after);
+    CHECK(fake.physical_closes == 1);
+
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());  // the recorded Disconnect also stops the connect task
+}
+
+// Falsified by: touptek_thermal_switch_driver.cpp:149 the connect gate's `connected_.load()` replaced with true (a
+// connect that a newer Disconnect superseded still opens the camera).
+TEST_CASE("ToupTek Thermal Switch Driver - a sync Disconnect before an async connect runs keeps the camera closed",
+          "[touptek][switch][unit]") {
+    auto fake = make_fake_thermal();
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+
+    ParkConnectTask parked;
+    driver->connect();
+    const bool entered = parked.wait_entered();
+    driver->set_connected(false);  // recorded against the in-flight connect, returns at once
+    parked.release();
+    REQUIRE(entered);
+
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("open_camera_by_id") == 0);
+}
+
+// Falsified by: touptek_thermal_switch_driver.cpp:149 the connect gate's `connected_.load()` replaced with false (a
+// no-op connect on a connected switch consumes the Disconnect recorded against it, so the task tail never runs it).
+TEST_CASE("ToupTek Thermal Switch Driver - an async Disconnect during an in-flight no-op connect still disconnects",
+          "[touptek][switch][unit]") {
+    auto fake = make_fake_thermal();
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    ParkConnectTask parked;
+    driver->connect();
+    const bool entered = parked.wait_entered();
+    driver->disconnect();  // recorded against the in-flight connect
+    parked.release();
+    REQUIRE(entered);
+
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.physical_closes == 1);
+}
+
+// Falsified by: touptek_thermal_switch_driver.cpp:502 `heat_max > 0` becomes `>=` (a heater with no levels is listed),
+// :512 `max_fan_speed > 0` becomes `>=` (a fan that cannot spin is listed), or :184 the probed element count stored as
+// 0 (a disconnected MaxSwitch falls back to 3).
+TEST_CASE("ToupTek Thermal Switch Driver - a zero heater maximum or a zero fan speed drops that element",
+          "[touptek][switch][unit]") {
+    auto no_heat = make_fake_thermal();
+    no_heat.heat_max = 0;
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, no_heat);
+    driver->set_connected(true);
+    CHECK(driver->get_max_switch() == 2);
+    CHECK(driver->get_switch_name(0) == "Fan");
+    driver->set_connected(false);
+    CHECK(driver->get_max_switch() == 2);  // the probed count, not the worst-case 3
+
+    auto no_fan = make_fake_thermal();
+    no_fan.cameras[0].max_fan_speed = 0;
+    auto driver2 = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, no_fan);
+    driver2->set_connected(true);
+    CHECK(driver2->get_max_switch() == 2);
+    CHECK(driver2->get_switch_name(1) == "TailLight");
+    driver2->set_connected(false);
+}
+
+// Falsified by: touptek_thermal_switch_driver.cpp:249 `value > min_value` becomes `>=` (a heater at 0 reads on) or
+// `<=` (a heater above 0 reads off).
+TEST_CASE("ToupTek Thermal Switch Driver - GetSwitch is on only above the element minimum", "[touptek][switch][unit]") {
+    auto fake = make_fake_thermal();
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_switch_name(0) == "DewHeater");
+    CHECK_FALSE(driver->get_switch(0));  // the fake's heater starts at 0
+    driver->set_switch_value(0, 5.0);
+    CHECK(driver->get_switch(0));
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_thermal_switch_driver.cpp:253, :365, :374, :383 or :389 dropping validate_switch_id() (a bad
+// id while disconnected is NotConnected, not InvalidValue), or :396 dropping ensure_connected() (a disconnected
+// SwitchStep answers 1).
+TEST_CASE(
+    "ToupTek Thermal Switch Driver - a disconnected switch answers a bad id with InvalidValue before NotConnected",
+    "[touptek][switch][unit]") {
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0);
+    REQUIRE_FALSE(driver->get_connected());
+    require_alpaca_error([&]() { driver->set_switch(3, true); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_name(3, "x"); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { (void)driver->get_switch_description(3); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { (void)driver->get_min_switch_value(3); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { (void)driver->get_max_switch_value(3); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { (void)driver->get_switch_step(0); }, alpacacore::AlpacaError::NotConnected);
+}
+
+// Falsified by: touptek_thermal_switch_driver.cpp:323 `value_long != 0` becomes `==` (the tail light is written the
+// opposite way), or :527 the tail light's kind set to a value no write case handles (the write is dropped).
+TEST_CASE("ToupTek Thermal Switch Driver - the tail light turns off and on", "[touptek][switch][unit]") {
+    auto fake = make_fake_thermal();
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_switch_name(2) == "TailLight");
+    REQUIRE(driver->get_switch_value(2) == 1.0);  // the fake's tail light starts on
+    driver->set_switch_value(2, 0.0);
+    CHECK(fake.call_count("put_taillight") == 1);
+    CHECK(driver->get_switch_value(2) == 0.0);
+    driver->set_switch(2, true);
+    CHECK(driver->get_switch_value(2) == 1.0);
+    driver->set_connected(false);
 }
