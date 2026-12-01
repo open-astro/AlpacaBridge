@@ -56,6 +56,7 @@ ScopedJoinHooksForTest::Hook g_test_detacher;
 std::function<void()> g_worker_start_hook;
 std::function<void()> g_join_wake_hook;
 std::function<void(const std::vector<int>&)> g_reactor_last_look_hook;
+std::function<void(Response&)> g_routed_response_hook;
 #endif
 
 }  // namespace
@@ -166,6 +167,27 @@ void run_reactor_last_look_hook(const std::vector<int>& idle_fds) {
     }
     if (hook) {
         hook(idle_fds);
+    }
+}
+
+ScopedRoutedResponseHookForTest::ScopedRoutedResponseHookForTest(std::function<void(Response&)> hook) {
+    std::lock_guard<std::mutex> guard(g_hook_mutex);
+    g_routed_response_hook = std::move(hook);
+}
+
+ScopedRoutedResponseHookForTest::~ScopedRoutedResponseHookForTest() {
+    std::lock_guard<std::mutex> guard(g_hook_mutex);
+    g_routed_response_hook = nullptr;
+}
+
+void run_routed_response_hook(Response& response) {
+    std::function<void(Response&)> hook;
+    {
+        std::lock_guard<std::mutex> guard(g_hook_mutex);
+        hook = g_routed_response_hook;
+    }
+    if (hook) {
+        hook(response);
     }
 }
 

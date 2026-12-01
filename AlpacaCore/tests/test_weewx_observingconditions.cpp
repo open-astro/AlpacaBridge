@@ -423,6 +423,26 @@ TEST_CASE("WeeWX ObservingConditions Driver - stale observation time is reported
     driver->set_connected(false);
 }
 
+TEST_CASE("WeeWX ObservingConditions Driver - a future observation time falls back to the fetch time", "[weewx]") {
+    // Issue #3025: a station clock a few seconds ahead, one far ahead, and an epoch between 9.3e9 and 1e12 s (past
+    // the int64 nanosecond range of system_clock, below the 1e12 milliseconds rescale) all give a small age, never a
+    // negative one.
+    const long long now = static_cast<long long>(std::time(nullptr));
+    for (const long long epoch : {now + 5, now + 3'000'000'000LL, 500'000'000'000LL}) {
+        FakeWeeWxFeed feed;
+        feed.set_body(R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"dateTime":{"value":)" +
+                      std::to_string(epoch) + "}}}}");
+        auto driver = make_driver(feed);
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        const double age = driver->get_time_since_last_update("Temperature");
+        INFO("epoch=" << epoch << " age=" << age);
+        CHECK(age >= 0.0);
+        CHECK(age < 60.0);
+        driver->set_connected(false);
+    }
+}
+
 TEST_CASE("WeeWX ObservingConditions Driver - connect refuses a feed that never answers", "[weewx]") {
     FakeWeeWxFeed feed;
     feed.set_mode(FakeWeeWxFeed::Mode::Stall);

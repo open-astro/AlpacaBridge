@@ -25,6 +25,8 @@
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -633,6 +635,184 @@ TEST_CASE("SkyWatcher serial - a probe at another baud skips a SynScan hand cont
     CHECK(board.count_frames('e') == 0);  // the motor-controller probe was never sent
     board.answer_synscan_echo(false);
     CHECK(sw::probe_skywatcher_port(board.slave_path(), 115200) == "033A44");
+}
+
+TEST_CASE("SkyWatcher serial - a probe whose baud switch fails sends nothing", "[skywatcher][serial][probe]") {
+    FakeSkyWatcherSerialBoard board;
+    sw::SkyWatcherOsCalls os;
+    int asked_baud = 0;
+    os.probe_set_baud = [&](int baud) {
+        asked_baud = baud;
+        return false;
+    };
+    CHECK(sw::probe_skywatcher_port(board.slave_path(), 115200, os).empty());
+    CHECK(asked_baud == 115200);
+    CHECK(board.count_frames('e') == 0);  // the line still runs at 9600: no probe on it
+}
+
+TEST_CASE("SkyWatcher serial - a probe whose write reports a failure ignores any answer",
+          "[skywatcher][serial][probe]") {
+    // The frame reaches the board, then the write reports an error (a short write that then failed): the probe
+    // gives up instead of reading what the board answered.
+    FakeSkyWatcherSerialBoard board;
+    sw::SkyWatcherOsCalls os;
+    os.probe_write = [](int fd, const char* data, std::size_t len) {
+        CHECK(::write(fd, data, len) == static_cast<ssize_t>(len));
+        return false;
+    };
+    CHECK(sw::probe_skywatcher_port(board.slave_path(), 9600, os).empty());
+    CHECK(sw::probe_skywatcher_port(board.slave_path(), 9600) == "033A44");
+}
+
+TEST_CASE("SkyWatcher serial - a port whose node cannot be read connects and says link-loss detection is off",
+          "[skywatcher][serial]") {
+    FakeSkyWatcherSerialBoard board;
+    sw::SkyWatcherOsCalls os;
+    os.fstat = [](int, struct stat*) {
+        errno = EIO;
+        return -1;
+    };
+    sw::SkyWatcherProtocolWrapper proto{{}, {}, {}, os};
+    sw::ConnectionInfo info;
+    info.type = sw::ConnectionType::Serial;
+    info.port_path = board.slave_path();
+    std::mutex logged_mutex;
+    std::vector<std::string> warnings;
+    {
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                               if (level != alpacacore::logging::LogLevel::Warn) return;
+                                               std::lock_guard<std::mutex> lock(logged_mutex);
+                                               warnings.emplace_back(message);
+                                           });
+        REQUIRE(proto.connect(info));
+    }
+    CHECK(proto.link_alive());
+    proto.disconnect();
+    std::lock_guard<std::mutex> lock(logged_mutex);
+    CHECK(std::find(warnings.begin(), warnings.end(),
+                    "fstat failed on the newly opened serial port; link-loss detection disabled for this connection: " +
+                        alpacacore::util::errno_string(EIO)) != warnings.end());
+}
+
+TEST_CASE("SkyWatcher serial - a poll that fails while a frame waits to be written fails the command",
+          "[skywatcher][serial]") {
+    // Each write reports a full TX buffer until the poll answers, so the frame waits on POLLOUT.
+    FakeSkyWatcherSerialBoard board;
+    std::atomic<bool> armed{false};
+    std::atomic<int> write_polls{0};
+    // The next POLLOUT poll's result: -1 with this errno, or 0 for a quiet budget.
+    std::atomic<int> poll_errno{0};
+    auto write = [&](int fd, const char* buf, std::size_t n) -> std::ptrdiff_t {
+        if (armed.load() && write_polls.load() == 0) {
+            errno = EAGAIN;
+            return -1;
+        }
+        return ::write(fd, buf, n);
+    };
+    sw::SkyWatcherOsCalls os;
+    os.poll = [&](int fd, short events, int timeout_ms) {
+        if (armed.load() && events == POLLOUT) {
+            write_polls.fetch_add(1);
+            if (const int err = poll_errno.exchange(0); err != 0) {
+                errno = err;
+                return -1;
+            }
+            return 0;
+        }
+        pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = events;
+        return ::poll(&pfd, 1, timeout_ms);
+    };
+    sw::SkyWatcherProtocolWrapper proto{{}, write, {}, os};
+    sw::ConnectionInfo info;
+    info.type = sw::ConnectionType::Serial;
+    info.port_path = board.slave_path();
+    info.response_timeout_ms = 200;
+    REQUIRE(proto.connect(info));
+    board.set_counts(1, 0x812345);
+    armed = true;
+    std::string message;
+    SECTION("an interrupted poll is retried") {
+        poll_errno = EINTR;
+        CHECK(proto.inquire_position(1) == 0x812345);
+        CHECK(write_polls.load() == 1);
+    }
+    SECTION("a quiet poll is retried") {
+        CHECK(proto.inquire_position(1) == 0x812345);
+        CHECK(write_polls.load() == 1);
+    }
+    SECTION("a poll error fails the command with its errno and keeps the link") {
+        poll_errno = EINVAL;
+        CHECK(alpacacore::test::error_code_of([&] { (void)proto.inquire_position(1); }, &message) ==
+              static_cast<int>(alpacacore::AlpacaError::DriverException));
+        CHECK(message == "Serial write failed: " + alpacacore::util::errno_string(EINVAL));
+        CHECK(proto.is_connected());
+    }
+    armed = false;
+    proto.disconnect();
+}
+
+TEST_CASE("SkyWatcher serial - a poll that fails while a reply or a settle waits", "[skywatcher][serial]") {
+    FakeSkyWatcherSerialBoard board;
+    // The errno the next POLLIN poll fails with, once; 0 polls the tty.
+    std::atomic<int> poll_errno{0};
+    std::atomic<int> failed_polls{0};
+    sw::SkyWatcherOsCalls os;
+    os.poll = [&](int fd, short events, int timeout_ms) {
+        if (events == POLLIN) {
+            if (const int err = poll_errno.exchange(0); err != 0) {
+                failed_polls.fetch_add(1);
+                errno = err;
+                return -1;
+            }
+        }
+        pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = events;
+        return ::poll(&pfd, 1, timeout_ms);
+    };
+    sw::SkyWatcherProtocolWrapper proto{{}, {}, {}, os};
+    sw::ConnectionInfo info;
+    info.type = sw::ConnectionType::Serial;
+    info.port_path = board.slave_path();
+    info.response_timeout_ms = 200;
+    REQUIRE(proto.connect(info));
+    board.set_counts(1, 0x812345);
+    std::string message;
+    SECTION("an interrupted reply poll is retried") {
+        poll_errno = EINTR;
+        CHECK(proto.inquire_position(1) == 0x812345);
+        CHECK(failed_polls.load() == 1);
+    }
+    SECTION("an interrupted settle poll is retried") {
+        board.set_muted(true);
+        CHECK(alpacacore::test::error_code_of([&] { (void)proto.inquire_position(1); }) ==
+              static_cast<int>(alpacacore::AlpacaError::DriverException));
+        board.set_muted(false);
+        const int j_frames = board.count_frames('j');
+        poll_errno = EINTR;  // the first POLLIN poll of the next command is its settle
+        CHECK(proto.inquire_position(1) == 0x812345);
+        CHECK(failed_polls.load() == 1);
+        CHECK(board.count_frames('j') == j_frames + 1);
+    }
+    SECTION("a poll error that says the device is gone loses the link") {
+        poll_errno = EIO;
+        CHECK(alpacacore::test::error_code_of([&] { (void)proto.inquire_position(1); }, &message) ==
+              static_cast<int>(alpacacore::AlpacaError::NotConnected));
+        CHECK(message.find("Serial poll failed: " + alpacacore::util::errno_string(EIO)) != std::string::npos);
+        CHECK_FALSE(proto.is_connected());
+    }
+    SECTION("any other poll error fails the command and keeps the link") {
+        poll_errno = EINVAL;
+        CHECK(alpacacore::test::error_code_of([&] { (void)proto.inquire_position(1); }, &message) ==
+              static_cast<int>(alpacacore::AlpacaError::DriverException));
+        CHECK(message == "Serial poll failed: " + alpacacore::util::errno_string(EINVAL));
+        CHECK(proto.is_connected());
+        CHECK(proto.inquire_position(1) == 0x812345);
+    }
+    proto.disconnect();
 }
 
 TEST_CASE("SkyWatcher serial - a board refusal names its MC command-set error code", "[skywatcher][serial][unit]") {

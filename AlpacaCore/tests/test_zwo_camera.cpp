@@ -594,7 +594,8 @@ TEST_CASE("ZWO Camera Driver - a pulled cable during an exposure loses the link 
     rig.clock.advance(std::chrono::milliseconds(50));  // the body's next status poll
 
     REQUIRE(alpacacore::test::zwo_eventually([&] { return !rig.camera->get_connected(); }));
-    REQUIRE(alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the status-poll wait ended
+    REQUIRE(
+        alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the status-poll wait ended
     require_alpaca_error([&] { (void)rig.camera->get_image_ready(); }, NotConnected);
     CHECK(rig.sdk.call_count("start_exposure") == starts);  // no retry re-triggered the exposure
     CHECK(rig.sdk.call_count("set_control_value") == writes);
@@ -710,7 +711,8 @@ TEST_CASE("ZWO Camera Driver - a bare cable pull during an exposure loses the li
     rig.clock.advance(std::chrono::milliseconds(50));
 
     REQUIRE(alpacacore::test::zwo_eventually([&] { return !rig.camera->get_connected(); }));
-    REQUIRE(alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the status-poll wait ended
+    REQUIRE(
+        alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the status-poll wait ended
     require_alpaca_error([&] { (void)rig.camera->get_image_ready(); }, NotConnected);
     CHECK(rig.sdk.call_count("stop_exposure") == stops);
     CHECK(rig.sdk.call_count("start_exposure") == starts);
@@ -984,7 +986,8 @@ TEST_CASE("ZWO Camera Driver - a link loss during the status poll ends the body 
     rig.clock.advance(std::chrono::milliseconds(50));
 
     CHECK(alpacacore::test::zwo_eventually([&] { return !rig.camera->get_connected(); }));
-    CHECK(alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the status-poll wait ended
+    CHECK(
+        alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the status-poll wait ended
     CHECK(rig.sdk.call_count("start_exposure") == starts);
     CHECK(rig.sdk.call_count("set_control_value") == writes);
     require_alpaca_error([&] { (void)rig.camera->get_image_ready(); }, NotConnected);

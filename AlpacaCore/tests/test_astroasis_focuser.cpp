@@ -23,6 +23,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -34,6 +35,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -1173,4 +1175,294 @@ TEST_CASE("Astroasis Focuser Driver - destroying a connected driver whose close 
     }
     driver.reset();
     CHECK(state->closes == 2);  // the throwing close, then the wrapper's own close at destruction
+}
+
+// ---- #2959: the mutants a Mull run left alive ----
+
+// Falsified by: astroasis_focuser_driver.cpp:117 `live` reads false (a second Connected=true tears down and reopens).
+TEST_CASE("Astroasis Focuser Driver - Connected=true on a live link keeps the open handle",
+          "[astroasis][focuser][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());
+    rig.driver().set_connected(true);
+    CHECK(rig.driver().get_connected());
+    std::lock_guard<std::mutex> lock(state->mutex);
+    CHECK(state->opens == 1);
+    CHECK(state->closes == 0);
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:120 record_disconnect_if_connect_in_flight() is passed false (the
+// Disconnect is only queued and the live link stays up until the connect task ends).
+TEST_CASE("Astroasis Focuser Driver - a Disconnect while a connect task is queued tears a live link down at once",
+          "[astroasis][focuser][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    rig.driver().connect();
+    REQUIRE(held.wait_entered());
+    rig.driver().set_connected(false);
+    const bool connected_on_return = rig.driver().get_connected();
+    int closes_on_return = 0;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        closes_on_return = state->closes;
+    }
+    held.release();
+    CHECK(alpacacore::test::wait_until([&] { return !rig.driver().get_connecting(); }, kBound));
+    CHECK_FALSE(connected_on_return);
+    CHECK(closes_on_return == 1);
+    CHECK_FALSE(rig.driver().get_connected());
+    std::lock_guard<std::mutex> lock(state->mutex);
+    CHECK(state->opens == 1);  // the queued connect consumed the Disconnect and stayed down
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:131 the stale-link check reads false (the reconnect skips the teardown
+// and the wrapper refuses a second connect on its open handle).
+TEST_CASE("Astroasis Focuser Driver - a reconnect after a failed write closes the stale handle first",
+          "[astroasis][focuser][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());
+    state->removed = true;
+    // The failed write latches the lost link; no poll runs, so the handle stays open.
+    require_alpaca_error([&] { rig.driver().halt(); }, alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(rig.driver().get_connected());
+    state->removed = false;
+    REQUIRE_NOTHROW(rig.driver().set_connected(true));
+    CHECK(rig.driver().get_connected());
+    CHECK(rig.driver().get_position() == 1234);
+    std::lock_guard<std::mutex> lock(state->mutex);
+    CHECK(state->opens == 2);
+    CHECK(state->closes == 1);
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:190 delete the state_.reset() in teardown_locked() (also :298 the
+// connected_ check reads true).
+TEST_CASE("Astroasis Focuser Driver - Disconnect clears the link fault", "[astroasis][focuser][snapshot][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->removed = true;
+    }
+    rig.tick(4);  // the HID error, then the 3-failure poll fault latch
+    REQUIRE_FALSE(rig.driver().get_link_fault().empty());
+    rig.driver().set_connected(false);
+    CHECK(rig.driver().get_link_fault().empty());
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:250 delete ensure_connected() in halt() (the stop goes to the device
+// over a lost link, and a closed driver answers with the wrapper's text).
+TEST_CASE("Astroasis Focuser Driver - Halt on a closed driver or a lost link is NotConnected and sends nothing",
+          "[astroasis][focuser][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    CHECK(alpacacore::test::alpaca_error_message([&] { rig.driver().halt(); }, alpacacore::AlpacaError::NotConnected) ==
+          "Focuser not connected");
+
+    REQUIRE(rig.connect());
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->removed = true;
+    }
+    rig.tick();  // the failed poll write latches the lost link; the handle stays open until the next poll
+    int halts_before = 0;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->removed = false;
+        halts_before = state->halts;
+    }
+    require_alpaca_error([&] { rig.driver().halt(); }, alpacacore::AlpacaError::NotConnected);
+    std::lock_guard<std::mutex> lock(state->mutex);
+    CHECK(state->halts == halts_before);
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:273 the upper clamp assigns 42 instead of max_step.
+TEST_CASE("Astroasis Focuser Driver - a Move above MaxStep sends MaxStep", "[astroasis][focuser][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());
+    rig.driver().move(60000);
+    std::lock_guard<std::mutex> lock(state->mutex);
+    CHECK(state->move_target == 50000);
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:283 the write-through sets moving to true whatever the target.
+TEST_CASE("Astroasis Focuser Driver - a Move to the current position does not read moving",
+          "[astroasis][focuser][snapshot][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    state->move_reports_moving = false;
+    REQUIRE(rig.connect());
+    REQUIRE(rig.driver().get_position() == 1234);
+    rig.driver().move(1234);
+    CHECK_FALSE(rig.driver().get_is_moving());
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:340 the frame temperature is assigned 42 (also
+// astroasis_protocol_wrapper.cpp:252 divide by 100 replaced with multiply).
+TEST_CASE("Astroasis Focuser Driver - Temperature serves the board sensor, or the probe when detected",
+          "[astroasis][focuser][snapshot][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());  // ADC 2048 on the board sensor, no probe
+    CHECK(std::fabs(rig.driver().get_temperature() - 25.01) < 0.001);
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->external_raw = 0x00000190;  // 400 counts of 1/16 degC
+        state->external_detected = 1;
+    }
+    rig.tick();
+    CHECK(std::fabs(rig.driver().get_temperature() - 25.0) < 0.001);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:91 the second byte shifts right by 16 instead of left (70000 reads
+// 4464).
+TEST_CASE("Astroasis Focuser Driver - a position above 65535 reads back whole", "[astroasis][focuser][unit]") {
+    AstroasisRig rig;
+    rig.fake().state->position = 70000;
+    REQUIRE(rig.connect());
+    CHECK(rig.driver().get_position() == 70000);
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:392 ports.empty() reads false (an empty bus is InvalidValue "detected 0")
+// (also :397 ports.size() replaced with 42 or 0).
+TEST_CASE("Astroasis focuser auto-detect - an empty bus is NotConnected, an index past the bus names the count",
+          "[astroasis][focuser][unit]") {
+    {
+        HidapiStubBus bus;
+        CHECK(alpacacore::test::alpaca_error_message(
+                  [] { (void)alpacacore::vendor::astroasis::resolve_astroasis_focuser_by_index(0); },
+                  alpacacore::AlpacaError::NotConnected) == "No Astroasis Oasis Focuser detected on the USB bus");
+    }
+    HidapiStubBus bus({{"/stub/a"}, {"/stub/b"}});
+    CHECK(alpacacore::test::alpaca_error_message(
+              [] { (void)alpacacore::vendor::astroasis::resolve_astroasis_focuser_by_index(2); },
+              alpacacore::AlpacaError::InvalidValue) == "Focuser index 2 out of range (detected 2)");
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:86 the third byte shifts left by 8 instead of right (also :87 the top
+// byte shifts left by 24).
+TEST_CASE("Astroasis protocol wrapper - a Move target goes on the wire big-endian in all four bytes",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    auto wrapper = connected_wrapper(state);
+    wrapper->move_to(0x00123456);
+    CHECK(state->move_target == 0x00123456);
+    wrapper->move_to(-5);
+    CHECK(state->move_target == -5);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:106 `0xfff - clamped` replaced with `0xfff + clamped` (also :110 `+`
+// to `-`, :111 `-` to `+`, :112 `+` to `-` and `>=` to `<`, :113 `*` to `/`).
+TEST_CASE("Astroasis protocol wrapper - the board sensor reads the vendor curve's absolute values",
+          "[astroasis][focuser][unit]") {
+    CHECK(std::fabs(internal_temperature_at(2048) - 25.01) < 0.001);
+    CHECK(std::fabs(internal_temperature_at(1000) - (-2.02)) < 0.001);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:254 the sentinel branch sets temperature_external_valid to true.
+TEST_CASE("Astroasis protocol wrapper - a sentinel external reading is not valid even when detected",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    state->external_raw = 0x80000000;
+    state->external_detected = 1;
+    CHECK_FALSE(connected_wrapper(state)->get_status().temperature_external_valid);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:243 the rethrow test reads `== AlpacaError::InvalidValue` (also
+// ex.error_code() replaced with 42 or 0).
+TEST_CASE("Astroasis protocol wrapper - a status reply of the wrong length is retried once with the newer layout",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    auto wrapper = connected_wrapper(state);
+    int before = state->status_reads;
+    state->fail_status = true;  // answered with a length byte of 0
+    require_alpaca_error([&] { (void)wrapper->get_status(); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(state->status_reads - before == 2);
+    state->fail_status = false;
+    before = state->status_reads;
+    state->dead = true;  // an I/O error is not a layout question
+    require_alpaca_error([&] { (void)wrapper->get_status(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(state->status_reads - before == 1);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:272 ex.error_code() replaced with 42 (also with 0).
+TEST_CASE("Astroasis protocol wrapper - a config reply of the wrong length is retried once with the newer layout",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    auto wrapper = connected_wrapper(state);
+    state->fail_config = true;
+    require_alpaca_error([&] { (void)wrapper->get_max_step(); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(state->config_reads == 2);  // 0x30, then 0x3a
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:199 the nonce is initialised to 42 (also the clock count replaced with
+// 42 or 0).
+TEST_CASE("Astroasis protocol wrapper - each connect sends a fresh handshake nonce", "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    auto wrapper = connected_wrapper(state);
+    const std::uint32_t first = state->handshake_nonce;
+    wrapper->disconnect();
+    wrapper->connect("/dev/hidraw-fake");
+    CHECK(state->handshake_nonce != first);
+    CHECK(first != 0);
+    CHECK(first != 42);
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:327 the report ID byte is set to 1 (also :329 the length byte set to
+// 42, :339 the write length replaced with 42 or 0).
+TEST_CASE("Astroasis protocol wrapper - each command goes out as a full report with ID 0 and its payload length",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    auto wrapper = connected_wrapper(state);
+    (void)wrapper->get_status();
+    REQUIRE(state->last_out.size() == 65);
+    CHECK(state->last_out[0] == 0);
+    CHECK(state->last_out[1] == 0x32);
+    CHECK(state->last_out[2] == 0);
+    wrapper->move_to(5000);
+    REQUIRE(state->last_out.size() == 65);
+    CHECK(state->last_out[0] == 0);
+    CHECK(state->last_out[1] == 0x36);
+    CHECK(state->last_out[2] == 4);
+    CHECK(std::vector<std::uint8_t>(state->last_out.begin() + 3, state->last_out.begin() + 7) ==
+          std::vector<std::uint8_t>{0x00, 0x00, 0x13, 0x88});
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:337 the drain read's length replaced with 0.
+TEST_CASE("Astroasis protocol wrapper - the stale-report drain reads a whole report", "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    auto wrapper = connected_wrapper(state);
+    state->read_lengths.clear();
+    (void)wrapper->get_status();
+    CHECK(state->read_lengths == std::vector<std::size_t>{64, 64});  // the drain, then the reply
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:340 `written < 0` replaced with `written <= 0`.
+TEST_CASE("Astroasis protocol wrapper - a write that reports 0 bytes is not a lost link",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    auto wrapper = connected_wrapper(state);
+    state->write_returns_zero = true;
+    CHECK_NOTHROW(wrapper->get_status());
+    CHECK(wrapper->link_alive());
+}
+
+// Falsified by: astroasis_protocol_wrapper.cpp:363 `bytes_read < 2 + expected` replaced with `<=`.
+TEST_CASE("Astroasis protocol wrapper - a reply of exactly the expected length is accepted",
+          "[astroasis][focuser][unit]") {
+    auto state = std::make_shared<FakeHidState>();
+    auto wrapper = connected_wrapper(state);
+    state->reply_bytes = 16;  // echo + length + the 14-byte status
+    CHECK_NOTHROW(wrapper->get_status());
+    state->reply_bytes = 15;
+    require_alpaca_error([&] { (void)wrapper->get_status(); }, alpacacore::AlpacaError::DriverException);
 }

@@ -11,7 +11,6 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/device_registry.h>
-#include <alpacacore/managementdriver.h>
 #include <alpacacore/version.h>
 #include <alpacahttp/config.h>
 #include <alpacahttp/discovery.h>
@@ -159,7 +158,7 @@ int main(int argc, char* argv[]) {
 
     // Nothing is registered here: the server's Router restores the saved devices from
     // config/registered_devices.json when it is built, and answers the management
-    // description itself, so no ManagementDriver is set.
+    // description itself.
 
     // Start discovery service
     std::unique_ptr<alpacahttp::Discovery> discovery;

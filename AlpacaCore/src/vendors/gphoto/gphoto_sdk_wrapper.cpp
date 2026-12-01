@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -207,17 +208,17 @@ public:
 
     std::vector<std::string> get_choices(int handle, const std::string& name) {
         Camera* camera = camera_for(handle);
-        CameraWidget* widget = get_single_widget_or_null(camera, name);
+        const std::unique_ptr<CameraWidget, decltype(&gp_widget_free)> widget(get_single_widget_or_null(camera, name),
+                                                                              gp_widget_free);
         std::vector<std::string> choices;
-        if (widget != nullptr) {
-            int count = gp_widget_count_choices(widget);
+        if (widget) {
+            int count = gp_widget_count_choices(widget.get());
             for (int i = 0; i < count; ++i) {
                 const char* choice = nullptr;
-                if (gp_widget_get_choice(widget, i, &choice) == GP_OK && choice != nullptr) {
+                if (gp_widget_get_choice(widget.get(), i, &choice) == GP_OK && choice != nullptr) {
                     choices.emplace_back(choice);
                 }
             }
-            gp_widget_free(widget);
         }
         return choices;
     }
@@ -375,13 +376,9 @@ private:
         return it->second.camera;
     }
 
-    void close_session_locked(Session& session) {
-        if (session.camera == nullptr) {
-            return;
-        }
+    void close_session_locked(const Session& session) {
         gp_camera_exit(session.camera, context_);
         gp_camera_unref(session.camera);
-        session.camera = nullptr;
     }
 
     // One widget by name through libgphoto2's single-config API
@@ -477,23 +474,22 @@ private:
     }
 
     GPhotoCaptureResult download_and_delete(Camera* camera, const CameraFilePath& path) {
-        CameraFile* file = nullptr;
-        int result = gp_file_new(&file);
+        CameraFile* raw_file = nullptr;
+        int result = gp_file_new(&raw_file);
         if (result != GP_OK) {
             throw_gp_error("gp_file_new failed", result);
         }
+        std::unique_ptr<CameraFile, decltype(&gp_file_unref)> file(raw_file, gp_file_unref);
 
-        result = gp_camera_file_get(camera, path.folder, path.name, GP_FILE_TYPE_NORMAL, file, context_);
+        result = gp_camera_file_get(camera, path.folder, path.name, GP_FILE_TYPE_NORMAL, file.get(), context_);
         if (result != GP_OK) {
-            gp_file_unref(file);
             throw_gp_error("gp_camera_file_get failed", result);
         }
 
         const char* data = nullptr;
         unsigned long size = 0;
-        result = gp_file_get_data_and_size(file, &data, &size);
+        result = gp_file_get_data_and_size(file.get(), &data, &size);
         if (result != GP_OK) {
-            gp_file_unref(file);
             throw_gp_error("gp_file_get_data_and_size failed", result);
         }
 
@@ -501,10 +497,10 @@ private:
         out.filename = path.name;
         out.data.assign(data, data + size);
         const char* mime_type = nullptr;
-        if (gp_file_get_mime_type(file, &mime_type) == GP_OK && mime_type != nullptr) {
+        if (gp_file_get_mime_type(file.get(), &mime_type) == GP_OK && mime_type != nullptr) {
             out.mime_type = mime_type;
         }
-        gp_file_unref(file);
+        file.reset();
 
         // Best-effort: leaving frames on the card is harmless but fills it
         // over a long session. Never fail the capture over cleanup.

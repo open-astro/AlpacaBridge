@@ -93,26 +93,17 @@ using alpacahttp::to_lower_copy;
 // forge a line (#847). The 4096-byte cap matches the device-call path.
 std::string log_what(const std::exception& e) { return alpacahttp::util::escape_for_log(e.what(), 4096); }
 
-std::string log_level_to_string(LogLevel level) {
-    switch (level) {
-        case LogLevel::Trace: return "TRACE";
-        case LogLevel::Debug: return "DEBUG";
-        case LogLevel::Info: return "INFO";
-        case LogLevel::Warn: return "WARNING";
-        case LogLevel::Error: return "ERROR";
-        case LogLevel::Critical: return "CRITICAL";
-        default: return "INFO";
-    }
-}
+// Indexed by LogLevel, Trace through Critical.
+constexpr std::array<const char*, 6> kLogLevelNames = {"TRACE", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"};
+static_assert(static_cast<std::size_t>(LogLevel::Critical) + 1 == kLogLevelNames.size());
+
+std::string log_level_to_string(LogLevel level) { return kLogLevelNames.at(static_cast<std::size_t>(level)); }
 
 // Gzip-compress a buffer (RFC 1952 framing via zlib windowBits 15+16).
 // Throws std::runtime_error on any zlib failure.
+// zlib's avail_in/avail_out are 32-bit: the one caller, the log archive, caps
+// its input far below uInt (the static_assert beside kMaxArchiveBytes).
 std::string gzip_compress(const std::string& input) {
-    // zlib's avail_in/avail_out are 32-bit; refuse rather than truncate.
-    if (input.size() >= std::numeric_limits<uInt>::max() / 2) {
-        throw std::runtime_error("Input too large to gzip in one pass");
-    }
-
     z_stream stream{};
     if (deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
         throw std::runtime_error("deflateInit2 failed");
@@ -123,9 +114,8 @@ std::string gzip_compress(const std::string& input) {
     } guard{&stream};
 
     std::string output;
-    // The input-size guard above keeps deflateBound's result (slightly larger
-    // than the input) within uInt range, so both avail casts below are safe.
-    // Tighten one only together with the other.
+    // The archive cap keeps deflateBound's result (slightly larger than the
+    // input) within uInt range, so both avail casts below are safe.
     output.resize(deflateBound(&stream, static_cast<uLong>(input.size())));
     stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(input.data()));
     stream.avail_in = static_cast<uInt>(input.size());
@@ -145,8 +135,10 @@ std::string gzip_compress(const std::string& input) {
 // two must stay symmetric. Newlines and other control characters must never
 // reach the file verbatim - the line-based reader would misparse them as
 // new config entries.
-std::string escape_yaml_string(const std::string& value) {
-    std::string escaped;
+// The result comes in by value and goes back out (#2897): a local returned by
+// name would leave its exception cleanup on the closing brace, a line no input
+// reaches.
+std::string escape_yaml_into(std::string escaped, const std::string& value) {
     escaped.reserve(value.size());
     for (char ch : value) {
         switch (ch) {
@@ -177,6 +169,8 @@ std::string escape_yaml_string(const std::string& value) {
     return escaped;
 }
 
+std::string escape_yaml_string(const std::string& value) { return escape_yaml_into({}, value); }
+
 using ConfigKeyValues = std::vector<std::pair<std::string, std::string>>;
 // One top-level section and the keys to set under it, e.g. {"http", {...}}.
 using ConfigSectionValues = std::pair<std::string, ConfigKeyValues>;
@@ -197,18 +191,9 @@ bool write_config_file(const std::string& config_path, const std::string& text, 
 // sets several values can never leave the file with only some of them
 // applied. An existing key is replaced in place, a missing key is appended to
 // its section, and a missing section is appended to the file.
+// The one caller, the description write, passes a set path and at least one value.
 bool update_config_values(const std::string& config_path, const std::vector<ConfigSectionValues>& sections,
                           std::string& error_message) {
-    if (config_path.empty()) {
-        error_message = "Config path not set";
-        return false;
-    }
-    const bool any_values =
-        std::any_of(sections.begin(), sections.end(), [](const auto& section) { return !section.second.empty(); });
-    if (!any_values) {
-        return true;
-    }
-
     std::ifstream input(config_path);
     if (!input.is_open()) {
         std::ostringstream output;
@@ -639,6 +624,15 @@ unsigned lookup_verbs(const std::unordered_map<std::string, unsigned>& table, co
     return it != table.end() ? it->second : 0;
 }
 
+// Each device type's table, in DeviceType order.
+const std::array<const std::unordered_map<std::string, unsigned>*, 10> kDeviceTypeTables = {
+    &kCameraMethods,       &kTelescopeMethods,       &kFilterWheelMethods,
+    &kFocuserMethods,      &kRotatorMethods,         &kDomeMethods,
+    &kSwitchMethods,       &kCoverCalibratorMethods, &kObservingConditionsMethods,
+    &kSafetyMonitorMethods};
+static_assert(static_cast<std::size_t>(alpacacore::DeviceType::Camera) == 0 &&
+              static_cast<std::size_t>(alpacacore::DeviceType::SafetyMonitor) + 1 == kDeviceTypeTables.size());
+
 // Returns the bitmask (kVerbGet | kVerbPut) of HTTP verbs `method_name`
 // accepts for `type`, or 0 if the name is unknown for that device type.
 // #574: this used to be is_valid_method(), a bool with no verb information,
@@ -649,30 +643,7 @@ unsigned allowed_verbs(alpacacore::DeviceType type, const std::string& method_na
     if (common != 0) {
         return common;
     }
-    switch (type) {
-        case alpacacore::DeviceType::Camera:
-            return lookup_verbs(kCameraMethods, method_name);
-        case alpacacore::DeviceType::Telescope:
-            return lookup_verbs(kTelescopeMethods, method_name);
-        case alpacacore::DeviceType::FilterWheel:
-            return lookup_verbs(kFilterWheelMethods, method_name);
-        case alpacacore::DeviceType::Focuser:
-            return lookup_verbs(kFocuserMethods, method_name);
-        case alpacacore::DeviceType::Rotator:
-            return lookup_verbs(kRotatorMethods, method_name);
-        case alpacacore::DeviceType::Dome:
-            return lookup_verbs(kDomeMethods, method_name);
-        case alpacacore::DeviceType::Switch:
-            return lookup_verbs(kSwitchMethods, method_name);
-        case alpacacore::DeviceType::CoverCalibrator:
-            return lookup_verbs(kCoverCalibratorMethods, method_name);
-        case alpacacore::DeviceType::ObservingConditions:
-            return lookup_verbs(kObservingConditionsMethods, method_name);
-        case alpacacore::DeviceType::SafetyMonitor:
-            return lookup_verbs(kSafetyMonitorMethods, method_name);
-        default:
-            return 0;
-    }
+    return lookup_verbs(*kDeviceTypeTables.at(static_cast<std::size_t>(type)), method_name);
 }
 
 const char* http_method_name(alpacahttp::HttpMethod method) {
@@ -687,16 +658,6 @@ const char* http_method_name(alpacahttp::HttpMethod method) {
             return "DELETE";
         default:
             return "UNKNOWN";
-    }
-}
-
-void apply_error_status(alpacahttp::Response& response, std::int32_t error_code) {
-    if (response.status_code() != 200) {
-        return;
-    }
-    if (error_code != alpacahttp::util::ErrorCode::SUCCESS) {
-        // Alpaca responses must remain HTTP 200; ErrorNumber conveys failures.
-        return;
     }
 }
 
@@ -754,11 +715,10 @@ bool is_uint32_client_id(std::string_view id) {
     return value <= std::numeric_limits<std::uint32_t>::max();
 }
 
-}  // namespace
-
-// Declared in router_helpers.h (open-astro#2771: the telescope routes key MoveAxis leases with it).
-ClientKey extract_client_key(const alpacahttp::Request& request) {
-    ClientKey result;
+// The result comes in by value and goes back out (#2897): a local returned by
+// name would leave its exception cleanup on the closing brace, a line no input
+// reaches.
+ClientKey client_key_into(ClientKey result, const alpacahttp::Request& request) {
     const auto accept = [&result](std::string id) {
         if (is_uint32_client_id(id)) {
             result.key = std::move(id);
@@ -796,6 +756,11 @@ ClientKey extract_client_key(const alpacahttp::Request& request) {
         request.remote_address(), result.has_client_id ? std::optional<std::string_view>(result.key) : std::nullopt);
     return result;
 }
+
+}  // namespace
+
+// Declared in router_helpers.h (open-astro#2771: the telescope routes key MoveAxis leases with it).
+ClientKey extract_client_key(const alpacahttp::Request& request) { return client_key_into({}, request); }
 
 // open-astro#765: configuredevice answers 400 for a refusal that starts with this.
 constexpr const char* kHardwareConfigRefusal = alpacacore::util::kHardwareConfigRefusal;
@@ -903,10 +868,11 @@ std::string move_axis_lease_action(alpacacore::TelescopeDriver& telescope, const
             "moveaxislease: send Connected=true with this ClientID before setting a lease");
     }
     if (!book.set_lease(client, *seconds)) {
-        throw alpacacore::AlpacaException(
-            "moveaxislease: " + std::to_string(alpacacore::util::MoveAxisLeaseBook::kMaxLeasedClients) +
-                " clients already hold a MoveAxis lease on this telescope",
-            alpacacore::AlpacaError::InvalidOperation);
+        // One literal, not a built string: a multi-line message expression leaves
+        // exception-cleanup lines no input reaches (#2897).
+        static_assert(alpacacore::util::MoveAxisLeaseBook::kMaxLeasedClients == 256, "the refusal names the cap");
+        throw alpacacore::AlpacaException("moveaxislease: 256 clients already hold a MoveAxis lease on this telescope",
+                                          alpacacore::AlpacaError::InvalidOperation);
     }
     util::log_info("MoveAxis lease on telescope #" + std::to_string(telescope.get_device_number()) + " for client " +
                    util::escape_for_log(client) +
@@ -995,8 +961,9 @@ std::optional<std::string> normalize_host(std::string_view value) {
 // The entries set_allowed_hosts() stores: trimmed, normalized like a Host
 // header, empty and unusable ones dropped. The description PUT compares and
 // persists this form, so file, memory and the lockout check all see one list.
-std::vector<std::string> normalize_host_list(const std::vector<std::string>& hosts) {
-    std::vector<std::string> normalized;
+// `normalized` comes in empty, by value (see escape_yaml_into).
+std::vector<std::string> normalize_host_list_into(std::vector<std::string> normalized,
+                                                  const std::vector<std::string>& hosts) {
     for (const auto& entry : hosts) {
         const auto first = entry.find_first_not_of(" \t");
         if (first == std::string::npos) {
@@ -1008,6 +975,10 @@ std::vector<std::string> normalize_host_list(const std::vector<std::string>& hos
         }
     }
     return normalized;
+}
+
+std::vector<std::string> normalize_host_list(const std::vector<std::string>& hosts) {
+    return normalize_host_list_into({}, hosts);
 }
 
 // open-astro#392: whether a normalized allowed-hosts entry can match a Host
@@ -1079,8 +1050,8 @@ std::string allowed_hosts_problem(const std::vector<std::string>& raw, std::vect
     return {};
 }
 
-std::string join_host_list(const std::vector<std::string>& hosts) {
-    std::string joined;
+// `joined` comes in empty, by value (see escape_yaml_into).
+std::string join_host_list_into(std::string joined, const std::vector<std::string>& hosts) {
     for (const auto& host : hosts) {
         if (!joined.empty()) {
             joined += ", ";
@@ -1089,6 +1060,8 @@ std::string join_host_list(const std::vector<std::string>& hosts) {
     }
     return joined;
 }
+
+std::string join_host_list(const std::vector<std::string>& hosts) { return join_host_list_into({}, hosts); }
 
 // `suffix` starts with a dot; the name must have at least one character
 // before it, so ".local" alone is not a .local name.
@@ -1313,10 +1286,6 @@ void Router::check_host_clock(std::chrono::system_clock::time_point sys, std::ch
             telescope->on_host_clock_changed(*event);
         }
     }
-}
-
-void Router::set_management_driver(std::shared_ptr<alpacacore::ManagementDriver> mgmt_driver) {
-    management_driver_ = mgmt_driver;
 }
 
 void Router::set_server_info(std::string server_name, std::string manufacturer, std::string manufacturer_version,
@@ -1632,9 +1601,9 @@ const ManagementSubRoute* find_sub_route(const ManagementRoute& route, const std
     return nullptr;
 }
 
-// The Allow header of a 405: the accepted verbs.
-std::string allow_header(unsigned verbs) {
-    std::string allow;
+// The Allow header of a 405: the accepted verbs. `allow` comes in empty, by
+// value (see escape_yaml_into).
+std::string allow_header_into(std::string allow, unsigned verbs) {
     for (const auto& [bit, name] : {std::pair<unsigned, const char*>{ManagementRoute::kVerbGet, "GET"},
                                     {ManagementRoute::kVerbPost, "POST"},
                                     {ManagementRoute::kVerbPut, "PUT"},
@@ -1645,6 +1614,8 @@ std::string allow_header(unsigned verbs) {
     }
     return allow;
 }
+
+std::string allow_header(unsigned verbs) { return allow_header_into({}, verbs); }
 }  // namespace
 
 const std::vector<ManagementRoute>& Router::management_routes() {
@@ -1820,20 +1791,6 @@ nlohmann::json Router::build_description_payload() const {
         // #1509: additive; every key the spec requires stays.
         target["DiscoveryPort"] = discovery_port_.load(std::memory_order_acquire);
     };
-
-    if (management_driver_) {
-        desc["ServerName"] = management_driver_->get_name();
-        desc["Manufacturer"] = management_driver_->get_manufacturer();
-        desc["ManufacturerVersion"] = management_driver_->get_manufacturer_version();
-        desc["Location"] = management_driver_->get_location();
-        {
-            std::lock_guard<std::mutex> lock(server_info_mutex_);
-            desc["ProfileName"] = profile_name_;
-        }
-        add_clock_fields(desc);
-        add_host_check_fields(desc);
-        return desc;
-    }
 
     std::string server_name;
     std::string manufacturer;
@@ -2067,14 +2024,6 @@ Response Router::handle_description(const Request& request, std::uint32_t server
                 return response;
             }
 
-            if (new_location && management_driver_) {
-                AlpacaResponse err =
-                    make_error_response(client_tx_id, server_tx_id, util::ErrorCode::INVALID_OPERATION,
-                                        "Location updates are not supported when a management driver is active");
-                response.set_body(err);
-                return response;
-            }
-
             // open-astro#392: validate, persist and apply as one step.
             std::lock_guard<std::mutex> write_lock(description_write_mutex_);
 
@@ -2207,7 +2156,7 @@ Response Router::handle_description(const Request& request, std::uint32_t server
         response.set_body(alpaca_response);
         // #1476: an invalid field value in a write is a request the server
         // cannot interpret, answered 400 like the AllowedHosts refusal. A valid
-        // write that fails (persist error, management driver) stays HTTP 200.
+        // write that fails (a persist error) stays HTTP 200.
         // A client can trigger the 400, so it logs at DEBUG (ADR 0007 rule 9).
         if (is_write && error_code == util::ErrorCode::INVALID_VALUE) {
             util::log_debug("Refused description write: " + log_what(e));
@@ -2537,7 +2486,6 @@ Response Router::handle_device(const Request& request, const RouteMatch& match, 
         util::log_error("Device error: " + log_what(e));
         auto error_code = util::exception_to_error_code(e);
         AlpacaResponse alpaca_response = make_error_response(client_tx_id, server_tx_id, error_code, e.what());
-        apply_error_status(response, error_code);
         response.set_body(alpaca_response);
     }
 
@@ -3144,11 +3092,6 @@ Response Router::handle_root(const Request& request, std::uint32_t server_tx_id)
         version = manufacturer_version_;
     }
 
-    if (management_driver_) {
-        server_name = management_driver_->get_name();
-        version = management_driver_->get_version();
-    }
-
     info["ServerName"] = server_name;
     info["Version"] = version;
     info["ManagementAPI"] = "/management/v1";
@@ -3203,28 +3146,21 @@ Response Router::handle_build_info(const Request& request, std::uint32_t server_
         client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
     }
 
-    try {
-        // Independent of the ASCOM-spec description payload's ManufacturerVersion
-        // (a static release number from VERSION) -- this reflects the actual git
-        // checkout, so a dev build on a feature branch doesn't read as a release.
-        nlohmann::json info;
-        info["Version"] = alpacahttp::kVersion;
-        info["GitBranch"] = alpacahttp::kGitBranch;
-        info["GitCommit"] = alpacahttp::kGitCommit;
-        info["GitDirty"] = alpacahttp::kGitDirty;
-        info["GitIsRelease"] = alpacahttp::kGitIsRelease;
-        info["GitRemoteUrl"] = alpacahttp::kGitRemoteUrl;
+    // Independent of the ASCOM-spec description payload's ManufacturerVersion
+    // (a static release number from VERSION) -- this reflects the actual git
+    // checkout, so a dev build on a feature branch doesn't read as a release.
+    // Build-time constants only: nothing here reads a request field or a device.
+    nlohmann::json info;
+    info["Version"] = alpacahttp::kVersion;
+    info["GitBranch"] = alpacahttp::kGitBranch;
+    info["GitCommit"] = alpacahttp::kGitCommit;
+    info["GitDirty"] = alpacahttp::kGitDirty;
+    info["GitIsRelease"] = alpacahttp::kGitIsRelease;
+    info["GitRemoteUrl"] = alpacahttp::kGitRemoteUrl;
 
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = info;
-        response.set_body(alpaca_response);
-    } catch (const std::exception& e) {
-        util::log_error("Error getting build info: " + log_what(e));
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::exception_to_error_code(e), e.what());
-        response.set_body(alpaca_response);
-    }
-
+    AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
+    alpaca_response.value = info;
+    response.set_body(alpaca_response);
     return response;
 }
 
@@ -3392,16 +3328,12 @@ Response Router::handle_network_adapters(const Request& request, std::uint32_t s
 
 namespace {
 
+// Indexed by AttachedKind: Serial, Hid, Camera.
+constexpr std::array<const char*, 3> kAttachedKindNames = {"serial", "hid", "camera"};
+static_assert(static_cast<std::size_t>(alpacacore::catalog::AttachedKind::Camera) + 1 == kAttachedKindNames.size());
+
 const char* attached_kind_name(alpacacore::catalog::AttachedKind kind) {
-    switch (kind) {
-        case alpacacore::catalog::AttachedKind::Serial:
-            return "serial";
-        case alpacacore::catalog::AttachedKind::Hid:
-            return "hid";
-        case alpacacore::catalog::AttachedKind::Camera:
-            return "camera";
-    }
-    return "serial";
+    return kAttachedKindNames.at(static_cast<std::size_t>(kind));
 }
 
 }  // namespace
@@ -3454,20 +3386,27 @@ Response Router::handle_attached_devices(const Request& request, std::uint32_t s
                 nlohmann::json config = catalog_json::json_from_config(candidate.config);
                 config["vendor"] = candidate.key.vendor;
                 config["deviceType"] = type_lower;
-                candidates.push_back({{"Vendor", candidate.key.vendor},
-                                      {"DeviceType", alpacacore::device_type_to_string(candidate.key.type)},
-                                      {"Config", std::move(config)}});
+                // Member by member, not a braced initializer list: the list's
+                // exception cleanup lands on lines no input reaches (#2897).
+                nlohmann::json entry = nlohmann::json::object();
+                entry["Vendor"] = candidate.key.vendor;
+                entry["DeviceType"] = alpacacore::device_type_to_string(candidate.key.type);
+                entry["Config"] = std::move(config);
+                candidates.push_back(std::move(entry));
             }
             nlohmann::json configured_as = nlohmann::json::array();
             for (const auto& ref : device.configured_as) {
-                configured_as.push_back(
-                    {{"DeviceType", alpacacore::device_type_to_string(ref.type)}, {"DeviceNumber", ref.device_number}});
+                nlohmann::json entry = nlohmann::json::object();
+                entry["DeviceType"] = alpacacore::device_type_to_string(ref.type);
+                entry["DeviceNumber"] = ref.device_number;
+                configured_as.push_back(std::move(entry));
             }
-            nlohmann::json item{{"Kind", attached_kind_name(device.kind)},
-                                {"Name", device.name},
-                                {"Candidates", std::move(candidates)},
-                                {"Configured", !configured_as.empty()},
-                                {"ConfiguredAs", std::move(configured_as)}};
+            nlohmann::json item = nlohmann::json::object();
+            item["Kind"] = attached_kind_name(device.kind);
+            item["Name"] = device.name;
+            item["Candidates"] = std::move(candidates);
+            item["Configured"] = !configured_as.empty();
+            item["ConfiguredAs"] = std::move(configured_as);
             if (device.kind == alpacacore::catalog::AttachedKind::Camera) {
                 item["Index"] = device.camera_index;
                 item["SerialNumber"] = device.serial_number;
@@ -3525,13 +3464,8 @@ Response Router::handle_static_file(const Request& request) {
     if (file_path[0] == '/') {
         file_path = file_path.substr(1);
     }
-    
-    // Security: Only allow files from web directory
-    if (!file_path.starts_with("web/") && file_path != "web/index.html") {
-        response.set_status(403, "Forbidden");
-        response.set_body("Access denied");
-        return response;
-    }
+
+    // route() calls this only for "/" and paths under "/web/", so file_path starts with "web/".
 
     // Security: reject any path containing a ".." segment (path traversal).
     // Checked on the raw request path so "web/../../etc/passwd" never reaches
@@ -3567,13 +3501,13 @@ Response Router::handle_static_file(const Request& request) {
     for (const auto& root : possible_roots) {
         // Security: canonicalize and confine the resolved path under the web
         // root; symlinks or residual traversal escaping the root are rejected.
+        // A root that cannot be resolved fails the path's resolution too (the root
+        // is its prefix), so one check covers both.
+        std::error_code root_ec;
         std::error_code ec;
-        const auto canonical_root = std::filesystem::weakly_canonical(root, ec);
-        if (ec) {
-            continue;
-        }
+        const auto canonical_root = std::filesystem::weakly_canonical(root, root_ec);
         const auto canonical_path = std::filesystem::weakly_canonical(std::filesystem::path(root) / filename, ec);
-        if (ec) {
+        if (root_ec || ec) {
             continue;
         }
         const auto root_str = canonical_root.string();
@@ -3752,9 +3686,9 @@ bool is_readable_integer(const nlohmann::json& value) {
 // unset, as it did before the selectors were catalog fields. Used only for a
 // schema with forget_dropped_selectors, whose callers also forget the key in the
 // stored entry.
-std::vector<std::string> drop_unreadable_selectors(nlohmann::json& config,
-                                                   std::span<const alpacacore::catalog::FieldRef> fields) {
-    std::vector<std::string> dropped;
+// `dropped` comes in empty, by value (see escape_yaml_into).
+std::vector<std::string> drop_unreadable_selectors_into(std::vector<std::string> dropped, nlohmann::json& config,
+                                                        std::span<const alpacacore::catalog::FieldRef> fields) {
     if (!config.is_object()) return dropped;
     for (const auto& f : fields) {
         if (f.role != alpacacore::catalog::Role::EnumerationIndex && f.role != alpacacore::catalog::Role::DeviceId) {
@@ -3766,6 +3700,11 @@ std::vector<std::string> drop_unreadable_selectors(nlohmann::json& config,
         dropped.emplace_back(f.key);
     }
     return dropped;
+}
+
+std::vector<std::string> drop_unreadable_selectors(nlohmann::json& config,
+                                                   std::span<const alpacacore::catalog::FieldRef> fields) {
+    return drop_unreadable_selectors_into({}, config, fields);
 }
 
 }  // namespace
@@ -4232,10 +4171,11 @@ Response Router::handle_log_files_list(const Request& request, std::uint32_t ser
             // files (the relevant ones for debugging) and drop the oldest;
             // the newest file is always included.
             constexpr std::uint64_t kMaxArchiveBytes = 32ull * 1024 * 1024;
-            // Must stay within gzip_compress's input-size guard (uInt-based);
-            // raising the cap past it would make the download always fail.
+            // gzip_compress takes the whole archive in one pass with zlib's
+            // 32-bit counts; the cap (plus the headers and the newest file it
+            // always keeps, at most kMaxLogFileReadBytes) stays far inside them.
             static_assert(kMaxArchiveBytes < std::numeric_limits<uInt>::max() / 2,
-                          "archive cap must fit gzip_compress's single-pass input guard");
+                          "archive cap must fit gzip_compress's single pass");
             std::size_t included = 0;
             std::uint64_t total_bytes = 0;
             for (const auto& info : files) {
@@ -4286,24 +4226,21 @@ Response Router::handle_log_files_list(const Request& request, std::uint32_t ser
         }
     }
 
-    try {
-        nlohmann::json payload;
-        payload["Directory"] = util::get_log_directory();
-        nlohmann::json files = nlohmann::json::array();
-        for (const auto& info : util::list_log_files()) {
-            nlohmann::json entry;
-            entry["Name"] = info.name;
-            entry["Size"] = info.size;
-            entry["Modified"] = info.modified_unix;
-            files.push_back(std::move(entry));
-        }
-        payload["Files"] = std::move(files);
-        return call.ok(payload);
-    } catch (const std::exception& e) {
-        // Catch here so the Alpaca error envelope carries the caller's
-        // ClientTransactionID rather than the route()-level fallback of 0.
-        return call.failure("Failed to list log files: ", e);
+    // No catch here (#2897): list_log_files() reads the directory with error
+    // codes and the reply replaces invalid UTF-8, so no input makes this throw;
+    // a failed directory step would reach route()'s internal-error reply.
+    nlohmann::json payload;
+    payload["Directory"] = util::get_log_directory();
+    nlohmann::json files = nlohmann::json::array();
+    for (const auto& info : util::list_log_files()) {
+        nlohmann::json entry;
+        entry["Name"] = info.name;
+        entry["Size"] = info.size;
+        entry["Modified"] = info.modified_unix;
+        files.push_back(std::move(entry));
     }
+    payload["Files"] = std::move(files);
+    return call.ok(payload);
 }
 
 Response Router::handle_log_file_item(const Request& request,
@@ -4484,21 +4421,19 @@ Response Router::handle_sync_time(const Request& request, std::uint32_t server_t
     // POST or PUT sets the clock; the route table answers any other verb.
     // Parse the client's Unix epoch (seconds). Accept either {"Epoch": n} or
     // {"Value": n} for compatibility with the other management endpoints.
+    // find_json_value() answers nullptr for a body that is not an object, and an
+    // integer always converts, so nothing here throws.
     std::int64_t epoch_seconds = -1;
-    try {
-        if (const auto& json_opt = body_json) {
-            if (const auto* val = find_json_value(*json_opt, "Epoch")) {
-                if (val->is_number_integer() || val->is_number_unsigned()) {
-                    epoch_seconds = val->get<std::int64_t>();
-                }
-            } else if (const auto* val = find_json_value(*json_opt, "Value")) {
-                if (val->is_number_integer() || val->is_number_unsigned()) {
-                    epoch_seconds = val->get<std::int64_t>();
-                }
+    if (const auto& json_opt = body_json) {
+        if (const auto* val = find_json_value(*json_opt, "Epoch")) {
+            if (val->is_number_integer() || val->is_number_unsigned()) {
+                epoch_seconds = val->get<std::int64_t>();
+            }
+        } else if (const auto* val = find_json_value(*json_opt, "Value")) {
+            if (val->is_number_integer() || val->is_number_unsigned()) {
+                epoch_seconds = val->get<std::int64_t>();
             }
         }
-    } catch (const std::exception&) {
-        epoch_seconds = -1;
     }
 
     // Sanity range: 2000-01-01 .. 2100-01-01 UTC. Reject anything outside —
@@ -5020,9 +4955,9 @@ namespace {
 // secret (or undeclared nested key) drops too; type checking a value is
 // DeviceCatalog::normalize's job, not this function's, so a RecordList field
 // holding something other than an array is copied through unexamined.
-nlohmann::json sanitize_fields_json(const nlohmann::json& config,
+// `out` comes in as an empty object, by value (see escape_yaml_into).
+nlohmann::json sanitize_fields_into(nlohmann::json out, const nlohmann::json& config,
                                     std::span<const alpacacore::catalog::FieldRef> fields) {
-    nlohmann::json out = nlohmann::json::object();
     for (const auto& f : fields) {
         if (f.role == alpacacore::catalog::Role::Secret) continue;
         const auto it = config.find(f.key);
@@ -5030,7 +4965,8 @@ nlohmann::json sanitize_fields_json(const nlohmann::json& config,
         if (f.kind == alpacacore::catalog::FieldRef::Kind::RecordList && it->is_array()) {
             nlohmann::json records = nlohmann::json::array();
             for (const auto& elem : *it) {
-                records.push_back(elem.is_object() ? sanitize_fields_json(elem, f.record_fields) : elem);
+                records.push_back(
+                    elem.is_object() ? sanitize_fields_into(nlohmann::json::object(), elem, f.record_fields) : elem);
             }
             out[f.key] = std::move(records);
         } else {
@@ -5038,6 +4974,11 @@ nlohmann::json sanitize_fields_json(const nlohmann::json& config,
         }
     }
     return out;
+}
+
+nlohmann::json sanitize_fields_json(const nlohmann::json& config,
+                                    std::span<const alpacacore::catalog::FieldRef> fields) {
+    return sanitize_fields_into(nlohmann::json::object(), config, fields);
 }
 }  // namespace
 
@@ -5100,9 +5041,7 @@ void Router::persist_client_site(const alpacacore::AlpacaDriver& device, const c
     if (!std::isfinite(value)) {
         return;
     }
-    if (device.get_device_type() != alpacacore::DeviceType::Telescope) {
-        return;
-    }
+    // Only the telescope routes call this, with the telescope they dispatched to.
     const int device_number = device.get_device_number();
     bool declined = false;
     std::string vendor{};
@@ -5158,12 +5097,9 @@ void Router::persist_client_site(const alpacacore::AlpacaDriver& device, const c
 void Router::load_persisted_devices() {
     // The store reads the file and keeps the list; the loaded devices register
     // afterwards, with no store lock held, since driver-registry calls may
-    // block on hardware.
+    // block on hardware. The constructor's call is this store's first load.
     PersistedConfigStore::LoadResult loaded =
         persisted_store_->load([this](const nlohmann::json& entry) { return sanitize_device_config(entry); });
-    if (!loaded.first) {
-        return;
-    }
     // Decision 0021: once per start, whatever the file holds, so the boot ID
     // is recorded even before the first device is configured.
     const bool new_boot = alpacacore::util::PowerPortStateStore::begin_server_start();

@@ -1863,6 +1863,7 @@ ROSTER_ARRAY_RE = re.compile(r"kFakeConnectableRoster\[\]\s*=\s*\{(.*?)\n\};", r
 # fake_*.h files that are helpers other fakes and tests build on, not a driver's
 # connect path, so they carry no roster row.
 HELPER_FAKES = {
+    "fake_gphoto_c_api.h": "fake libgphoto2 C API that alpacacore_gphoto_c_api_tests links to exercise the SDK wrapper (#2902)",
     "fake_skywatcher_board.h": "transport-free Sky-Watcher axis model and command handler; the UDP fake in fake_skywatcher_mount.h is the transport the roster connects",
     "fake_synscan_handset.h": "stateful SynScan handset responder plugged into FakeMountServer for the SynScan async, slot and supersede cases; the SynScan roster row stays on fake_mount_server.h",
     "fake_celestron_handset.h": "stateful NexStar hand-controller responder plugged into FakeMountServer for the Celestron async cases; the Celestron roster row stays on fake_mount_server.h",

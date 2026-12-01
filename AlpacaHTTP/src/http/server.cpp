@@ -45,7 +45,10 @@ using detail::join_or_abandon;
 
 }  // namespace
 
-Server::Server(const Config& config) : config_(config), router_(Router::CatalogExtension{}, config.http_port()) {
+Server::Server(const Config& config) : Server(config, SystemCalls{}) {}
+
+Server::Server(const Config& config, SystemCalls calls)
+    : calls_(std::move(calls)), config_(config), router_(Router::CatalogExtension{}, config.http_port()) {
     router_.set_shutdown_callback([this]() { handle_shutdown_request(); });
     router_.set_restart_callback([this]() { handle_restart_request(); });
     router_.set_server_info(config_.server_name(), config_.manufacturer(), alpacahttp::kVersion, config_.location(),
@@ -68,7 +71,7 @@ Server::Server(const Config& config) : config_(config), router_(Router::CatalogE
     // The reactor's wake pipe lives as long as the Server. Non-blocking on
     // both ends: a wake is one byte, and a full pipe already means a wake is
     // pending.
-    if (::pipe(reactor_wake_fds_) == 0) {
+    if (calls_.pipe(reactor_wake_fds_) == 0) {
         for (int pipe_fd : reactor_wake_fds_) {
             ::fcntl(pipe_fd, F_SETFL, ::fcntl(pipe_fd, F_GETFL) | O_NONBLOCK);
         }
@@ -77,10 +80,6 @@ Server::Server(const Config& config) : config_(config), router_(Router::CatalogE
         reactor_wake_fds_[0] = -1;
         reactor_wake_fds_[1] = -1;
     }
-}
-
-void Server::set_management_driver(std::shared_ptr<alpacacore::ManagementDriver> mgmt_driver) {
-    router_.set_management_driver(mgmt_driver);
 }
 
 void Server::set_shutdown_callback(std::function<void()> callback) {
@@ -112,10 +111,9 @@ Server::~Server() {
 // lifecycle_mutex_.
 void Server::join_orphaned_threads(std::thread::id current_id) {
     std::vector<std::thread> still_orphaned;
+    // Every thread here is joinable: each push site moves a thread it has
+    // just checked, and the swap below drops the ones this loop joined.
     for (auto& thread : orphaned_threads_) {
-        if (!thread.joinable()) {
-            continue;
-        }
         if (thread.get_id() == current_id) {
             still_orphaned.push_back(std::move(thread));
             continue;
@@ -159,6 +157,7 @@ void Server::start() {
     }
 
     shutdown_requested_ = false;
+    listener_failed_ = false;
     reset_queues_for_start();
     router_.set_stopping(false);
     running_ = true;
@@ -178,6 +177,7 @@ void Server::start_async() {
     join_server_thread(std::this_thread::get_id());
 
     shutdown_requested_ = false;
+    listener_failed_ = false;
     reset_queues_for_start();
     router_.set_stopping(false);
     running_ = true;
@@ -206,7 +206,7 @@ void Server::start_async() {
 void Server::stop() {
     if (!running_) {
         // Not "nothing to do". run_server() can return early with running_
-        // already false -- an out-of-range port, a bind() that failed because
+        // already false -- a bind() that failed because
         // the port is in use or a previous instance has not released it, or a
         // missing reactor wake pipe -- and start_async() has by then created
         // the thread and stored it. Returning here without joining left a
@@ -291,10 +291,9 @@ void Server::stop() {
         // One permit per live worker, including any detached one that is no
         // longer in worker_threads_, so none stays blocked on the semaphore.
         ready_signal_.release(static_cast<std::ptrdiff_t>(worker_count_.load(std::memory_order_relaxed)));
+        // All joinable: run_server() emplaced them and only this loop, which
+        // clears the vector after it, joins them.
         for (auto& thread : worker_threads_) {
-            if (!thread.joinable()) {
-                continue;
-            }
             if (thread.get_id() == current_id) {
                 // stop() was called from inside a request handler on this
                 // worker (not a path any current handler takes: the management
@@ -473,7 +472,7 @@ void Server::close_wake_pipe() {
 // as run_server() does before it publishes the descriptor.
 std::uint16_t Server::bound_port() const { return listening_port(server_fd_.load()); }
 
-std::uint16_t Server::listening_port(util::SocketHandle fd) {
+std::uint16_t Server::listening_port(util::SocketHandle fd) const {
     if (fd == util::kInvalidSocket) {
         return 0;
     }
@@ -485,12 +484,12 @@ std::uint16_t Server::listening_port(util::SocketHandle fd) {
     // instead of a stranger's port.
     int acc = 0;
     socklen_t acc_len = sizeof(acc);
-    if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &acc, &acc_len) != 0 || acc == 0) {
+    if (calls_.getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &acc, &acc_len) != 0 || acc == 0) {
         return 0;
     }
     struct sockaddr_storage addr {};
     socklen_t len = sizeof(addr);
-    if (::getsockname(fd, reinterpret_cast<struct sockaddr*>(&addr), &len) != 0) {
+    if (calls_.getsockname(fd, reinterpret_cast<struct sockaddr*>(&addr), &len) != 0) {
         return 0;
     }
     if (addr.ss_family == AF_INET) {
@@ -558,13 +557,13 @@ std::string peer_address_string(const struct sockaddr_storage& peer) {
 // connect, and on a Raspberry Pi that fallback showed up in ConformU as a
 // consistent ~100 ms on a handful of otherwise 1 ms members (captured with
 // tcpdump on the HAE16 EQ validation, 2026-08-25).
-util::SocketHandle create_listener(int port) {
-    util::SocketHandle fd = socket(AF_INET6, SOCK_STREAM, 0);
+util::SocketHandle create_listener(int port, const Server::SystemCalls& calls) {
+    util::SocketHandle fd = calls.socket(AF_INET6, SOCK_STREAM, 0);
     if (fd != util::kInvalidSocket) {
         int opt = 1;
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
+        calls.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
         int v6only = 0;
-        if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6only), sizeof(v6only)) != 0) {
+        if (calls.setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) != 0) {
             // Without a confirmed dual-stack socket, IPv4 clients could be
             // locked out on a host whose default is v6-only; fall back to the
             // IPv4 listener rather than guess.
@@ -579,8 +578,8 @@ util::SocketHandle create_listener(int port) {
         address6.sin6_addr = in6addr_any;
         address6.sin6_port = htons(static_cast<u_short>(port));
         if (fd != util::kInvalidSocket) {
-            if (bind(fd, reinterpret_cast<struct sockaddr*>(&address6), sizeof(address6)) == 0 &&
-                listen(fd, kListenBacklog) == 0) {
+            if (calls.bind(fd, reinterpret_cast<struct sockaddr*>(&address6), sizeof(address6)) == 0 &&
+                calls.listen(fd, kListenBacklog) == 0) {
                 return fd;
             }
             util::socket_close(fd);
@@ -588,18 +587,19 @@ util::SocketHandle create_listener(int port) {
         }
     }
 
-    fd = socket(AF_INET, SOCK_STREAM, 0);
+    fd = calls.socket(AF_INET, SOCK_STREAM, 0);
     if (fd == util::kInvalidSocket) {
         return util::kInvalidSocket;
     }
     int opt = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
+    calls.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
     struct sockaddr_in address;
     std::memset(&address, 0, sizeof(address));
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = INADDR_ANY;
     address.sin_port = htons(static_cast<u_short>(port));
-    if (bind(fd, reinterpret_cast<struct sockaddr*>(&address), sizeof(address)) < 0 || listen(fd, kListenBacklog) < 0) {
+    if (calls.bind(fd, reinterpret_cast<struct sockaddr*>(&address), sizeof(address)) < 0 ||
+        calls.listen(fd, kListenBacklog) < 0) {
         util::socket_close(fd);
         return util::kInvalidSocket;
     }
@@ -610,14 +610,10 @@ util::SocketHandle create_listener(int port) {
 
 void Server::run_server() {
     util::ensure_winsock();
+    // Always a valid port: Config holds it as a std::uint16_t.
     const int port = config_.http_port();
-    if (port < 0 || port > static_cast<int>(std::numeric_limits<u_short>::max())) {
-        util::log_error("Invalid HTTP port: " + std::to_string(port));
-        running_ = false;
-        return;
-    }
 
-    util::SocketHandle server_fd = create_listener(port);
+    util::SocketHandle server_fd = create_listener(port, calls_);
     if (server_fd == util::kInvalidSocket) {
         util::log_error("Failed to bind HTTP listener to port " + std::to_string(port));
         running_ = false;
@@ -655,9 +651,9 @@ void Server::run_server() {
         // Backoff ACROSS rebind cycles too: if the fd-loss condition recurs
         // immediately after a successful rebind, sleep instead of spinning
         // select-fail -> rebind -> select-fail with continuous error logging.
-        auto now = std::chrono::steady_clock::now();
+        auto now = calls_.now();
         if (last_rebind && now - *last_rebind < std::chrono::seconds(2)) {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
+            calls_.sleep_for(std::chrono::seconds(1));
         }
         last_rebind = now;
         auto old = server_fd_.exchange(util::kInvalidSocket);
@@ -668,7 +664,7 @@ void Server::run_server() {
             // sever an innocent connection.
             int acc = 0;
             socklen_t len = sizeof(acc);
-            if (getsockopt(old, SOL_SOCKET, SO_ACCEPTCONN, &acc, &len) == 0 && acc != 0) {
+            if (calls_.getsockopt(old, SOL_SOCKET, SO_ACCEPTCONN, &acc, &len) == 0 && acc != 0) {
                 util::socket_close(old);
             }
         }
@@ -677,14 +673,14 @@ void Server::run_server() {
             // fresh ephemeral bind would move the server to a port no client
             // or discovery reply knows. If it cannot be re-bound, recovery
             // fails as for any fixed port.
-            util::SocketHandle fd = create_listener(resolved_port);
+            util::SocketHandle fd = create_listener(resolved_port, calls_);
             if (fd != util::kInvalidSocket) {
                 server_fd_.store(fd);
                 server_fd = fd;
                 util::log_error("HTTP listener recreated after descriptor loss");
                 return true;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            calls_.sleep_for(std::chrono::milliseconds(500));
         }
         return false;
     };
@@ -766,7 +762,7 @@ void Server::run_server() {
         // kKeepAliveIdleSeconds) instead of getting a reset. Polled rather
         // than signalled; the 20 ms adds nothing a client can notice.
         if (live_connections_.load(std::memory_order_relaxed) >= max_connections) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            calls_.sleep_for(std::chrono::milliseconds(20));
             continue;
         }
         // Use select() to wait for connections with a timeout, so we can check running_ periodically
@@ -777,9 +773,9 @@ void Server::run_server() {
         struct timeval timeout;
         timeout.tv_sec = 0;
         timeout.tv_usec = 500000;  // 500ms timeout
-        
-        int select_result = util::socket_select(server_fd, &read_fds, nullptr, nullptr, &timeout);
-        
+
+        int select_result = calls_.select(server_fd, &read_fds, nullptr, nullptr, &timeout);
+
         if (select_result < 0) {
             // Error in select
             int err = util::socket_get_last_error();
@@ -812,7 +808,7 @@ void Server::run_server() {
             util::SocketLen client_len = sizeof(client_address);
 
             util::SocketHandle client_fd =
-                accept(server_fd, reinterpret_cast<struct sockaddr*>(&client_address), &client_len);
+                calls_.accept(server_fd, reinterpret_cast<struct sockaddr*>(&client_address), &client_len);
             if (client_fd == util::kInvalidSocket) {
                 int err = util::socket_get_last_error();
                 if (util::socket_interrupted(err) || util::socket_would_block(err)) {
@@ -838,7 +834,7 @@ void Server::run_server() {
             // Bound how long a slow or stalled peer can hold a worker mid-
             // request (slowloris). Fail closed: without recv/send timeouts a
             // stalled request could pin a worker forever.
-            if (!util::socket_set_timeouts(client_fd, kSocketTimeoutSeconds)) {
+            if (!calls_.set_timeouts(client_fd, kSocketTimeoutSeconds)) {
                 util::log_warning("Dropping connection, failed to set socket timeouts: " +
                                   util::socket_error_message(util::socket_get_last_error()));
                 util::socket_close(client_fd);
@@ -855,7 +851,7 @@ void Server::run_server() {
                 if (max_per_ip > 0 && held >= max_per_ip) {
                     util::socket_close(client_fd);
                     ++refused_since_log;
-                    const auto now = std::chrono::steady_clock::now();
+                    const auto now = calls_.now();
                     if (now - last_refusal_log >= std::chrono::seconds(kPerIpRefusalLogSeconds)) {
                         util::log_info("Refused " + std::to_string(refused_since_log) +
                                        " connection(s) over the limit of " + std::to_string(max_per_ip) +
@@ -870,13 +866,13 @@ void Server::run_server() {
             }
 
             if (send_buffer_bytes_ > 0) {
-                setsockopt(client_fd, SOL_SOCKET, SO_SNDBUF, &send_buffer_bytes_, sizeof(send_buffer_bytes_));
+                calls_.setsockopt(client_fd, SOL_SOCKET, SO_SNDBUF, &send_buffer_bytes_, sizeof(send_buffer_bytes_));
             }
 
             auto conn = std::make_unique<Connection>();
             conn->fd = client_fd;
             conn->remote_address = std::move(remote_address);
-            conn->opened_at = std::chrono::steady_clock::now();
+            conn->opened_at = calls_.now();
             // The first request gets the same slowloris bound a worker's recv
             // would have given it, but waited out on the reactor: a client
             // that connects and never sends costs no worker at all.
@@ -884,6 +880,11 @@ void Server::run_server() {
             live_connections_.fetch_add(1, std::memory_order_relaxed);
             park_connection(std::move(conn));
         }
+    }
+
+    if (running_) {
+        // The loop ended on its own; stop() ends it by clearing running_ first.
+        listener_failed_ = true;
     }
 
     // Clean up socket if not already closed
@@ -1046,9 +1047,10 @@ bool may_persist(const Request& request, const Response& response) {
 // Wait until `socket_fd` has bytes to read, or the peer closed or failed (the
 // recv that follows reports which), or `deadline` passed. False only for the
 // deadline.
-bool wait_readable_until(util::SocketHandle socket_fd, std::chrono::steady_clock::time_point deadline) {
+bool wait_readable_until(util::SocketHandle socket_fd, std::chrono::steady_clock::time_point deadline,
+                         const Server::SystemCalls& calls) {
     for (;;) {
-        const auto left = deadline - std::chrono::steady_clock::now();
+        const auto left = deadline - calls.now();
         if (left <= std::chrono::steady_clock::duration::zero()) {
             return false;
         }
@@ -1058,7 +1060,7 @@ bool wait_readable_until(util::SocketHandle socket_fd, std::chrono::steady_clock
         pfd.fd = socket_fd;
         pfd.events = POLLIN;
         const int ready =
-            ::poll(&pfd, 1, static_cast<int>(std::min<long long>(left_ms, std::numeric_limits<int>::max())));
+            calls.poll(&pfd, 1, static_cast<int>(std::min<long long>(left_ms, std::numeric_limits<int>::max())));
         if (ready > 0 || (ready < 0 && errno != EINTR)) {
             return true;
         }
@@ -1082,13 +1084,13 @@ bool wait_readable_until(util::SocketHandle socket_fd, std::chrono::steady_clock
 // we get here the request has begun arriving and deserves the same budget as
 // request 1.
 bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::string& surplus,
-                  std::chrono::milliseconds header_budget) {
+                  std::chrono::milliseconds header_budget, const Server::SystemCalls& calls) {
     char buffer[8192];
 
     // Total-request wall-clock deadline. SO_RCVTIMEO bounds each individual
     // recv, but a peer trickling one byte per just-under-timeout interval
     // would pass every per-recv check and pin this worker indefinitely.
-    const auto started = std::chrono::steady_clock::now();
+    const auto started = calls.now();
     const auto deadline = started + std::chrono::seconds(kRequestDeadlineSeconds);
     const auto header_deadline = std::min(deadline, started + header_budget);
 
@@ -1121,16 +1123,16 @@ bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::s
             send_error(socket_fd, 431, "Request Header Fields Too Large", "Request headers too large");
             return false;
         }
-        if (!wait_readable_until(socket_fd, header_deadline)) {
+        if (!wait_readable_until(socket_fd, header_deadline, calls)) {
             send_error(socket_fd, 408, "Request Timeout", "Request headers took too long to arrive");
             return false;
         }
-        int bytes_read = util::socket_recv(socket_fd, buffer, static_cast<int>(sizeof(buffer)));
+        int bytes_read = calls.recv(socket_fd, buffer, static_cast<int>(sizeof(buffer)));
         if (bytes_read <= 0) {
             // Peer closed, error, or receive timeout: drop the connection.
             return false;
         }
-        if (std::chrono::steady_clock::now() > deadline) {
+        if (calls.now() > deadline) {
             send_error(socket_fd, 408, "Request Timeout", "Request took too long to arrive");
             return false;
         }
@@ -1220,11 +1222,11 @@ bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::s
     while (raw_request.size() < expected_total) {
         std::size_t remaining = expected_total - raw_request.size();
         int chunk = static_cast<int>(std::min(remaining, sizeof(buffer)));
-        int bytes_read = util::socket_recv(socket_fd, buffer, chunk);
+        int bytes_read = calls.recv(socket_fd, buffer, chunk);
         if (bytes_read <= 0) {
             return false;
         }
-        if (std::chrono::steady_clock::now() > deadline) {
+        if (calls.now() > deadline) {
             send_error(socket_fd, 408, "Request Timeout", "Request took too long to arrive");
             return false;
         }
@@ -1256,7 +1258,8 @@ Server::ServeResult Server::serve_one_request(Connection& conn) {
     if (!read_request(conn.fd, raw_request, conn.carried,
                       header_deadline_.count() > 0
                           ? header_deadline_
-                          : std::chrono::milliseconds(std::chrono::seconds(kHeaderDeadlineSeconds)))) {
+                          : std::chrono::milliseconds(std::chrono::seconds(kHeaderDeadlineSeconds)),
+                      calls_)) {
         return ServeResult::Close;
     }
 
@@ -1270,7 +1273,7 @@ Server::ServeResult Server::serve_one_request(Connection& conn) {
 
     bool keep_alive = wants_keep_alive(request);
     ++conn.requests_served;
-    const auto connection_age = std::chrono::steady_clock::now() - conn.opened_at;
+    const auto connection_age = calls_.now() - conn.opened_at;
     if (conn.requests_served >= kMaxRequestsPerConnection ||
         connection_age >= std::chrono::seconds(config_.keep_alive_lifetime_seconds())) {
         // Force a reconnect so one connection cannot stay persistent forever
@@ -1293,6 +1296,10 @@ Server::ServeResult Server::serve_one_request(Connection& conn) {
 
     // Route request
     Response response = router_.route(request, server_tx_id);
+#ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+    // Lets a test hand the persistence checks below a response no handler builds today.
+    detail::run_routed_response_hook(response);
+#endif
 
     // Persistence is opt-in: whatever the client asked for, only keep the
     // connection open if this exchange is one we framed correctly.
@@ -1428,7 +1435,7 @@ void Server::worker_thread(std::uint64_t generation) {
         // connection). The cap is enforced on the next RESPONSE instead,
         // with Connection: close, so the client reconnects cleanly; an idle
         // connection past the cap costs at most one more idle gap.
-        conn->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kKeepAliveIdleSeconds);
+        conn->deadline = calls_.now() + std::chrono::seconds(kKeepAliveIdleSeconds);
         park_connection(std::move(conn));
     }
     worker_count_.fetch_sub(1, std::memory_order_relaxed);
@@ -1464,11 +1471,9 @@ void Server::enqueue_ready(ConnectionPtr conn) {
 }
 
 // The single place a client socket is closed, so live_connections_ can never
-// drift: every owner ends a connection through here.
+// drift: every owner ends a connection through here, and always hands over a
+// live one (the queues and the reactor's lists only ever hold live ones).
 void Server::close_connection(ConnectionPtr conn, bool graceful) {
-    if (!conn) {
-        return;
-    }
     if (graceful) {
         util::socket_close_graceful(conn->fd);
     } else {
@@ -1493,7 +1498,7 @@ void Server::wake_reactor() {
     const char byte = 0;
     // EAGAIN (pipe full) means a wake is already pending; any other failure
     // is a closed pipe during stop(), where the reactor is on its way out.
-    (void)::write(fd, &byte, 1);
+    (void)calls_.write(fd, &byte, 1);
 }
 
 // open-astro#314: refresh the hardware-RTC probe on a timer instead of on
@@ -1585,7 +1590,7 @@ void Server::reactor_loop() {
         // the reactor for long).
         pfds.clear();
         pfds.push_back({wake_fd, POLLIN, 0});
-        auto now = std::chrono::steady_clock::now();
+        auto now = calls_.now();
         int timeout_ms = 1000;
         for (const auto& conn : idle) {
             pfds.push_back({conn->fd, POLLIN, 0});
@@ -1593,7 +1598,7 @@ void Server::reactor_loop() {
             timeout_ms = static_cast<int>(std::min<long long>(timeout_ms, std::max<long long>(remaining, 0)));
         }
 
-        const int ready = ::poll(pfds.data(), pfds.size(), timeout_ms);
+        const int ready = calls_.poll(pfds.data(), pfds.size(), timeout_ms);
         if (ready < 0) {
             if (errno == EINTR) {
                 continue;
@@ -1601,7 +1606,7 @@ void Server::reactor_loop() {
             util::log_error("Reactor poll error: " + util::socket_error_message(errno));
             // Do not spin on a persistent error; the connections still get
             // their deadlines applied below.
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            calls_.sleep_for(std::chrono::milliseconds(50));
         }
         if (pfds[0].revents != 0) {
             char drain[64];
@@ -1612,7 +1617,7 @@ void Server::reactor_loop() {
         // Readable (or hung up, or errored: the worker's recv will find out
         // and close) goes to the pool; expired goes to the pool marked
         // close-only; the rest stay parked.
-        now = std::chrono::steady_clock::now();
+        now = calls_.now();
         std::vector<ConnectionPtr> still_idle;
         still_idle.reserve(idle.size());
         for (std::size_t i = 0; i < idle.size(); ++i) {
@@ -1652,7 +1657,7 @@ void Server::reactor_loop() {
     }
     std::vector<ConnectionPtr> quiet;
     quiet.reserve(idle.size());
-    const int last_ready = idle.empty() ? 0 : ::poll(pfds.data(), pfds.size(), 0);
+    const int last_ready = idle.empty() ? 0 : calls_.poll(pfds.data(), pfds.size(), 0);
     for (std::size_t i = 0; i < idle.size(); ++i) {
         ConnectionPtr& conn = idle[i];
         if (last_ready > 0 && (pfds[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0) {
@@ -1679,7 +1684,7 @@ void Server::reactor_loop() {
         for (const auto& conn : quiet) {
             pfds.push_back({conn->fd, POLLIN, 0});
         }
-        ::poll(pfds.data(), pfds.size(), 100);
+        calls_.poll(pfds.data(), pfds.size(), 100);
     }
     for (auto& conn : quiet) {
         char sink[2048];

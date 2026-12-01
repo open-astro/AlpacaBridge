@@ -29,12 +29,10 @@ ClientConnectionLedger::ClientConnectionLedger(Clock clock)
 
 std::string ClientConnectionLedger::client_key(std::string_view remote_address,
                                                std::optional<std::string_view> client_id) {
-    std::string key = std::to_string(remote_address.size());
-    key += '#';
-    key += remote_address;
-    key += '#';
-    key += client_id ? *client_id : kAnonymousClientKey;
-    return key;
+    // One expression, no named local: a local returned by name would leave its
+    // exception cleanup on the closing brace, a line no input reaches (#2897).
+    return std::to_string(remote_address.size()) + '#' + std::string(remote_address) + '#' +
+           std::string(client_id ? *client_id : kAnonymousClientKey);
 }
 
 void ClientConnectionLedger::expire_stale(Clients& clients, std::chrono::steady_clock::time_point now) const {

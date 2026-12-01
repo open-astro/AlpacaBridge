@@ -2764,30 +2764,18 @@ TEST_CASE("Bisque motion safety - a stored motion failure ends at the next motio
     rig.move(0, 0.5);
     rig.advance_caps(std::chrono::seconds(61));
     REQUIRE_FALSE(slewing_failure(*rig.driver).empty());
-    REQUIRE_NOTHROW(rig.driver->set_connected(false));
-    REQUIRE_NOTHROW(rig.driver->set_connected(true));
-    pause_poll(*rig.driver);
-    CHECK(slewing_failure(*rig.driver).empty());
-    CHECK_FALSE(rig.driver->get_slewing());
-
-    rig.move(0, 0.5);
-    rig.advance_caps(std::chrono::seconds(61));
-    REQUIRE_FALSE(slewing_failure(*rig.driver).empty());
-    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
-    CHECK(slewing_failure(*rig.driver).empty());
-    CHECK(rig.driver->get_slewing());
-
-    // FindHome and Park are motion commands too.
-    REQUIRE_NOTHROW(rig.driver->abort_slew());
-    rig.move(0, 0.5);
-    rig.advance_caps(std::chrono::seconds(61));
-    REQUIRE_FALSE(slewing_failure(*rig.driver).empty());
-    REQUIRE_NOTHROW(rig.driver->find_home());
-    CHECK(slewing_failure(*rig.driver).empty());
-    rig.move(0, 0.5);
-    rig.advance_caps(std::chrono::seconds(61));
-    REQUIRE_FALSE(slewing_failure(*rig.driver).empty());
-    REQUIRE_NOTHROW(rig.driver->park());
+    SECTION("reconnect") {
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+        REQUIRE_NOTHROW(rig.driver->set_connected(true));
+        pause_poll(*rig.driver);
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("SlewToCoordinatesAsync") {
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+        CHECK(rig.driver->get_slewing());
+    }
+    SECTION("FindHome") { REQUIRE_NOTHROW(rig.driver->find_home()); }
+    SECTION("Park") { REQUIRE_NOTHROW(rig.driver->park()); }
     CHECK(slewing_failure(*rig.driver).empty());
 }
 
