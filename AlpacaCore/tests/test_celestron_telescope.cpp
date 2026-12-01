@@ -4147,10 +4147,21 @@ TEST_CASE("Celestron NexStar wrapper - the configured baud rate sets the line sp
 
 TEST_CASE("Celestron NexStar wrapper - a reply that runs past the length cap fails",
           "[celestron][telescope][protocol][unit]") {
-    NexStarWire wire;
-    wire.reply(std::string(70000, 'x'));
-    CHECK_THROWS_WITH(wire.wrapper.is_goto_in_progress(), "Celestron response too long");
-    CHECK(wire.wrapper.is_connected());
+    // The pty fake bounds each write to 250 ms and can truncate a large reply under load.
+    // A loopback handset can queue the entire unterminated frame for the shared NexStar parser.
+    alpacacore::test::FakeMountServer server([](const std::string&) { return std::string(70000, 'x'); });
+    REQUIRE(server.ok());
+    cel::ConnectionInfo info;
+    info.type = cel::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = server.port();
+    info.response_timeout_ms = 5000;
+    auto& wrapper = cel::CelestronProtocolWrapper::instance();
+    wrapper.disconnect();
+    REQUIRE(wrapper.connect(info));
+    CHECK_THROWS_WITH(wrapper.is_goto_in_progress(), "Celestron response too long");
+    CHECK(wrapper.is_connected());
+    wrapper.disconnect();
 }
 
 TEST_CASE("Celestron NexStar wrapper - a write that times out fails its exchange and keeps the link",
