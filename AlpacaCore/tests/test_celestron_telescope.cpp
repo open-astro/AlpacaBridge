@@ -3353,6 +3353,7 @@ TEST_CASE("Celestron Telescope Driver - enabling Tracking while parked is refuse
     driver->park();
     // The park GOTO takes modelled time and the driver polls it on the task clock: step both a second at a time.
     for (int second = 0; second < 600 && !driver->get_at_park(); ++second) {
+        if (!rig.task_clock.wait_for_waiters(2, std::chrono::seconds(5))) break;  // the status poll and the park body
         rig.advance(std::chrono::seconds(1));
         rig.task_clock.advance(std::chrono::seconds(1));
         REQUIRE(rig.task_clock.wait_for_woken_settled(std::chrono::seconds(5)));
