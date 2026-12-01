@@ -23,7 +23,10 @@ the tracking commands below), so INDI is history, not the reference.
 
 Replies are from the command reference unless noted. "Bare digit" means one character and no
 `#` (the driver reads it with `require_hash_terminator=false` and `kSetAckTimeoutMs`); "blind"
-means the driver sends it and drains whatever arrives within 50 ms without reading it.
+means the driver sends it and drains whatever arrives within one read slice (100 ms serial, 200 ms TCP)
+without reading it. Over TCP a run of stops (AbortSlew's `:Q#` and four `:Qx#`, the stops before a Park or
+FindHome) drains once, after its last stop, which covers the acks of the stops before it (#3062); a TCP exchange
+also first drops whatever is already buffered, as `tcflush()` does on serial.
 
 | Command | Used for | Reply | How the driver reads it |
 | --- | --- | --- | --- |

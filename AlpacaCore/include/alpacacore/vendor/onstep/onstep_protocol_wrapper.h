@@ -282,8 +282,12 @@ public:
      * @brief Abort any slew in progress on all axes.
      *
      * Sends :Q#.
+     *
+     * @param drain_ack false over TCP leaves its ack window to the next blind
+     *        command or exchange (a stop that is not the last of a run, #3062);
+     *        serial always drains.
      */
-    void abort_slew();
+    void abort_slew(bool drain_ack = true);
 
     /**
      * @brief Start sidereal tracking.
@@ -389,8 +393,9 @@ public:
      * Sends :Qn#/:Qs#/:Qe#/:Qw# per direction.
      *
      * @param direction 0=North, 1=South, 2=East, 3=West
+     * @param drain_ack as for abort_slew()
      */
-    void move_axis_stop(int direction);
+    void move_axis_stop(int direction, bool drain_ack = true);
 
     /**
      * @brief Hardware pulse guide with mount-side timing.
