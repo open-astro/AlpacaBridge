@@ -6987,8 +6987,8 @@ private:
     // `displaced` is claim_slew_slot_locked()'s result: a refused start that
     // replaced nothing cancels nothing (a tracking mount keeps tracking).
     template <typename Rollback>
-    void start_slew_body(std::function<void(util::OperationContext&)> body, bool displaced,
-                         const SlewStart& claim, Rollback&& rollback_locked) {
+    void start_slew_body(std::function<void(util::OperationContext&)> body, bool displaced, const SlewStart& claim,
+                         Rollback&& rollback_locked) {
         try {
             slew_.start(std::move(body));
         } catch (...) {

@@ -1,1 +1,0 @@
-- Stabilize the Sky-Watcher reconnect test by observing actual GOTO dispatch and completion of the cancelled slew body.

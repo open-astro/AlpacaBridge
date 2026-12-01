@@ -1,1 +1,0 @@
-- Prevent a delayed Sky-Watcher Park, FindHome or GOTO start and its failure cleanup from driving a new connection after the original session has ended.
