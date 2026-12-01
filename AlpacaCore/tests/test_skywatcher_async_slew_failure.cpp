@@ -1885,6 +1885,37 @@ TEST_CASE("SkyWatcher async - a connect whose status poll cannot start fails", "
     driver->set_connected(false);
 }
 
+TEST_CASE("SkyWatcher async - an RA stop refusal during link cleanup still stops Dec", "[skywatcher][async]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, {}, clock);
+    int dec_stops = 0;
+    const auto refuse_ra = [&] {
+        dec_stops = mount.stop_count(2);
+        mount.set_axis_running(2, true);
+        mount.reject_ramped_stops(1, 1);
+    };
+    SECTION("status poll startup fails") {
+        sw::set_status_poll_spawn_for_testing(*driver, [&](std::function<void()> body) {
+            refuse_ra();
+            return refuse_thread(std::move(body));
+        });
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(message.starts_with("Status poll did not start: "));
+    }
+    SECTION("client disconnects") {
+        driver->set_connected(true);
+        refuse_ra();
+        driver->set_connected(false);
+    }
+    CHECK_FALSE(driver->get_connected());
+    CHECK(mount.stop_count(2) == dec_stops + 1);
+    CHECK_FALSE(mount.axis_running(2));
+}
+
 // #2889: the rate-applied check after a live RightAscensionRate write is best effort: a check the slot cannot start
 // is logged, and the rate stands.
 TEST_CASE("SkyWatcher async - a rate-applied check that cannot start is logged", "[skywatcher][async]") {
