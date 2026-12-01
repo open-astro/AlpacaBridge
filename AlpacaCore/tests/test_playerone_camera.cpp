@@ -3211,3 +3211,165 @@ TEST_CASE("Player One Camera Driver - SetCCDTemperature accepts the ends of the 
     CHECK(driver->get_set_ccd_temperature() == static_cast<double>(int_min));
     driver->set_connected(false);
 }
+
+// Falsified by: playerone_camera_driver.cpp:882 `temperature > INT_MAX` becomes `>=` (with caps past the int range,
+// INT_MAX is refused); :882 the INT_MAX read is replaced by 42 (also by 0): a setpoint above that is refused.
+TEST_CASE("Player One Camera Driver - SetCCDTemperature accepts INT_MAX when the camera's range goes past it",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_temperature_control_available(true);
+    sdk.update_caps([](FakePlayerOneSDK::ConfigCaps& caps) { caps.target_temp_max = 3'000'000'000L; });
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    const auto int_max = std::numeric_limits<int>::max();
+    driver->set_set_ccd_temperature(static_cast<double>(int_max));
+    CHECK(driver->get_set_ccd_temperature() == static_cast<double>(int_max));
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:946 AbortExposure's `sdk_exposure_started_ = false` assigns true (the
+// cancelled exposure body stops the SDK exposure a second time).
+TEST_CASE("Player One Camera Driver - AbortExposure stops the SDK exposure once", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->start_exposure(10.0, true);
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
+    const int stops_before = sdk.stop_count();
+    driver->abort_exposure();
+    CHECK(sdk.stop_count() == stops_before + 1);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:995 `camera_id < 0` becomes `<=` (PulseGuide on SDK id 0 says "Camera ID
+// not available"); :1089 the exposure's `id = camera_info_.camera_id` assigns 42 (the exposure runs on id 42).
+TEST_CASE("Player One Camera Driver - a camera with SDK id 0 pulse guides and exposes on that id",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_has_st4_port(true);
+    sdk.set_camera_id(0);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    CHECK_NOTHROW(driver->pulse_guide(1, 1));
+    CHECK(wait_until([&] { return sdk.pulse_off_count() == 1; }));
+    CHECK(sdk.last_pulse_direction() == PlayerOneGuideDirection::South);
+    driver->start_exposure(0.001, true);
+    CHECK(exposure_outcome(*driver).empty());
+    CHECK(sdk.exposure_camera_id() == 0);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1144 `format_dirty_ = false` assigns true (every later exposure writes the
+// bin again); :1198 `roi_dirty_ = false` assigns true (every later exposure writes the ROI size again).
+TEST_CASE("Player One Camera Driver - a second exposure with the same settings writes no bin or ROI",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    std::atomic<int> bin_writes{0};
+    sdk.before_call = [&](const std::string& call) {
+        if (call == "set_image_bin") ++bin_writes;
+    };
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_bin_x(2);
+    driver->start_exposure(0.001, true);
+    REQUIRE(exposure_outcome(*driver).empty());
+    const int bins = bin_writes.load();
+    const int sizes = sdk.image_size_set_count();
+    driver->start_exposure(0.001, true);
+    REQUIRE(exposure_outcome(*driver).empty());
+    CHECK(bin_writes.load() == bins);
+    CHECK(sdk.image_size_set_count() == sizes);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1152 `sdk_w <= 0` becomes `<` (NumX 3 pushes width 0; also :1153 `sdk_h
+// <= 0` for NumY 1 and height 0); :1152 the fallback width assigns 5 (also :1153 the fallback height assigns 3).
+TEST_CASE("Player One Camera Driver - a frame below the SDK alignment pushes the 4 x 2 minimum",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_num_x(3);
+    driver->set_num_y(1);
+    driver->start_exposure(0.001, true);
+    CHECK(exposure_outcome(*driver).empty());
+    CHECK(sdk.last_set_image_size() == std::pair{4, 2});
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1186 `sensor_width / active_bin` becomes `*` (at bin 2 a start readback
+// past the binned width passes; also :1187 for the height); :1187 `- sdk_h` becomes `+` (a start readback past the
+// sensor height passes): the exposure then fails on the frame size instead.
+TEST_CASE("Player One Camera Driver - a start readback outside the binned sensor fails the exposure",
+          "[playerone][camera][unit]") {
+    struct Scenario {
+        int bin;
+        int start_x;
+        int start_y;
+    };
+    for (const auto& [bin, start_x, start_y] : {Scenario{1, 0, 5}, Scenario{2, 4, 0}, Scenario{2, 0, 2}}) {
+        CAPTURE(bin, start_x, start_y);
+        FakePlayerOneSDK sdk;
+        auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+        driver->set_connected(true);
+        if (bin == 1) {
+            driver->set_num_x(12);  // makes the ROI dirty, so the exposure reads the start back
+        } else {
+            driver->set_bin_x(bin);
+        }
+        sdk.set_returned_start(start_x, start_y);
+        driver->start_exposure(0.001, true);
+        CHECK(exposure_outcome(*driver) ==
+              "Camera returned invalid image data: camera applied an ROI start outside the binned sensor bounds");
+        driver->set_connected(false);
+    }
+}
+
+// Falsified by: playerone_camera_driver.cpp:1226 `sensor_width / active_bin` becomes `*` (at bin 2 a 12-wide frame
+// passes; also :1227 for a 6-high frame); :1226 `- sdk_start_x` becomes `+` (a frame past the sensor width from start
+// 4 passes).
+TEST_CASE("Player One Camera Driver - a frame size readback past the binned sensor fails the exposure",
+          "[playerone][camera][unit]") {
+    const std::string exceeds = "Camera returned invalid image data: frame dimensions exceed the binned sensor bounds";
+    {
+        FakePlayerOneSDK sdk;
+        auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+        driver->set_connected(true);
+        driver->set_bin_x(2);  // 8 x 4
+        driver->start_exposure(0.001, true);
+        REQUIRE(exposure_outcome(*driver).empty());
+        for (const auto& [width, height] : {std::pair{12, 4}, std::pair{8, 6}}) {
+            CAPTURE(width, height);
+            sdk.set_returned_size(width, height);
+            driver->start_exposure(0.001, true);
+            CHECK(exposure_outcome(*driver) == exceeds);
+        }
+        driver->set_connected(false);
+    }
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_num_x(8);
+    driver->set_start_x(4);
+    driver->start_exposure(0.001, true);
+    REQUIRE(exposure_outcome(*driver).empty());
+    sdk.set_returned_size(14, 8);
+    driver->start_exposure(0.001, true);
+    CHECK(exposure_outcome(*driver) == exceeds);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1401 `max_width / bin` becomes `*` (at bin 2 StartExposure accepts NumX 12
+// on an 8-wide binned sensor).
+TEST_CASE("Player One Camera Driver - StartExposure refuses a NumX past the binned sensor width",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_bin_x(2);
+    driver->set_num_x(12);
+    require_alpaca_error([&] { driver->start_exposure(0.001, true); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sdk.exposure_start_count() == 0);
+    driver->set_connected(false);
+}

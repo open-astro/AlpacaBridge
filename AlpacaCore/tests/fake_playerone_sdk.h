@@ -248,10 +248,11 @@ public:
         start_y_ = 0;
     }
 
-    void start_exposure(int, bool) override {
+    void start_exposure(int camera_id, bool) override {
         if (before_call) before_call("start_exposure");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("start_exposure");
+        exposure_camera_id_ = camera_id;
         stopped_ = false;
         exposure_started_ = true;
         ready_ = ready_on_start_.load();
@@ -630,6 +631,11 @@ public:
     }
     int stop_count() const { return stop_count_.load(); }
     int exposure_start_count() const { return exposure_start_count_.load(); }
+    // The camera id the last start_exposure() was given, nullopt before the first.
+    std::optional<int> exposure_camera_id() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return exposure_camera_id_;
+    }
     bool image_data_started() const { return image_data_started_.load(); }
     bool image_data_finished() const { return image_data_finished_.load(); }
     bool close_during_download() const { return close_during_download_.load(); }
@@ -745,6 +751,7 @@ private:
     std::optional<int> returned_start_y_;
     std::string sdk_version_{"fake-playerone-sdk"};
     std::optional<vendor::playerone::PlayerOneGuideDirection> last_pulse_direction_;
+    std::optional<int> exposure_camera_id_;
     std::vector<std::uint8_t> frame_data_ = std::vector<std::uint8_t>(16 * 8 * 2, 0);
     std::atomic<bool> ready_{true};
     std::atomic<bool> ready_on_start_{true};
