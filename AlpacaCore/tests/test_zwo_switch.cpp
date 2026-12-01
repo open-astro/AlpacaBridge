@@ -266,6 +266,44 @@ void add_mini_and_pro(FakeDewSdk& sdk, bool mini_has_heater) {
 
 }  // namespace
 
+TEST_CASE("ZWO dew heater - a binding refusal identifies the unreadable SDK slot and its error",
+          "[zwo][switch][unit]") {
+    FakeDewSdk sdk;
+    sdk.cameras = {dew_camera(3, 0, "ASI2600MM Pro")};
+    sdk.unreadable = {{2, "ASI_ERROR_GENERAL_ERROR"}};
+    auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch_by_index(0, 2, sdk);
+    try {
+        driver->set_connected(true);
+        FAIL("Expected a refusal for the unreadable SDK slot");
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::InvalidValue);
+        CHECK(std::string(ex.what()).find("slot 2 (ASI_ERROR_GENERAL_ERROR)") != std::string::npos);
+    }
+    CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("ZWO dew heater - a failed rollback close preserves the original Connect error and permits retry",
+          "[zwo][switch][unit]") {
+    FakeDewSdk sdk;
+    sdk.before_call = [](const std::string& call) {
+        if (call == "caps")
+            throw alpacacore::AlpacaException("capability read failed", alpacacore::AlpacaError::DriverException);
+        if (call == "close") throw std::runtime_error("close failed");
+    };
+    auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(0, 3, sdk);
+    try {
+        driver->set_connected(true);
+        FAIL("Expected the capabilities read to fail");
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(ex.what()).find("capability read failed") != std::string::npos);
+    }
+    CHECK_FALSE(driver->get_connected());
+    sdk.before_call = {};
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+}
+
 // Falsified by: zwo_switch_driver.cpp resolve_camera_id, call list_dew_heater_cameras before the
 // camera_bound_by_id_only() return
 TEST_CASE("ZWO Dew Heater Switch Driver - an id-only binding connects without touching other cameras",

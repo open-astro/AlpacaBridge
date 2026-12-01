@@ -109,6 +109,7 @@ public:
           pulse_guiding_(false),
           pulse_guiding_end_(util::TaskClock::clock::time_point{}),
           dev_(*this) {
+        if (test_hooks_.pulse_spawn) pulse_slot_.set_spawn_for_testing(test_hooks_.pulse_spawn);
         preload_camera_info_locked();
     }
 
