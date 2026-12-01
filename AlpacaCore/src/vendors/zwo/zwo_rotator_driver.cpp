@@ -749,10 +749,7 @@ private:
 
     double normalize_angle(double angle) const {
         const double max_degree = max_degree_.load();
-        double wrap = max_degree > 0.0 ? max_degree : 360.0;
-        if (wrap <= 0.0) {
-            return angle;
-        }
+        const double wrap = max_degree > 0.0 ? max_degree : 360.0;  // never 0 or below: NaN takes 360 too
         double normalized = std::fmod(angle, wrap);
         if (normalized < 0.0) {
             normalized += wrap;

@@ -2152,3 +2152,116 @@ TEST_CASE("FakeZWOSDK - the camera models answer as the rig's ASI533MC Pro and A
         sdk.close_camera_link(id, opened.link);
     }
 }
+
+TEST_CASE("ZWO ASI camera - Bayer offsets identify the red pixel for each SDK pattern", "[zwo][camera][unit]") {
+    using alpacacore::vendor::zwo::ZWOBayerPattern;
+    struct Pattern {
+        ZWOBayerPattern sdk_pattern;
+        int x;
+        int y;
+    };
+    for (const Pattern pattern :
+         {Pattern{ZWOBayerPattern::RG, 0, 0}, Pattern{ZWOBayerPattern::BG, 1, 1}, Pattern{ZWOBayerPattern::GR, 1, 0},
+          Pattern{ZWOBayerPattern::GB, 0, 1}, Pattern{ZWOBayerPattern::None, 0, 0}}) {
+        CAPTURE(static_cast<int>(pattern.sdk_pattern));
+        FakeZWOSDK sdk;
+        sdk.camera.is_color = true;
+        sdk.camera.bayer_pattern = pattern.sdk_pattern;
+        auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+        connect_camera(*camera);
+        CHECK(camera->get_bayer_offset_x() == pattern.x);
+        CHECK(camera->get_bayer_offset_y() == pattern.y);
+    }
+}
+
+TEST_CASE("ZWO ASI camera - readout mode and FastReadout share the high-speed register", "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    REQUIRE(camera->get_can_fast_readout());
+    const std::vector<std::string> modes{"Normal", "High Speed"};
+    CHECK(camera->get_readout_modes() == modes);
+
+    camera->set_readout_mode(1);
+    CHECK(camera->get_fast_readout());
+    long value = 0;
+    bool automatic = true;
+    REQUIRE(sdk.raw_get_control_value(sdk.camera.camera_id, FakeZWOSDK::ControlType::HighSpeedMode, value, automatic));
+    CHECK(value == 1);
+    CHECK_FALSE(automatic);
+    CHECK(error_code_of([&] { camera->set_readout_mode(2); }) == AlpacaError::InvalidValue);
+    CHECK(camera->get_readout_mode() == 1);
+    camera->set_fast_readout(false);
+    CHECK(camera->get_readout_mode() == 0);
+}
+
+TEST_CASE("ZWO ASI camera - a camera without high-speed control exposes only normal readout", "[zwo][camera][unit]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeZWOSDK sdk;
+    sdk.apply_model(FakeZWOSDK::asi120mm_mini(), clock);
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    CHECK_FALSE(camera->get_can_fast_readout());
+    CHECK(camera->get_readout_modes() == std::vector<std::string>{"Normal"});
+    CHECK(camera->get_readout_mode() == 0);
+    CHECK_NOTHROW(camera->set_readout_mode(0));
+    CHECK(error_code_of([&] { camera->set_readout_mode(1); }) == AlpacaError::NotImplemented);
+    CHECK(error_code_of([&] { (void)camera->get_fast_readout(); }) == AlpacaError::NotImplemented);
+    CHECK(error_code_of([&] { camera->set_fast_readout(true); }) == AlpacaError::NotImplemented);
+}
+
+TEST_CASE("ZWO ASI camera - sensor properties follow the connected camera information", "[zwo][camera][unit]") {
+    for (const bool color : {false, true}) {
+        CAPTURE(color);
+        FakeZWOSDK sdk;
+        sdk.camera.is_color = color;
+        sdk.camera.has_shutter = !color;
+        sdk.camera.pixel_size_um = color ? 2.4 : 5.2;
+        sdk.camera.bit_depth = color ? 12 : 16;
+        auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+        connect_camera(*camera);
+
+        CHECK(camera->get_sensor_type() == (color ? alpacacore::SensorType::RGGB : alpacacore::SensorType::Monochrome));
+        CHECK(camera->get_has_shutter() == !color);
+        CHECK(camera->get_pixel_size_x() == sdk.camera.pixel_size_um);
+        CHECK(camera->get_pixel_size_y() == sdk.camera.pixel_size_um);
+        CHECK(camera->get_max_adu() == (color ? 4095 : 65535));
+    }
+}
+
+TEST_CASE("ZWO ASI camera - gain and offset use independent camera registers", "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    camera->set_gain(275);
+    camera->set_offset(18);
+    CHECK(camera->get_gain() == 275);
+    CHECK(camera->get_offset() == 18);
+    CHECK(error_code_of([&] { camera->set_offset(camera->get_offset_max() + 1); }) == AlpacaError::InvalidValue);
+    CHECK(camera->get_offset() == 18);
+    long value = 0;
+    bool automatic = true;
+    REQUIRE(sdk.raw_get_control_value(sdk.camera.camera_id, FakeZWOSDK::ControlType::Gain, value, automatic));
+    CHECK(value == 275);
+    REQUIRE(sdk.raw_get_control_value(sdk.camera.camera_id, FakeZWOSDK::ControlType::Offset, value, automatic));
+    CHECK(value == 18);
+}
+
+TEST_CASE("ZWO ASI camera - invalid guide pulses are refused before checking the camera link or ST4 port",
+          "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    sdk.camera.has_st4_port = false;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    for (const bool connected : {false, true}) {
+        CAPTURE(connected);
+        if (connected) connect_camera(*camera);
+        CHECK(error_code_of([&] { camera->pulse_guide(-1, 10); }) == AlpacaError::InvalidValue);
+        CHECK(error_code_of([&] { camera->pulse_guide(4, 10); }) == AlpacaError::InvalidValue);
+        CHECK(error_code_of([&] { camera->pulse_guide(0, 0); }) == AlpacaError::InvalidValue);
+        CHECK(error_code_of([&] { camera->pulse_guide(0, alpacacore::kDefaultMaxPulseGuideMs + 1); }) ==
+              AlpacaError::InvalidValue);
+        const int expected = connected ? AlpacaError::MethodNotImplemented : AlpacaError::NotConnected;
+        CHECK(error_code_of([&] { camera->pulse_guide(0, 10); }) == expected);
+        CHECK(sdk.call_count("pulse_guide_on") == 0);
+    }
+}

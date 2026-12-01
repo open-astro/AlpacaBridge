@@ -73,9 +73,10 @@ struct ZwoDewHeaterCamera {
 // TODO: confirm on hardware that ASIGetControlCaps and ASIGetSerialNumber on a
 // camera the camera driver is exposing leave the frame intact; the web UI's
 // picker can list cameras mid-session.
+// The result is a by-value parameter the caller owns, so this frame holds no local to destroy on its way out.
 std::vector<ZwoDewHeaterCamera> list_dew_heater_cameras(ZWODewHeaterSdk& sdk,
-                                                        std::vector<ZwoUnreadableSlot>* unreadable) {
-    std::vector<ZwoDewHeaterCamera> result;
+                                                        std::vector<ZwoUnreadableSlot>* unreadable,
+                                                        std::vector<ZwoDewHeaterCamera> result = {}) {
     for (const auto& info : sdk.enumerate_cameras_reporting_unreadable(unreadable)) {
         ZwoDewHeaterCamera camera;
         camera.camera_id = info.camera_id;
@@ -112,8 +113,8 @@ std::vector<ZwoDewHeaterCamera> list_dew_heater_cameras(ZWODewHeaterSdk& sdk,
     return result;
 }
 
-std::vector<util::ThermalCameraCandidate> candidates_of(const std::vector<ZwoDewHeaterCamera>& cameras) {
-    std::vector<util::ThermalCameraCandidate> candidates;
+std::vector<util::ThermalCameraCandidate> candidates_of(const std::vector<ZwoDewHeaterCamera>& cameras,
+                                                        std::vector<util::ThermalCameraCandidate> candidates = {}) {
     candidates.reserve(cameras.size());
     for (const auto& camera : cameras) {
         candidates.push_back(camera.candidate);
@@ -641,10 +642,8 @@ private:
     // Caller holds io_mutex_. Drops this driver's open, if any; a link the camera driver's loss retired is a no-op.
     // A failed connect and a staleness loss pass quiet (their own error or loss wins); a disconnect lets a close error
     // surface.
+    // open_link_ is never 0 here (a loss that zeroes it also reads disconnected), and the table ignores link 0 anyway.
     void release_open_locked(bool quiet = false) const {
-        if (open_link_ == 0) {
-            return;
-        }
         const std::uint64_t link = open_link_;
         open_link_ = 0;
         try {

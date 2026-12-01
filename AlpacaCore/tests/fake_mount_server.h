@@ -185,11 +185,12 @@ public:
     }
 
     /// The controller hangs up mid-exchange: the next chunk that starts with `prefix` is taken and
-    /// not answered, and its connection is reset (RST) at once, so the driver meets the hangup while
-    /// it waits for the reply or drains after a blind command. Once; the listener stays up.
-    void hang_up_on(const std::string& prefix) {
+    /// not answered, and its connection closes before replying. Use a reset for an abrupt link loss or a FIN
+    /// for an orderly shutdown. Once; the listener stays up.
+    void hang_up_on(const std::string& prefix, bool reset = true) {
         std::lock_guard<std::mutex> lock(conn_mutex_);
         hang_up_prefix_ = prefix;
+        reset_on_hang_up_ = reset;
     }
 
     /// Replies "0#" to anything: valid terminator for every '#'-framed
@@ -241,17 +242,21 @@ private:
             }
             const std::string chunk(buf, static_cast<std::size_t>(n));
             bool hang_up = false;
+            bool reset = false;
             {
                 std::lock_guard<std::mutex> lock(conn_mutex_);
                 if (!hang_up_prefix_.empty() && chunk.rfind(hang_up_prefix_, 0) == 0) {
                     hang_up_prefix_.clear();
                     hang_up = true;
+                    reset = reset_on_hang_up_;
                 }
             }
             if (hang_up) {
-                const struct linger abortive = {1, 0};
-                static_cast<void>(::setsockopt(fd, SOL_SOCKET, SO_LINGER, &abortive, sizeof(abortive)));
-                break;  // the close below sends the RST
+                if (reset) {
+                    const struct linger abortive = {1, 0};
+                    static_cast<void>(::setsockopt(fd, SOL_SOCKET, SO_LINGER, &abortive, sizeof(abortive)));
+                }
+                break;
             }
             const std::string reply = responder_(chunk);
             if (!reply.empty()) {
@@ -278,7 +283,8 @@ private:
     std::mutex conn_mutex_;
     std::vector<int> conn_fds_;
     std::vector<std::thread> conn_threads_;
-    std::string hang_up_prefix_;  // under conn_mutex_
+    std::string hang_up_prefix_;    // under conn_mutex_
+    bool reset_on_hang_up_ = true;  // under conn_mutex_
 };
 
 // A loopback listener that answers no new connect: its accept queue (backlog 0) is filled by connects that are never

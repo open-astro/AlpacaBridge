@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "fake_mount_server.h"
 #include "fake_usb_serial_tree.h"
 #include "mount_serial_ownership_cases.h"
@@ -381,4 +382,20 @@ TEST_CASE("SynScan auto-detect - resolves the mount at its index, refuses none a
     const auto conn = sc::resolve_synscan_serial_auto(0);
     CHECK(conn.type == ConnectionType::Serial);
     CHECK(conn.port_path == handset->slave_path());
+}
+
+TEST_CASE("SynScan auto factory - Connect scans for the configured mount index", "[synscan][serial][scan]") {
+    namespace sc = alpacacore::vendor::synscan;
+    alpacacore::test::FakeUsbSerialTree tree;
+    SynScanScanRoots roots(tree);
+    auto handset = probe_handset("042A00#");
+    tree.add_by_id_link("usb-Prolific_USB-Serial-if00-port0", handset->slave_path());
+
+    auto driver = sc::create_synscan_telescope_auto(0, 1);
+    CHECK(handset->received().empty());
+    std::string message;
+    REQUIRE(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) != 0);
+    CHECK(message.find("Mount index 1 out of range (found 1 mount(s))") != std::string::npos);
+    CHECK(handset->received() == "KBV");
+    CHECK_FALSE(driver->get_connected());
 }
