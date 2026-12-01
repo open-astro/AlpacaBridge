@@ -1392,7 +1392,7 @@ TEST_CASE("SynScan Park - overtaking an alt-az GOTO before its wire turn or duri
     CHECK_FALSE(driver->get_slewing());
     CHECK(response_held.load() == !before_send);
     driver->set_connected(false);  // join the replaced worker before counting all its writes
-    CHECK(handset->command_count('b') + handset->command_count('B') == (before_send ? 0 : 1));
+    CHECK(handset->goto_count.load() == (before_send ? 0 : 1));
     CHECK(handset->command_count('M') == 1);
 }
 
