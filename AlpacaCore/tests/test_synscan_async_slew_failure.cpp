@@ -427,14 +427,7 @@ TEST_CASE("SynScan async - blocking slew replaces a pending async target", "[syn
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     driver->slew_to_coordinates_async(5.5, 20.0);
-    std::atomic<bool> sync_done{false};
-    std::thread syncer([&] {
-        driver->slew_to_coordinates(6.0, 22.0);
-        sync_done.store(true);
-    });
-    const bool finished = advance_until(clock, [&] { return sync_done.load(); });
-    syncer.join();
-    REQUIRE(finished);
+    alpacacore::test::call_stepping(clock, [&] { driver->slew_to_coordinates(6.0, 22.0); });
     auto commands = st->command_snapshot();
     int final_goto = last_goto_index(commands);
     REQUIRE(final_goto >= 0);
@@ -2154,6 +2147,9 @@ TEST_CASE("SynScan PulseGuide - a slew or Park supersedes a running pulse withou
 
         std::atomic<bool> done{false};
         std::atomic<bool> threw{false};
+        // The pulse body is held off-clock. Only the paused status poll can be parked now.
+        REQUIRE(clock.wait_for_waiters(1, 5s));
+        const auto parked_before = clock.waiter_threads();
         std::thread initiator([&] {
             try {
                 if (op == Op::SlewToCoordinates) {
@@ -2183,8 +2179,7 @@ TEST_CASE("SynScan PulseGuide - a slew or Park supersedes a running pulse withou
         CHECK(zero_rate_commands(*st, 17) == stops + 2);  // the superseded body sent no stop of its own
         CHECK_FALSE(driver->get_is_pulse_guiding());
         // The synchronous slew waits for its landing on the clock; the asynchronous ones have returned.
-        CHECK(advance_until(clock, [&] { return done.load(); }));
-        initiator.join();
+        alpacacore::test::join_stepping(clock, initiator, done, parked_before, 50ms);
         CHECK_FALSE(threw.load());
         alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
         driver->set_connected(false);
@@ -2968,6 +2963,34 @@ TEST_CASE("SynScan async - a GOTO the mount never starts fails with a stop and n
     CHECK(message.find("the mount never started") != std::string::npos);
     CHECK(st->goto_count.load() == 1);   // not repeated as a far miss (#1105): it never ran
     CHECK(st->command_count('M') >= 1);  // and stopped all the same
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan GOTO - an unconfirmed start keeps the error when three stops fail verification",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->no_motion.store(true);  // The handset never reports a GOTO in progress.
+    st->land_on_goto.store(false);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    st->drift_counts.store(1000);  // Each position read moves more than the stop tolerance.
+    driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return st->goto_count.load() == 1; }, 5s));
+    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) == SlewingRead::Threw; }));
+
+    std::string message;
+    REQUIRE(read_slewing(*driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("the mount never started moving") != std::string::npos);
+    CHECK(message.find(kStopNotVerified) != std::string::npos);
+    CHECK(message.find("the mount may still be moving") != std::string::npos);
+    CHECK(st->command_count('M') == 3);
+    CHECK(st->goto_count.load() == 1);
+    st->drift_counts.store(0);
     driver->set_connected(false);
 }
 

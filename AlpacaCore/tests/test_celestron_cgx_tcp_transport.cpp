@@ -19,8 +19,10 @@
 #include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -672,6 +674,107 @@ TEST_CASE("Celestron CGX AUX TCP - the adapter closing the connection is a lost 
     CHECK(protocol.link_fault().empty());
     CHECK(protocol.get_axis_position(CgxAxis::RightAscension) == 0x000042);
     CHECK(adapter.connections() == 2);
+}
+
+TEST_CASE("Fake Celestron AUX TCP adapter - answers and then closes or resets an idle connection",
+          "[celestron][cgx][fake][tcp]") {
+    Fault fault = Fault::ReplyThenClose;
+    SECTION("close") {}
+    SECTION("reset") { fault = Fault::ReplyThenReset; }
+    FakeCelestronAuxTcpAdapter adapter;
+    REQUIRE(adapter.ok());
+    adapter.set_position(kRa, 0x000042);
+    adapter.script(kRa, 0x01, 1, fault);
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(fd >= 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<std::uint16_t>(adapter.port()));
+    REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+    const auto query = FakeCelestronAuxTcpAdapter::frame(0x20, kRa, 0x01);
+    REQUIRE(::send(fd, query.data(), query.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(query.size()));
+    const auto reply = FakeCelestronAuxTcpAdapter::frame(kRa, 0x20, 0x01, {0x00, 0x00, 0x42});
+    std::vector<std::uint8_t> got(reply.size());
+    REQUIRE(::recv(fd, got.data(), got.size(), MSG_WAITALL) == static_cast<ssize_t>(reply.size()));
+    CHECK(got == reply);
+    REQUIRE(alpacacore::test::wait_until([&] { return !adapter.serving(); }));
+    std::uint8_t byte = 0;
+    const ssize_t after = ::recv(fd, &byte, 1, 0);
+    if (fault == Fault::ReplyThenClose) {
+        CHECK(after == 0);
+    } else {
+        CHECK(after < 0);
+        CHECK(errno == ECONNRESET);
+    }
+    ::close(fd);
+}
+
+TEST_CASE("Fake Celestron AUX TCP adapter - closes a connection at accept when told to",
+          "[celestron][cgx][fake][tcp]") {
+    FakeCelestronAuxTcpAdapter adapter;
+    REQUIRE(adapter.ok());
+    adapter.set_close_on_accept(true);
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(fd >= 0);
+    const timeval bound{2, 0};  // a fake that kept the connection would leave the read below waiting
+    REQUIRE(::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &bound, sizeof(bound)) == 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<std::uint16_t>(adapter.port()));
+    REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+    std::uint8_t byte = 0;
+    CHECK(::recv(fd, &byte, 1, 0) == 0);
+    CHECK(adapter.connections() == 1);
+    ::close(fd);
+}
+
+TEST_CASE("Celestron CGX AUX TCP - refuses a connect timeout outside 1 to 5000 ms", "[celestron][cgx][protocol][tcp]") {
+    CelestronCgxProtocol protocol;
+    require_alpaca_error([&] { protocol.connect_tcp("127.0.0.1", 2000, milliseconds(0)); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { protocol.connect_tcp("127.0.0.1", 2000, milliseconds(5001)); },
+                         AlpacaError::InvalidValue);
+    CHECK_FALSE(protocol.is_connected());
+}
+
+TEST_CASE("Celestron CGX AUX TCP - an adapter that closes the connection during the backlog drain fails the connect",
+          "[celestron][cgx][protocol][tcp]") {
+    FakeCelestronAuxTcpAdapter adapter;
+    REQUIRE(adapter.ok());
+    adapter.set_close_on_accept(true);
+    CelestronCgxProtocol protocol;
+    require_alpaca_error([&] { protocol.connect_tcp("127.0.0.1", adapter.port()); }, AlpacaError::NotConnected);
+    CHECK_FALSE(protocol.is_connected());
+    CHECK_FALSE(protocol.link_alive());
+    CHECK(protocol.link_fault().find("the adapter closed the connection") != std::string::npos);
+
+    adapter.set_close_on_accept(false);  // the failed connect released the endpoint claim
+    connect(protocol, adapter);
+    CHECK(protocol.is_connected());
+}
+
+TEST_CASE("Celestron CGX AUX TCP - a connection closed or reset while idle is a lost link at the next exchange",
+          "[celestron][cgx][protocol][tcp]") {
+    Fault fault = Fault::ReplyThenClose;
+    std::string reason = "the adapter closed the connection";
+    SECTION("close") {}
+    SECTION("reset") {
+        fault = Fault::ReplyThenReset;
+        reason = "recv: ";
+    }
+    FakeCelestronAuxTcpAdapter adapter;
+    adapter.set_position(kRa, 0x000042);
+    adapter.script(kRa, 0x01, 1, fault);
+    CelestronCgxProtocol protocol;
+    connect(protocol, adapter);
+    CHECK(protocol.get_axis_position(CgxAxis::RightAscension) == 0x000042);
+    REQUIRE(alpacacore::test::wait_until([&] { return !adapter.serving(); }));  // its FIN or RST is on the wire
+
+    require_alpaca_error([&] { (void)protocol.get_axis_position(CgxAxis::RightAscension); }, AlpacaError::NotConnected);
+    CHECK_FALSE(protocol.link_alive());
+    CHECK(protocol.link_fault().find(reason) != std::string::npos);
+    CHECK(adapter.count(kRa, 0x01) == 1);  // the drain before the send met the loss: nothing more was sent
 }
 
 TEST_CASE("Celestron CGX AUX TCP - discards the adapter's startup backlog", "[celestron][cgx][protocol][tcp]") {

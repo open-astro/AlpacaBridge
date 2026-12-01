@@ -490,3 +490,4 @@ jobs:
           name: conformu-fake-${{ matrix.row.slug }}
           path: ${{ runner.temp }}/fake-conformu/
           if-no-files-found: warn
+          retention-days: 7  # stored artifacts are billed

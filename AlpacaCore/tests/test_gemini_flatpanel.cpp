@@ -1453,3 +1453,36 @@ TEST_CASE("Gemini Flat Panel Slots - a refused calibrator start whose command a 
     CHECK(panel.brightness() == 20);
     driver->set_connected(false);
 }
+
+TEST_CASE("Gemini Flat Panel Slots - a replaced calibrator worker leaves the next command for its successor",
+          "[gemini][flatpanel][unit][fake]") {
+    alpacacore::test::FakeGeminiFlatPanel panel;
+    alpacacore::test::Latch first_write;
+    std::thread::id first_writer, second_writer;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "Flat panel command: >B10#") {
+                                               first_writer = std::this_thread::get_id();
+                                               first_write.block();
+                                           }
+                                           if (message == "Flat panel command: >B20#") {
+                                               second_writer = std::this_thread::get_id();
+                                           }
+                                       });
+    auto driver = connect_slot_pro(panel);
+    alpacacore::test::ConnectHoldGate cover;
+    panel.set_reply_delay(">O#", std::chrono::milliseconds(300));
+    driver->open_cover();
+    REQUIRE(cover.wait_entered(std::chrono::seconds(5)));
+    driver->calibrator_on(10);  // the cover owns the port, so this command needs a worker
+    cover.release();
+    REQUIRE(first_write.wait_entered());
+    driver->calibrator_on(20);  // replace the worker while it is sending the first command
+    first_write.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_calibrator_changing(); }));
+    CHECK(panel.brightness() == 20);
+    driver.reset();  // join both workers before reading their identities
+    REQUIRE(first_writer != std::thread::id{});
+    REQUIRE(second_writer != std::thread::id{});
+    CHECK(first_writer != second_writer);
+}
