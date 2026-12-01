@@ -590,8 +590,9 @@ private:
             throw AlpacaException(lost_reason_.empty() ? "Dew heater not connected" : lost_reason_,
                                   AlpacaError::NotConnected);
         }
-        // Set whenever connected_ is: a connect publishes the caps before connected_, and every path that clears
-        // them (a Disconnect, a loss) stores connected_ false in the same mutex_ hold.
+        if (!dew_caps_.has_value()) {
+            throw AlpacaException("Dew heater not supported", AlpacaError::NotImplemented);
+        }
         return dew_caps_.value();
     }
 
@@ -607,9 +608,11 @@ private:
     // rule 3).
     int resolve_camera_id(std::vector<ZwoDewHeaterCamera>& listing, std::string& listed_name) {
         if (camera_bound_by_id_only()) {
-            // An id-only binding is the id factory's (no index, no serial), and forget_camera_locked() keeps its id.
             std::lock_guard<std::mutex> lock(mutex_);
-            return camera_id_.value();
+            if (camera_id_.has_value()) {
+                return camera_id_.value();
+            }
+            throw AlpacaException("Camera ID not specified", AlpacaError::InvalidValue);
         }
 
         std::vector<ZwoUnreadableSlot> unreadable;
