@@ -3256,18 +3256,29 @@ TEST_CASE("iOptron zero search - AbortSlew and a reconnect end the search before
     REQUIRE(mount.ok());
     mount.set_system_status(7);
     FakeTaskClock clock;
+    std::thread::id verifier_thread;
+    std::atomic<bool> verified{false};
     auto driver = hold_driver(mount, clock);
+    io::set_stop_verify_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        std::thread thread([&, body = std::move(body)] {
+            body();
+            verified.store(true);
+        });
+        verifier_thread = thread.get_id();
+        return thread;
+    });
     age_past_connect_grace(clock);
 
     driver->find_home();
     mount.set_system_status(2);  // a running search reads status 2 (HAE29C traces, 2026-11-20)
     advance_polling(clock, std::chrono::seconds(10));
     REQUIRE(driver->get_slewing());
+    mount.set_status_on_command(":Q#", 0);
     driver->abort_slew();
     CHECK(mount.count(":Q#") == 1);
-    mount.set_system_status(0);  // the stop
-    // Its stop check verifies (about 1 s of virtual time from when its body started waiting) and ends.
-    CHECK(advance_verify_until(clock, [] { return false; }, std::chrono::seconds(3)) == false);
+    // The 130 s watchdog jump below belongs after the independent stop verifier has finished its actual reads.
+    REQUIRE(clock.wait_for_waiter_thread(verifier_thread, std::chrono::seconds(5)));
+    REQUIRE(advance_verify_until(clock, [&] { return verified.load(); }, std::chrono::seconds(3)));
     CHECK(mount.count(":Q#") == 1);
     CHECK_FALSE(driver->get_slewing());  // status 0 is the mount's own answer again
     advance_polling(clock, std::chrono::seconds(130));
