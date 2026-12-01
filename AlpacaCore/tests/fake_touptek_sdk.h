@@ -148,6 +148,10 @@ public:
     std::optional<std::pair<float, float>> pixel_size_um;
     // What get_size() answers as {width, height}; unset = the enumerated camera size. get_final_size() ignores it.
     std::optional<std::pair<int, int>> size;
+    // What get_tec_voltage_deciV() and get_tec_voltage_max_deciV() answer; set before the driver exists (the thermal
+    // poller reads them).
+    int tec_voltage_deciV = 0;
+    int tec_voltage_max_deciV = 42;
     std::vector<std::uint8_t> frame_bytes;
     // Thread-safe view of `calls` (the driver's background threads hit the
     // fake concurrently with the test body).
@@ -474,12 +478,12 @@ public:
     int get_tec_voltage_deciV(HToupcam h) override {
         hit("get_tec_voltage_deciV");
         require_open(h);
-        return 0;
+        return tec_voltage_deciV;
     }
     int get_tec_voltage_max_deciV(HToupcam h) override {
         hit("get_tec_voltage_max_deciV");
         require_open(h);
-        return 42;
+        return tec_voltage_max_deciV;
     }
 
     int get_high_fullwell(HToupcam h) override {

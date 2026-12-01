@@ -1891,3 +1891,75 @@ TEST_CASE("ToupTek Camera Driver - a Disconnect drops the serial UniqueID", "[to
     driver->set_connected(false);
     CHECK(driver->get_unique_id() == "TOUPTEK_0");
 }
+
+// Falsified by: touptek_camera_driver.cpp:611 or :612 the TEC voltage or its maximum assigned 42; :614 `vmax <= 0`
+// becomes `>` (every reading is 0) or `<` (a zero maximum divides); :615 the percentage initialised to 42, its `/`
+// becomes `*` or its `* 100.0` becomes `/`; :616 `pct < 0.0` becomes `>=` or its clamp assigns 1; :617
+// `pct > 100.0` becomes `<=` or its clamp assigns -100.
+TEST_CASE("ToupTek Camera Driver - CoolerPower is the TEC voltage as a percentage of its maximum within 0 to 100",
+          "[touptek][camera][unit][cooler]") {
+    const auto cooler_power = [](int deci_v, int max_deci_v) {
+        auto fake = make_fake_camera();
+        fake.tec_voltage_deciV = deci_v;
+        fake.tec_voltage_max_deciV = max_deci_v;
+        auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+        driver->set_connected(true);
+        const double power = driver->get_cooler_power();
+        driver->set_connected(false);
+        return power;
+    };
+    CHECK(cooler_power(21, 42) == 50.0);
+    CHECK(cooler_power(21, 84) == 25.0);
+    CHECK(cooler_power(21, 0) == 0.0);
+    CHECK(cooler_power(-5, 42) == 0.0);
+    CHECK(cooler_power(50, 42) == 100.0);
+}
+
+// Falsified by: touptek_camera_driver.cpp:665 the Gain read replaced with 0 or 42; :683 `gain > range.max` becomes
+// `>=` (the top of the range is InvalidValue).
+TEST_CASE("ToupTek Camera Driver - a connected camera reads back each Gain it was set to up to the top of the range",
+          "[touptek][camera][unit]") {
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_gain_max() == 300);
+    driver->set_gain(150);
+    CHECK(driver->get_gain() == 150);
+    driver->set_gain(300);
+    CHECK(driver->get_gain() == 300);
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp:730 the SDK's is_guiding answer replaced with true (a pulse the SDK ended
+// still reads as running); :731 the `pulse_guiding_.store(false)` removed (a later SDK true revives the ended pulse).
+TEST_CASE("ToupTek Camera Driver - a pulse the SDK reports ended stays ended before its timer runs out",
+          "[touptek][camera][unit][taskclock]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera(true);
+    fake.guiding = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));  // the thermal poller's wait
+
+    driver->pulse_guide(0, 500);
+    REQUIRE(clock.wait_for_wait_count(2, 5s));  // the pulse timer's wait, held: only the SDK can end the pulse
+    REQUIRE(driver->get_is_pulse_guiding());
+    fake.guiding = false;
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+    fake.guiding = true;
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+    clock.advance(500ms);
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp:759 the empty-list check replaced with false (MaxBinX dereferences the end
+// of an empty bin list).
+TEST_CASE("ToupTek Camera Driver - a camera that lists no bins has MaxBinX 1", "[touptek][camera][unit]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    auto info = alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One");
+    info.supported_bins = {};
+    fake.cameras.push_back(info);
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    CHECK(driver->get_max_bin_x() == 1);
+    CHECK(driver->get_max_bin_y() == 1);
+}
