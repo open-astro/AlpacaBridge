@@ -2987,9 +2987,10 @@ TEST_CASE("ZWO goto-safety - telemetry loss after an unconfirmed GOTO transfers 
     REQUIRE(unconfirmed.wait_entered());
     // Dispatch paused the poll. Expire its mandatory frame after the mount replied, before the stop send.
     rig.clock.advance(31s);
-    const bool lost = !rig.driver->get_connected();
+    const auto loss = rig.driver->get_link_fault();
     unconfirmed.release();
-    REQUIRE(lost);
+    REQUIRE(loss.find("telemetry stalled") != std::string::npos);
+    REQUIRE_FALSE(rig.driver->get_connected());
     REQUIRE(body_done.wait_for(5s) == std::future_status::ready);
     CHECK(count_exact(rig.mount, ":Q") == 0);
     CHECK(rig.mount.count(":MS") == 1);
