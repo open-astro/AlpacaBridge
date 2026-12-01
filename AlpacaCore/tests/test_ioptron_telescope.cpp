@@ -4637,6 +4637,35 @@ std::string slewing_failure(alpacacore::TelescopeDriver& driver) {
 
 }  // namespace
 
+TEST_CASE("iOptron AbortSlew keeps a refused stop verifier visible to Slewing until reconnect",
+          "[ioptron][telescope][unit][fake][stop-verify-spawn]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = io::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    std::string reason;
+    SECTION("the OS refuses a worker") {
+        reason = "could not start a background thread";
+        io::set_stop_verify_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    }
+    SECTION("the worker factory reports an unknown failure") {
+        reason = "unknown exception";
+        io::set_stop_verify_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread { throw 7; });
+    }
+    driver->abort_slew();
+    CHECK(mount.count(":Q#") == 1);
+    const auto failure = slewing_failure(*driver);
+    CHECK(failure.find("The stop could not be verified") != std::string::npos);
+    CHECK(failure.find(reason) != std::string::npos);
+    CHECK(slewing_failure(*driver) == failure);
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(slewing_failure(*driver).empty());
+}
+
 TEST_CASE("iOptron motion bound - a MoveAxis left running past its dead-man is stopped",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     // Decision 0007 rule 9: the stop is a client-visible failure, logged at INFO, never WARN or ERROR.

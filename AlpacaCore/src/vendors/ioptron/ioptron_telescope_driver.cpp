@@ -3694,22 +3694,32 @@ private:
         stop_verify_pending_.store(true);
     }
 
-    // Starts the stop check a locked stop asked for. Call with no driver lock held. A start the slot refuses is
-    // logged: the stop went out, and the check is the safety net on top of it.
+    // A sent stop still needs verification. Keep a start failure for Slewing while the original motion claim owns
+    // the axes, including a deadline's existing error if the verifier was checking a deadline stop.
+    void note_stop_verify_start_failure(const util::MotionClaim& claim, const char* reason) const {
+        StateLock lock(lock_gate_, StateLock::Mode::State);
+        if (connected_ && !link_lost() && motion_owner_.stop_reason(claim) == util::StopReason::None) {
+            if (!last_slew_error_.empty()) last_slew_error_ += "; ";
+            last_slew_error_ += "The stop could not be verified: ";
+            last_slew_error_ += reason;
+            ALPACA_LOG_WARN("iOptron", last_slew_error_);
+        }
+    }
+
     void start_pending_stop_verify() const noexcept {
         if (!stop_verify_pending_.load()) return;
         util::MotionClaim claim;
+        {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            if (!stop_verify_pending_.exchange(false) || !connected_) return;
+            claim = stop_verify_claim_;
+        }
         try {
-            {
-                StateLock lock(lock_gate_, StateLock::Mode::State);
-                if (!stop_verify_pending_.exchange(false) || !connected_) return;
-                claim = stop_verify_claim_;
-            }
             stop_verify_.start([this, claim](util::OperationContext& ctx) { run_stop_verify(ctx, claim); });
         } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", std::string("The stop check did not start: ") + e.what());
+            note_stop_verify_start_failure(claim, e.what());
         } catch (...) {
-            ALPACA_LOG_WARN("iOptron", "The stop check did not start: unknown exception");
+            note_stop_verify_start_failure(claim, "unknown exception");
         }
     }
 
@@ -4759,6 +4769,9 @@ public:
     void set_zero_search_watchdog_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         zero_search_watchdog_.set_spawn_for_testing(std::move(spawn));
     }
+    void set_stop_verify_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        stop_verify_.set_spawn_for_testing(std::move(spawn));
+    }
     void set_motion_bound_watchdog_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         motion_bound_watchdog_.set_spawn_for_testing(std::move(spawn));
     }
@@ -5374,6 +5387,12 @@ void set_zero_search_watchdog_spawn_for_testing(TelescopeDriver& driver,
                                                 std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_zero_search_watchdog_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_stop_verify_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
+        ioptron->set_stop_verify_spawn_for_testing(std::move(spawn));
     }
 }
 

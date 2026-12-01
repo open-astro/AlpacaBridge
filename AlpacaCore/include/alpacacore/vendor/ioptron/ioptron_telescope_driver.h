@@ -115,6 +115,9 @@ void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thre
 void set_zero_search_watchdog_spawn_for_testing(TelescopeDriver& driver,
                                                 std::function<std::thread(std::function<void()>)> spawn);
 
+/// Replaces the stop verifier's thread factory. Install while no verification starts.
+void set_stop_verify_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+
 /// Test seam (issue #2396): replaces the thread factory of the motion bound watchdog slot (the async GOTO bound), so a
 /// case can find its thread. A driver not from the factories is ignored.
 void set_motion_bound_watchdog_spawn_for_testing(TelescopeDriver& driver,
