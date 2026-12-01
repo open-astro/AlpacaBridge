@@ -4037,8 +4037,7 @@ TEST_CASE("iOptron Telescope Driver - a disconnect inside the clock-sync start d
 
 // Over TCP a site command on a reset connection is a hangup, a lost link at once (decision 0009 rule 2a, #2718): the
 // first :SLA fails, Connected reads false, and a disconnect over the lost link joins at once without the clock moving.
-// The open-astro#1223 premise, a disconnect inside the 750 ms retry delay after a failed site command, cannot be built
-// over TCP any more. That case is not built yet; the #2753 send-fault seam (IoptronSendFault) can build it.
+// The send-fault case below covers cancellation during a retry on a link that remains up.
 TEST_CASE(
     "iOptron Telescope Driver - a site command on a reset connection loses the link and a disconnect joins at once",
     "[ioptron][telescope][unit][fake][taskclock]") {
@@ -6634,6 +6633,36 @@ std::function<bool(const std::string&)> starts_with(std::string prefix) {
 }
 
 }  // namespace
+
+TEST_CASE("iOptron clock sync - disconnect cancels the retry of a site write on a healthy link",
+          "[ioptron][telescope][unit][fake][taskclock][send-fault]") {
+    FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    IoptronSendFault fault(EHOSTUNREACH, starts_with(":SLA"));
+    auto driver = io::create_ioptron_telescope_with_site(0, loopback_endpoint(mount.port()), -33.856784, 151.215297,
+                                                         std::nullopt, false, clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
+    fault.arm();
+    clock.advance(std::chrono::milliseconds(250));
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    REQUIRE(fault.failed() == 1);
+    REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));  // paused poll and the 750 ms site retry
+
+    auto disconnected = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    const bool joined_without_advancing = disconnected.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    if (!joined_without_advancing) {
+        clock.advance(std::chrono::milliseconds(750));  // release an uncancellable retry before reporting the failure
+    }
+    disconnected.get();
+    CHECK(joined_without_advancing);
+    CHECK(fault.failed() == 1);
+    CHECK(mount.count(":SLO") == 0);
+    CHECK_FALSE(driver->get_connected());
+}
 
 TEST_CASE("iOptron zero search stops when the second start cannot reach a healthy mount",
           "[ioptron][telescope][unit][fake][send-fault]") {
