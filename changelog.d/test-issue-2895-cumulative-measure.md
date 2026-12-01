@@ -2,6 +2,7 @@
 
 - ASI camera geometry retains the last accepted bin, size and position when SDK writes fail. The next exposure restores the sensor window before capture. Very large sensor dimensions are checked before padding a region or allocating an SDK download buffer. (#2895)
 - A ZWO AM Park request stops before disabling tracking if the mount mode check fails. Older firmware that omits its mode flag is still supported. (#2895)
+- ZWO AM mounts preserve a newly acknowledged client UTCDate when an older poll finishes. (#2895)
 
 ### Added (tests)
 
