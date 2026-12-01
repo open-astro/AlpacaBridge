@@ -1654,15 +1654,6 @@ public:
         }
     }
 
-    void run_move_axis_cap(int axis, util::HoldWindow window, util::OperationContext& ctx) {
-        const std::string expired = move_axis_cap_ran_text(axis) + "; the driver stopped it";
-        try {
-            util::run_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(axis, ctx), expired);
-        } catch (const AlpacaException& ex) {
-            keep_move_axis_cap_outcome(axis, ctx, expired, ex);
-        }
-    }
-
     // True while the cap body of `axis` still owns its move: not cancelled or superseded, connected and the axis still
     // jogging. Caller holds mutex_.
     bool move_axis_cap_owns_locked(int axis, const util::OperationContext& ctx) const {
@@ -1706,10 +1697,9 @@ public:
     // status is the mount's (":GU" reports the whole mount), so it reads stopped while the other axis jogs or has a
     // MoveAxis pending and the axis's own position decides; the position is the axis's own coordinate with the other
     // field pinned (RA and Dec, or azimuth and altitude on an alt-az mount).
-    util::StopVerifyHooks move_axis_cap_hooks(int axis, const util::OperationContext& ctx) {
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, &ctx] { send_move_axis_cap_stop(axis, ctx); };
-        hooks.read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
+    void run_move_axis_cap(int axis, util::HoldWindow window, util::OperationContext& ctx) {
+        const auto send_stop = [this, axis, &ctx] { send_move_axis_cap_stop(axis, ctx); };
+        const auto read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!connected_.load()) return std::nullopt;
@@ -1720,7 +1710,7 @@ public:
             const StatusInfo status = protocol_.get_status();
             return util::MotionStatusReading{!status.stop_or_tracking, clock_.now()};
         };
-        hooks.read_position = [this, axis]() -> std::optional<util::PositionReading> {
+        const auto read_position = [this, axis]() -> std::optional<util::PositionReading> {
             bool alt_az = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -1744,7 +1734,14 @@ public:
             const util::MountPosition position{axis == 0 ? first : 0.0, axis == 0 ? 0.0 : second};
             return util::PositionReading{position, clock_.now()};
         };
-        return hooks;
+        // The synchronous verifier uses these captures for the lifetime of this worker only.
+        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
+        const std::string expired = move_axis_cap_ran_text(axis) + "; the driver stopped it";
+        try {
+            util::run_motion_deadline(ctx, clock_, window, hooks, expired);
+        } catch (const AlpacaException& ex) {
+            keep_move_axis_cap_outcome(axis, ctx, expired, ex);
+        }
     }
 
     // What the cap kept, only while the body still owns its move. The stop verified: the axis is at rest and Slewing
@@ -3937,8 +3934,7 @@ private:
             return connected_.load() && ctx.stop_reason() == util::StopReason::None && stop_verify_epoch_ == epoch;
         };
         bool first_stop_already_sent = true;
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [&] {
+        const auto send_stop = [&] {
             if (std::exchange(first_stop_already_sent, false)) return;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -3956,7 +3952,7 @@ private:
             ALPACA_LOG_WARN("ZWO", "The mount still reports motion after a stop; sending :Q again");
             protocol_.abort_motion();
         };
-        hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
+        const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
             if (stop_verify_hook_) stop_verify_hook_("read_status");  // test seam, no lock held
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -3965,7 +3961,7 @@ private:
             const StatusInfo status = protocol_.get_status();
             return util::MotionStatusReading{!status.stop_or_tracking, clock_.now()};
         };
-        hooks.read_position = [&]() -> std::optional<util::PositionReading> {
+        const auto read_position = [&]() -> std::optional<util::PositionReading> {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!owns_locked()) return std::nullopt;
@@ -3973,6 +3969,7 @@ private:
             const EquatorialCoordinates equatorial = protocol_.get_current_equatorial();
             return util::PositionReading{{equatorial.ra_hours, equatorial.dec_degrees}, clock_.now()};
         };
+        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) ALPACA_LOG_DEBUG("ZWO", "The stop is verified");
         } catch (const AlpacaException& ex) {
