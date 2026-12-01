@@ -2786,6 +2786,19 @@ int main() {
     }
 
     {
+        // case: stop observing an idle server must not reap a later live listener
+        Watchdog watchdog(std::chrono::seconds(20), "restart before stopped thread reap");
+        alpacahttp::Server server(lifecycle_config("TestServerStoppedReap"));
+        server.set_before_stopped_reap_for_test([&] { server.start_async(); });
+        server.stop();
+        server.set_before_stopped_reap_for_test({});
+        const auto port = wait_for_bound_port(server, 2000);
+        EXPECT(port != 0);
+        EXPECT(is_ok(request_once(port, kApiVersionsRequest)));
+        server.stop();
+    }
+
+    {
         // case: waiter parked across a restart does not adopt the next generation's thread
         // A wait() parked behind a join in flight wakes when that join ends.
         // If a restart installs the next server thread before the waiter

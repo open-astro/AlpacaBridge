@@ -222,6 +222,11 @@ void Server::stop() {
         // thread) can install a running server -- adopting it hangs this
         // caller forever, which for an embedder that also calls stop() is the
         // process never exiting.
+#ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+        if (before_stopped_reap_) {
+            before_stopped_reap_();
+        }
+#endif
         join_server_thread(std::this_thread::get_id(), /*only_if_stopped=*/true);
         return;
     }
@@ -916,7 +921,8 @@ constexpr int kHeaderDeadlineSeconds = 10;
 // header/body bytes at 64 KiB/s, rounded up by util::send_budget. Large images
 // receive more time on slow links; a peer that stops making progress still
 // meets the independent 30 s bound. Fixed policy, no configuration keys.
-constexpr int kSendDeadlineSeconds = 120;
+constexpr auto kSendDeadline = std::chrono::milliseconds(std::chrono::seconds(120));
+constexpr auto kSendStall = std::chrono::milliseconds(std::chrono::seconds(kSocketTimeoutSeconds));
 constexpr std::size_t kSendMinBytesPerSecond = std::size_t{64} * 1024;
 
 // How long a keep-alive connection may sit idle between requests before the
@@ -963,12 +969,11 @@ void send_error(util::SocketHandle socket_fd, int status, const char* reason, co
     error_response.set_body(body);
     const std::string response_headers = error_response.to_header_string();
     const std::string& response_body = error_response.body();
-    util::socket_send_allv(socket_fd, response_headers.data(), response_headers.size(), response_body.data(),
-                           response_body.size(),
-                           std::chrono::steady_clock::now() +
-                               util::send_budget(response_headers.size() + response_body.size(),
-                                                 std::chrono::seconds(kSendDeadlineSeconds), kSendMinBytesPerSecond),
-                           std::chrono::seconds(kSocketTimeoutSeconds));
+    util::socket_send_allv(
+        socket_fd, response_headers.data(), response_headers.size(), response_body.data(), response_body.size(),
+        std::chrono::steady_clock::now() +
+            util::send_budget(response_headers.size() + response_body.size(), kSendDeadline, kSendMinBytesPerSecond),
+        kSendStall);
 }
 
 // True when the client wants the connection kept open after this request
@@ -1338,14 +1343,11 @@ Server::ServeResult Server::serve_one_request(Connection& conn) {
     const std::size_t response_bytes = response_headers.size() + response_body.size() + response_tail.size();
     const auto send_deadline =
         std::chrono::steady_clock::now() +
-        (send_deadline_.count() > 0
-             ? util::send_budget(response_bytes, send_deadline_, send_min_bytes_per_second_)
-             : util::send_budget(response_bytes, std::chrono::seconds(kSendDeadlineSeconds), kSendMinBytesPerSecond));
+        (send_deadline_.count() > 0 ? util::send_budget(response_bytes, send_deadline_, send_min_bytes_per_second_)
+                                    : util::send_budget(response_bytes, kSendDeadline, kSendMinBytesPerSecond));
     if (!util::socket_send_allv(conn.fd, response_headers.data(), response_headers.size(), response_body.data(),
                                 response_body.size(), response_tail.data(), response_tail.size(), send_deadline,
-                                send_stall_.count() > 0
-                                    ? send_stall_
-                                    : std::chrono::milliseconds(std::chrono::seconds(kSocketTimeoutSeconds)))) {
+                                send_stall_.count() > 0 ? send_stall_ : kSendStall)) {
         // A client that stops reading triggers this, so not WARNING (decision 0007 rule 9).
         util::log_info("Closing connection, response not fully sent: " +
                        util::socket_error_message(util::socket_get_last_error()));
