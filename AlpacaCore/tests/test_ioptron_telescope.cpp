@@ -5753,7 +5753,8 @@ TEST_CASE("iOptron keeps a verified deadline stop and its failed Tracking restor
     fault.arm();
     clock.advance(budget);
     REQUIRE(wait_until([&] { return mount.count(stop_command) == 1; }));
-    REQUIRE(advance_verify_until(clock, [&] { return contains(slewing_failure(*driver), "Tracking could not be restored"); }));
+    REQUIRE(advance_verify_until(clock,
+                                 [&] { return contains(slewing_failure(*driver), "Tracking could not be restored"); }));
     CHECK(contains(slewing_failure(*driver), expected_bound));
     CHECK(fault.failed() == 1);
     CHECK(mount.count(":ST1#") == tracking_writes);
