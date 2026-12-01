@@ -651,8 +651,8 @@ below was one of them.
   tolerance and the check would condemn a healthy axis (an effective RA rate near zero, e.g.
   RightAscensionRate ~0.9 nearly cancelling sidereal, is the way in). Grep for that WARN if a
   2x ever recurs, and for "rate check skipped" if a slew was never verified: **every exit that
-  does not complete a measurement logs that phrase** -- the entry guards, the zero-rate and
-  zero-interval guards, both `sleep_unlocked()` supersession exits, the three exits inside the
+  does not complete a measurement logs that phrase** -- the entry guards (a zero effective
+  rate is below the resolution floor), both `sleep_unlocked()` supersession exits, the three exits inside the
   attempt-0 recovery (the stop-wait losing the axis, tracking going off while it settled, and the
   restart itself throwing), and the two catch blocks (a position read throwing mid-window, and
   the caller's catch around the whole check, which fires when `stop_axis_and_wait_locked()`

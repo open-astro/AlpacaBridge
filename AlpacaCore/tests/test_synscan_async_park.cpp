@@ -29,6 +29,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -1210,6 +1211,29 @@ void move_mount_away(alpacacore::test::FakeTaskClock& clock, alpacacore::Telesco
                      FakeSynScanHandset& st) {
     st.set_position("20000000,00000000#");
     REQUIRE(advance_until(clock, [&] { return std::abs(driver.get_right_ascension() - 3.0) < 0.01; }));
+}
+
+TEST_CASE("SynScan - Connect fails when neither initial status sample can publish", "[synscan][telescope][connect]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto handset = make_handset(clock);
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    auto driver = mk(server.port(), clock);
+    int samples = 0;
+    alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, [&] {
+        ++samples;
+        throw std::runtime_error("status sample failed");
+    });
+    std::string message;
+    const int code = alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message);
+    alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, {});
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(message == "SynScan status poll did not start");
+    CHECK(samples == 2);
+    REQUIRE_FALSE(driver->get_connected());
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
 }
 
 TEST_CASE("SynScan - Connected=false cancels a queued Connect before the handshake", "[synscan][telescope][async]") {
