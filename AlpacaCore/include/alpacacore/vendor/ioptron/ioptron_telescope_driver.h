@@ -142,6 +142,9 @@ bool motion_bound_watchdog_running_for_testing(TelescopeDriver& driver);
 /// commands sent, does not have the poll consume them. A driver not from the factories is ignored.
 void set_state_poll_paused_for_testing(TelescopeDriver& driver, bool paused);
 
+/// Set the clock synchronization thread factory while the slot is idle.
+void set_clock_sync_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+
 /// Set the status poll thread factory on a disconnected iOptron telescope.
 void set_state_poll_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 

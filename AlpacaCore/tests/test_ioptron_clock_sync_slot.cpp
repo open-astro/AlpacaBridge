@@ -578,6 +578,36 @@ TEST_CASE("iOptron clock sync clamps a host UTC offset to the range accepted by 
     rig.driver->set_connected(false);
 }
 
+TEST_CASE("iOptron host clock resynchronization retries the next event after a refused worker start",
+          "[ioptron][telescope][unit][utcdate][taskclock]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    IoptronLog log;
+    UntrustedConnect rig;
+    rig.connect();
+    rig.set_host(kRealHost);
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    std::string expected = "Could not start the mount clock re-sync";
+    SECTION("the operating system refuses a worker") {
+        ioptron::set_clock_sync_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+        expected += ":";
+    }
+    SECTION("a non-standard exception comes from the thread factory") {
+        ioptron::set_clock_sync_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread { throw 1; });
+    }
+    rig.driver->on_host_clock_changed(kStepped);
+    CHECK(log.contains(expected));
+    CHECK(rig.mount.count(":SUT") == 0);
+    CHECK(rig.passes.load() == 1);
+    ioptron::set_clock_sync_spawn_for_testing(*rig.driver,
+                                              [](std::function<void()> body) { return std::thread(std::move(body)); });
+    rig.host_clock_changed(kBecameTrusted);
+    REQUIRE(wait_until([&] { return rig.passes.load() == 2; }));
+    CHECK(rig.mount.count(":SUT") == 1);
+    rig.driver->set_connected(false);
+}
+
 TEST_CASE("iOptron Telescope Driver - a host clock step after an untrusted connect re-syncs the mount clock",
           "[ioptron][telescope][unit][utcdate][taskclock]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
