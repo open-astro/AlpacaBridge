@@ -74,6 +74,10 @@ void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
 /// released that lock, before it looks for the flag (call before connecting).
 void set_clock_resync_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook);
 
+/// Test-only: after the periodic mount time read releases the wire and before publishing its UTC anchor.
+/// Install before connecting.
+void set_time_sampled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
 /// Test-only (#2966): the stop check calls it with no driver lock held, with "before_start" in its start gap (the
 /// request is taken, the body not yet started) and with "read_status" before each status read of its body (call
 /// before connecting).

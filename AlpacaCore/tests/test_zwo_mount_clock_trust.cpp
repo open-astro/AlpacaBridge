@@ -250,6 +250,22 @@ TEST_CASE("ZWO host clock - an untrusted connect sends no time write and keeps t
     CHECK(rig.mount.count(":SMGE") == 4);
 }
 
+TEST_CASE("ZWO host clock - a periodic time reply cannot overwrite a later client UTCDate write",
+          "[zwo][telescope][clock]") {
+    HostClockTrustGuard untrusted(false);
+    Rig rig(false);
+    std::atomic<bool> wrote{false};
+    alpacacore::vendor::zwo::set_time_sampled_hook_for_testing(*rig.driver, [&] {
+        rig.driver->set_utc_date(kClientUtc);
+        wrote.store(true);
+    });
+    rig.connect();
+    REQUIRE(rig.driver->get_utc_date() == kMountClock);
+    REQUIRE(rig.advance_until([&] { return wrote.load(); }, 5s, 35s));
+    CHECK(rig.last_time_write() == kClientTimeWrite);
+    CHECK(rig.driver->get_utc_date() == kClientUtc);
+}
+
 TEST_CASE("ZWO host clock - a trusted connect writes the host time into the mount",
           "[zwo][telescope][clock][issue2419]") {
     HostClockTrustGuard trusted(true);

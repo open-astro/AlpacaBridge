@@ -3380,6 +3380,7 @@ private:
         }
         const auto mount_time = protocol_.get_time_info();
         const auto utc = to_utc_time_point(mount_time);
+        if (!only_if_unset && time_sampled_hook_) time_sampled_hook_();
         std::lock_guard<std::mutex> lock(mutex_);
         if (!connected_.load() || poll_stop_.load() || session != utc_session_ ||
             (only_if_unset && utc_offset_.valid()))
@@ -4137,6 +4138,8 @@ public:
     void set_clock_resync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         clock_resync_slot_.set_spawn_for_testing(std::move(spawn));
     }
+    void set_time_sampled_hook_for_testing(std::function<void()> hook) { time_sampled_hook_ = std::move(hook); }
+
     void set_clock_resync_hook_for_testing(std::function<void(std::string_view)> hook) {
         clock_resync_hook_ = std::move(hook);
     }
@@ -4362,6 +4365,7 @@ private:
     // open-astro#2419: a host clock change on_host_clock_changed() saw while transition_mutex_ was held (owed), and
     // the connect's untrusted-clock warning (#2480).
     util::HostClockWriteGate host_clock_gate_{"ZWO"};
+    std::function<void()> time_sampled_hook_;  // after the periodic clock read, without the I/O lock
     std::function<void(std::string_view)> clock_resync_hook_;  // test seam; set before connecting
     std::function<void(std::string_view)> stop_verify_hook_;   // test seam (#2966); set before connecting
     // start_pending_stop_verify() holds it from its epoch check across stop_verify_slot_.start(), so a start with an
@@ -4430,6 +4434,10 @@ void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
     if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
         zwo->set_clock_resync_spawn_for_testing(std::move(spawn));
     }
+}
+
+void set_time_sampled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) zwo->set_time_sampled_hook_for_testing(std::move(hook));
 }
 
 void set_clock_resync_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook) {
