@@ -80,15 +80,12 @@ util::PortsConfig imate_ports(const IoptronSwitchConfig& config) {
 }  // namespace
 
 IoptronSwitchConfig default_imate_powerbox_config() {
-    IoptronSwitchConfig cfg;
-    // OpenAstro runs the iMate on Armbian's mainline kernel, where the H6 main
-    // GPIO bank is /dev/gpiochip1 (the dead stock BSP exposed it as gpiochip0).
-    cfg.gpio_chip_path = "/dev/gpiochip1";
-    cfg.ports.reserve(3);
-    cfg.ports.emplace_back("DC3 (always on)", false, 0u, false);
-    cfg.ports.emplace_back("DC1", true, 118u, true);
-    cfg.ports.emplace_back("DC2", true, 114u, true);
-    return cfg;
+    std::vector<IoptronPowerPortConfig> ports;
+    ports.reserve(3);
+    ports.emplace_back("DC3 (always on)", false, 0u, false);
+    ports.emplace_back("DC1", true, 118u, true);
+    ports.emplace_back("DC2", true, 114u, true);
+    return IoptronSwitchConfig{.ports = std::move(ports)};
 }
 
 std::unique_ptr<SwitchDriver> create_ioptron_switch(int device_number, const IoptronSwitchConfig& config) {
