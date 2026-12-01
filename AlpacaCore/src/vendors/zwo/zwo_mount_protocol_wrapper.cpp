@@ -87,13 +87,12 @@ bool is_zwo_mount_serial(const std::string& reply) {
 
 // A device reply quoted in a connect refusal: control and non-ASCII bytes become '?', and it is cut at 48
 // characters, so a hostile reply cannot forge log lines (CWE-117) or the client-facing error.
-std::string sanitize_for_log(std::string_view text) {
-    std::string out;
-    for (const char ch : text) {
-        if (out.size() >= 48) break;
-        out.push_back(ch >= 0x20 && ch < 0x7f ? ch : '?');
+std::string sanitize_for_log(std::string text) {
+    if (text.size() > 48) text.resize(48);
+    for (char& ch : text) {
+        if (ch < 0x20 || ch >= 0x7f) ch = '?';
     }
-    return out;
+    return text;
 }
 
 int map_mount_error_to_alpaca(int mount_error_code) {
@@ -417,7 +416,7 @@ std::string probe_network_mount(const std::string& host, int port, int timeout_m
     timeval rcv_timeout{};
     rcv_timeout.tv_sec = timeout_ms / 1000;
     rcv_timeout.tv_usec = static_cast<suseconds_t>(timeout_ms % 1000) * 1000;
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout));
+    if (setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout)) != 0) return "";
 
     const auto query = [&](const std::string& cmd) -> std::optional<std::string> {
         if (!util::send_all(sock, cmd.c_str(), cmd.size(), MSG_NOSIGNAL)) {
@@ -430,6 +429,7 @@ std::string probe_network_mount(const std::string& host, int port, int timeout_m
         while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() <
                timeout_ms) {
             char ch = '\0';
+            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): probe socket has the checked SO_RCVTIMEO.
             const ssize_t n = ::recv(sock, &ch, 1, 0);
             if (n == 1) {
                 if (ch == '#') {
@@ -450,8 +450,12 @@ std::string probe_network_mount(const std::string& host, int port, int timeout_m
 
 }  // namespace
 
-std::vector<ZWODeviceInfo> enumerate_zwo_mounts(const std::vector<ZWODeviceInfo>& candidates, int probe_timeout_ms) {
-    std::vector<ZWODeviceInfo> results;
+namespace {
+
+// The probe loop of the candidate overload. `results` is taken by value and returned, so this function keeps no local
+// whose cleanup only an exception could run (#2895).
+std::vector<ZWODeviceInfo> probe_candidates(const std::vector<ZWODeviceInfo>& candidates, int probe_timeout_ms,
+                                            std::vector<ZWODeviceInfo> results) {
     for (auto candidate : candidates) {
         if (candidate.type == ConnectionType::Serial) {
             if (!zwo_mount_candidate_free(candidate.port_path, candidate.label, results)) continue;
@@ -466,7 +470,17 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(const std::vector<ZWODeviceInfo>
     return results;
 }
 
+}  // namespace
+
+std::vector<ZWODeviceInfo> enumerate_zwo_mounts(const std::vector<ZWODeviceInfo>& candidates, int probe_timeout_ms) {
+    return probe_candidates(candidates, probe_timeout_ms, {});
+}
+
 std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms) {
+    return enumerate_zwo_mounts(probe_timeout_ms, ZwoMountScanPaths{});
+}
+
+std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoMountScanPaths& paths) {
     // Probes own temporary links; the serial registry keeps them off connected siblings' ports.
     std::vector<ZWODeviceInfo> results;
 
@@ -475,7 +489,7 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms) {
     // list_serial_by_id() and canonical()'s error_code overload below skip a
     // stale/dangling symlink (device unplugged mid-scan) instead of aborting
     // the auto-detect (including the WiFi fallback below).
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path serial_by_id(paths.serial_by_id);
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -502,7 +516,7 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms) {
     // name ZWO: probe /dev/ttyACM* directly.
     if (results.empty()) {
         for (int i = 0; i < 4; ++i) {
-            const std::string port = "/dev/ttyACM" + std::to_string(i);
+            const std::string port = paths.acm_prefix + std::to_string(i);
             if (!alpacacore::util::path_exists(port)) {
                 continue;
             }
@@ -522,10 +536,11 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms) {
     // WiFi: the mount's hand-controller access point (protocol docs:
     // IP 192.168.4.1, port 4030). Reachable when this host is on the mount AP.
     {
-        const std::string model = probe_network_mount("192.168.4.1", 4030, probe_timeout_ms);
+        const std::string model = probe_network_mount(paths.wifi_host, paths.wifi_port, probe_timeout_ms);
         if (!model.empty()) {
-            ALPACA_LOG_INFO("ZWO", "Auto-detect: found " + model + " on WiFi 192.168.4.1:4030");
-            results.push_back({ConnectionType::Network, "", "192.168.4.1", 4030, model, "WiFi AP"});
+            const std::string endpoint = paths.wifi_host + ":" + std::to_string(paths.wifi_port);
+            ALPACA_LOG_INFO("ZWO", "Auto-detect: found " + model + " on WiFi " + endpoint);
+            results.push_back({ConnectionType::Network, "", paths.wifi_host, paths.wifi_port, model, "WiFi AP"});
         }
     }
 
@@ -786,16 +801,7 @@ public:
             throw AlpacaException("ZWO mount identity is not verified", AlpacaError::NotConnected);
         }
 
-        std::string full_command = command;
-        if (full_command.empty()) {
-            throw AlpacaException("Command cannot be empty", AlpacaError::InvalidValue);
-        }
-        if (full_command.front() != ':') {
-            full_command.insert(full_command.begin(), ':');
-        }
-        if (full_command.back() != '#') {
-            full_command.push_back('#');
-        }
+        const std::string full_command = frame_command(command);
 
         // A blind command never waits for an owed reply: a guide pulse or an abort (":Q") must not be delayed
         // by the fence. The owed reply stays owed for the next query to settle, unless this command's own input
@@ -1263,12 +1269,12 @@ std::string ZWOMountProtocolWrapper::get_mount_info() {
 std::string ZWOMountProtocolWrapper::get_mount_serial_number(std::string_view identity_reply) {
     std::string response = trim_copy(send_command(":GMA"));
     if (!is_zwo_mount_serial(response)) {
-        throw AlpacaException(
-            "Unable to verify ZWO mount serial number" +
-                (identity_reply.empty() ? std::string()
-                                        : " for the device that answered '" + sanitize_for_log(identity_reply) + "'") +
-                "; check the configured serial port or host and mount firmware support",
-            AlpacaError::DriverException);
+        throw AlpacaException("Unable to verify ZWO mount serial number" +
+                                  (identity_reply.empty() ? std::string()
+                                                          : " for the device that answered '" +
+                                                                sanitize_for_log(std::string(identity_reply)) + "'") +
+                                  "; check the configured serial port or host and mount firmware support",
+                              AlpacaError::DriverException);
     }
     std::transform(response.begin(), response.end(), response.begin(),
                    [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
@@ -1317,28 +1323,6 @@ HorizontalCoordinates ZWOMountProtocolWrapper::get_current_horizontal() {
         throw AlpacaException("Invalid Altitude response from ZWO mount", AlpacaError::DriverException);
     }
     out.altitude_degrees = *alt;
-
-    return out;
-}
-
-EquatorialCoordinates ZWOMountProtocolWrapper::get_target_equatorial() {
-    EquatorialCoordinates out;
-
-    const std::string ra_response = send_command(":Gr");
-    throw_if_mount_error(ra_response, ":Gr");
-    const auto ra = util::parse_hms(ra_response);
-    if (!ra) {
-        throw AlpacaException("Invalid target RA response from ZWO mount", AlpacaError::DriverException);
-    }
-    out.ra_hours = *ra;
-
-    const std::string dec_response = send_command(":Gd");
-    throw_if_mount_error(dec_response, ":Gd");
-    const auto dec = util::parse_angle_triplet(dec_response, true);
-    if (!dec) {
-        throw AlpacaException("Invalid target Dec response from ZWO mount", AlpacaError::DriverException);
-    }
-    out.dec_degrees = *dec;
 
     return out;
 }
@@ -1827,17 +1811,6 @@ bool ZWOMountProtocolWrapper::set_time_info_if(const std::function<std::optional
     return true;
 }
 
-double ZWOMountProtocolWrapper::get_sidereal_time_hours() {
-    const std::string response = send_command(":GS");
-    throw_if_mount_error(response, ":GS");
-
-    const auto hours = util::parse_hms(response);
-    if (!hours) {
-        throw AlpacaException("Invalid sidereal time response", AlpacaError::DriverException);
-    }
-    return *hours;
-}
-
 char ZWOMountProtocolWrapper::get_mount_direction() {
     const std::string response = trim_copy(send_command(":Gm", false));
     throw_if_mount_error(response, ":Gm");
@@ -1880,12 +1853,6 @@ ParkStatus ZWOMountProtocolWrapper::get_park_status() {
     case '3': return ParkStatus::Error;
     default: return ParkStatus::Unknown;
     }
-}
-
-bool ZWOMountProtocolWrapper::has_successful_homing() {
-    const std::string response = trim_copy(send_command(":Gh", false));
-    throw_if_mount_error(response, ":Gh");
-    return !response.empty() && response[0] == '1';
 }
 
 } // namespace alpacacore::vendor::zwo

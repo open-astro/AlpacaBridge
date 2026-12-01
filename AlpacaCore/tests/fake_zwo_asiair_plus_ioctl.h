@@ -86,6 +86,7 @@ struct IoctlStub {
     std::vector<std::int32_t> enables;                // Legacy: kernel index of each ENABLE, in order
     std::vector<IoctlCall> calls;                     // every stubbed ioctl, in order
     std::vector<unsigned long> refused;               // Compat: the request code of each refused ioctl
+    unsigned long fail_request = 0;                   // a request answered -1 (EIO) with no effect; 0 = none (#2895)
 };
 
 IoctlStub& ioctl_stub();

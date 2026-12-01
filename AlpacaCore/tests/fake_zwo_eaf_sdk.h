@@ -109,6 +109,12 @@ public:
     bool removed{false};
     // Every real open throws while set (a connect that must fail).
     bool fail_open{false};
+    // The next N real opens throw a generic error (a unit of a Connect scan that will not open).
+    int open_failures{0};
+    // The next N real closes throw a generic error, after the table dropped its bookkeeping (EAFClose refused).
+    int close_failures{0};
+    // What get_sdk_version() answers; the wrapper answers "unknown" when EAFGetSDKVersion() gives no string.
+    std::string sdk_version{"1, 7, 0, 0"};
     // A real open sleeps this long before returning (a connect held open).
     std::chrono::milliseconds open_delay{0};
     // is_moving() sleeps this long (a status refill held open); move()/stop() sleep move_delay.
@@ -227,7 +233,7 @@ public:
             return type;
         });
     }
-    std::string get_sdk_version() override { return "1, 7, 0, 0"; }
+    std::string get_sdk_version() override { return sdk_version; }
 
 private:
     // The library under the table: EAFOpen, EAFClose and the per-device calls on the raw units.
@@ -236,6 +242,10 @@ private:
         std::lock_guard<std::mutex> lock(mutex_);
         throw_if_removed();
         if (fail_open) throw AlpacaException("scripted open failure", AlpacaError::DriverException);
+        if (open_failures > 0) {
+            --open_failures;
+            throw AlpacaException("scripted open failure", AlpacaError::DriverException);
+        }
         ++open_calls;
         last_open_id = focuser_id;
     }
@@ -244,6 +254,10 @@ private:
         ++close_calls;
         // The table erases its bookkeeping, then EAFClose fails on a removed unit or a vanished id.
         check_unit(focuser_id);
+        if (close_failures > 0) {
+            --close_failures;
+            throw AlpacaException("EAFClose: EAF_ERROR_GENERAL_ERROR", AlpacaError::DriverException);
+        }
     }
     bool raw_is_moving(int focuser_id) {
         const InFlight in_flight(*this, read_delay, read_entered);

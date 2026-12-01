@@ -37,7 +37,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -151,10 +150,7 @@ TimeInfo from_utc_time_point(std::chrono::system_clock::time_point utc, int time
     const std::int64_t local_seconds = seconds_since_epoch + static_cast<std::int64_t>(timezone_offset_minutes) * 60;
 
     const std::int64_t day_count = floor_div(local_seconds, 86400);
-    std::int64_t second_of_day = local_seconds - day_count * 86400;
-    if (second_of_day < 0) {
-        second_of_day += 86400;
-    }
+    const std::int64_t second_of_day = local_seconds - day_count * 86400;  // floor_div keeps this in [0, 86400)
 
     int year = 1970;
     unsigned month = 1;
@@ -170,15 +166,6 @@ TimeInfo from_utc_time_point(std::chrono::system_clock::time_point utc, int time
     out.second = static_cast<int>(second_of_day % 60);
     out.timezone_offset_minutes = timezone_offset_minutes;
     return out;
-}
-
-std::string sanitize_identifier(std::string value) {
-    for (char& ch : value) {
-        if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-')) {
-            ch = '_';
-        }
-    }
-    return value;
 }
 
 } // namespace
@@ -296,7 +283,8 @@ public:
     std::string fallback_unique_id() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!mount_info_.empty()) {
-            return "ZWO_MOUNT_" + sanitize_identifier(mount_info_) + "_" + std::to_string(device_number_);
+            // mount_info_ holds only a model is_zwo_mount_model() accepts (AM3, AM5N, ...), all alphanumeric.
+            return "ZWO_MOUNT_" + mount_info_ + "_" + std::to_string(device_number_);
         }
         return "ZWO_MOUNT_" + std::to_string(device_number_);
     }
@@ -659,11 +647,8 @@ public:
             timezone_valid_ = true;
         };
 
-        if (connected == connected_.load()) {
-            if (!connected) {
-                return;
-            }
-
+        // A disconnect returned above, so `connected` is true from here.
+        if (connected_.load()) {
             // No-op reconnect (client sends Connected=true while already
             // connected, e.g. the Platform 7 async /connect handshake). The
             // mount never went away, so keep the telemetry caches warm —
@@ -1109,13 +1094,8 @@ public:
             return;
         }
 
-        if (last_error.has_value()) {
-            throw last_error.value();
-        }
-
-        throw AlpacaException(
-            std::string("Failed to ") + (tracking ? "enable" : "disable") + " tracking",
-            AlpacaError::InvalidOperation);
+        // command_ok is false only when the write threw, which set last_error.
+        throw last_error.value();
     }
 
     double get_focal_length() const override {
