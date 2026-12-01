@@ -2203,29 +2203,26 @@ private:
         if (!owns()) return;  // a motion command in the start gap owns the mount
         auto& protocol = BisqueProtocolWrapper::instance();
         bool first_stop_already_sent = true;
-        const util::StopVerifyHooks hooks{
-            .send_stop =
-                [&] {
-                    if (std::exchange(first_stop_already_sent, false)) return;
-                    std::lock_guard<std::mutex> ilock(
-                        initiator_mutex_);  // order: initiator_mutex_, the wrapper, mutex_
-                    if (!owns()) return;
-                    ALPACA_LOG_WARN("Bisque", "AbortSlew: TheSkyX still reports motion; sending Abort() again");
-                    protocol.abort();
-                },
-            .read_status = [&]() -> std::optional<util::MotionStatusReading> {
-                run_abort_verify_hook("read_status");
-                if (!owns()) return std::nullopt;
-                const bool moving = !protocol.is_slew_complete();
-                return util::MotionStatusReading{moving, clock_.now()};
-            },
-            .read_position = [&]() -> std::optional<util::PositionReading> {
-                if (!owns()) return std::nullopt;
-                const auto position = protocol.get_ra_dec();
-                return util::PositionReading{util::MountPosition{position.ra_hours, position.dec_degrees},
-                                             clock_.now()};
-            },
+        const auto send_stop = [&] {
+            if (std::exchange(first_stop_already_sent, false)) return;
+            std::lock_guard<std::mutex> ilock(initiator_mutex_);  // order: initiator_mutex_, the wrapper, mutex_
+            if (!owns()) return;
+            ALPACA_LOG_WARN("Bisque", "AbortSlew: TheSkyX still reports motion; sending Abort() again");
+            protocol.abort();
         };
+        const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
+            run_abort_verify_hook("read_status");
+            if (!owns()) return std::nullopt;
+            const bool moving = !protocol.is_slew_complete();
+            return util::MotionStatusReading{moving, clock_.now()};
+        };
+        const auto read_position = [&]() -> std::optional<util::PositionReading> {
+            if (!owns()) return std::nullopt;
+            const auto position = protocol.get_ra_dec();
+            return util::PositionReading{util::MountPosition{position.ra_hours, position.dec_degrees}, clock_.now()};
+        };
+        // run_verified_stop calls all three on this operation's stack before it returns.
+        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
         std::string failure;
         try {
             if (!util::run_verified_stop(ctx, clock_, hooks)) return;  // cancelled: the canceller owns the mount
