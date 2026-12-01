@@ -3721,13 +3721,28 @@ const celestronProtocol = document.getElementById('celestron-protocol');
 function updateCelestronDeviceFields() {
     const focuserSection = document.getElementById('celestron-focuser-config');
     const telescopeSection = document.getElementById('celestron-telescope-config');
-    if (!focuserSection || !telescopeSection) {
+    const switchSection = document.getElementById('celestron-switch-config');
+    if (!focuserSection || !telescopeSection || !switchSection) {
         return;
     }
     const deviceTypeSelect = document.getElementById('device-type');
-    const isFocuser = deviceTypeSelect && normalizeDeviceType(deviceTypeSelect.value) === 'focuser';
+    const deviceType = deviceTypeSelect ? normalizeDeviceType(deviceTypeSelect.value) : '';
+    const isFocuser = deviceType === 'focuser';
+    const isSwitch = deviceType === 'switch';
+    const isTelescope = !isFocuser && !isSwitch;
     focuserSection.style.display = isFocuser ? 'block' : 'none';
-    telescopeSection.style.display = isFocuser ? 'none' : 'block';
+    switchSection.style.display = isSwitch ? 'block' : 'none';
+    telescopeSection.style.display = isTelescope ? 'block' : 'none';
+    // Hidden required telescope fields must not block saving a switch.
+    setFieldGroupEnabled(telescopeSection, isTelescope);
+    setFieldGroupEnabled(switchSection, isSwitch);
+}
+
+const celestronDewConnectionType = document.getElementById('celestron-dew-connection-type');
+if (celestronDewConnectionType) {
+    celestronDewConnectionType.addEventListener('change', function() {
+        document.getElementById('celestron-dew-serial-fields').style.display = this.value === 'serial' ? 'block' : 'none';
+    });
 }
 
 function updateCelestronConnectionFields() {
@@ -4742,6 +4757,16 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (!deviceData.portPath) {
             showFieldError('celestronFocuserPortPath', 'A serial port is required for the Celestron focus motor.');
             return;
+        }
+    } else if (deviceData.vendor === 'celestron' && normalizeDeviceType(deviceData.deviceType) === 'switch') {
+        // Smart DewHeater Controller: auto-detect, or an explicit USB port.
+        deviceData.connectionType = formData.get('celestronDewConnectionType') || 'auto';
+        if (deviceData.connectionType === 'serial') {
+            deviceData.portPath = (formData.get('celestronDewPortPath') || '').trim();
+            if (!deviceData.portPath) {
+                showFieldError('celestronDewPortPath', 'A serial port is required for manual connection.');
+                return;
+            }
         }
     } else if (deviceData.vendor === 'celestron') {
         deviceData.protocol = formData.get('celestronProtocol') || 'nexstar';
