@@ -156,11 +156,11 @@ struct UntrustedConnect {
     std::atomic<int> passes{0};
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
-    void connect() {
+    void connect(std::optional<double> elevation = std::nullopt) {
         REQUIRE(mount.ok());
         mount.set_utc_reply(gut_reply_for(kMountPowerUp));
         driver = ioptron::create_ioptron_telescope_with_site(0, endpoint(mount.port()), -33.856784, 151.215297,
-                                                             std::nullopt, true, clock);
+                                                             elevation, true, clock);
         ioptron::set_state_poll_paused_for_testing(
             *driver, true);  // the case is about the clock sync: the poll only waits its ticks
         ioptron::set_host_utc_source_for_testing(
@@ -522,6 +522,22 @@ TEST_CASE("iOptron Telescope Driver - an untrusted host clock leaves the mount c
     const auto utc = rig.driver->get_utc_date();
     CHECK(utc >= kMountPowerUp);
     CHECK(utc - kMountPowerUp < std::chrono::seconds(2));
+    rig.driver->set_connected(false);
+}
+
+TEST_CASE("iOptron clock sync keeps fractional configured elevation and a later client elevation",
+          "[ioptron][telescope][unit][utcdate][taskclock][elevation-sync]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    UntrustedConnect rig;
+    rig.connect(42.75);
+    CHECK(rig.driver->get_site_elevation() == 42.75);
+    rig.driver->set_site_elevation(100.25);
+    rig.set_host(kRealHost);
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    rig.host_clock_changed(kStepped);
+    REQUIRE(wait_until([&] { return rig.passes.load() == 2; }));
+    REQUIRE(wait_until([&] { return !ioptron::clock_sync_running_for_testing(*rig.driver); }));
+    CHECK(rig.driver->get_site_elevation() == 100.25);
     rig.driver->set_connected(false);
 }
 
