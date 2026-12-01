@@ -738,12 +738,12 @@ public:
                 bool stop_first = false;
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
-                    stop_first = relink_stop_pending_;
+                    stop_first = relink_stop_.stop_owed();
                 }
                 if (stop_first) {
                     protocol.abort_motion();
                     std::lock_guard<std::mutex> lock(mutex_);
-                    relink_stop_pending_ = false;
+                    relink_stop_.stop_sent();
                     ALPACA_LOG_INFO("ZWO", "Reconnect after a lost link: stopped the motion that was running");
                 }
                 const std::uint64_t client_writes_seen = utc_client_writes_copy();
@@ -3169,7 +3169,7 @@ private:
         if (loss_reason_.empty())
             loss_reason_ = transport_lost ? "ZWO mount transport lost" : "ZWO mount telemetry stalled for 30 s";
         // #2408 (#2396 AB-9): motion that was running when the link dropped is stopped by the next connect.
-        if (own_command_moving_locked()) relink_stop_pending_ = true;
+        relink_stop_.note_link_lost(own_command_moving_locked());
         connected_.store(false);
         caches_ready_.store(false);
         mount_identity_.reset();
@@ -4286,7 +4286,7 @@ private:
     bool stop_verify_pending_ = false;
     std::uint64_t stop_verify_epoch_ = 0;
     // A link that dropped while a GOTO or a MoveAxis ran: the next connect stops the mount first (#2396 AB-9).
-    mutable bool relink_stop_pending_ = false;
+    mutable util::RelinkMotionStop relink_stop_;
     // A FindHome this driver started that the poll has not yet seen end (refuse_while_moving()).
     mutable bool home_command_active_ = false;
     std::chrono::steady_clock::time_point home_command_started_{};  // #2823: when ":hC" went out; under mutex_

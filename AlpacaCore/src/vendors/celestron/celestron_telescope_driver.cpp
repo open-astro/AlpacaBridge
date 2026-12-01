@@ -340,7 +340,7 @@ public:
             // #2409 (#2396 AB-9): a motion this driver started may still run on the mount; the reconnect stops it
             // before anything else (connect_session()).
             std::lock_guard<std::mutex> lock(mutex_);
-            relink_stop_due_ = driver_motion_active_locked();
+            relink_stop_.note_link_lost(driver_motion_active_locked());
         }
         if (!connected || relink) {
             ilock.lock();
@@ -394,7 +394,7 @@ public:
             clear_session_state();
             throw;
         }
-        relink_stop_due_ = false;  // only a Connect that completes clears a failed relink stop (#2409)
+        relink_stop_.stop_sent();  // only a Connect that completes clears a failed relink stop (#2409)
     }
 
     // "gps_status": whether the mount's GPS module holds a link, with the module's own latitude and longitude
@@ -3110,12 +3110,13 @@ private:
             },
             "Celestron");
         std::string relink_stop_failure;
-        if (std::exchange(relink_stop_due_, false)) {
+        if (relink_stop_.stop_owed()) {
             // Before the poll starts, so nothing else is on the wire: under the relink's initiator_mutex_, or, for a
             // stop kept across a failed open or a Disconnect, with every initiator refused by check_connected().
             const std::string stop_error = stop_park_slew_wire();
             if (stop_error.empty()) {
                 ALPACA_LOG_INFO("Celestron", "Reconnect: the motion under way when the link was lost was stopped");
+                relink_stop_.stop_sent();
             } else {
                 relink_stop_failure =
                     "Reconnect: stopping the motion under way when the link was lost failed: " + stop_error +
@@ -3124,7 +3125,6 @@ private:
                 // Still owed: a handshake step after this that throws, or a refused status poll start, closes the
                 // port again, and the next Connect that opens it must send the stops. A Connect that completes clears
                 // it (set_connected()), and Slewing then raises the failure in that session.
-                relink_stop_due_ = true;
             }
         }
         {
@@ -4986,7 +4986,7 @@ private:
     // port sends the stops before anything else. Kept across a failed open and a Disconnect, since the mount may still
     // be moving then too, and re-armed when the stop fails, so a handshake step that then fails keeps it for the
     // next Connect; only a Connect that completes clears it. Under transition_mutex_.
-    bool relink_stop_due_ = false;
+    util::RelinkMotionStop relink_stop_;
     // #2409: the claim of each axis's running MoveAxis, so the cap's stop (run_move_axis_cap()) acts only
     // while that MoveAxis still owns the axis. Under mutex_.
     mutable util::MotionClaim move_axis_claim_[2];

@@ -532,14 +532,12 @@ public:
         // Issue #2396 (AB-9): a GOTO or a MoveAxis that was running when the link dropped is stopped as the first
         // command of the next Connect that opens the port, never forgotten. The record is taken here, before the reap
         // below ends the slew body, on a Connect or a Disconnect over the lost link, and it is kept in
-        // relink_stop_pending_ until the :Q# is sent: a Connect that fails (at the open, or on the :Q# itself) leaves
+        // relink_stop_ until the :Q# is sent: a Connect that fails (at the open, or on the :Q# itself) leaves
         // it for the next one, although the session reset or the teardown has cleared the motion flags. A Disconnect
         // over a live link records nothing (the client left the motion running on a link it could still command).
         if (connected_ && link_lost()) {
             StateLock state(lock_gate_, StateLock::Mode::State);
-            if (slew_in_progress_ || axis_move_active_primary_ || axis_move_active_secondary_) {
-                relink_stop_pending_ = true;
-            }
+            relink_stop_.note_link_lost(slew_in_progress_ || axis_move_active_primary_ || axis_move_active_secondary_);
         }
         if (!connected || (connected_ && link_lost())) {
             // A disconnect, or a connect over a lost link (decision 0009 rule 4), ends the session's bodies
@@ -636,10 +634,10 @@ public:
                     "iOptron");
             });
             ALPACA_LOG_INFO("iOptron", "protocol.connect() returned true");
-            if (relink_stop_pending_) {
+            if (relink_stop_.stop_owed()) {
                 try {
                     protocol.stop_slewing();
-                    relink_stop_pending_ = false;
+                    relink_stop_.stop_sent();
                     ALPACA_LOG_WARN("iOptron", "Reconnected over a lost link with motion running; sent :Q#");
                 } catch (const std::exception& e) {
                     protocol.disconnect();
@@ -3104,7 +3102,7 @@ private:
         } catch (...) {
             // An unplug can lose the reply after firmware accepted :MS1#. A target write by itself
             // cannot move the mount. Keep the distinction after the body clears its slew flags.
-            if (goto_attempted && link_lost()) relink_stop_pending_ = true;
+            relink_stop_.note_link_lost(goto_attempted && link_lost());
             slew_in_progress_ = false;
             clear_slew_hold_locked();
             throw;
@@ -3120,7 +3118,7 @@ private:
             } catch (...) {
                 // The command got as far as its reply. If confirming or stopping it lost the link,
                 // the next Connect must send its stop before it queries the mount.
-                if (link_lost()) relink_stop_pending_ = true;
+                relink_stop_.note_link_lost(link_lost());
                 slew_in_progress_ = false;
                 clear_slew_hold_locked();
                 throw;
@@ -3554,7 +3552,7 @@ private:
             std::chrono::steady_clock::duration remaining{};
             {
                 StateLock lock(lock_gate_);
-                // A lost link is the relink stop's (relink_stop_pending_, taken from the motion flags by the next
+                // A lost link is the relink stop's (relink_stop_, taken from the motion flags by the next
                 // Connect or Disconnect): send nothing and leave the flags for it.
                 if (!connected_ || link_lost() || ctx.stop_reason() != util::StopReason::None) return;
                 // #2824: a Park the driver started is bounded the same way, by util::park_time_budget(); #2823: a
@@ -3595,7 +3593,7 @@ private:
     // Ends the bounded motion: the error is stored before the stop goes out (the exchange gives up mutex_, and a
     // reader in that gap must not take the motion for finished), then :Q#. The motion flags are cleared only after
     // the stop was sent or failed on a live link: a stop the link loss refused leaves them, so the next Connect or
-    // Disconnect records the relink stop (relink_stop_pending_) from them. Returns false for that case (link lost).
+    // Disconnect records the relink stop (relink_stop_) from them. Returns false for that case (link lost).
     // A bound that ends the motion is a client-visible failure (INFO, decision 0007 rule 9); a stop that could not
     // be sent is WARN.
     bool stop_bounded_motion_locked(const std::string& failure) const {
@@ -4944,7 +4942,7 @@ private:
     mutable bool slew_in_progress_ = false;
     // Issue #2396 (AB-9): a GOTO or MoveAxis was running when the link was lost and no :Q# has reached the mount
     // since; the next Connect that opens the port sends it first. Under mutex_.
-    bool relink_stop_pending_ = false;
+    util::RelinkMotionStop relink_stop_;
     // Under mutex_: a fresh status showed the mount stopped while slew_in_progress_ was still set (nobody read
     // Slewing). Reset by every GOTO initiator, by dispatch_slew_command_locked() and by a settle trim dispatch.
     mutable bool goto_seen_stopped_ = false;

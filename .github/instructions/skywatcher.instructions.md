@@ -427,7 +427,7 @@ datagrams before each send so replies cannot get off-by-one.
   - *Relink stop.* A GoTo, Park, FindHome or MoveAxis the driver had under way when the link dropped, a
     failure stop, cancelled-body stop, Unpark stop or cap stop that did not reach the board, an AbortSlew check that ran out
     of stops, or a failed disconnect stop (judged on the flags sampled before `cancel_async_tasks()`, since a
-    cancelled body clears them) sets `relink_stop_pending_`; a relink stop that fails sets it again, and a
+    cancelled body clears them) sets `relink_stop_`; a relink stop that fails sets it again, and a
     disconnect whose two stops are acked clears it
     (it survives `reset_runtime_state_locked()`), and the next connect stops every axis it finds running,
     however short the outage. A GOTO-mode axis found running after a link loss is stopped too: it is never
@@ -440,7 +440,7 @@ datagrams before each send so replies cannot get off-by-one.
     `util::run_motion_deadline()`: `:L` on that axis, verified by its running bit and its own axis angle, up to 3
     stops in all. A verified stop leaves RA's drive off (no tracking restore: the client that owned the jog is gone)
     and Slewing raises why (INFO). A stop that does not verify keeps the axis reading as moving, sets
-    `relink_stop_pending_` and stores the failure (`util::kStopNotVerifiedText` after 3 stops) for Slewing at WARN.
+    `relink_stop_` and stores the failure (`util::kStopNotVerifiedText` after 3 stops) for Slewing at WARN.
     A start the slot refuses stops the axis just started and MoveAxis throws. Seam:
     `set_move_axis_cap_spawn_for_testing()`.
   - *Non-convergence.* A landing still more than `kFarMissArcsec` (600") off after the three re-gotos is a

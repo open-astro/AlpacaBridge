@@ -675,7 +675,7 @@ TEST_CASE("SkyWatcher async - a slew that does not converge after three re-gotos
 
 // open-astro#2407: a stop the board never saw is owed to the next connect. These cases disconnect while the board
 // refuses both ramped stops, then connect again with no link-loss stamp:
-// only the owed stop (relink_stop_pending_) can stop the axis, since a connect with no stamp preserves motion.
+// only the owed stop (relink_stop_) can stop the axis, since a connect with no stamp preserves motion.
 namespace {
 
 void reconnect_through_refused_disconnect_stop(alpacacore::TelescopeDriver& driver, FakeSkyWatcherMount& mount) {
