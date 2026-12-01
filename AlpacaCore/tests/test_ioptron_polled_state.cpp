@@ -897,6 +897,37 @@ TEST_CASE("iOptron polled state - DestinationSideOfPier with no site throws Inva
     CHECK(mount.dec_degrees() == dec);
 }
 
+TEST_CASE("iOptron site refresh retains both stored coordinates until the next retry after a bad reply",
+          "[ioptron][telescope][polled]") {
+    auto rig = make_tcp_rig();
+    auto& mount = rig.fake();
+    mount.set_gps(0, 45.0, 120.0);
+    mount.set_alt_az(45.0, 180.0);
+    static_cast<void>(rig.connect());
+    auto& driver = rig.driver();
+    REQUIRE(driver.get_site_latitude() == Catch::Approx(45.0));
+    REQUIRE(driver.get_site_longitude() == Catch::Approx(120.0));
+    step(rig.clock(), seconds(61));
+
+    SECTION("a mount reports latitude beyond the pole") { mount.set_gps(0, 91.0, -30.0); }
+    SECTION("a mount reports longitude beyond 180 degrees") { mount.set_gps(0, 0.0, 181.0); }
+    SECTION("the site timezone reply cannot be parsed") { mount.set_utc_reply("bad#"); }
+
+    const int reads = mount.count(":GUT#");
+    CHECK(driver.get_site_latitude() == Catch::Approx(45.0));
+    CHECK(driver.get_site_longitude() == Catch::Approx(120.0));
+    CHECK(mount.count(":GUT#") == reads + 1);
+    mount.set_utc_reply("+00000000000000000#");
+    mount.set_gps(0, -20.0, -30.0);
+    step(rig.clock(), seconds(59));
+    CHECK(driver.get_site_latitude() == Catch::Approx(45.0));
+    CHECK(mount.count(":GUT#") == reads + 1);
+    step(rig.clock(), seconds(1));
+    CHECK(driver.get_site_longitude() == Catch::Approx(-30.0));
+    CHECK(driver.get_site_latitude() == Catch::Approx(-20.0));
+    CHECK(mount.count(":GUT#") == reads + 2);
+}
+
 // Issue #3005: one coordinate written does not make the site known. With no site cached (the connect's site read
 // failed), writing only SiteLatitude (or only SiteLongitude) must leave SideOfPier on the no-site refusal (#2764) and
 // the other coordinate on the mount's stored value, not on a value nobody set (the constructor's 0.0). The mount
