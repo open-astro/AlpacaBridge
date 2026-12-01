@@ -3451,6 +3451,51 @@ TEST_CASE("SynScan hold window - an AbortSlew whose stop fails clears the window
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan deadline - AbortSlew claims the timeout stop before sending or while its verifier sleeps",
+          "[synscan][telescope][goto-safety]") {
+    const bool before_stop = GENERATE(false, true);
+    alpacacore::test::FakeTaskClock clock;
+    auto handset = make_handset(clock);
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    alpacacore::test::Latch stop_ticket;
+    std::atomic<std::thread::id> worker{};
+    std::atomic<bool> queued{false};
+    auto driver = connect_with_hanging_goto(*handset, server, clock);
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            worker = std::this_thread::get_id();
+            body();
+        });
+    });
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (!before_stop || !handset->goto_count.load()) return;
+        if (std::this_thread::get_id() == worker.load() && !queued.exchange(true)) {
+            stop_ticket.block();  // the timeout worker has a ticket but has not sent its first stop
+        } else {
+            stop_ticket.release();
+        }
+    });
+    driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return handset->goto_count.load() == 1; }, 5s));
+    REQUIRE(wait_until(
+        [&] {
+            if (before_stop && queued.load()) return true;
+            if (clock.wait_for_waiter_thread(worker.load(), 10ms)) {
+                if (!before_stop && handset->command_count('M') == 1) return true;  // first verifier wait
+                clock.advance(1s);
+            }
+            return false;
+        },
+        10s));
+    alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+    CHECK(handset->command_count('M') == (before_stop ? 1 : 2));
+    CHECK_FALSE(handset->goto_in_progress());
+}
+
 // #2412: a deadline stop that fails says the mount may still be moving. The status reads answer (the GOTO is still in
 // progress) and only the stops fail, so the deadline body's failure is the kept text Slewing raises.
 TEST_CASE("SynScan async - a deadline stop that fails says the mount may still be moving (#2412)",
