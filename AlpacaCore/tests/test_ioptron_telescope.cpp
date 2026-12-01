@@ -6001,6 +6001,36 @@ TEST_CASE("iOptron zero search reports a failed status read at its bound and the
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron Connect releases the mount when the state poll thread cannot start",
+          "[ioptron][telescope][unit][fake][connect]") {
+    FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = io::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    const bool unexpected_failure = GENERATE(false, true);
+    bool refuse = true;
+    io::set_state_poll_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        if (std::exchange(refuse, false)) {
+            if (unexpected_failure) throw 7;
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        }
+        return std::thread(std::move(body));
+    });
+    if (unexpected_failure) {
+        CHECK_THROWS_AS(driver->set_connected(true), int);
+    } else {
+        const auto failure = alpacacore::test::alpaca_error_message([&] { driver->set_connected(true); },
+                                                                    alpacacore::AlpacaError::DriverException);
+        CHECK(contains(failure, "the state poll did not start"));
+    }
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(io::iOptronProtocolWrapper::instance().is_connected());
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_name() != "iOptron Telescope");
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron connect survives an unavailable mount identity, UTC and meridian treatment",
           "[ioptron][telescope][unit][fake][send-fault]") {
     FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);

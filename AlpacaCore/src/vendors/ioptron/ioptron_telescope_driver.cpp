@@ -4785,6 +4785,10 @@ public:
     // ticks on the task clock and probes nothing: a case that scripts the mount's replies or advances the clock while
     // it counts them pauses it so the poll does not consume them. poll_state_now_for_testing() is one full tick on the
     // calling thread, paused or not.
+    void set_state_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        polled_.set_spawn_for_testing(std::move(spawn));
+    }
+
     void set_state_poll_paused_for_testing(bool paused) { polled_.pause_for_testing(paused); }
     void poll_state_now_for_testing() { polled_.poll_now_for_testing(); }
     void set_clock_sync_hook_for_testing(std::function<void()> hook) { clock_sync_test_hook_ = std::move(hook); }
@@ -5422,6 +5426,10 @@ bool motion_bound_watchdog_running_for_testing(TelescopeDriver& driver) {
         return ioptron->motion_bound_watchdog_running_for_testing();
     }
     return false;
+}
+
+void set_state_poll_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<iOptronTelescopeDriver&>(driver).set_state_poll_spawn_for_testing(std::move(spawn));
 }
 
 void set_state_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
