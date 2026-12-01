@@ -3317,6 +3317,55 @@ TEST_CASE("SynScan deadline - AbortSlew taking over the timeout stop keeps its c
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan V3 - a blocking GOTO reports a stationary miss after measuring its landing",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->land_on_goto = false;
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_v3_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    std::string message;
+    const int code = alpacacore::test::error_code_of(
+        [&] { alpacacore::test::call_stepping(clock, [&] { driver->slew_to_coordinates(5.5, 20.0); }); }, &message);
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("from the target") != std::string::npos);
+    CHECK(st->goto_count.load() == 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan V3 - AbortSlew ends a drifting landing between position samples",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    std::promise<void> body_ended;
+    auto ended = body_ended.get_future();
+    auto driver = make_v3_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    alpacacore::vendor::synscan::set_slew_body_exit_hook_for_testing(*driver, [&] { body_ended.set_value(); });
+    st->drift_counts = 12;
+    driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    REQUIRE(clock.wait_for_waiters(2, 5s));
+    REQUIRE(advance_until(clock, [&] { return st->drift_reads.load() >= 6; }, 100ms, 180));
+    REQUIRE(clock.wait_for_waiters(2, 5s));  // the landing's next sample is still on virtual time
+    st->drift_counts = 0;                    // the explicit stop can now confirm that the mount is stationary
+    auto abort = std::async(std::launch::async, [&] { driver->abort_slew(); });
+    const auto interrupted = ended.wait_for(2s);  // no clock advance can end the old body's wait here
+    const bool completed = advance_until(clock, [&] { return abort.wait_for(0s) == std::future_status::ready; }, 50ms);
+    REQUIRE(completed);
+    REQUIRE_NOTHROW(abort.get());
+    CHECK(interrupted == std::future_status::ready);
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    CHECK(st->goto_count.load() == 1);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan V3 - unreadable coordinates cannot confirm either a GOTO start or its landing",
           "[synscan][telescope][goto-safety][send-fault]") {
     const bool reports_motion = GENERATE(false, true);
