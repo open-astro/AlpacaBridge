@@ -12,6 +12,8 @@
 
 ### Changed
 
+- Read NexStar UTCDate from the cached handset clock. After an unanswered connect-time query, UTCDate raises InvalidOperation until a successful clock write or a later connection supplies the time.
+
 - Reuse the NexStar probe log buffer during serial discovery and simplify the tracking-mode check for four legacy handset firmware versions.
 
 ### Added (tests)

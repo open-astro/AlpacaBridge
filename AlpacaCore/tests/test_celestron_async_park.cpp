@@ -1260,10 +1260,8 @@ TEST_CASE("Celestron initiator supersede - Unpark over a Park body in its J read
 
 // ---- The claim protocol around the send gate (decision 0006 "Claim", Celestron adoption) ----
 
-// The pier read is the Park body's second read in do_slew_to_coordinates(); it sets flip_in_progress_ right after,
-// which switches the status poll from the HC "L" query to the per-axis slew-done query. An AbortSlew that lands during
-// the read must leave that flag alone. The poll is the public view of it: after the body returns, a tick must still use
-// "L". One of the two pier sides needs a flip whatever the time of day, so both are run.
+// AbortSlew takes over while the Park body is reading the pier side. On either reply the body must send no GOTO,
+// and the next status poll must still read the handset's L command for slewing.
 TEST_CASE("Celestron initiator supersede - AbortSlew over a Park body in its pier read leaves no flip state",
           "[celestron][telescope][initiator-supersede]") {
     for (const char side : {'W', 'E'}) {
@@ -1290,7 +1288,7 @@ TEST_CASE("Celestron initiator supersede - AbortSlew over a Park body in its pie
         const int slew_done_before = rig.st->slew_done_count.load();
         const int l_before = rig.st->l_count.load();
         CHECK(cel::poll_status_now_for_testing(*rig.driver));
-        CHECK(rig.st->slew_done_count.load() == slew_done_before);  // a stale flip would poll the axes
+        CHECK(rig.st->slew_done_count.load() == slew_done_before);  // a handset poll does not query the two motors
         CHECK(rig.st->l_count.load() > l_before);
         CHECK_FALSE(rig.driver->get_slewing());
     }
