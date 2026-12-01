@@ -739,7 +739,9 @@ TEST_CASE("ZWO mount wrapper - connect refusals and a reconnect over a live link
     mount.set(":GU", "GN#");
     CHECK(wrapper.send_command(":GU") == "GN");
     CHECK(second.accepted_connections() == 1);
-    CHECK(first.accepted_connections() == 1);
+    // The first link finished its handshake in the listen backlog and nothing ever crossed it, so the first
+    // server's accept thread may count it only after the round trip on the second link (#3099).
+    CHECK(alpacacore::test::wait_until([&] { return first.accepted_connections() == 1; }));
 }
 
 TEST_CASE("ZWO mount wrapper - every supported serial baud rate opens the port", "[zwo][telescope][unit][wrapper]") {
