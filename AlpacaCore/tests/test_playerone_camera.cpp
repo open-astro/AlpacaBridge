@@ -23,9 +23,11 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -2888,4 +2890,223 @@ TEST_CASE("Player One Camera Driver - destruction survives a forced close that t
         CHECK(closes.load() == 1);
         CHECK(sdk.close_count() == 0);  // the close threw before the fake counted it
     }
+}
+
+// ---- #2959: the mutants a Mull run left alive ----
+
+namespace {
+
+// Holds the connection task at its entry log line, before it calls set_connected(true).
+struct HeldConnectEntry {
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink{alpacacore::logging::LogLevel::Trace,
+                                       [this](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       }};
+};
+
+}  // namespace
+
+// Falsified by: playerone_camera_driver.cpp:125 `bit_depth > 8` becomes `>=` (an 8-bit sensor connects in RAW16);
+// also :128 the RAW8 support check reads false (a camera without RAW16 takes its first format, RGB24).
+TEST_CASE("Player One Camera Driver - an 8-bit sensor and a camera without RAW16 connect in RAW8",
+          "[playerone][camera][unit]") {
+    using alpacacore::vendor::playerone::PlayerOneImageFormat;
+    FakePlayerOneSDK sdk;
+    sdk.set_bit_depth(8);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    CHECK(sdk.get_image_format(17) == PlayerOneImageFormat::Raw8);
+    driver->set_connected(false);
+
+    sdk.set_bit_depth(16);
+    sdk.set_supported_formats({PlayerOneImageFormat::Rgb24, PlayerOneImageFormat::Raw8});
+    driver->set_connected(true);
+    CHECK(sdk.get_image_format(17) == PlayerOneImageFormat::Raw8);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:172 the destructor's `stop_error.empty()` reads true (a failed stop is
+// not logged); also reads false (every destruction logs the stop error).
+TEST_CASE("Player One Camera Driver - destruction logs a failed exposure stop and only that",
+          "[playerone][camera][unit]") {
+    std::mutex mutex;
+    int stop_warnings = 0;
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.find("Error stopping the exposure during destruction") == std::string_view::npos) {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(mutex);
+            ++stop_warnings;
+        });
+    const auto warnings = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return stop_warnings;
+    };
+    {
+        FakePlayerOneSDK sdk;
+        auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+        driver->set_connected(true);
+    }
+    CHECK(warnings() == 0);
+    {
+        FakePlayerOneSDK sdk;
+        sdk.set_hold_image_data(true);
+        sdk.set_stop_failure(true);
+        auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk, std::chrono::milliseconds(80));
+        driver->set_connected(true);
+        driver->start_exposure(0.001, true);
+        REQUIRE(wait_until([&] { return sdk.image_data_started(); }));
+    }
+    CHECK(warnings() == 1);
+}
+
+// Falsified by: playerone_camera_driver.cpp:204 `serial_number.empty()` reads true (UniqueID never takes the serial
+// form); also reads false (a camera with no serial reads "PLAYERONE_SN_").
+TEST_CASE("Player One Camera Driver - UniqueID is the serial form and the device number without a serial",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    alpacacore::vendor::playerone::PlayerOneCameraInfo info;
+    info.camera_id = 23;
+    info.name = "Listed Camera";
+    sdk.add_listed_camera(info, {});
+    CHECK(alpacacore::vendor::playerone::create_playerone_camera(4, 0, sdk)->get_unique_id() == "PLAYERONE_SN_fake-17");
+    CHECK(alpacacore::vendor::playerone::create_playerone_camera(4, 1, sdk)->get_unique_id() == "PLAYERONE_4");
+}
+
+// Falsified by: playerone_camera_driver.cpp:248 the Disconnect's `session_.fail(exposure_stop_error)` is removed
+// (after a refused Disconnect, ImageReady reads false instead of raising the stop failure).
+TEST_CASE("Player One Camera Driver - ImageReady raises the stop failure of a refused Disconnect at once",
+          "[playerone][camera][unit][taskclock]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    driver->start_exposure(1.0, true);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));  // the readiness poll
+    sdk.set_stop_failure(true);
+    require_alpaca_error([&] { driver->set_connected(false); }, alpacacore::AlpacaError::DriverException);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { static_cast<void>(driver->get_image_ready()); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("could not stop the camera exposure") != std::string::npos);
+    sdk.set_stop_failure(false);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:272 record_disconnect_if_connect_in_flight() is passed false (a sync
+// Disconnect of a connected camera is only recorded, and the camera stays connected until the connect task ends).
+TEST_CASE("Player One Camera Driver - a sync Disconnect while a connect task is held tears down at once",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    HeldConnectEntry entry;
+    driver->connect();
+    REQUIRE(entry.held.wait_entered());
+    driver->set_connected(false);
+    const bool connected_on_return = driver->get_connected();
+    const int closes_on_return = sdk.close_count();
+    entry.held.release();
+    CHECK(wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(connected_on_return);
+    CHECK(closes_on_return == 1);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(sdk.open_count() == 1);
+}
+
+// Falsified by: playerone_camera_driver.cpp:275 consume_pending_disconnect() is passed true (a held connect of a
+// disconnected camera opens it before the recorded Disconnect runs); also passed false (a no-op connect of a
+// connected camera eats the recorded Disconnect and the camera stays connected).
+TEST_CASE("Player One Camera Driver - a Disconnect recorded against a held connect wins", "[playerone][camera][unit]") {
+    for (const bool connected_before : {false, true}) {
+        CAPTURE(connected_before);
+        FakePlayerOneSDK sdk;
+        auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+        if (connected_before) driver->set_connected(true);
+        {
+            HeldConnectEntry entry;
+            driver->connect();
+            REQUIRE(entry.held.wait_entered());
+            driver->disconnect();
+            entry.held.release();
+            CHECK(wait_until([&] { return !driver->get_connecting(); }));
+        }
+        CHECK_FALSE(driver->get_connected());
+        CHECK(sdk.open_count() == (connected_before ? 1 : 0));
+        CHECK(sdk.open_count() == sdk.close_count());
+    }
+}
+
+// Falsified by: playerone_camera_driver.cpp:305 `cameras.empty()` reads false (a connect with no cameras throws
+// InvalidValue "Camera index out of range").
+TEST_CASE("Player One Camera Driver - a connect with no cameras is NotConnected", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_no_cameras(true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) ==
+          alpacacore::AlpacaError::NotConnected);
+    CHECK(message == "No Player One cameras detected");
+}
+
+// Falsified by: playerone_camera_driver.cpp:360 `format_verified` assigned true (a connect whose format readback
+// differs connects).
+TEST_CASE("Player One Camera Driver - a connect whose format readback differs fails and closes",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_returned_format(alpacacore::vendor::playerone::PlayerOneImageFormat::Raw8);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message == "Unable to configure a supported Player One image format");
+    CHECK_FALSE(driver->get_connected());
+    CHECK(sdk.open_count() == sdk.close_count());
+}
+
+// Falsified by: playerone_camera_driver.cpp:414 `max_width / bin` becomes `*` (also :415 `max_height / bin`); :416
+// `w <= 0` becomes `<` (also `h <= 0`); :417 `binned_width - w` becomes `+` (also :418 `binned_height - h`): a
+// connect accepts that geometry readback.
+TEST_CASE("Player One Camera Driver - a connect refuses each invalid geometry readback", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    std::atomic<bool> refuse_bin{false};
+    sdk.before_call = [&](const std::string& call) {
+        if (call == "set_image_bin" && refuse_bin.load()) throw std::runtime_error("scripted bin failure");
+    };
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    const auto refused = [&](int w, int h, int sx, int sy) {
+        CAPTURE(w, h, sx, sy);
+        sdk.set_returned_size(w, h);
+        sdk.set_returned_start(sx, sy);
+        require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::DriverException);
+        CHECK_FALSE(driver->get_connected());
+    };
+    refused(0, 8, 0, 0);
+    refused(16, 0, 0, 0);
+    refused(16, 8, 12, 0);
+    refused(16, 8, 0, 1);
+    // The camera keeps bin 2 from before; the connect's bin 1 write fails. 16x8 binned by 2 is 8x4.
+    sdk.open_camera(17);
+    sdk.set_image_bin(17, 2);
+    sdk.close_camera(17);
+    refuse_bin.store(true);
+    refused(16, 4, 0, 0);
+    refused(8, 8, 0, 0);
+    CHECK(sdk.open_count() == sdk.close_count());
+}
+
+// Falsified by: playerone_camera_driver.cpp:428 `info.name.empty()` reads false (an empty name at connect replaces
+// the cached one and Name reads "Player One Camera").
+TEST_CASE("Player One Camera Driver - an empty camera name at connect keeps the cached Name",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_camera_name("Ceres-M");
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    REQUIRE(driver->get_name() == "Player One Ceres-M");
+    sdk.set_camera_name("");
+    driver->set_connected(true);
+    CHECK(driver->get_name() == "Player One Ceres-M");
+    driver->set_connected(false);
 }
