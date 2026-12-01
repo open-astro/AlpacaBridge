@@ -1409,6 +1409,42 @@ TEST_CASE("SynScan - a park whose position check cannot read the mount fails wit
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan - Park completes with both positions unknown when its final read fails", "[park][synscan]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    int position_reads = 0;
+    bool tracking_stopped = false;
+    SynScanSendFault final_read(EHOSTUNREACH, [&](const std::string& command) {
+        // After stopping tracking the Park body reads twice: first to verify arrival, then to publish the final frame.
+        if (!park_body.on_body_thread()) return false;
+        if (command.size() == 2 && command.front() == 'T' && command.back() == 0) tracking_stopped = true;
+        return tracking_stopped && (command == "e" || command == "E") && ++position_reads == 2;
+    });
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    driver->set_park();
+    REQUIRE_NOTHROW(driver->get_right_ascension());
+    REQUIRE_NOTHROW(driver->get_altitude());
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    park_body.install(*driver);
+    final_read.arm();
+    driver->park();
+    for (int step = 0; step < 120 && !driver->get_at_park(); ++step) {
+        REQUIRE(park_body.parked(clock));
+        clock.advance(250ms);
+        REQUIRE(clock.wait_for_woken_settled(5s));
+    }
+    REQUIRE(driver->get_at_park());
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(final_read.failed() == 1);
+    CHECK_THROWS_WITH(driver->get_right_ascension(), "SynScan mount position is not available: the last read failed");
+    CHECK_THROWS_WITH(driver->get_altitude(), "SynScan mount alt/az is not available: the last read failed");
+    driver->set_connected(false);
+}
+
 // #2763: a park GOTO the handset refused (acknowledged, the mount never moved) or that a limit stopped half way is
 // never repeated: the park fails and Slewing raises.
 TEST_CASE("SynScan - a park GOTO the mount never moves for, or a limit stops half way, is not repeated",

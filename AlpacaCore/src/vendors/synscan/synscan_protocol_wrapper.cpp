@@ -218,15 +218,15 @@ std::vector<SynScanPortInfo> enumerate_synscan_ports() {
             if (canon_ec) continue;
             probed.insert(resolved);
             if (!synscan_candidate_free(resolved, name, results)) continue;
-            std::string probe_message = "Probing ";
-            probe_message.append(resolved).append(" (").append(name).append(")...");
-            ALPACA_LOG_INFO("SynScan", probe_message);
+            std::string message = "Probing ";
+            message.append(resolved).append(" (").append(name).append(")...");
+            ALPACA_LOG_INFO("SynScan", message);
 
             std::string fw = probe_synscan_port(resolved);
             if (!fw.empty()) {
-                std::string found_message = "Found SynScan mount on ";
-                found_message.append(resolved).append(" (HC firmware ").append(fw).append(")");
-                ALPACA_LOG_INFO("SynScan", found_message);
+                message = "Found SynScan mount on ";
+                message.append(resolved).append(" (HC firmware ").append(fw).append(")");
+                ALPACA_LOG_INFO("SynScan", message);
                 results.push_back({resolved, name, fw});
             }
         }
@@ -254,14 +254,14 @@ std::vector<SynScanPortInfo> enumerate_synscan_ports() {
         probed.insert(resolved);
         if (!synscan_candidate_free(resolved, "", results)) continue;
 
-        std::string probe_message = "Probing ";
-        probe_message.append(resolved).append("...");
-        ALPACA_LOG_INFO("SynScan", probe_message);
+        std::string message = "Probing ";
+        message.append(resolved).append("...");
+        ALPACA_LOG_INFO("SynScan", message);
         std::string fw = probe_synscan_port(resolved);
         if (!fw.empty()) {
-            std::string found_message = "Found SynScan mount on ";
-            found_message.append(resolved).append(" (HC firmware ").append(fw).append(")");
-            ALPACA_LOG_INFO("SynScan", found_message);
+            message = "Found SynScan mount on ";
+            message.append(resolved).append(" (HC firmware ").append(fw).append(")");
+            ALPACA_LOG_INFO("SynScan", message);
             results.push_back({resolved, "", fw});
         }
     }
