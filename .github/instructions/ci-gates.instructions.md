@@ -18,7 +18,8 @@ first review immediately (once the PR is out of draft), later pushes keep review
 removing the label stops the bot. The label is the maintainer's trust decision: the
 workflow runs with `pull_request_target` (definition always taken from `main`, so a
 fork can't alter the bot's prompt/tools), and the residual risk of the bot *reading*
-hostile PR content is accepted per-PR by whoever applies the label.
+hostile PR content is accepted per-PR by whoever applies the label. The action step sets
+`allow_fork_prs: "true"`, without which the action skips every fork PR before the label is ever checked.
 
 Trusted fork contributors are also listed in the workflow's `allowed_non_write_users`
 input (specific usernames, never `*`): without it, a fork contributor's own push to a
