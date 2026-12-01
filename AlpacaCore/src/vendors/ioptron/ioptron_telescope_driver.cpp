@@ -2958,9 +2958,6 @@ private:
         }
         void check_site() const {
             if (refresh_site || !driver.site_info_valid_) driver.ensure_site_info_cached_locked();
-            if (!driver.site_info_valid_) {
-                throw AlpacaException("Site information unavailable for Alt/Az slew", AlpacaError::ValueNotSet);
-            }
         }
         void check_not_tracking() const { driver.refuse_alt_az_slew_while_tracking_locked(who); }
     };
