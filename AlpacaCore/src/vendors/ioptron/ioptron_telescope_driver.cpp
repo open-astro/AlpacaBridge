@@ -650,7 +650,6 @@ public:
             site_latitude_known_ = site_longitude_known_ = false;
             guide_rate_valid_ = false;
             altitude_limit_deg_.reset();
-            meridian_treatment_.clear();
             altitude_limit_warning_ = kNoLimitWarning;
             utc_offset_.clear();
             clock_sync_connect_pass_done_ = false;
@@ -718,11 +717,7 @@ public:
             prefetch_site_locked(gut_reply ? &*gut_reply : nullptr);
             read_guide_rate_locked();
             read_mount_limits_locked();
-            try {
-                mount_info_ = protocol.get_mount_info();
-            } catch (const std::exception& e) {
-                ALPACA_LOG_DEBUG("iOptron", "Mount info unavailable on connect: " + std::string(e.what()));
-            }
+            mount_info_ = protocol.get_mount_info();  // a failed identity query returns an empty record
             // The reads above log and carry on when they fail; a cable pulled during them lost
             // the link (the wrapper released the port), so this Connect fails rather than
             // publishing a mount that is gone. The reason goes with the failure and is not kept.
@@ -796,7 +791,6 @@ public:
         site_latitude_known_ = site_longitude_known_ = false;
         guide_rate_valid_ = false;
         altitude_limit_deg_.reset();
-        meridian_treatment_.clear();
         altitude_limit_warning_ = kNoLimitWarning;
         utc_offset_.clear();
         polled_.reset();  // the poll was joined above
@@ -4155,10 +4149,9 @@ private:
                                                                                : "; GOTOs are refused"));
         }
         try {
-            meridian_treatment_ = protocol.send_command(":GMT");
-            ALPACA_LOG_INFO("iOptron", "Mount meridian treatment (:GMT#): " + meridian_treatment_);
+            const std::string treatment = protocol.send_command(":GMT");
+            ALPACA_LOG_INFO("iOptron", "Mount meridian treatment (:GMT#): " + treatment);
         } catch (const std::exception& e) {
-            meridian_treatment_.clear();
             ALPACA_LOG_WARN("iOptron", std::string("Meridian treatment (:GMT#) unavailable on connect: ") + e.what());
         }
         // Issue #2769: the hand controller can lower the maximum slewing speed; the GOTO deadline uses it. :GSR#
@@ -4994,7 +4987,6 @@ private:
     // Issue #2766, under mutex_: the mount's own limits, read once at connect (:GAL#, :GMT#) and never written. Empty
     // when the read failed: "not verified", never "limit OK".
     std::optional<int> altitude_limit_deg_;
-    std::string meridian_treatment_;
     // Issue #2766: the Description's warning, lock-free (get_description() takes no driver lock): kNoLimitWarning,
     // kLimitNotRead, or the low limit in degrees.
     static constexpr int kNoLimitWarning = 1000;

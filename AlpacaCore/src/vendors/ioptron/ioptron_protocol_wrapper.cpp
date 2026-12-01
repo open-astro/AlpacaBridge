@@ -1488,7 +1488,8 @@ MountInfo iOptronProtocolWrapper::get_mount_info() {
                             response == "0069" || response == "0071" ||
                             response == "0072" || response == "0121" ||
                             response == "0122");
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        ALPACA_LOG_DEBUG("iOptron", "Mount info unavailable: " + std::string(e.what()));
     }
     return info;
 }

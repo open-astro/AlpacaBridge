@@ -5952,6 +5952,33 @@ std::function<bool(const std::string&)> starts_with(std::string prefix) {
 
 }  // namespace
 
+TEST_CASE("iOptron connect survives an unavailable mount identity, UTC and meridian treatment",
+          "[ioptron][telescope][unit][fake][send-fault]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    const std::string name = driver->get_name();
+    REQUIRE(name != "iOptron Telescope");
+    driver->set_connected(false);
+
+    IoptronSendFault fault(EHOSTUNREACH, [](const std::string& command) {
+        return command == ":MountInfo#" || command == ":GUT#" || command == ":GMT#";
+    });
+    fault.arm();
+    REQUIRE_NOTHROW(driver->set_connected(true));
+    CHECK(driver->get_connected());
+    CHECK(driver->get_name() == "iOptron Telescope");
+    require_alpaca_error([&] { (void)driver->get_utc_date(); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(fault.failed() >= 3);
+    driver->set_connected(false);
+    fault.disarm();
+    driver->set_connected(true);
+    CHECK(driver->get_name() == name);
+    CHECK_NOTHROW((void)driver->get_utc_date());
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron unconfirmed GOTO reports a failed status read and whether its stop reached the mount",
           "[ioptron][telescope][unit][fake][send-fault]") {
     FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
