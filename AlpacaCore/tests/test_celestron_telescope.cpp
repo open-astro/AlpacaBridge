@@ -3650,6 +3650,54 @@ TEST_CASE("Celestron Telescope Driver - enabling Tracking while parked is refuse
     CHECK_FALSE(driver->get_tracking());
 }
 
+// #3109: Park stops tracking, then reads the landing with mutex_ free before it publishes AtPark. A Tracking = true
+// that passes the parked check in that gap (parking_ is allowed) sends its T write after Park's T 0, so the mount
+// tracks while AtPark is true. The position hold armed at Park's T write keeps that gap open in real time.
+TEST_CASE("Celestron Telescope Driver - Tracking enabled while Park reads its landing leaves tracking off at AtPark",
+          "[celestron][telescope][fake][mount-model][unit]") {
+    ModelledNexStar rig;
+    *rig.now = std::chrono::system_clock::now();
+    const double park_ra = std::fmod(rig.handset.motion()->lst_hours() + 18.0, 24.0);
+    REQUIRE(rig.ask("s" + ModelledNexStar::pair_of(park_ra * 15.0, -45.0)) == "#");
+    alpacacore::test::FakeMountServer server(rig.handset.responder());
+    REQUIRE(server.ok());
+    alpacacore::vendor::celestron::ConnectionInfo conn;
+    conn.type = alpacacore::vendor::celestron::ConnectionType::Network;
+    conn.host = "127.0.0.1";
+    conn.tcp_port = server.port();
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope_with_site(
+        0, conn, -33.856784, 151.215297, 42.0, /*sync_time_on_connect=*/true,
+        alpacacore::vendor::celestron::CelestronAlignmentSetting::Auto, rig.task_clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    if (driver->get_at_park()) driver->unpark();
+    driver->set_tracking(true);
+    rig.handset.e_hold_after_tracking_ms.store(2000);  // Park's T 0 arms it; the landing read after it is held
+    driver->park();
+    // A watcher, not the stepping loop: a getter in that loop can wait for the held exchange.
+    std::atomic<bool> enabled_in_hold{false};
+    std::future<void> enable = std::async(std::launch::async, [&] {
+        const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (rig.handset.e_hold_entered.load() == 0) {
+            if (std::chrono::steady_clock::now() > give_up) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        enabled_in_hold.store(true);
+        driver->set_tracking(true);
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!driver->get_at_park() && std::chrono::steady_clock::now() < deadline) {
+        if (!rig.task_clock.wait_for_waiters(2, std::chrono::milliseconds(20))) continue;
+        rig.advance(std::chrono::seconds(1));
+        rig.task_clock.advance(std::chrono::seconds(1));
+        REQUIRE(rig.task_clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    }
+    REQUIRE_NOTHROW(enable.get());
+    REQUIRE(enabled_in_hold.load());  // the hold was reached, so Tracking = true ran inside Park's landing reads
+    REQUIRE(driver->get_at_park());
+    CHECK(rig.ask("t") == std::string("\x00#", 2));  // the handset is not tracking
+    CHECK_FALSE(driver->get_tracking());
+}
+
 // Decision 0022 rule 3: landing detection polls the device and never reads a hold window. The blocking
 // SlewToCoordinates waited out the 8 s Slewing hold before it asked the hand controller, so a short GOTO landed at
 // once and the RA motor stood still (CGX-L fw 7.18 stops it after a GOTO until the T write) for the rest of the hold:
