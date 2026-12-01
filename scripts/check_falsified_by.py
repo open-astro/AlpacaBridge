@@ -652,6 +652,11 @@ TEST_CASE("Con" "cat", "[a]" "[b]") { }
     check("existing case accepted", not evaluate({}, [("Old", prod, "x y z")], [], always, {"Old": set()}))
     errs = evaluate({}, [("Ghost", prod, "x y z")], [], always, {"Old": set()})
     check("stale line with no new cases", len(errs) == 1 and "Ghost" in errs[0])
+    # The template's `- None: <reason>` line: fine with no new case, an error for each new case.
+    entries, errs = parse_body("## Falsified by\n\n- None: docs-only change\n\n## Decision records\n- None\n")
+    check("template none line, no new cases", not evaluate({}, entries, errs, always))
+    errs = evaluate({"A": set()}, entries, errs, always)
+    check("template none line beside a new case", len(errs) == 1 and "'A'" in errs[0])
     errs = evaluate({"A": set()}, [("A", prod, "x y z")], ["malformed line"], always)
     check("body errors carried", errs == ["malformed line"])
 

@@ -20,6 +20,11 @@ the check with no edit here:
   * The `## Verification` section holds a fenced code block or an inline code
     span with a space in it (a command such as `ctest -R x`): prose alone
     does not tell a reviewer what to run.
+  * In the `## Falsified by` section a `None` line (no test case added or
+    renamed) carries a reason of at least two words after it, such as
+    `- None: docs-only change`; a bare `None` fails. The case lines themselves
+    are checked by check_falsified_by.py. A trailing colon on a heading is
+    ignored (`## Falsified by:` is that section).
   * Every other section holds at least one line of its own: not blank, not a
     bare `-` or `>` marker, and not a line copied unchanged from the template's
     placeholder text in that section.
@@ -57,6 +62,9 @@ LINK_TARGET = r"(?:#\d+|open-astro/AlpacaBridge#\d+|https://github\.com/open-ast
 PART_OF_RE = re.compile(r"\bpart of #\d+", re.I)
 CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 COMMAND_SECTIONS = ("verification",)
+# "None" alone says nothing; these sections need the reason after it
+REASON_SECTIONS = ("falsified by",)
+NONE_LINE_RE = re.compile(r"^(?:[-*]\s*)?none\b[\s:.,;-]*(.*)$", re.I)
 
 
 def sections(text):
@@ -70,14 +78,15 @@ def sections(text):
         m = None if in_fence else HEADING_RE.match(line)
         if m:
             title = m.group(1)
-            out.append((" ".join(title.lower().split()), title, []))
+            out.append((norm(title), title, []))
         elif out:
             out[-1][2].append(line.strip())
     return out
 
 
 def norm(text):
-    return " ".join(text.lower().split())
+    # a trailing colon is dropped: check_falsified_by.py accepts "## Falsified by:"
+    return " ".join(text.lower().split()).rstrip(":").rstrip()
 
 
 def section_comments(template):
@@ -162,6 +171,10 @@ def check(body, template):
             problem = link_problem(title, own, raw)
             if problem:
                 errors.append(problem)
+        if key in REASON_SECTIONS and any(
+                (m := NONE_LINE_RE.match(line)) and len(m.group(1).split()) < 2 for line in own):
+            errors.append("section '## %s' says None with no reason: write the reason after it, for example"
+                          " `- None: docs-only change`" % title)
         if key in COMMAND_SECTIONS and not has_command(lines):
             errors.append("section '## %s' has no command: add the exact commands you ran, as a fenced"
                           " code block (with their output) or inline code such as `ctest -R <test>`" % title)
@@ -270,6 +283,22 @@ def self_test():
     expect(check(filled, real) == [], "filled real template with no Checklist rejected: %r" % check(filled, real))
     expect(check(filled + "\n## Checklist\n- [x] old item\n", real) == [],
            "filled real template with a leftover Checklist rejected: %r" % check(filled + "\n## Checklist\n- [x] old item\n", real))
+    # Falsified by: required; "None" needs a reason, a real case line passes
+    expect(any("missing" in e and "Falsified by" in e for e in check(
+        "\n".join("## %s\n%s\n" % (t, b) for t, b in re.findall(r"## (.+)\n(.*)\n", filled) if t != "Falsified by"), real)),
+        "body without a Falsified by section accepted")
+    def with_falsified(text, heading="Falsified by"):
+        return re.sub(r"## Falsified by\nReal text\.\n", lambda _: "## %s\n%s\n" % (heading, text), filled)
+    for bad in ("- None", "None", "None.", "- none:", "* None -", "- None: docs"):
+        expect(any("Falsified by" in e and "reason" in e for e in check(with_falsified(bad), real)),
+               "Falsified by %r accepted" % bad)
+    expect(any("Falsified by" in e for e in check(with_falsified("-"), real)), "Falsified by '-' accepted")
+    for ok in ("- None: docs-only change", "None: CI-only, the self-tests cover it",
+               '- "Gemini focuser - move beyond max_step throws InvalidValue": '
+               "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp:212 delete the range check"):
+        expect(check(with_falsified(ok), real) == [], "Falsified by %r rejected: %r" % (ok, check(with_falsified(ok), real)))
+    expect(check(with_falsified("- None: docs-only change", "Falsified by:"), real) == [],
+           "'## Falsified by:' heading (the colon form check_falsified_by.py accepts) rejected")
     old_style = "Closes #1.\n\n## Summary\n- x\n\n## Validation\n- y\n\n## Falsified by:\n- z\n"
     expect(len(check(old_style, real)) >= 6, "Summary/Validation body accepted: %r" % check(old_style, real))
 

@@ -219,7 +219,7 @@ entry.
    template's feature labels `**Problem**` (the fragments no release carries yet), `**Proposed
    change**` (cut X.Y.Z by this skill) and `**Alternatives considered**`, each with content, plus
    `Refs #N` for a release or tracking issue when one exists ("No issue exists" alone fails the
-   check); the checks this skill ran, as commands with their results in a fenced block, under
+   check); `- None: release PR, no test case added` under **Falsified by**; the checks this skill ran, as commands with their results in a fenced block, under
    **Verification**. Check it with
    `python3 scripts/check_pr_template.py --body-file <file>`. Do not go through `/submit-pr`'s
    release question; this skill already did that work.
