@@ -3097,6 +3097,7 @@ private:
         const Wire protocol = wire();
         GotoReply reply = GotoReply::Refused;
         bool moving_before = true;
+        bool goto_attempted = false;
         try {
             moving_before = mount_moving_before_goto_locked();
             protocol.set_target_ra(ra);
@@ -3105,9 +3106,12 @@ private:
             // and not from an initiator whose body waited for mutex_.
             slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
             goto_seen_stopped_ = false;  // a stop seen while the body waited predates this GOTO
+            goto_attempted = true;
             reply = protocol.slew_to_ra_dec();
         } catch (...) {
-            // A dispatch that failed (the synchronous initiators throw it on): no GOTO went out.
+            // An unplug can lose the reply after firmware accepted :MS1#. A target write by itself
+            // cannot move the mount. Keep the distinction after the body clears its slew flags.
+            if (goto_attempted && link_lost()) relink_stop_pending_ = true;
             slew_in_progress_ = false;
             clear_slew_hold_locked();
             throw;
@@ -3121,7 +3125,10 @@ private:
             try {
                 confirmed = unanswered_goto_confirmed_locked(moving_before, stop_sent);
             } catch (...) {
-                slew_in_progress_ = false;  // a link lost during the confirmation
+                // The command got as far as its reply. If confirming or stopping it lost the link,
+                // the next Connect must send its stop before it queries the mount.
+                if (link_lost()) relink_stop_pending_ = true;
+                slew_in_progress_ = false;
                 clear_slew_hold_locked();
                 throw;
             }
