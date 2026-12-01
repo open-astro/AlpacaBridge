@@ -163,6 +163,7 @@ std::string probe_ioptron_network(const std::string& host, int port, int timeout
             break;
         }
         char ch = 0;
+        // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): connect_tcp released its resolver lock on return
         ssize_t r = read(fd, &ch, 1);
         if (r == 1) {
             resp[total++] = ch;
