@@ -1010,6 +1010,24 @@ TEST_CASE("iOptron polled state - a status read inside the Tracking read-back wi
     CHECK(driver.get_tracking_rate() == 0);
 }
 
+TEST_CASE("iOptron AbortSlew sends its stop before asking whether an unseeded mount is parked",
+          "[ioptron][telescope][polled]") {
+    auto rig = make_tcp_rig();
+    auto& mount = rig.fake();
+    mount.set_fail_reads(true);
+    static_cast<void>(rig.connect());
+    REQUIRE(rig.driver().get_connected());
+    mount.set_fail_reads(false);
+    mount.set_system_status(6);
+    const auto count_before = mount.commands().size();
+
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver().abort_slew(); }) == AlpacaError::InvalidWhileParked);
+    const auto commands = mount.commands();
+    REQUIRE(commands.size() >= count_before + 2);
+    CHECK(commands[count_before] == ":Q#");
+    CHECK(commands[count_before + 1] == ":GLS#");
+}
+
 // Decision 0010 rule 8 and open choice 4: a connect whose first status, position and Alt/Az reads all fail still
 // connects (the seed publishes a frame with nothing known), and the getters say "not available" with DriverException,
 // never InvalidOperation, until a poll answers.
