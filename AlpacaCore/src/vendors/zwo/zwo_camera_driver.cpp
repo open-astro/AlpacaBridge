@@ -1585,18 +1585,11 @@ private:
 
     bool adjust_roi_size_locked(int requested_width, int requested_height, int bin, int& adjusted_width,
                                 int& adjusted_height) const {
-        if (!camera_info_valid_) {
-            return false;
-        }
-        if (requested_width <= 0 || requested_height <= 0) {
-            return false;
-        }
-
-        int max_width = camera_info_.max_width / bin;
-        int max_height = camera_info_.max_height / bin;
-        if (requested_width > max_width || requested_height > max_height) {
-            return false;
-        }
+        // Both callers have sensor metadata. Validated frame requests fit the sensor, and a bin change
+        // requests the full binned sensor. An SDK reporting no usable, aligned pixels still refuses the ROI.
+        if (requested_width <= 0 || requested_height <= 0) return false;
+        const int max_width = camera_info_.max_width / bin;
+        const int max_height = camera_info_.max_height / bin;
 
         const int candidate_width = align_roi_dimension(requested_width, 8, max_width);
         const int candidate_height = align_roi_dimension(requested_height, 2, max_height);

@@ -1159,3 +1159,29 @@ TEST_CASE("ZWO C API - the camera index factory binds the requested SDK slot ind
     driver->set_connected(false);
     CHECK_NOTHROW(fz::reset());
 }
+
+TEST_CASE("ZWO C API - an ASI property timeout after discovery leaves the camera connected without sensor geometry",
+          "[zwo][camera][c-api]") {
+    fz::reset();
+    auto& camera = add_camera(42, "ASI2600MM Pro", 0x20);
+    camera.controls.push_back(make_caps(ASI_EXPOSURE, "Exposure", 1, 1000000, 10000));
+    auto driver = alpacacore::vendor::zwo::create_zwo_camera_by_index(6, 0);
+    // Discovery sees the camera. The by-id refresh after its open cannot read that same SDK slot.
+    fz::asi().script("ASIGetCameraProperty", {fz::kPass, ASI_ERROR_TIMEOUT});
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_camera_x_size() == 0);
+    CHECK(driver->get_camera_y_size() == 0);
+    CHECK(driver->get_sensor_name().empty());
+    CHECK(driver->get_max_adu() == 0);
+    CHECK(fz::asi().count("ASISetROIFormat") == 0);
+    CHECK(error_code_of([&] { driver->start_exposure(0.01, true); }) == AlpacaError::InvalidValue);
+    CHECK(fz::asi().count("ASIStartExposure") == 0);
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(driver->get_camera_x_size() == 64);
+    CHECK(driver->get_camera_y_size() == 32);
+    CHECK(fz::asi().count("ASISetROIFormat") == 1);
+    driver->set_connected(false);
+    CHECK_NOTHROW(fz::reset());
+}
