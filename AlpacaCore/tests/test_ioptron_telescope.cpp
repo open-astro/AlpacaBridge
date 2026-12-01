@@ -6024,7 +6024,7 @@ TEST_CASE("iOptron motion bound - a deadline stop the mount ignored once is sent
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(12.0, 20.0));
     REQUIRE(wait_for_goto_dispatch(mount));
-    REQUIRE(mount.moving());
+    REQUIRE(wait_until([&] { return mount.moving(); }, std::chrono::seconds(5)));
     REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
     clock.advance(std::chrono::seconds(77));
     REQUIRE(wait_until([&] { return mount.count(":Q#") == 1; }));
