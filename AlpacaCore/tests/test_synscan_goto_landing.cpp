@@ -755,6 +755,25 @@ TEST_CASE("SynScan GOTO landing - a landing that never converges is bounded and 
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan GOTO landing - a zero RA guide rate leaves a residual without starting a motor nudge",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    LandingWarnCounter counter;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->growing = true;  // the corrected GOTO lands another offset east, so a residual survives it
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_guide_rate_right_ascension(0.0);
+    REQUIRE_NOTHROW(run_virtual_on_own_thread(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }));
+    CHECK(st->goto_count.load() == 2);
+    CHECK(st->nudge_starts.load() == 0);
+    CHECK(counter.warns.load() == 1);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan GOTO landing - an async landing that never converges is bounded and reported (#880)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;
