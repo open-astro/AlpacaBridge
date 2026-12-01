@@ -19,16 +19,22 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "fake_gphoto_c_api.h"
 
 namespace fixture = alpacacore::test::gphoto_c_api;
@@ -109,6 +115,8 @@ TEST_CASE("GPhoto SDK wrapper detects cameras and releases failed initialization
     const int second = wrapper.open_camera("Fake Canon", "usb:001,003");
     const CloseCamera close_second{wrapper, second};
     CHECK(first != second);
+    CHECK(first >= 0);  // the driver reads a negative handle as no camera
+    CHECK(second >= 0);
     CHECK(wrapper.get_camera_summary(first) == "Nikon summary");
     CHECK(wrapper.get_camera_summary(second) == "Canon summary");
     fixture::fail_next(fixture::Call::CameraSummary, GP_ERROR);
@@ -270,6 +278,7 @@ TEST_CASE("GPhoto SDK wrapper bounds event timeouts and preserves the hold after
     wrapper.drain_events(handle, 1h);
     CHECK(device.last_timeout_ms > 0);
     CHECK(device.last_timeout_ms <= std::chrono::duration_cast<std::chrono::milliseconds>(1h).count());
+    CHECK(device.last_timeout_ms >= std::chrono::duration_cast<std::chrono::milliseconds>(1h - 5s).count());
     CHECK(fixture::sleep_calls() == 1);
 }
 
@@ -313,4 +322,86 @@ TEST_CASE("GPhoto SDK wrapper retries context creation and releases live cameras
     REQUIRE(WIFEXITED(status));
     const int exit_code = WEXITSTATUS(status);
     CHECK(exit_code == EXIT_SUCCESS);
+}
+
+// Mutation-testing gaps (#2959).
+TEST_CASE("GPhoto SDK wrapper lists no camera on an empty bus", "[gphoto][c-api]") {
+    fixture::reset({});
+    CHECK(GPhotoSDKWrapper::instance().enumerate_cameras().empty());
+    CHECK(fixture::resources().detection_lists == 0);
+}
+
+TEST_CASE("GPhoto SDK wrapper names the failed stage of an open", "[gphoto][c-api]") {
+    using Catch::Matchers::ContainsSubstring;
+    fixture::reset({{"Fake Nikon", "usb:001,002", "Nikon summary"}});
+    auto& wrapper = GPhotoSDKWrapper::instance();
+    const std::pair<fixture::Call, const char*> stages[] = {
+        {fixture::Call::CameraNew, "gp_camera_new failed"},
+        {fixture::Call::AbilitiesNew, "gp_abilities_list_new failed"},
+        {fixture::Call::AbilitiesLoad, "gp_abilities_list_load failed"},
+        {fixture::Call::GetAbilities, "gp_abilities_list_get_abilities failed"},
+        {fixture::Call::SetAbilities, "gp_camera_set_abilities failed"},
+        {fixture::Call::PortListNew, "gp_port_info_list_new failed"},
+        {fixture::Call::PortListLoad, "gp_port_info_list_load failed"},
+        {fixture::Call::GetPortInfo, "gp_port_info_list_get_info failed"},
+        {fixture::Call::SetPortInfo, "gp_camera_set_port_info failed"},
+        {fixture::Call::CameraInit, "gp_camera_init failed"},
+    };
+    for (const auto& [stage, text] : stages) {
+        CAPTURE(text);
+        fixture::fail_next(stage, GP_ERROR);
+        CHECK_THROWS_WITH(wrapper.open_camera("Fake Nikon", "usb:001,002"), ContainsSubstring(text));
+    }
+}
+
+TEST_CASE("GPhoto SDK wrapper returns every choice of a long list", "[gphoto][c-api]") {
+    fixture::reset({{"Fake Nikon", "usb:001,002", "Nikon summary"}});
+    std::vector<std::optional<std::string>> choices;
+    std::vector<std::string> expected;
+    for (int i = 0; i < 50; ++i) {  // longer than the 42 a mutant cut it to; Nikon shutter lists are this long
+        choices.emplace_back(std::to_string(i));
+        expected.push_back(std::to_string(i));
+    }
+    fixture::device("usb:001,002").widgets["shutterspeed2"] =
+        fixture::Widget{GP_WIDGET_MENU, std::optional<std::string>{"0"}, choices};
+    auto& wrapper = GPhotoSDKWrapper::instance();
+    const int handle = wrapper.open_camera("Fake Nikon", "usb:001,002");
+    const CloseCamera close_at_exit{wrapper, handle};
+
+    CHECK(wrapper.get_choices(handle, "shutterspeed2") == expected);
+}
+
+TEST_CASE("GPhoto SDK wrapper logs a failed delete of a captured or stale file, and only then", "[gphoto][c-api]") {
+    using namespace std::chrono_literals;
+    fixture::reset({{"Fake Nikon", "usb:001,002", "Nikon summary"}});
+    auto& device = fixture::device("usb:001,002");
+    auto& wrapper = GPhotoSDKWrapper::instance();
+    const int handle = wrapper.open_camera("Fake Nikon", "usb:001,002");
+    const CloseCamera close_at_exit{wrapper, handle};
+    std::vector<std::string> debug;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Debug,
+                                       [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                           if (level == alpacacore::logging::LogLevel::Debug)
+                                               debug.emplace_back(message);
+                                       });
+    const auto logged = [&](const std::string& text) {
+        return std::count_if(debug.begin(), debug.end(),
+                             [&](const std::string& m) { return m.find(text) != std::string::npos; });
+    };
+
+    (void)wrapper.capture_and_download(handle);
+    CHECK(logged("Failed to delete captured file") == 0);
+    fixture::fail_next(fixture::Call::FileDelete, GP_ERROR);
+    (void)wrapper.capture_and_download(handle);
+    CHECK(logged("Failed to delete captured file") == 1);
+
+    REQUIRE(device.image.present);  // the failed delete left it on the card
+    device.events.push_back({GP_EVENT_FILE_ADDED, true});
+    wrapper.drain_events(handle, 0ms);
+    CHECK(logged("Failed to delete stale file") == 0);
+    device.image.present = true;
+    device.events.push_back({GP_EVENT_FILE_ADDED, true});
+    fixture::fail_next(fixture::Call::FileDelete, GP_ERROR);
+    wrapper.drain_events(handle, 0ms);
+    CHECK(logged("Failed to delete stale file") == 1);
 }
