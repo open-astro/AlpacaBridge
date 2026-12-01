@@ -345,7 +345,8 @@ TEST_CASE("iOptron iFR reversed Sync preserves the serial failure when the cable
     fake.unplug();
     REQUIRE(waiting);
     std::string message;
-    CHECK(alpacacore::test::error_code_of([&] { sync.get(); }, &message) == static_cast<int>(AlpacaError::NotConnected));
+    CHECK(alpacacore::test::error_code_of([&] { sync.get(); }, &message) ==
+          static_cast<int>(AlpacaError::NotConnected));
     CHECK(message.find("iFR serial link lost (errno ") != std::string::npos);
     CHECK_FALSE(driver->get_connected());
 }

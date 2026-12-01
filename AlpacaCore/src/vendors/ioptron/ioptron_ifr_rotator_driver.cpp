@@ -286,8 +286,8 @@ public:
                     try {
                         restore_reverse(*link);
                     } catch (const AlpacaException& ex) {
-                        ALPACA_LOG_ERROR("iOptron", std::string("iFR rotator: Reverse restore failed after Sync: ") +
-                                                       ex.what());
+                        ALPACA_LOG_ERROR("iOptron",
+                                         std::string("iFR rotator: Reverse restore failed after Sync: ") + ex.what());
                     }
                     throw;
                 }
