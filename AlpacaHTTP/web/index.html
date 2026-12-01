@@ -203,6 +203,16 @@
                           <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
                       </div>
                       <div class="form-group">
+                          <label for="ioptron-move-axis-time-limit">MoveAxis time limit (s):</label>
+                          <input type="number" id="ioptron-move-axis-time-limit" name="ioptronMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60">
+                          <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
+                      </div>
+                      <div class="form-group">
+                          <label for="ioptron-max-sync-offset">Sync limit (degrees):</label>
+                          <input type="number" id="ioptron-max-sync-offset" name="ioptronMaxSyncOffsetDegrees" data-config-key="maxSyncOffsetDegrees" min="1" max="30" step="any" placeholder="5">
+                          <small>1 to 30 degrees; empty means 5. A Sync that would move the pointing farther than this is refused.</small>
+                      </div>
+                      <div class="form-group">
                           <label for="ioptron-accept-low-altitude-limit">
                               <input type="checkbox" id="ioptron-accept-low-altitude-limit" name="ioptronAcceptLowAltitudeLimit" data-config-key="acceptLowAltitudeLimit">
                               Accept a low altitude limit
@@ -461,6 +471,16 @@
                         </label>
                         <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
                     </div>
+                    <div class="form-group">
+                        <label for="synscan-move-axis-time-limit">MoveAxis time limit (s):</label>
+                        <input type="number" id="synscan-move-axis-time-limit" name="synscanMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60">
+                        <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="synscan-max-sync-offset">Sync limit (degrees):</label>
+                        <input type="number" id="synscan-max-sync-offset" name="synscanMaxSyncOffsetDegrees" data-config-key="maxSyncOffsetDegrees" min="1" max="30" step="any" placeholder="5">
+                        <small>1 to 30 degrees; empty means 5. A Sync that would move the pointing farther than this is refused.</small>
+                    </div>
                 </div>
 
                 <!-- Sky-Watcher via EQMOD (direct motor controller) Configuration -->
@@ -592,6 +612,16 @@
                             Allow raw motion commands
                         </label>
                         <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="skywatcher-move-axis-time-limit">MoveAxis time limit (s):</label>
+                        <input type="number" id="skywatcher-move-axis-time-limit" name="skywatcherMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60">
+                        <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="skywatcher-max-sync-offset">Sync limit (degrees):</label>
+                        <input type="number" id="skywatcher-max-sync-offset" name="skywatcherMaxSyncOffsetDegrees" data-config-key="maxSyncOffsetDegrees" min="1" max="30" step="any" placeholder="5">
+                        <small>1 to 30 degrees; empty means 5. A Sync that would move the pointing farther than this is refused.</small>
                     </div>
                 </div>
 
@@ -786,6 +816,16 @@
                           </label>
                           <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
                       </div>
+                      <div class="form-group">
+                          <label for="onstep-move-axis-time-limit">MoveAxis time limit (s):</label>
+                          <input type="number" id="onstep-move-axis-time-limit" name="onstepMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60">
+                          <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
+                      </div>
+                      <div class="form-group">
+                          <label for="onstep-max-sync-offset">Sync limit (degrees):</label>
+                          <input type="number" id="onstep-max-sync-offset" name="onstepMaxSyncOffsetDegrees" data-config-key="maxSyncOffsetDegrees" min="1" max="30" step="any" placeholder="5">
+                          <small>1 to 30 degrees; empty means 5. A Sync that would move the pointing farther than this is refused.</small>
+                      </div>
                   </div>
                 </div>
 
@@ -830,6 +870,16 @@
                             </label>
                             <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
                         </div>
+                        <div class="form-group">
+                            <label for="celestron-move-axis-time-limit">MoveAxis time limit (s):</label>
+                            <input type="number" id="celestron-move-axis-time-limit" name="celestronMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60">
+                            <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="celestron-max-sync-offset">Sync limit (degrees):</label>
+                        <input type="number" id="celestron-max-sync-offset" name="celestronMaxSyncOffsetDegrees" data-config-key="maxSyncOffsetDegrees" min="1" max="30" step="any" placeholder="5">
+                        <small>1 to 30 degrees; empty means 5. A Sync that would move the pointing farther than this is refused.</small>
                     </div>
 
                     <div class="form-group">
@@ -933,6 +983,16 @@
                         <input type="number" id="bisque-focal-length" name="bisqueFocalLength" data-config-key="focalLength" data-config-fill="manual" min="0" step="1" placeholder="3454">
                         <small>Optional. Some clients may ignore this value.</small>
                     </div>
+                    <div class="form-group">
+                        <label for="bisque-move-axis-time-limit">MoveAxis time limit (s):</label>
+                        <input type="number" id="bisque-move-axis-time-limit" name="bisqueMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60">
+                        <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="bisque-max-sync-offset">Sync limit (degrees):</label>
+                        <input type="number" id="bisque-max-sync-offset" name="bisqueMaxSyncOffsetDegrees" data-config-key="maxSyncOffsetDegrees" min="1" max="30" step="any" placeholder="5">
+                        <small>1 to 30 degrees; empty means 5. A Sync that would move the pointing farther than this is refused.</small>
+                    </div>
                 </div>
 
                 <!-- ZWO Configuration -->
@@ -1027,6 +1087,16 @@
                                 Allow raw motion commands
                             </label>
                             <small>Let CommandBlind, CommandBool and CommandString send commands that move the mount or change its limits, site or time. Off (the default), only the mount's read commands pass. Leave it off unless a script you trust needs it.</small>
+                        </div>
+                        <div class="form-group">
+                            <label for="zwo-mount-move-axis-time-limit">MoveAxis time limit (s):</label>
+                            <input type="number" id="zwo-mount-move-axis-time-limit" name="zwoMountMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60">
+                            <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
+                        </div>
+                        <div class="form-group">
+                            <label for="zwo-mount-max-sync-offset">Sync limit (degrees):</label>
+                            <input type="number" id="zwo-mount-max-sync-offset" name="zwoMountMaxSyncOffsetDegrees" data-config-key="maxSyncOffsetDegrees" min="1" max="30" step="any" placeholder="5">
+                            <small>1 to 30 degrees; empty means 5. A Sync that would move the pointing farther than this is refused.</small>
                         </div>
                     </div>
 

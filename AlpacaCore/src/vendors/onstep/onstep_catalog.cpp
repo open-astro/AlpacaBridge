@@ -92,6 +92,7 @@ void register_onstep_factory(DeviceCatalog& catalog) {
             telescope->set_site_elevation(*elevation);
         }
         telescope->set_allow_raw_motion_commands(config.get(kOnStepAllowRawMotionCommands));
+        apply_motion_limit_settings(*telescope, config);  // #2642
         return telescope;
     };
     catalog.add(std::move(factory));

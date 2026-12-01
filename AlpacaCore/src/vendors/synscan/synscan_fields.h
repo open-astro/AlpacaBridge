@@ -18,6 +18,7 @@
 // compiles in every build (including vendors-OFF).
 
 #include <alpacacore/catalog/device_catalog.h>
+#include <alpacacore/catalog/motion_limit_fields.h>
 
 #include <cstdint>
 #include <string>
@@ -80,7 +81,8 @@ inline const std::vector<FieldRef>& synscan_telescope_fields() {
                                               kSynScanAlignmentMode.ref(),     kSynScanSiteLatitude.ref(),
                                               kSynScanSiteLongitude.ref(),     kSynScanSiteElevation.ref(),
                                               kSynScanSyncTimeOnConnect.ref(), kSynScanApertureDiameter.ref(),
-                                              kSynScanFocalLength.ref(),       kSynScanAllowRawMotionCommands.ref()};
+                                              kSynScanFocalLength.ref(),       kSynScanAllowRawMotionCommands.ref(),
+                                              kMoveAxisTimeLimitField.ref(),   kSyncOffsetLimitField.ref()};
     return fields;
 }
 

@@ -18,6 +18,7 @@
 // compiles in every build (including vendors-OFF).
 
 #include <alpacacore/catalog/device_catalog.h>
+#include <alpacacore/catalog/motion_limit_fields.h>
 
 #include <cstdint>
 #include <string>
@@ -94,7 +95,9 @@ inline const std::vector<FieldRef>& onstep_telescope_fields() {
                                               kOnStepSyncTimeOnConnect.ref(),
                                               kOnStepApertureDiameter.ref(),
                                               kOnStepFocalLength.ref(),
-                                              kOnStepAllowRawMotionCommands.ref()};
+                                              kOnStepAllowRawMotionCommands.ref(),
+                                              kMoveAxisTimeLimitField.ref(),
+                                              kSyncOffsetLimitField.ref()};
     return fields;
 }
 

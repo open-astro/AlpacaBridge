@@ -936,7 +936,9 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SkyWatcher t
                                                       "backlashEnabledRA",
                                                       "backlashStepsDec",
                                                       "backlashEnabledDec",
-                                                      "allowRawMotionCommands"};
+                                                      "allowRawMotionCommands",
+                                                      "moveAxisTimeLimitSeconds",
+                                                      "maxSyncOffsetDegrees"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -1592,7 +1594,9 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the OnStep teles
                                                       "syncTimeOnConnect",
                                                       "apertureDiameter",
                                                       "focalLength",
-                                                      "allowRawMotionCommands"};
+                                                      "allowRawMotionCommands",
+                                                      "moveAxisTimeLimitSeconds",
+                                                      "maxSyncOffsetDegrees"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -2021,14 +2025,24 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the Celestron te
     CHECK(v->build_option == "ALPACACORE_ENABLE_CELESTRON");
     CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
 
-    const std::vector<std::string_view> expected_keys{"protocol",          "connectionType",
-                                                      "mountIndex",        "portPath",
-                                                      "baudRate",          "host",
-                                                      "tcpPort",           "responseTimeoutMs",
-                                                      "alignmentMode",     "siteLatitude",
-                                                      "siteLongitude",     "siteElevation",
-                                                      "syncTimeOnConnect", "apertureDiameter",
-                                                      "focalLength",       "allowRawMotionCommands"};
+    const std::vector<std::string_view> expected_keys{"protocol",
+                                                      "connectionType",
+                                                      "mountIndex",
+                                                      "portPath",
+                                                      "baudRate",
+                                                      "host",
+                                                      "tcpPort",
+                                                      "responseTimeoutMs",
+                                                      "alignmentMode",
+                                                      "siteLatitude",
+                                                      "siteLongitude",
+                                                      "siteElevation",
+                                                      "syncTimeOnConnect",
+                                                      "apertureDiameter",
+                                                      "focalLength",
+                                                      "allowRawMotionCommands",
+                                                      "moveAxisTimeLimitSeconds",
+                                                      "maxSyncOffsetDegrees"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -2420,14 +2434,24 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SynScan tele
     CHECK(v->build_option == "ALPACACORE_ENABLE_SYNSCAN");
     CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
 
-    const std::vector<std::string_view> expected_keys{"connectionType",    "mountIndex",
-                                                      "synscanVersion",    "portPath",
-                                                      "baudRate",          "host",
-                                                      "tcpPort",           "responseTimeoutMs",
-                                                      "alignmentMode",     "siteLatitude",
-                                                      "siteLongitude",     "siteElevation",
-                                                      "syncTimeOnConnect", "apertureDiameter",
-                                                      "focalLength",       "allowRawMotionCommands"};
+    const std::vector<std::string_view> expected_keys{"connectionType",
+                                                      "mountIndex",
+                                                      "synscanVersion",
+                                                      "portPath",
+                                                      "baudRate",
+                                                      "host",
+                                                      "tcpPort",
+                                                      "responseTimeoutMs",
+                                                      "alignmentMode",
+                                                      "siteLatitude",
+                                                      "siteLongitude",
+                                                      "siteElevation",
+                                                      "syncTimeOnConnect",
+                                                      "apertureDiameter",
+                                                      "focalLength",
+                                                      "allowRawMotionCommands",
+                                                      "moveAxisTimeLimitSeconds",
+                                                      "maxSyncOffsetDegrees"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -4116,7 +4140,7 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the iOptron devi
           std::vector<std::string>{"connectionType", "mountIndex", "portPath", "baudRate", "host", "tcpPort",
                                    "responseTimeoutMs", "siteLatitude", "siteLongitude", "siteElevation",
                                    "syncTimeOnConnect", "apertureDiameter", "focalLength", "allowRawMotionCommands",
-                                   "acceptLowAltitudeLimit"});
+                                   "acceptLowAltitudeLimit", "moveAxisTimeLimitSeconds", "maxSyncOffsetDegrees"});
     CHECK(keys_of(find_view(views, kIoptronSwitchKey)) ==
           std::vector<std::string>{"gpioChip", "pwmFrequencyHz", "ports", "powerOnState"});
     CHECK(keys_of(find_view(views, kIoptronFocuserKey)) ==
@@ -5105,3 +5129,81 @@ TEST_CASE("Builtin catalog - the remotealpaca cover calibrator factory refuses b
           nullptr);
 }
 #endif
+
+// #2642: every mount that uses the motion guards declares the MoveAxis cap (5-300 s, default 60) and the sync bound
+// (1-30 deg, default 5). The catalog refuses a value outside them from the API, never clamps it, and drops a saved one
+// to the default with a warning.
+TEST_CASE("Builtin catalog - each guarded mount declares the MoveAxis cap and sync bound settings with their ranges",
+          "[catalog][motion-limits][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    for (const DeviceKey& key :
+         {kBisqueKey, kCelestronKey, kIoptronTelescopeKey, kOnStepKey, kSkyWatcherKey, kSynScanKey, kZwoTelescopeKey}) {
+        INFO(key.vendor);
+        const DescriptorView* v = find_view(views, key);
+        REQUIRE(v != nullptr);
+        const FieldRef* cap = find_field(v->fields, "moveAxisTimeLimitSeconds");
+        REQUIRE(cap != nullptr);
+        CHECK(cap->kind == FieldRef::Kind::Int);
+        CHECK(same_scalar(cap->default_value, std::int64_t{60}));
+        CHECK(cap->min == 5.0);
+        CHECK(cap->max == 300.0);
+        const FieldRef* bound = find_field(v->fields, "maxSyncOffsetDegrees");
+        REQUIRE(bound != nullptr);
+        CHECK(bound->kind == FieldRef::Kind::Double);
+        CHECK(same_scalar(bound->default_value, 5.0));
+        CHECK(bound->min == 1.0);
+        CHECK(bound->max == 30.0);
+
+        for (const auto& [field, value] : std::vector<std::pair<std::string, ConfigValue>>{
+                 {"moveAxisTimeLimitSeconds", ConfigValue{std::int64_t{4}}},
+                 {"moveAxisTimeLimitSeconds", ConfigValue{std::int64_t{301}}},
+                 {"maxSyncOffsetDegrees", ConfigValue{0.99}},
+                 {"maxSyncOffsetDegrees", ConfigValue{30.01}}}) {
+            INFO(field);
+            DeviceConfig config;
+            config.set("connectionType", std::string{"auto"});
+            config.set(field, value);
+            const auto api = catalog.normalize(key, config, Source::Api);
+            REQUIRE(api.rejection.has_value());
+            CHECK(api.rejection->find(field + " is out of range") != std::string::npos);
+            const auto saved = catalog.normalize(key, config, Source::Persisted);
+            CHECK_FALSE(saved.config.has(field));  // dropped, so the default applies
+        }
+        DeviceConfig inside;
+        inside.set("connectionType", std::string{"auto"});
+        inside.set("moveAxisTimeLimitSeconds", std::int64_t{5});
+        inside.set("maxSyncOffsetDegrees", 30.0);
+        const auto ok = catalog.normalize(key, inside, Source::Api);
+        CHECK(ok.config.has("moveAxisTimeLimitSeconds"));
+        CHECK(ok.config.has("maxSyncOffsetDegrees"));
+    }
+}
+
+TEST_CASE("Builtin catalog - the factory injects the saved MoveAxis cap and sync bound, and the defaults when unset",
+          "[catalog][motion-limits][unit]") {
+    DeviceConfig config;
+    alpacacore::TelescopeDriver* telescope = nullptr;
+    std::unique_ptr<AlpacaDriver> owned;
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto make = [&](const DeviceKey& key, const DeviceConfig& c) {
+        owned = catalog.create(key, c, 7);
+        telescope = dynamic_cast<alpacacore::TelescopeDriver*>(owned.get());
+        REQUIRE(telescope != nullptr);
+    };
+#ifdef ALPACACORE_ENABLE_BISQUE
+    make(kBisqueKey, config);
+    CHECK(telescope->move_axis_time_limit() == std::chrono::seconds(60));
+    CHECK(telescope->max_sync_offset_degrees() == 5.0);
+    config.set("moveAxisTimeLimitSeconds", std::int64_t{20});
+    config.set("maxSyncOffsetDegrees", 12.5);
+    make(kBisqueKey, config);
+    CHECK(telescope->move_axis_time_limit() == std::chrono::seconds(20));
+    CHECK(telescope->max_sync_offset_degrees() == 12.5);
+    // A config that skipped normalize gets the validator's refusal, never a clamped value.
+    config.set("moveAxisTimeLimitSeconds", std::int64_t{301});
+    require_alpaca_error([&] { (void)catalog.create(kBisqueKey, config, 8); }, AlpacaError::InvalidValue);
+#endif
+    (void)make;
+}

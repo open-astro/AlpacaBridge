@@ -256,7 +256,8 @@ function submitHandler(scope) {
     const start = app.indexOf(marker);
     assert.ok(start >= 0, 'app.js has no device-form submit handler');
     const handler = app.slice(start + marker.length, app.indexOf('\n});\n', start) + 2);
-    const helpers = ['normalizeDeviceType', 'readOptionalNumber', 'applyOpticsMm'].map(wholeFunction).join('');
+    const helpers = ['normalizeDeviceType', 'readOptionalNumber', 'applyOpticsMm', 'applyMotionLimits']
+        .map(wholeFunction).join('');
     return new Function('scope', `with (scope) { ${helpers} return (${handler}); }`)(scope);
 }
 
