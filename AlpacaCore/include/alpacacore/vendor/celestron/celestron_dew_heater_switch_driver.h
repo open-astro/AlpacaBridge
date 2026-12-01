@@ -15,6 +15,7 @@
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -40,7 +41,7 @@ std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_numb
                                                                  util::TaskClock& clock);
 
 /// How the configuration picks the controller's port.
-enum class CelestronDewHeaterConnection {
+enum class CelestronDewHeaterConnection : std::uint8_t {
     AutoDetect,  ///< an empty or "auto" port auto-detects at connect; any other is used as given
     Manual,      ///< the port is used as given and never auto-detected
 };

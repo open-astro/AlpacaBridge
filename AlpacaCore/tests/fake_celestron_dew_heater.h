@@ -191,7 +191,7 @@ private:
     void run() {
         std::vector<std::uint8_t> buffer;
         while (!stop_.load()) {
-            struct pollfd descriptor{};
+            struct pollfd descriptor {};
             descriptor.fd = pty_.master_fd();
             descriptor.events = POLLIN;
             if (::poll(&descriptor, 1, 20) <= 0 || (descriptor.revents & POLLIN) == 0) continue;

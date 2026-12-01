@@ -131,8 +131,9 @@ bool probe_port(const std::string& port_path, CelestronDewHeaterInfo& info) {
     found.model = (*model)[0];
     try {
         found.firmware = dew::decode_version(*version);
-    } catch (const std::invalid_argument&) {
+    } catch (const std::invalid_argument& e) {
         // Too short to decode: the identity still holds, the firmware stays unknown.
+        ALPACA_LOG_DEBUG(kTag, "Firmware version from " + port_path + " not decoded: " + e.what());
     }
     info = std::move(found);
     return true;

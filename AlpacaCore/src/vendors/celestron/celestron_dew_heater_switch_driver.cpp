@@ -75,7 +75,7 @@ constexpr int kSwitchesPerHeater = 5;
 
 constexpr double kNoTemperature = -127.0;
 
-enum SwitchId : int {
+enum SwitchId : std::uint8_t {
     kHeaterPower = 0,  // per heater: id = heater * 5 + field
     kHeaterAggression = 1,
     kHeaterMode = 2,
