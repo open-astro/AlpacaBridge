@@ -3063,6 +3063,45 @@ TEST_CASE("Celestron Sync - on an unaligned hand controller the first Sync is no
     driver->set_connected(false);
 }
 
+TEST_CASE("Celestron NexStar - a disconnect at the session gate cancels a queued Connect before the handshake",
+          "[celestron][telescope][async]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    std::atomic<bool> started{false};
+    bool connecting = false;
+    using alpacacore::vendor::celestron::ClockResyncStep;
+    alpacacore::vendor::celestron::set_clock_resync_hook_for_testing(*driver, [&](ClockResyncStep step) {
+        if (step != ClockResyncStep::Gated || started.exchange(true)) return;
+        driver->connect();
+        connecting = driver->get_connecting();
+    });
+    driver->set_connected(false);
+    REQUIRE(connecting);
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 5s));
+    alpacacore::vendor::celestron::set_clock_resync_hook_for_testing(*driver, {});
+    CHECK_FALSE(driver->get_connected());
+    CHECK(st->requests.load() == 0);
+}
+
+TEST_CASE("Celestron NexStar - SlewToTargetAsync dispatches the saved target",
+          "[celestron][telescope][async]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    const auto ra = no_flip_ra_hours();
+    driver->set_target_right_ascension(ra);
+    driver->set_target_declination(20.0);
+    driver->slew_to_target_async();
+    REQUIRE(wait_until([&] { return !st->goto_text().empty(); }, 5s));
+    CHECK(driver->get_target_right_ascension() == ra);
+    CHECK(driver->get_target_declination() == 20.0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron Sync - an aligned hand controller bounds even its first Sync",
           "[celestron][telescope][async][goto-safety]") {
     auto st = make_handset();
