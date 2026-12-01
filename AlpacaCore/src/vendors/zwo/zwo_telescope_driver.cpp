@@ -2795,17 +2795,15 @@ private:
                 parked_cached_ = false;
                 return ParkEvaluation::NotParked;
             case ParkStatus::InProgress:
-                if (!park_command_active_) {
-                    // :Gps can report stale in-progress when no park command is active.
-                    return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::Unknown;
+                if (park_command_active_) {
+                    if (!settled()) return ParkEvaluation::InProgress;
+                    return stationary_after_park_command(
+                        ":Gps remained in-progress but mount is stationary; inferring park complete");
                 }
-
-                if (!settled()) return ParkEvaluation::InProgress;
-                return stationary_after_park_command(
-                    ":Gps remained in-progress but mount is stationary; inferring park complete");
-            default:
-                return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::Unknown;
+                break;
         }
+        // Firmware that reports stale in-progress without an active Park, or any unrecognized status.
+        return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::Unknown;
     }
 
     bool is_ms_time_site_not_synchronized_error(const AlpacaException& ex) const {

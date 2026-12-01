@@ -570,10 +570,10 @@ private:
     // (an earlier connect in this process) every Connect scans for it, so a replug that moved the rotator to another
     // SDK id, or swapped two rotators' ids, still opens the same rotator and never another one (issue #1668).
     // TODO(#1668): confirm on a rig that CAAOpen of a candidate does not move it (the EFW does not, 2026-10-31).
-    SharedOpenTable::Opened bind_rotator_locked() {
+    SharedOpenTable::Opened bind_rotator_locked(SharedOpenTable::Opened opened = {}) {
         if (bound_serial_.empty()) {
             const int id = resolve_rotator_id();
-            auto opened = sdk_.open_rotator_link(id);
+            opened = sdk_.open_rotator_link(id);
             open_id_ = id;
             open_link_ = opened.link;
             bound_serial_ = opened.serial;

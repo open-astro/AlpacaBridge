@@ -77,7 +77,8 @@ struct ZwoDewHeaterCamera {
 std::vector<ZwoDewHeaterCamera> list_dew_heater_cameras(ZWODewHeaterSdk& sdk,
                                                         std::vector<ZwoUnreadableSlot>* unreadable,
                                                         std::vector<ZwoDewHeaterCamera> result = {}) {
-    for (const auto& info : sdk.enumerate_cameras_reporting_unreadable(unreadable)) {
+    const auto cameras = unreadable ? sdk.enumerate_cameras_reporting_unreadable(unreadable) : sdk.enumerate_cameras();
+    for (const auto& info : cameras) {
         ZwoDewHeaterCamera camera;
         camera.camera_id = info.camera_id;
         camera.candidate.index = info.slot_index;

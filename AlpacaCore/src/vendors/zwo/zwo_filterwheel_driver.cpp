@@ -472,10 +472,10 @@ private:
     // (an earlier connect in this process) every Connect scans for it, so a replug that moved the wheel to another
     // SDK id, or swapped two wheels' ids, still opens the same wheel and never another one (issue #1668). Opening a
     // candidate does not move it: three Connect rounds on an EFW left Position at its slot (#1668, 2026-10-31).
-    SharedOpenTable::Opened bind_wheel_locked() {
+    SharedOpenTable::Opened bind_wheel_locked(SharedOpenTable::Opened opened = {}) {
         if (bound_serial_.empty()) {
             const int id = resolve_wheel_id();
-            auto opened = sdk_.open_wheel_link(id);
+            opened = sdk_.open_wheel_link(id);
             open_id_ = id;
             open_link_ = opened.link;
             bound_serial_ = opened.serial;
