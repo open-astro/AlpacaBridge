@@ -5207,11 +5207,7 @@ ConnectionInfo resolve_ioptron_network_auto(int mount_index, const std::string& 
         if (remembered && util::parse_network_location(*remembered, host, tcp_port)) {
             if (!probe_ioptron_network_host(host, tcp_port).empty()) {
                 ALPACA_LOG_INFO("iOptron", "Mount answered at remembered address " + *remembered);
-                ConnectionInfo conn;
-                conn.type = ConnectionType::Network;
-                conn.host = host;
-                conn.tcp_port = tcp_port;
-                return conn;
+                return ConnectionInfo{.type = ConnectionType::Network, .port_path = {}, .host = std::move(host), .tcp_port = tcp_port};
             }
             ALPACA_LOG_INFO("iOptron", "Remembered address " + *remembered + " did not answer; searching");
         }
@@ -5236,11 +5232,7 @@ ConnectionInfo resolve_ioptron_network_auto(int mount_index, const std::string& 
                     " (model " + found.model_code +
                     (model.empty() ? "" : " / " + model) + ")");
 
-    ConnectionInfo conn;
-    conn.type = ConnectionType::Network;
-    conn.host = found.host;
-    conn.tcp_port = found.tcp_port;
-    return conn;
+    return ConnectionInfo{.type = ConnectionType::Network, .port_path = {}, .host = found.host, .tcp_port = found.tcp_port};
 }
 
 std::unique_ptr<TelescopeDriver> create_ioptron_telescope_auto(int device_number, int mount_index,
