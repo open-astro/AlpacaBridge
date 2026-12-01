@@ -45,6 +45,7 @@
 
 #include "catch2_compat.h"
 #include "device_location_test_dir.h"
+#include "driver_rig.h"
 #include "fake_ioptron_ieaf.h"
 #include "fake_ioptron_mount.h"
 #include "fake_pty_write.h"
@@ -346,6 +347,28 @@ TEST_CASE("iOptron iEFW serial - a position read on a port retuned to VMIN=1 tim
     CHECK(line_speed(fake.keepalive_fd()) == B115200);
     CHECK(finishes_within([&] { wrapper.disconnect(); }, std::chrono::seconds(3), fake.master_fd()));
     CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("iOptron accessory probes release the port when the USB cable is pulled before a retry",
+          "[ioptron][serial][fake]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    const std::string path = fake.slave_path();
+    fake.set_silent(true);
+    const bool wheel = GENERATE(false, true);
+    auto probe = std::async(std::launch::async, [&] {
+        if (wheel) {
+            ioptron::IefwDeviceInfo info;
+            return ioptron::probe_iefw_port(path, info);
+        }
+        ioptron::IeafDeviceInfo info;
+        return ioptron::probe_ieaf_port(path, info);
+    });
+    const bool handshake_on_wire = alpacacore::test::wait_until([&] { return fake.connects() == 1; });
+    fake.unplug();  // the first read hangs up, and the retry cannot write another handshake
+    CHECK_FALSE(probe.get());
+    REQUIRE(handshake_on_wire);
+    CHECK(fake.connects() == 1);
+    CHECK_FALSE(is_serial_port_in_use(path));
 }
 
 // --- The three probes share the Prolific chip class ---
