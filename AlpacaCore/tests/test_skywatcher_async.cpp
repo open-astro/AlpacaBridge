@@ -8053,6 +8053,32 @@ TEST_CASE("SkyWatcher async - SiteLatitude crossing the equator inside the pulse
     driver->set_connected(false);
 }
 
+TEST_CASE(
+    "SkyWatcher - a hemisphere crossing prearms the new RA burst direction if the pulse release cannot restore it",
+    "[skywatcher][async][duty][pulseguide]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_right_ascension_rate(0.99);
+    REQUIRE(wait_until([&] { return mount.axis_running(1); }, kRendezvous));
+    const char northern_drive = mount.axis_dir(1);
+    ParkedPulseHook hook(sw::detail::set_pulse_release_hook);
+    driver->pulse_guide(2, 500);
+    REQUIRE(run_clock_until(clock, [&] { return hook.parked(); }, 5s));
+    driver->set_site_latitude(-33.0);
+    // The first restore already stopped RA. The crossing changed its sign while
+    // the pulse owns it. Make the release's second restore fail at its stop.
+    mount.answer_next('K', "!0");
+    const int starts = mount.start_count(1);
+    hook.release();
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, 5s));
+    REQUIRE(run_clock_until(clock, [&] { return mount.start_count(1) > starts; }, 5s));
+    CHECK(mount.axis_dir(1) != northern_drive);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - SiteLatitude crossing on an idle tracking mount reverses RA", "[skywatcher][async]") {
     FakeSkyWatcherMount mount;
     REQUIRE(mount.ok());
