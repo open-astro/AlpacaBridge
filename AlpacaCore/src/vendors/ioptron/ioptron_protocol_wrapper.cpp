@@ -86,6 +86,21 @@ util::SerialLineConfigure mount_line(speed_t speed) {
     return [speed](struct termios& tty) { util::make_raw_8n1(tty, speed); };
 }
 
+// :MountInfo# returns exactly four ASCII digits without a terminator on USB and TCP.
+std::string read_probe_model_code(int fd, ConnectionType type, std::chrono::milliseconds timeout) {
+    util::ReadSpec spec;
+    spec.stop = util::ReadSpec::Stop::Length;
+    spec.length = 4;
+    spec.skip.clear();
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto reply = type == ConnectionType::Serial ? util::read_until(fd, spec, deadline)
+                                                      : util::read_until_socket(fd, spec, deadline);
+    if (reply.outcome != util::ReadOutcome::Length) return {};
+    const bool digits =
+        std::all_of(reply.bytes.begin(), reply.bytes.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+    return digits ? reply.bytes : std::string{};
+}
+
 // Probe a serial port for an iOptron mount by sending :MountInfo# and checking
 // for a valid 4-digit model code response.
 // iOptron returns exactly 4 ASCII digits with no '#' terminator.
@@ -109,24 +124,7 @@ std::string probe_ioptron_port(const std::string& port_path) {
         return "";
     }
 
-    // iOptron :MountInfo# returns exactly 4 ASCII digit bytes, no terminator.
-    util::ReadSpec spec;
-    spec.stop = util::ReadSpec::Stop::Length;
-    spec.length = 4;
-    spec.skip.clear();  // all four bytes count, CR/LF included
-    const auto reply = util::read_until(fd, spec, std::chrono::steady_clock::now() + std::chrono::seconds(3));
-
-    link.close();
-
-    if (reply.outcome == util::ReadOutcome::Length) {
-        const bool all_digit = std::all_of(reply.bytes.begin(), reply.bytes.end(),
-                                           [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; });
-        if (all_digit) {
-            return reply.bytes;
-        }
-    }
-
-    return "";
+    return read_probe_model_code(fd, ConnectionType::Serial, std::chrono::seconds(3));
 }
 
 // Probe a TCP host:port for an iOptron mount by sending :MountInfo# with a
@@ -137,62 +135,20 @@ std::string probe_ioptron_network(const std::string& host, int port, int timeout
     if (connected.fd < 0) {
         return "";
     }
-    const int fd = connected.fd;
+    struct ProbeSocket {
+        int fd;
+        ~ProbeSocket() { close(fd); }
+    } socket{connected.fd};
 
     struct timeval tv{};
     tv.tv_sec = timeout_ms / 1000;
     tv.tv_usec = (timeout_ms % 1000) * 1000;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(socket.fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
     const char cmd[] = ":MountInfo#";
-    // This is a TCP socket, not a serial fd: use send_all with MSG_NOSIGNAL so a
-    // probed host closing the connection mid-send can't SIGPIPE-kill the server.
-    if (!util::send_all(fd, cmd, sizeof(cmd) - 1, MSG_NOSIGNAL)) {
-        close(fd);
-        return "";
-    }
-
-    char resp[4] = {};
-    int total = 0;
-    auto start = std::chrono::steady_clock::now();
-    while (total < 4) {
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start).count();
-        if (elapsed > timeout_ms) {
-            break;
-        }
-        char ch = 0;
-        // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): connect_tcp released its resolver lock on return
-        ssize_t r = read(fd, &ch, 1);
-        if (r == 1) {
-            resp[total++] = ch;
-        } else if (r == 0) {
-            break;
-        } else {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                continue;
-            }
-            break;
-        }
-    }
-
-    close(fd);
-
-    if (total == 4) {
-        bool all_digit = true;
-        for (int i = 0; i < 4; ++i) {
-            if (!std::isdigit(static_cast<unsigned char>(resp[i]))) {
-                all_digit = false;
-                break;
-            }
-        }
-        if (all_digit) {
-            return std::string(resp, 4);
-        }
-    }
-
-    return "";
+    // MSG_NOSIGNAL keeps a host that disappears mid-probe from terminating the server.
+    if (!util::send_all(socket.fd, cmd, sizeof(cmd) - 1, MSG_NOSIGNAL)) return {};
+    return read_probe_model_code(socket.fd, ConnectionType::Network, std::chrono::milliseconds(timeout_ms));
 }
 
 std::vector<iOptronScanSubnet> get_local_subnets() {
