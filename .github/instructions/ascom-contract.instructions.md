@@ -230,15 +230,16 @@ after binning; SVBONY width%8 / height%2; Player One width%4 / height%2; ToupTek
 sensor-resolution width/height/offset AND an even binned output size (see the ToupTek
 odd-bin-factor note for the 3×3 subtlety and the #977 odd-NumX rule).
 
-### Camera frame layout (ZWO, SVBONY, Player One, ToupTek and Altair, QHY)
+### Camera frame layout (ZWO, SVBONY, Player One, ToupTek and Altair, QHY, iGuider)
 
 A camera driver builds its `ImageArray` through `util::build_frame_image`
 (`AlpacaCore/include/alpacacore/util/frame_layout.h`): it describes the SDK buffer
 (format, stride, source size), the window (crop offset, output size) and the edge
 rule (`ZeroFill`, or `ReplicateOne` for the #977 one-pixel deficit), and passes its
 vendor name for the refusal text. Never copy pixels, swap BGR or read 16-bit samples
-in a driver; the module refuses a short buffer and validates the result. iGuider
-`crop_luma` and gPhoto build their own, and the remotealpaca camera decodes the upstream's ImageBytes reply in its
+in a driver; the module refuses a short buffer and validates the result. The iGuider passes the complete
+V4L2 luma plane and its validated subframe. gPhoto builds its own image, and the remotealpaca
+camera decodes the upstream's ImageBytes reply in its
 client (`RemoteAlpacaClient::get_image_array()`).
 
 ### Camera argument order (all camera vendors)
@@ -390,7 +391,7 @@ format lives in `util/motion_safety.h`. A new field bumps `version`.
 | Driver | `raw_motion_filter` | `pier_side_source` | `driver_limits` | Why |
 | --- | --- | --- | --- | --- |
 | iOptron | override | `ha_model` | true | HA model with a site (the `:GEP#` digit is not read yet); the firmware's altitude limit holds on GoTo and tracking. |
-| ZWO AM | override | `ha_model` | false | HA model with a site; the firmware's horizon and height limits hold on GoTo, but its meridian limit (`:STa`) applies to tracking only and is not read. |
+| ZWO AM | override | `ha_model` | false | HA model with a site; GoTo enforces the firmware horizon and height limits. On a bare AM5, both a same-side GoTo and a westward MoveAxis crossed the configured −5° meridian limit ([#2943 rig evidence](https://github.com/open-astro/AlpacaBridge/issues/2943#issuecomment-7299505241)). |
 | OnStep | override | `ha_model` | true | OnStepX GEM reports its own `:GU#` side letter, else the HA model; the firmware's horizon and meridian limits. |
 | Sky-Watcher direct | override | `mechanical` | true only with both #436 limits set | SideOfPier from the Dec axis position the board reports (`k` is +1 on a board with no measured Dec sense). The board has no limits; the driver's are off by default, and one alone is false. |
 | Celestron NexStar | override | `ha_model` | false | The hand controller's `p` pointing state; its limits are neither read nor verified, and the forced flip bypasses them (#2767). |

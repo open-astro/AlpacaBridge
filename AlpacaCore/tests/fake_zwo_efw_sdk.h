@@ -74,10 +74,18 @@ public:
     bool unidirectional{false};
     // Atomic: the contract sweep sets and clears it while the driver polls (tier 3).
     std::atomic<bool> fail_reads{false};
+    // Position reads throw a plain std::runtime_error, not an AlpacaException (a failure outside the SDK's codes).
+    std::atomic<bool> fail_reads_unmapped{false};
     // No wheel attached: enumeration is empty and the id lookups fail.
     bool no_wheels{false};
     // Every real open throws while set (a connect that must fail).
     bool fail_open{false};
+    // The next N real opens throw a generic error (a unit of a Connect scan that will not open).
+    int open_failures{0};
+    // The next N real closes throw a generic error, after the table dropped its bookkeeping (EFWClose refused).
+    int close_failures{0};
+    // What get_sdk_version() answers; the wrapper answers "unknown" when EFWGetSDKVersion() gives no string.
+    std::string sdk_version{"1, 7, 0, 0"};
     // A real open sleeps this long before returning (a connect held open).
     std::chrono::milliseconds open_delay{0};
     // After a set_position(), get_position() reads -1 (moving) this many times, and a
@@ -208,7 +216,7 @@ public:
             return firmware;
         });
     }
-    std::string get_sdk_version() override { return "1, 7, 0, 0"; }
+    std::string get_sdk_version() override { return sdk_version; }
 
 private:
     // The library under the table: EFWOpen, EFWClose and the per-device calls on the raw units.
@@ -222,6 +230,10 @@ private:
             throw AlpacaException("EFWOpen: EFW_ERROR_INVALID_ID", AlpacaError::InvalidValue);
         }
         if (fail_open) throw AlpacaException("scripted open failure", AlpacaError::DriverException);
+        if (open_failures > 0) {
+            --open_failures;
+            throw AlpacaException("scripted open failure", AlpacaError::DriverException);
+        }
         ++open_calls;
         last_open_id = wheel_id;
     }
@@ -230,12 +242,19 @@ private:
         ++close_calls;
         // The table erases its bookkeeping, then EFWClose fails on a removed wheel or a vanished id.
         check_unit(wheel_id);
+        if (close_failures > 0) {
+            --close_failures;
+            throw AlpacaException("EFWClose: EFW_ERROR_GENERAL_ERROR", AlpacaError::DriverException);
+        }
     }
     int raw_position(int wheel_id) {
         std::lock_guard<std::mutex> lock(mutex_);
         ++position_calls;
         last_read_id = wheel_id;
         check_unit(wheel_id);
+        if (fail_reads_unmapped) {
+            throw std::runtime_error("EFW position read failed outside the SDK");
+        }
         if (fail_reads) {
             throw AlpacaException("link down", AlpacaError::DriverException);
         }

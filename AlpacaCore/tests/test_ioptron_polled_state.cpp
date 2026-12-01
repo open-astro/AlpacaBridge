@@ -28,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -35,6 +36,7 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "connect_hold_gate.h"
 #include "driver_rig.h"
 #include "fake_ioptron_mount.h"
 #include "fake_task_clock.h"
@@ -432,12 +434,12 @@ TEST_CASE("iOptron polled state - site getters and DeviceState refuse at once wi
     for (int i = 0; i < 3; ++i) tick_and_require_a_poll(clock, mount);
     REQUIRE_FALSE(driver.get_link_fault().empty());
 
-    // The next probe's first read is held: the poll keeps the operation lock for 1.5 s with the fault still latched.
+    // Hold the next probe on the wire until every getter has answered. No getter may queue for its operation lock.
+    alpacacore::test::ConnectHoldGate gate;
     mount.set_fail_reads(false);
-    mount.hold_next_reply(milliseconds(1500));
+    mount.hold_next_reply(seconds(1));  // uses the gate while it is armed
     clock.advance(kPollPeriod);
-    REQUIRE(mount.wait_until_holding(seconds(5)));
-    const auto sampled_from = steady_clock::now();
+    REQUIRE(gate.wait_entered(kRigBound));
 
     const std::vector<Getter> site_getters = {
         {"SiderealTime", [](TelescopeDriver& d) { static_cast<void>(d.get_sidereal_time()); }},
@@ -446,19 +448,26 @@ TEST_CASE("iOptron polled state - site getters and DeviceState refuse at once wi
         {"DestinationSideOfPier",
          [](TelescopeDriver& d) { static_cast<void>(d.get_destination_side_of_pier(5.0, 10.0)); }},
     };
-    for (const auto& getter : site_getters) {
-        INFO(getter.label);
-        std::string message;
-        int code = 0;
-        const auto elapsed = alpacacore::test::timed(
-            [&] { code = alpacacore::test::error_code_of([&] { getter.read(driver); }, &message); });
-        CHECK(elapsed < kGetterBudget);
-        CHECK(code == AlpacaError::DriverException);
-        CHECK(contains(message, "communications compromised"));
-    }
+    std::vector<std::pair<int, std::string>> failures;
     std::vector<alpacacore::DeviceState> state;
-    const auto elapsed = alpacacore::test::timed([&] { state = driver.get_device_state(); });
-    CHECK(elapsed < kGetterBudget);
+    auto reads = std::async(std::launch::async, [&] {
+        for (const auto& getter : site_getters) {
+            std::string message;
+            const int code = alpacacore::test::error_code_of([&] { getter.read(driver); }, &message);
+            failures.emplace_back(code, std::move(message));
+        }
+        state = driver.get_device_state();
+    });
+    const bool answered_while_held = reads.wait_for(seconds(1)) == std::future_status::ready;
+    gate.release();  // release before joining even if a getter incorrectly waited for the poll
+    reads.get();
+    REQUIRE(answered_while_held);
+    REQUIRE(failures.size() == site_getters.size());
+    for (std::size_t i = 0; i < site_getters.size(); ++i) {
+        INFO(site_getters[i].label);
+        CHECK(failures[i].first == AlpacaError::DriverException);
+        CHECK(contains(failures[i].second, "communications compromised"));
+    }
     // Every entry's getter refuses with the fault latched, and TimeStamp is added only beside another entry: no entry
     // stays.
     for (const auto& entry : state) {
@@ -466,8 +475,6 @@ TEST_CASE("iOptron polled state - site getters and DeviceState refuse at once wi
         CHECK(entry.name != "SiderealTime");
     }
     CHECK(state.empty());
-    // Every sample above landed while the probe still held the wire.
-    CHECK(steady_clock::now() - sampled_from < milliseconds(1500));
 
     static_cast<void>(clock.wait_for_woken_settled(kRigBound));
 }
@@ -528,6 +535,18 @@ TEST_CASE("iOptron polled state - a stale frame is served, never refused", "[iop
     CHECK_NOTHROW(driver.get_slewing());
     CHECK_FALSE(driver.get_device_state().empty());
     CHECK(sent(mount) == before);
+
+    // Without another poll, the first getter to see a full loss interval latches silence. There is no
+    // transport fault text yet because its release callback runs on the next poll.
+    ioptron::set_state_poll_paused_for_testing(driver, true);
+    step(rig.clock(), alpacacore::util::kLinkStalenessBound);
+    alpacacore::test::require_alpaca_error([&] { static_cast<void>(driver.get_tracking()); },
+                                           AlpacaError::NotConnected);
+    const auto message = alpacacore::test::alpaca_error_message(
+        [&] { static_cast<void>(driver.get_slew_settle_time()); }, AlpacaError::NotConnected);
+    CHECK(message.find("Mount link lost; Connect again") != message.npos);
+    CHECK_FALSE(driver.get_connected());
+    CHECK(sent(mount) == before);
 }
 
 // Issue #2491 test group 4 and rule 6: a fault that stands for util::kLinkStalenessBound is a lost link. Connected
@@ -543,6 +562,14 @@ TEST_CASE("iOptron polled state - a fault that stands for the staleness bound dr
     auto& clock = rig.clock();
     age_past_connect_grace(clock);
 
+    const bool notification_throws = GENERATE(false, true);
+    std::atomic<bool> saw_release_warning{false};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (notification_throws && message.starts_with("Mount link lost on ")) {
+            throw std::runtime_error("the sink refused the lost-link notification");
+        }
+        if (message.starts_with("The mount link-loss handler reported an error")) saw_release_warning = true;
+    });
     mount.set_fail_reads(true);
     for (int i = 0; i < 3; ++i) tick(clock);
     REQUIRE_FALSE(driver.get_link_fault().empty());
@@ -553,6 +580,7 @@ TEST_CASE("iOptron polled state - a fault that stands for the staleness bound dr
         step(clock, seconds(5));  // the fault now stands past the bound, no client call
     CHECK_FALSE(driver.get_connected());
     CHECK_FALSE(ioptron::iOptronProtocolWrapper::instance().is_connected());  // the port is released
+    CHECK(saw_release_warning.load() == notification_throws);
     require_all_members_not_connected(driver);
     CHECK_FALSE(driver.get_link_fault().empty());  // the reason is kept until the next Connect
 
@@ -890,6 +918,57 @@ TEST_CASE("iOptron polled state - DestinationSideOfPier with no site throws Inva
     CHECK(mount.dec_degrees() == dec);
 }
 
+TEST_CASE("iOptron refuses an impossible site at connect and recovers when the mount corrects it",
+          "[ioptron][telescope][polled][invalid-site-on-connect]") {
+    auto rig = make_tcp_rig();
+    auto& mount = rig.fake();
+    SECTION("latitude north of the pole") { mount.set_gps(2, 91.0, 30.0); }
+    SECTION("longitude beyond the antimeridian") { mount.set_gps(2, 45.0, 181.0); }
+    static_cast<void>(rig.connect());
+    auto& driver = rig.driver();
+    REQUIRE(driver.get_connected());
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_site_latitude(); }, AlpacaError::DriverException);
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_site_longitude(); }, AlpacaError::DriverException);
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_destination_side_of_pier(12.0, 20.0); },
+                                           AlpacaError::InvalidOperation);
+    alpacacore::test::require_alpaca_error([&] { (void)driver.action("gps_status", ""); },
+                                           AlpacaError::DriverException);
+    mount.set_gps(2, -33.0, 151.0);
+    CHECK(driver.get_site_latitude() == Catch::Approx(-33.0));
+    CHECK(driver.get_site_longitude() == Catch::Approx(151.0));
+}
+
+TEST_CASE("iOptron site refresh retains both stored coordinates until the next retry after a bad reply",
+          "[ioptron][telescope][polled]") {
+    auto rig = make_tcp_rig();
+    auto& mount = rig.fake();
+    mount.set_gps(0, 45.0, 120.0);
+    mount.set_alt_az(45.0, 180.0);
+    static_cast<void>(rig.connect());
+    auto& driver = rig.driver();
+    REQUIRE(driver.get_site_latitude() == Catch::Approx(45.0));
+    REQUIRE(driver.get_site_longitude() == Catch::Approx(120.0));
+    step(rig.clock(), seconds(61));
+
+    SECTION("a mount reports latitude beyond the pole") { mount.set_gps(0, 91.0, -30.0); }
+    SECTION("a mount reports longitude beyond 180 degrees") { mount.set_gps(0, 0.0, 181.0); }
+    SECTION("the site timezone reply cannot be parsed") { mount.set_utc_reply("bad#"); }
+
+    const int reads = mount.count(":GUT#");
+    CHECK(driver.get_site_latitude() == Catch::Approx(45.0));
+    CHECK(driver.get_site_longitude() == Catch::Approx(120.0));
+    CHECK(mount.count(":GUT#") == reads + 1);
+    mount.set_utc_reply("+00000000000000000#");
+    mount.set_gps(0, -20.0, -30.0);
+    step(rig.clock(), seconds(59));
+    CHECK(driver.get_site_latitude() == Catch::Approx(45.0));
+    CHECK(mount.count(":GUT#") == reads + 1);
+    step(rig.clock(), seconds(1));
+    CHECK(driver.get_site_longitude() == Catch::Approx(-30.0));
+    CHECK(driver.get_site_latitude() == Catch::Approx(-20.0));
+    CHECK(mount.count(":GUT#") == reads + 2);
+}
+
 // Issue #3005: one coordinate written does not make the site known. With no site cached (the connect's site read
 // failed), writing only SiteLatitude (or only SiteLongitude) must leave SideOfPier on the no-site refusal (#2764) and
 // the other coordinate on the mount's stored value, not on a value nobody set (the constructor's 0.0). The mount
@@ -950,6 +1029,27 @@ TEST_CASE("iOptron polled state - a status read inside the Tracking read-back wi
     step(clock, milliseconds(1000));  // +2.3 s: the window has closed, the mount's own status is served
     CHECK(driver.get_tracking());
     CHECK(driver.get_tracking_rate() == 0);
+}
+
+TEST_CASE("iOptron AbortSlew sends its stop before asking whether an unseeded mount is parked",
+          "[ioptron][telescope][polled]") {
+    auto rig = make_tcp_rig();
+    auto& mount = rig.fake();
+    mount.set_fail_reads(true);
+    static_cast<void>(rig.connect());
+    REQUIRE(rig.driver().get_connected());
+    const bool parked_read_fails = GENERATE(false, true);
+    mount.set_fail_reads(parked_read_fails);
+    mount.set_system_status(6);
+    const auto count_before = mount.commands().size();
+
+    const auto abort_result = alpacacore::test::error_code_of([&] { rig.driver().abort_slew(); });
+    CHECK(abort_result == (parked_read_fails ? 0 : AlpacaError::InvalidWhileParked));
+    CHECK(rig.driver().get_connected());
+    const auto commands = mount.commands();
+    REQUIRE(commands.size() >= count_before + 2);
+    CHECK(commands[count_before] == ":Q#");
+    CHECK(commands[count_before + 1] == ":GLS#");
 }
 
 // Decision 0010 rule 8 and open choice 4: a connect whose first status, position and Alt/Az reads all fail still

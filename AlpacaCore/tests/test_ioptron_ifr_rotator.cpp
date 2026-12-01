@@ -24,6 +24,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <memory>
 #include <string>
@@ -279,4 +280,133 @@ TEST_CASE("iOptron iFR Rotator Driver - a unit that stops answering faults, then
     CHECK(rotator->get_link_fault() == focuser->get_link_fault());
     rotator->set_connected(false);
     focuser->set_connected(false);
+}
+
+TEST_CASE("iOptron iFR Rotator Driver - a refused Reverse or move or Sync is a DriverException and holds nothing",
+          "[ioptron][ifr][rotator][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto d = connected_rotator(fake, clock);
+    CHECK(d->get_target_position() == 0.0);  // no target until a move or a Sync names one
+    std::string message;
+
+    fake.override_reply(":RR", "0");
+    CHECK(alpacacore::test::error_code_of([&] { d->set_reverse(true); }, &message) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(message == "The iFR rotator refused the Reverse change");
+
+    fake.override_reply(":RM", "0");
+    CHECK(alpacacore::test::error_code_of([&] { d->move_absolute(90.0); }, &message) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(message.rfind("The iFR rotator refused the move to 90", 0) == 0);
+    CHECK_FALSE(d->get_is_moving());  // the refusal cleared the move hold
+
+    fake.override_reply(":RY", "0");
+    CHECK(alpacacore::test::error_code_of([&] { d->sync(10.0); }, &message) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(message == "The iFR rotator refused the Sync");
+
+    fake.override_reply(":RQ#", "0");  // a refused stop is logged; Halt itself succeeds
+    REQUIRE_NOTHROW(d->halt());
+    CHECK(fake.count(":RQ#") == 1);
+    d->set_connected(false);
+}
+
+TEST_CASE("iOptron iFR Rotator Driver - a reversed Sync refused its direction change fails and one not restored warns",
+          "[ioptron][ifr][rotator][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_rotator_reversed(true);
+    auto d = connected_rotator(fake, clock);
+    std::string message;
+
+    fake.override_reply(":RR1#", "0");  // the switch to the normal frame is refused: no :RY is sent
+    CHECK(alpacacore::test::error_code_of([&] { d->sync(20.0); }, &message) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(message == "The iFR rotator refused the direction change Sync needs");
+    CHECK(fake.count(":RY") == 0);
+
+    fake.override_reply(":RR0#", "0");  // the restore is refused: the Sync stands, the error is logged
+    REQUIRE_NOTHROW(d->sync(20.0));
+    CHECK(fake.count(":RY") == 1);
+    CHECK(fake.count(":RR0#") == 1);
+    d->set_connected(false);
+}
+
+TEST_CASE("iOptron iFR reversed Sync preserves the serial failure when the cable is pulled during the write",
+          "[ioptron][ifr][rotator][link-lost]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_rotator_reversed(true);
+    auto driver = connected_rotator(fake, clock);
+    fake.override_reply(":RY", "");  // Keep Sync waiting for the acknowledgement until the cable is pulled.
+    auto sync = std::async(std::launch::async, [&] { driver->sync(20.0); });
+    const bool waiting = alpacacore::test::wait_until([&] { return fake.count(":RY") == 1; });
+    fake.unplug();
+    REQUIRE(waiting);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { sync.get(); }, &message) ==
+          static_cast<int>(AlpacaError::NotConnected));
+    CHECK(message.find("iFR serial link lost (errno ") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("iOptron iFR Rotator Driver - the deferred factory needs a resolver and StepSize needs a connection",
+          "[ioptron][ifr][rotator][unit]") {
+    CHECK(alpacacore::test::error_code_of([] { (void)ifr::create_ifr_rotator_deferred(0, {}); }) ==
+          static_cast<int>(AlpacaError::InvalidValue));
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto d = ifr::create_ifr_rotator_deferred(
+        0, [&fake] { return ifr::IfrConnectionConfig{fake.slave_path()}; }, "ifr3", clock);
+    require_alpaca_error([&] { (void)d->get_step_size(); }, AlpacaError::NotConnected);
+    d->set_connected(true);
+    CHECK(d->get_step_size() > 0.0);
+    d->set_connected(false);
+}
+
+TEST_CASE("iOptron iFR Rotator Driver - a Reverse or move or Halt to a pulled unit is NotConnected",
+          "[ioptron][ifr][rotator][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto d = connected_rotator(fake, clock);
+    fake.unplug();
+    SECTION("Reverse") {
+        require_alpaca_error([&] { d->set_reverse(true); }, AlpacaError::NotConnected);
+    }
+    SECTION("MoveAbsolute") {
+        require_alpaca_error([&] { d->move_absolute(90.0); }, AlpacaError::NotConnected);
+        CHECK_FALSE(d->get_connected());
+    }
+    SECTION("Halt") {
+        require_alpaca_error([&] { d->halt(); }, AlpacaError::NotConnected);
+    }
+    d->set_connected(false);
+}
+
+TEST_CASE("iOptron iFR Rotator Driver - TargetPosition is set while connected and a size mismatch connects",
+          "[ioptron][ifr][rotator][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_rotator_size(40);  // a 4" unit configured as the 3": logged, not refused
+    auto d = connected_rotator(fake, clock);
+    CHECK(d->get_last_connect_error().empty());
+    d->set_target_position(10.0);
+    CHECK(d->get_target_position() == 10.0);
+    d->set_connected(false);
+    CHECK_FALSE(ifr::create_ifr_rotator_by_index(0, 0)->get_connected());  // the scan waits for the connect
+}
+
+TEST_CASE("iOptron iFR Rotator Driver - an unreadable first frame fails the Connect and closes the session",
+          "[ioptron][ifr][rotator][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto d = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
+    fake.override_reply(":RI#", "garbage#");
+    CHECK(alpacacore::test::error_code_of([&] { d->set_connected(true); }) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK_FALSE(d->get_connected());
+    REQUIRE_NOTHROW(d->set_connected(true));  // a fresh session opens
+    CHECK(fake.handshakes() == 2);
+    d->set_connected(false);
 }

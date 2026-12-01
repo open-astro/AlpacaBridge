@@ -14,9 +14,12 @@
 
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_protocol.h>
+#include <poll.h>
+#include <sys/types.h>
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -24,6 +27,25 @@
 #include <vector>
 
 namespace alpacacore::vendor::celestron {
+
+namespace detail {
+
+// A deadline that has passed uses a nonblocking poll. A positive fraction of a millisecond can still wait.
+int cgx_poll_timeout_ms(std::chrono::steady_clock::duration remaining);
+
+// Bound to one controller so a fault in one test link cannot affect a second link or its fake peer.
+struct CgxIoOps {
+    std::function<int(int, int)> flush;
+    std::function<int(pollfd*, nfds_t, int)> poll;
+    std::function<ssize_t(int, void*, std::size_t)> read;
+    std::function<ssize_t(int, const void*, std::size_t)> write;
+    std::function<ssize_t(int, void*, std::size_t, int)> receive;
+    std::function<bool(int)> set_nonblocking;
+};
+
+CgxIoOps cgx_posix_io();
+
+}  // namespace detail
 
 enum class CgxAxis : std::uint8_t { RightAscension = 0x10, Declination = 0x11 };
 
@@ -36,7 +58,9 @@ class CelestronCgxProtocol final {
 public:
     /// @param owner The device name a refused operator reads while this link
     ///              holds its port (decision 0017): the mount or the focuser.
-    explicit CelestronCgxProtocol(std::string owner = "Celestron CGX mount") : owner_(std::move(owner)) {}
+    explicit CelestronCgxProtocol(std::string owner = "Celestron CGX mount",
+                                  detail::CgxIoOps io = detail::cgx_posix_io())
+        : owner_(std::move(owner)), io_(std::move(io)) {}
     ~CelestronCgxProtocol();
 
     CelestronCgxProtocol(const CelestronCgxProtocol&) = delete;
@@ -118,6 +142,7 @@ private:
     std::optional<std::vector<std::uint8_t>> buffered_frame_locked();
     [[noreturn]] void lose_link_locked(const std::string& reason);
     [[noreturn]] void fail_socket_locked(const char* operation, int code);
+    [[noreturn]] void fail_serial_locked(const char* operation, int code);
     void drain_backlog_locked();
     std::size_t discard_input_locked();
     void write_frame_locked(const std::vector<std::uint8_t>& bytes, std::chrono::steady_clock::time_point deadline);
@@ -125,6 +150,7 @@ private:
     std::vector<std::uint8_t> read_frame_locked(std::chrono::steady_clock::time_point deadline);
 
     const std::string owner_;
+    const detail::CgxIoOps io_;
     mutable std::mutex mutex_;
     int serial_fd_ = -1;            // the tty from link_, or the socket while tcp_
     std::atomic<bool> tcp_{false};  // the transport of the last connect: SkyPortal TCP or USB serial

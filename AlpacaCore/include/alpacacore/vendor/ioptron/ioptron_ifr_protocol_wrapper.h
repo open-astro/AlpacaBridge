@@ -12,6 +12,8 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -88,7 +90,7 @@ struct IfrPortInfo {
 /// :DeviceInfo# under a probe claim. A port held by a connected iFR session keeps its place without a probe
 /// (decision 0017 rule 3). A unit with both cables plugged in shows as two ports here; the drivers pick by index,
 /// so the focuser and the rotator of one unit land on the same port.
-std::vector<IfrPortInfo> enumerate_ifr_ports();
+std::vector<IfrPortInfo> enumerate_ifr_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a iFR focuser-rotator adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

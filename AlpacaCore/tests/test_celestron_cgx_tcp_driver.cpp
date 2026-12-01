@@ -163,6 +163,54 @@ TEST_CASE("Celestron CGX TCP driver - a stop not confirmed on a moving axis gets
     CHECK(rig.adapter.position(kRa) == stopped_at);
 }
 
+TEST_CASE("Celestron CGX TCP driver - a socket lost during the takeover stop is not reopened by recovery",
+          "[celestron][cgx][telescope][tcp][motion-confirm]") {
+    std::atomic<bool> resync_failed{false};
+    std::atomic<bool> send_only_failed{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto level, auto text) {
+        if (level != alpacacore::logging::LogLevel::Warn) return;
+        if (text.starts_with("Could not resynchronize AUX before retrying the axis stop: ")) resync_failed = true;
+        if (text.starts_with("Send-only TCP stop failed: ")) send_only_failed = true;
+    });
+    TcpRig rig;
+    rig.adapter.script(kRa, 0x24, 1, Fault::Close);
+    require_alpaca_error([&] { rig.set_connected(true); }, AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.adapter.connections() == 1);
+    CHECK(resync_failed.load());
+    CHECK(send_only_failed.load());
+    rig.set_connected(true);
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.adapter.connections() == 2);
+}
+
+TEST_CASE("Celestron CGX TCP driver - a diagnostic failure during AUX recovery still stops both axes",
+          "[celestron][cgx][telescope][tcp][motion-confirm]") {
+    TcpRig rig;
+    auto reports = FakeCelestronAuxTcpAdapter::frame(kRa, 0x20, 0x51, {1});
+    const auto battery = FakeCelestronAuxTcpAdapter::frame(kRa, 0x20, 0x50, {0});
+    reports.insert(reports.end(), battery.begin(), battery.end());
+    rig.adapter.inject_before_reply(kRa, 0x24, 1, std::move(reports));
+    std::atomic<bool> battery_seen{false};
+    std::atomic<bool> recovery_warned{false};
+    struct DiagnosticFailure {};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto level, auto text) {
+        if (level != alpacacore::logging::LogLevel::Warn) return;
+        if (text.ends_with("RA motor controller reports a low battery")) {
+            battery_seen = true;
+            throw DiagnosticFailure{};
+        }
+        if (text == "Could not resynchronize AUX before retrying the axis stop") recovery_warned = true;
+    });
+    rig.set_connected(true);
+    CHECK(battery_seen.load());
+    CHECK(recovery_warned.load());
+    CHECK(rig.adapter.count(kRa, 0x50) == 1);
+    CHECK(rig.adapter.count(kRa, 0x24) >= 2);
+    CHECK(rig.adapter.count(kDec, 0x24) >= 1);
+    CHECK(rig.driver->get_connected());
+}
+
 TEST_CASE("Celestron CGX TCP driver - the cleanup stop budget fits a TCP status poll",
           "[celestron][cgx][telescope][tcp][motion-confirm]") {
     TcpRig rig;
@@ -333,10 +381,51 @@ TEST_CASE("Celestron CGX TCP driver - a motor fault report costs the reference",
     rig.find_home();
     REQUIRE(rig.driver->get_declination() > 89.99);
 
-    rig.adapter.inject(FakeCelestronAuxTcpAdapter::frame(kDec, 0x20, 0x51, {0x01}));
-    std::this_thread::sleep_for(100ms);            // real time: the fake's serve slice sends it
-    cgx::poll_state_now_for_testing(*rig.driver);  // meets the report: a session error
-    cgx::poll_state_now_for_testing(*rig.driver);  // resyncs and reads a frame again
+    const auto report_motor_fault = [&] {
+        rig.adapter.inject_before_reply(kRa, 0x01, rig.adapter.count(kRa, 0x01) + 1,
+                                        FakeCelestronAuxTcpAdapter::frame(kDec, 0x20, 0x51, {0x01}));
+        cgx::poll_state_now_for_testing(*rig.driver);  // the motor reports a fault before the poll's RA reply
+        cgx::poll_state_now_for_testing(*rig.driver);  // resyncs and reads a fresh encoder pair
+    };
+    SECTION("the encoder getter refuses the old reference") { report_motor_fault(); }
+    SECTION("a Sync settling the encoders refuses to write either label after the session changes") {
+        const double ra = rig.driver->get_right_ascension();
+        const double dec = rig.driver->get_declination();
+        const int ra_labels = rig.adapter.count(kRa, 0x04);
+        const int dec_labels = rig.adapter.count(kDec, 0x04);
+        bool reported = false;
+        rig.clock.set_before_sleep([&] {
+            if (reported) return;
+            reported = true;
+            report_motor_fault();
+        });
+        auto sync = std::async(std::launch::async, [&] { rig.driver->sync_to_coordinates(ra, dec); });
+        alpacacore::test::drain_cgx_clock_task(sync, rig.clock);
+        rig.clock.set_before_sleep(nullptr);
+        require_alpaca_error([&] { sync.get(); }, AlpacaError::InvalidOperation);
+        CHECK(reported);
+        CHECK(rig.adapter.count(kRa, 0x04) == ra_labels);
+        CHECK(rig.adapter.count(kDec, 0x04) == dec_labels);
+    }
+    SECTION("a Sync refuses a coordinate pair when the session changes after its two replies") {
+        const double ra = rig.driver->get_right_ascension();
+        const double dec = rig.driver->get_declination();
+        const int ra_labels = rig.adapter.count(kRa, 0x04);
+        const int dec_labels = rig.adapter.count(kDec, 0x04);
+        cgx::set_coordinate_read_hook_for_testing(*rig.driver, report_motor_fault);
+        auto sync = std::async(std::launch::async, [&] { rig.driver->sync_to_coordinates(ra, dec); });
+        alpacacore::test::drain_cgx_clock_task(sync, rig.clock);
+        cgx::set_coordinate_read_hook_for_testing(*rig.driver, nullptr);
+        try {
+            sync.get();
+            FAIL("Sync used coordinates from the old session");
+        } catch (const alpacacore::AlpacaException& ex) {
+            CHECK(ex.error_code() == AlpacaError::DriverException);
+            CHECK(std::string(ex.what()).find("session changed while reading coordinates") != std::string::npos);
+        }
+        CHECK(rig.adapter.count(kRa, 0x04) == ra_labels);
+        CHECK(rig.adapter.count(kDec, 0x04) == dec_labels);
+    }
     CHECK(rig.driver->get_connected());
     try {
         static_cast<void>(rig.driver->get_declination());

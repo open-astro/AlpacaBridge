@@ -27,7 +27,10 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -223,6 +226,7 @@ TEST_CASE(
     "(#2467)",
     "[celestron][cgx][telescope][motion-owner]") {
     using alpacacore::vendor::celestron::CgxPulsePreLockPoint;
+    const auto boundary = GENERATE(CgxPulsePreLockPoint::GuideEndFrame, CgxPulsePreLockPoint::GuideNextChunk);
     alpacacore::test::FakeCelestronCgxMount mount;
     REQUIRE(mount.ok());
     alpacacore::test::FakeTaskClock clock;
@@ -232,13 +236,14 @@ TEST_CASE(
     alpacacore::test::CgxClockCleanup cleanup{driver, clock};
     connect_home_and_track(mount, *driver);
 
-    // Hold the RA pulse body where it is about to take the motion-start lock for its end-of-pulse position read.
+    // Hold the RA pulse body where it is about to take the motion-start lock for its next auxiliary guide packet or
+    // final position read.
     alpacacore::vendor::celestron::set_pulse_pre_lock_hook_for_testing(*driver, [&](CgxPulsePreLockPoint point) {
-        if (point == CgxPulsePreLockPoint::GuideEndFrame && !held.exchange(true)) at_end_read.block();
+        if (point == boundary && !held.exchange(true)) at_end_read.block();
     });
     mount.set_auto_complete_motions(false);
     mount.set_hold_guide_until_completed(true);
-    driver->pulse_guide(2, 100);
+    driver->pulse_guide(2, boundary == CgxPulsePreLockPoint::GuideNextChunk ? 3000 : 100);
     REQUIRE(clock.wait_for_waiters(1, 2s));  // the body watches its packet
     mount.complete_axis_guide(0x10);
     clock.advance(20ms);
@@ -251,6 +256,7 @@ TEST_CASE(
     const auto failed = thrown_by([&] { driver->find_home(); });
     INFO(failed.text);
     REQUIRE(failed.code == alpacacore::AlpacaError::DriverException);
+    const int packets = mount.count_command(0x10, 0x26);
     const int ra_reads = mount.count_command(0x10, 0x01);
     const int dec_reads = mount.count_command(0x11, 0x01);
 
@@ -258,6 +264,7 @@ TEST_CASE(
     // FindHome starts no pulse, so the held body is still its slot's current one: IsPulseGuiding is true until it
     // returns.
     CHECK(wait_until([&] { return !driver->get_is_pulse_guiding(); }));
+    CHECK(mount.count_command(0x10, 0x26) == packets);
     CHECK(mount.count_command(0x10, 0x01) == ra_reads);
     CHECK(mount.count_command(0x11, 0x01) == dec_reads);
     alpacacore::vendor::celestron::set_pulse_pre_lock_hook_for_testing(*driver, {});
@@ -273,6 +280,13 @@ TEST_CASE(
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::Latch at_poll;  // before the driver: the hook captures it
     std::atomic<bool> held{false};
+    const bool poll_failed = GENERATE(false, true);
+    std::atomic<bool> recorded{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto level, auto text) {
+        if (level == alpacacore::logging::LogLevel::Info &&
+            text == "PulseGuide ended after a newer command took its axes: late guide poll failure")
+            recorded = true;
+    });
     auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, owner_info(mount), clock);
     alpacacore::test::CgxClockCleanup cleanup{driver, clock};
     connect_home_and_track(mount, *driver);
@@ -280,7 +294,10 @@ TEST_CASE(
     // Hold the RA pulse body at its first guide poll, past its unlocked stop check and before its first
     // MC_AUX_GUIDE_ACTIVE read.
     alpacacore::vendor::celestron::set_pulse_pre_lock_hook_for_testing(*driver, [&](CgxPulsePreLockPoint point) {
-        if (point == CgxPulsePreLockPoint::GuidePoll && !held.exchange(true)) at_poll.block();
+        if (point == CgxPulsePreLockPoint::GuidePoll && !held.exchange(true)) {
+            at_poll.block();
+            if (poll_failed) throw alpacacore::AlpacaException("late guide poll failure");
+        }
     });
     mount.set_auto_complete_motions(false);
     mount.set_hold_guide_until_completed(true);
@@ -303,6 +320,7 @@ TEST_CASE(
     // returns.
     CHECK(wait_until([&] { return !driver->get_is_pulse_guiding(); }));
     CHECK(mount.count_command(0x10, 0x27) == ra_polls);
+    CHECK(recorded.load() == poll_failed);
     alpacacore::vendor::celestron::set_pulse_pre_lock_hook_for_testing(*driver, {});
 }
 
@@ -403,4 +421,155 @@ TEST_CASE(
         CHECK(read.timeout.has_value());
         if (read.timeout) CHECK(*read.timeout <= left);
     }
+}
+
+TEST_CASE("Celestron CGX - a refused GOTO or FindHome whose stop cannot be verified requires a new reference",
+          "[celestron][cgx][telescope][motion-owner]") {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, owner_info(mount), clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    connect_home_and_track(mount, *driver);
+
+    bool goto_target = false;
+    SECTION("the Declination GOTO acknowledgement was malformed") { goto_target = true; }
+    SECTION("the Declination home-start acknowledgement was malformed") {}
+    const auto target = std::fmod(driver->get_sidereal_time() + 23.0, 24.0);
+    mount.ack_next_with_payload(0x11, goto_target ? 0x02 : 0x0b, {0x01});
+    mount.ack_next_with_payload(0x10, 0x13, {0xff, 0xff});
+    const auto failure = thrown_by([&] {
+        if (goto_target)
+            driver->slew_to_coordinates_async(target, 25.0);
+        else
+            driver->find_home();
+    });
+    INFO(failure.text);
+    CHECK(failure.code == alpacacore::AlpacaError::DriverException);
+    CHECK(failure.text.find("MC_SLEW_DONE") != std::string::npos);
+    const auto stop_unknown = [&](auto getter) {
+        const auto error = thrown_by([&] { (void)((*driver).*getter)(); });
+        CHECK(error.code == alpacacore::AlpacaError::DriverException);
+        CHECK(error.text.find("motion stop has not been verified") != std::string::npos);
+    };
+    stop_unknown(&alpacacore::TelescopeDriver::get_at_home);
+    stop_unknown(&alpacacore::TelescopeDriver::get_at_park);
+    stop_unknown(&alpacacore::TelescopeDriver::get_slewing);
+    const auto tracking = thrown_by([&] { (void)driver->get_tracking_rate(); });
+    CHECK(tracking.code == alpacacore::AlpacaError::DriverException);
+    CHECK(tracking.text.find("tracking state is unknown") != std::string::npos);
+    const auto guide = thrown_by([&] { driver->pulse_guide(0, 100); });
+    CHECK(guide.code == alpacacore::AlpacaError::DriverException);
+    CHECK(guide.text.find("tracking state is unknown") != std::string::npos);
+
+    driver->abort_slew();
+    REQUIRE(wait_until([&] {
+        clock.advance(20ms);
+        return slew_finished(*driver);
+    }));
+    CHECK_FALSE(driver->get_at_home());
+    CHECK_FALSE(driver->get_at_park());
+    const auto unknown = thrown_by([&] { driver->set_tracking(true); });
+    CHECK(unknown.code == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(unknown.text.find("FindHome") != std::string::npos);
+}
+
+TEST_CASE("Celestron CGX - a failed terminal guide read retains the last complete encoder pair",
+          "[celestron][cgx][telescope][motion-owner]") {
+    using namespace alpacacore::vendor::celestron;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    std::atomic<bool> diagnostic{false};
+    const alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](auto level, std::string_view text) {
+            if (level == alpacacore::logging::LogLevel::Warn &&
+                text.find("Could not read the axes after a pulse guide:") != std::string_view::npos &&
+                text.find("not 24 bits") != std::string_view::npos)
+                diagnostic = true;
+        });
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, owner_info(mount), clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    connect_home_and_track(mount, *driver);
+    const double before = driver->get_declination();
+    set_pulse_pre_lock_hook_for_testing(*driver, [&](CgxPulsePreLockPoint point) {
+        if (point == CgxPulsePreLockPoint::GuideEndFrame) {
+            mount.set_encoder_position(0x11, mount.axis_position(0x11) + 0x40000);
+            mount.ack_next_with_payload(0x11, 0x01, {0x00});
+        }
+    });
+    mount.set_hold_guide_until_completed(true);
+    driver->pulse_guide(0, 100);
+    mount.complete_axis_guide(0x11);
+    REQUIRE(wait_until([&] {
+        clock.advance(20ms);
+        return !driver->get_is_pulse_guiding();
+    }));
+    set_pulse_pre_lock_hook_for_testing(*driver, {});
+    CHECK(diagnostic.load());
+    CHECK(driver->get_declination() == before);
+    poll_state_now_for_testing(*driver);
+    CHECK(std::abs(driver->get_declination() - before) > 1.0);
+}
+
+TEST_CASE("Celestron CGX - a refused AbortSlew worker releases its pending flag and the next stop runs",
+          "[celestron][cgx][telescope][motion-owner]") {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, owner_info(mount), clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    connect_home_and_track(mount, *driver);
+    alpacacore::vendor::celestron::set_cgx_stop_spawn_for_testing(
+        *driver, [first = true](std::function<void()> body) mutable {
+            if (std::exchange(first, false))
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            return std::thread(std::move(body));
+        });
+    const int stops = mount.count_command(0x10, 0x24);
+    const auto refused = thrown_by([&] { driver->abort_slew(); });
+    CHECK(refused.code == alpacacore::AlpacaError::DriverException);
+    CHECK(refused.text.find("could not start a background thread") != std::string::npos);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(mount.count_command(0x10, 0x24) == stops);
+    REQUIRE_NOTHROW(driver->set_tracking(false));
+    driver->abort_slew();
+    REQUIRE(wait_until([&] {
+        clock.advance(20ms);
+        return slew_finished(*driver);
+    }));
+    CHECK(mount.count_command(0x10, 0x24) > stops);
+}
+
+TEST_CASE("Celestron CGX - failed tracking and rollback acknowledgements block rates and GOTO until a known stop",
+          "[celestron][cgx][telescope][motion-owner]") {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, owner_info(mount), clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    connect_home_and_track(mount, *driver);
+
+    // Both complete AUX frames match the request, but a payload is not a valid rate acknowledgement. The
+    // mechanical reference stays valid while the two controllers' tracking state is unknown.
+    mount.ack_next_with_payload(0x11, 0x06, {1});
+    mount.ack_next_with_payload(0x10, 0x06, {});
+    mount.ack_next_with_payload(0x10, 0x06, {1});
+    const auto failed = thrown_by([&] { driver->set_tracking_rate(1); });
+    REQUIRE(failed.code == alpacacore::AlpacaError::DriverException);
+    const auto frames = mount.requests().size();
+    const auto rate = thrown_by([&] { driver->set_tracking_rate(2); });
+    CHECK(rate.code == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(rate.text.find("Set Tracking before changing TrackingRate") != std::string::npos);
+    const double target = std::fmod(driver->get_sidereal_time() + 23.0, 24.0);
+    const auto slew = thrown_by([&] { driver->slew_to_coordinates_async(target, 25.0); });
+    CHECK(slew.code == alpacacore::AlpacaError::DriverException);
+    CHECK(slew.text.find("tracking state is unknown") != std::string::npos);
+    CHECK(mount.requests().size() == frames);
+
+    driver->set_tracking(false);
+    CHECK_FALSE(driver->get_tracking());
+    driver->set_tracking(true);
+    REQUIRE_NOTHROW(driver->set_tracking_rate(2));
+    CHECK(driver->get_tracking_rate() == 2);
 }

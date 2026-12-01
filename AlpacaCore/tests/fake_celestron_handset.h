@@ -175,6 +175,10 @@ public:
     std::atomic<Clock::rep> pier_hold_entered{0};
     /// >0: the next position read is held this long (real time) before it is answered.
     std::atomic<int> e_hold_ms{0};
+    std::atomic<int> e_hold_skip{0};  // position replies allowed through before the armed hold
+    /// Arm the position hold at the next tracking write, after the slew's landing reads have completed.
+    std::atomic<int> e_hold_after_tracking_ms{0};
+    std::atomic<Clock::rep> e_hold_entered{0};
     /// The next position read goes unanswered.
     std::atomic<bool> reject_next_position_reply{false};
     /// The first L that sees a GOTO ended answers "0" and makes the position read after it go unanswered.
@@ -194,8 +198,6 @@ public:
     std::atomic<bool> odd_goto_reply{false};
     /// This many cancel-GOTO commands (M) are answered but do not stop the GOTO.
     std::atomic<int> ignore_cancels{0};
-    /// The next M is answered this late (real time, ms), then 0 again.
-    std::atomic<int> first_cancel_delay_ms{0};
     /// Every position read is 40 arcsec further in RA than the last: the mount never holds still.
     std::atomic<bool> unsettled{false};
     std::atomic<int> drift_reads{0};
@@ -345,6 +347,8 @@ private:
         switch (op) {
             case 0xFE:  // GET_VER: chr(major) chr(minor) '#'
                 return device == 0x32 ? std::string("\x01\x00#", 3) : std::string("\x00\x00#", 3);
+            case 0x01:  // MC_GET_POSITION: the axis's 24 bits of the position reply, big-endian, '#'
+                return mc_position(device) + "#";
             case 0x0B:  // MC_LEVEL_START: ack
                 level_start_count.fetch_add(1);
                 if (reject_level_start.load()) return "";
@@ -373,6 +377,24 @@ private:
             default:
                 return std::string("\xFF#");  // unknown command: one garbage byte before the '#'
         }
+    }
+
+    // The RA (0x10) or Dec (0x11) motor's three position bytes: the first six hex digits of that axis's field in
+    // the e reply. Use the same source as the handset position read in each fake mode.
+    std::string mc_position(unsigned char device) {
+        std::string pair;
+        if (motion_) {
+            const auto state = motion_->state();
+            pair = hc_wire::axis_pair(state.ra_hours * 15.0, state.dec_degrees, true);
+        } else {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pair = position_.empty() ? landing_.position() : position_;
+        }
+        const std::size_t comma = pair.find(',');
+        const std::string field = device == 0x10 ? pair.substr(0, 6) : pair.substr(comma + 1, 6);
+        const unsigned long value = std::stoul(field, nullptr, 16);
+        return std::string{static_cast<char>((value >> 16) & 0xFF), static_cast<char>((value >> 8) & 0xFF),
+                           static_cast<char>(value & 0xFF)};
     }
 
     std::string answer(const std::string& chunk) {
@@ -410,8 +432,10 @@ private:
             case 'z':
             case 'Z': {
                 position_reads.fetch_add(1);
-                if (const int hold = e_hold_ms.exchange(0); hold > 0) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(hold));
+                if (e_hold_ms.load() > 0 && e_hold_skip.load() > 0) {
+                    e_hold_skip.fetch_sub(1);
+                } else {
+                    hold_for(e_hold_ms, &e_hold_entered, nullptr);
                 }
                 if (reject_next_position_reply.exchange(false) || reject_positions.load()) return "";
                 if (unsettled.load()) {
@@ -447,9 +471,6 @@ private:
             case 'M':  // cancel GOTO: '#'
                 if (reject_stop.load()) return "";
                 hold_for(stop_gate_ms, &stop_gate_entered, &stop_gate_left);
-                if (const int delay = first_cancel_delay_ms.exchange(0); delay > 0) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(delay));
-                }
                 {
                     int none = 0;
                     cancel_first_seq.compare_exchange_strong(none, seq.fetch_add(1) + 1);
@@ -467,6 +488,7 @@ private:
                 return tracking_on.load() ? std::string("\x02#") : std::string("\x00#", 2);
             case 'T':  // set tracking mode: '#'
                 t_count.fetch_add(1);
+                if (const int hold = e_hold_after_tracking_ms.exchange(0); hold > 0) e_hold_ms.store(hold);
                 if (reject_next_tracking_write.exchange(false)) return "";
                 if (motion_ && chunk.size() > 1) {
                     tracking_mode_.store(static_cast<unsigned char>(chunk[1]));

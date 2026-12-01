@@ -12,6 +12,8 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -81,7 +83,7 @@ struct IeafPortInfo {
  * handshake. Only ports whose reply parses and whose code names no other
  * iOptron product (ieaf_refuses_model()) are returned.
  */
-std::vector<IeafPortInfo> enumerate_ieaf_ports();
+std::vector<IeafPortInfo> enumerate_ieaf_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a iEAF/iAFS focuser adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

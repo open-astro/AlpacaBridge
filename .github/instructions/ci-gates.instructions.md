@@ -64,7 +64,8 @@ author must do. Read the docstring before changing a gate.
   (`scripts/check_falsified_by.py`, pre-flight gate 2b2) needs a `## Falsified by` line for
   every test case the PR adds or renames (see the [testing rules](testing.instructions.md#new-test-cases-name-their-falsifying-mutation));
   `pr-template` (`scripts/check_pr_template.py`, gate 2b3) needs every `## ` section of
-  `.github/PULL_REQUEST_TEMPLATE.md` with real content and the Checklist items kept. Both read the
+  `.github/PULL_REQUEST_TEMPLATE.md` with real content, a `Fixes`/`Closes`/`Resolves`/`Refs #N` link or the template's bold issue labels under Linked Issues
+  ("Part of #N" is not a link), and a fenced block or inline command under Verification. Both read the
   body only through `env: PR_BODY` (never in a `run:` line) and run locally with `PR_BODY_FILE`.
   A merge-down PR skips `falsified-by`; `scripts/merge_down.py` decides it (`docs/beta-channel.md`).
   `decision-records` (`scripts/check_adr_scope.py`) needs the `## Decision records` section to name
@@ -106,10 +107,10 @@ author must do. Read the docstring before changing a gate.
   `--write` and commits the manifest in the same commit.
 - **Coverage ratchet** (`scripts/coverage_ratchet.py`, the last step of `build-vendors`, on a PR only, #2906): compares
   the PR's per-file line coverage (`coverage/combined-raw.json`) with the nearest first-parent ancestor of the base,
-  at most 20 commits back, whose `main` push run left a `coverage` artifact (a cancelled or merge-group commit has
+  at most 20 commits back, whose push run left a `coverage` artifact (a cancelled or merge-group commit has
   none), and names the commit it used. It reports each file whose missed lines (lines gcov saw minus lines that ran)
   grew, and each new file below 100%, with the counts before and after and the line numbers that no longer run,
-  matched by gcovr's per-line source hash so a moved line is the same line. Deleting a covered line is not a drop.
+  matched by gcovr's per-line source hash so a moved line is the same line. Deleting a covered line is not a drop. Older stable branches whose artifacts have only per-file counts compare those exact counts.
   The step's `COVERAGE_RATCHET_MODE` is `report`: findings go to the job summary and `::warning::` annotations and
   the job passes, because line coverage is not deterministic yet (the same source leaves a different set of
   lines run from one run to the next). Changing it to `fail` is the one-line switch that makes a drop fail the job,
@@ -123,7 +124,9 @@ author must do. Read the docstring before changing a gate.
   never raise it. The pre-flight gate skips with `[SKIP] duplication (no java)` and never installs a JRE.
 - **Docs drift** (`scripts/check_docs_drift.py`, a step of the `static-checks` job): its docstring lists all
   checks. The ones authors trip: bump the `zizmor` and the PMD versions and sha256s in `ci.yml` and
-  `ci_preflight.sh` together; keep the cppcheck `--suppress` lists identical; give each new CI job id
+  `ci_preflight.sh` together, with the cache key in the `Restore the ...` step before each install (and
+  likewise OSV-Scanner's in `osv-scan.yml`; a stale key only misses the cache, since the install
+  re-downloads a file that fails the checksum); keep the cppcheck `--suppress` lists identical; give each new CI job id
   a description in parentheses in the roster bullet above; a new `SUPPORTED-DRIVERS.md` vendor
   heading needs its README brand item, the recounted brand word and a
   `SUPPORTED_HEADING_TO_README_BRAND` entry in the same PR; give a new decision record the

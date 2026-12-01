@@ -50,6 +50,15 @@ using alpacacore::vendor::celestron::encode_aux_frame;
 
 }  // namespace
 
+TEST_CASE("Celestron CGX AUX link - an expired poll budget never waits", "[celestron][cgx][protocol][unit]") {
+    using namespace std::chrono_literals;
+    using alpacacore::vendor::celestron::detail::cgx_poll_timeout_ms;
+    CHECK(cgx_poll_timeout_ms(-1ms) == 0);
+    CHECK(cgx_poll_timeout_ms(0ns) == 0);
+    CHECK(cgx_poll_timeout_ms(500us) == 1);
+    CHECK(cgx_poll_timeout_ms(2500us) == 2);
+}
+
 TEST_CASE("Celestron CGX AUX codec - encodes a motor position query", "[celestron][cgx][protocol][unit]") {
     const AuxFrame request{.source = 0x00, .destination = 0x10, .command = 0x01, .payload = {}};
     const std::array<std::uint8_t, 6> expected{0x3b, 0x03, 0x00, 0x10, 0x01, 0xec};
@@ -78,6 +87,24 @@ TEST_CASE("Celestron CGX AUX codec - rejects malformed frames", "[celestron][cgx
     CHECK_THROWS_AS(decode_aux_frame(truncated), std::invalid_argument);
 }
 
+TEST_CASE("Celestron CGX AUX codec - enforces the 32-byte frame limit", "[celestron][cgx][protocol][unit]") {
+    AuxFrame frame{
+        .source = 0x20, .destination = 0x10, .command = 0x01, .payload = std::vector<std::uint8_t>(26, 0x42)};
+    const auto encoded = encode_aux_frame(frame);
+    REQUIRE(encoded.size() == 32);
+    CHECK(decode_aux_frame(encoded).payload == frame.payload);
+
+    frame.payload.push_back(0x42);
+    CHECK_THROWS_WITH(encode_aux_frame(frame), "Celestron AUX payload exceeds the frame limit");
+}
+
+TEST_CASE("Celestron CGX AUX codec - refuses a checksum-valid frame with the wrong declared length",
+          "[celestron][cgx][protocol][unit]") {
+    // The checksum includes the length byte. This frame advertises no payload but contains one.
+    const std::array<std::uint8_t, 7> bytes{0x3b, 0x03, 0x10, 0x20, 0x01, 0x12, 0xba};
+    CHECK_THROWS_WITH(decode_aux_frame(bytes), "Celestron AUX frame length does not match its bytes");
+}
+
 TEST_CASE("Celestron CGX AUX link - validates transaction timeout bounds", "[celestron][cgx][protocol][unit]") {
     using alpacacore::vendor::celestron::CelestronCgxProtocol;
 
@@ -91,6 +118,26 @@ TEST_CASE("Celestron CGX AUX link - validates transaction timeout bounds", "[cel
             CHECK(error.error_code() == alpacacore::AlpacaError::InvalidValue);
         }
     }
+}
+
+TEST_CASE("Celestron CGX AUX link - an oversized request never reaches or desynchronizes the mount",
+          "[celestron][cgx][protocol][unit]") {
+    using namespace alpacacore::vendor::celestron;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    CelestronCgxProtocol link;
+    link.connect_serial(mount.slave_path());
+    const auto generation = link.session_generation();
+    const int writes = mount.count_command(0x10, 0x04);
+    const AuxFrame invalid{0x00, 0x10, 0x04, std::vector<std::uint8_t>(27, 0)};
+    std::string reason;
+    CHECK(alpacacore::test::error_code_of([&] { static_cast<void>(link.exchange(invalid)); }, &reason) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(reason.find("invalid AUX request") != std::string::npos);
+    CHECK(mount.count_command(0x10, 0x04) == writes);
+    CHECK(link.is_healthy());
+    CHECK(link.session_generation() == generation);
+    CHECK(link.get_axis_position(CgxAxis::RightAscension) == mount.axis_position(0x10));
 }
 
 TEST_CASE("Celestron CGX AUX link - resync clears a timeout but never reopens a closed port",
@@ -129,6 +176,26 @@ TEST_CASE("Celestron CGX AUX link - resync clears a timeout but never reopens a 
     alpacacore::vendor::celestron::CelestronCgxProtocol other;
     CHECK_NOTHROW(other.connect_serial(fake.slave_path()));
     CHECK(other.is_connected());
+}
+
+TEST_CASE("Celestron CGX AUX link - losing the USB cable during recovery releases the port and records the loss",
+          "[celestron][cgx][protocol][link-lost]") {
+    using alpacacore::vendor::celestron::CgxAxis;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    const std::string path = mount.slave_path();
+    alpacacore::vendor::celestron::CelestronCgxProtocol link;
+    link.connect_serial(path);
+    mount.set_muted(true);
+    require_alpaca_error([&] { (void)link.get_axis_position(CgxAxis::RightAscension, std::chrono::milliseconds(50)); },
+                         alpacacore::AlpacaError::DriverException);
+    REQUIRE(link.is_connected());
+    mount.sever_link();
+    require_alpaca_error([&] { link.resync(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(link.is_connected());
+    CHECK_FALSE(link.link_alive());
+    CHECK_FALSE(link.link_fault().empty());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(path));
 }
 
 TEST_CASE("Celestron CGX AUX link - recovering a timed-out stream keeps the fault until the mount replies",
@@ -497,6 +564,92 @@ TEST_CASE("Celestron CGX AUX wrapper - starts and polls native pulse guiding",
     mount.complete_axis_guide(0x10);
     CHECK_FALSE(protocol.is_aux_guide_active(CgxAxis::RightAscension));
     CHECK_FALSE(protocol.is_aux_guide_active(CgxAxis::Declination));
+}
+
+TEST_CASE("Celestron CGX AUX link - refuses an empty serial port path", "[celestron][cgx][protocol][unit]") {
+    alpacacore::vendor::celestron::CelestronCgxProtocol protocol;
+    try {
+        protocol.connect_serial("");
+        FAIL("an empty port path was opened");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(e.what()) == "Celestron CGX USB: a serial port path is required");
+    }
+    CHECK_FALSE(protocol.is_connected());
+}
+
+TEST_CASE("Celestron CGX AUX wrapper - an AUX_GUIDE_ACTIVE status other than 0 or 1 is a link error",
+          "[celestron][cgx][protocol][integration]") {
+    using alpacacore::vendor::celestron::CelestronCgxProtocol;
+    using alpacacore::vendor::celestron::CgxAxis;
+
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    CelestronCgxProtocol protocol;
+    protocol.connect_serial(mount.slave_path());
+    mount.ack_next_with_payload(0x11, 0x27, {0x02});
+    try {
+        (void)protocol.is_aux_guide_active(CgxAxis::Declination);
+        FAIL("a guide status of 2 read as a guide state");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(std::string(e.what()).find("MC_AUX_GUIDE_ACTIVE returned an invalid status") != std::string::npos);
+    }
+}
+
+TEST_CASE("Celestron CGX AUX wrapper - a label past 24 bits and a guide pulse out of range are refused unsent",
+          "[celestron][cgx][protocol][integration]") {
+    using alpacacore::vendor::celestron::CelestronCgxProtocol;
+    using alpacacore::vendor::celestron::CgxAxis;
+
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    CelestronCgxProtocol protocol;
+    protocol.connect_serial(mount.slave_path());
+    const auto sent = mount.requests().size();
+    require_alpaca_error([&] { protocol.set_axis_position(CgxAxis::RightAscension, 0x1000000); },
+                         alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { protocol.pulse_guide_axis(CgxAxis::RightAscension, 101, 10); },
+                         alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { protocol.pulse_guide_axis(CgxAxis::Declination, -101, 10); },
+                         alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { protocol.pulse_guide_axis(CgxAxis::Declination, 50, 0); },
+                         alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { protocol.pulse_guide_axis(CgxAxis::Declination, 50, 256); },
+                         alpacacore::AlpacaError::InvalidValue);
+    CHECK(mount.requests().size() == sent);
+    CHECK(protocol.is_healthy());
+}
+
+TEST_CASE("Celestron CGX AUX link - a start byte with an impossible length is skipped",
+          "[celestron][cgx][protocol][integration]") {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::vendor::celestron::CelestronCgxProtocol protocol;
+    protocol.connect_serial(mount.slave_path());
+    mount.write_unsolicited({0x3b, 0x02, 0x3b, 0x1e});  // lengths 2 and 30: no frame is that short or that long
+    const AuxFrame response = protocol.exchange(
+        AuxFrame{.source = 0x00, .destination = 0x10, .command = 0xfe, .payload = {}}, std::chrono::milliseconds(500));
+    CHECK(response.payload == std::vector<std::uint8_t>{7, 18});
+    CHECK(protocol.is_healthy());
+}
+
+TEST_CASE("Celestron CGX AUX link - a request too long to frame is refused before it is sent",
+          "[celestron][cgx][protocol][integration]") {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::vendor::celestron::CelestronCgxProtocol protocol;
+    protocol.connect_serial(mount.slave_path());
+    const auto sent = mount.requests().size();
+    try {
+        (void)protocol.exchange(
+            AuxFrame{.source = 0x00, .destination = 0x10, .command = 0x01, .payload = std::vector<std::uint8_t>(30, 0)},
+            std::chrono::milliseconds(500));
+        FAIL("a 30-byte payload was framed");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(std::string(e.what()).find("invalid AUX request") != std::string::npos);
+    }
+    CHECK(mount.requests().size() == sent);
+    CHECK(protocol.is_healthy());  // nothing went out, so the stream is still in step
 }
 
 TEST_CASE("Celestron CGX AUX link - exchanges a framed command over serial",
@@ -979,4 +1132,171 @@ TEST_CASE("Celestron CGX AUX link - enforces its deadline while unrelated frames
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(100));
     protocol.disconnect();
     mount.sever_link();
+}
+
+TEST_CASE("Celestron CGX AUX link - failed flushes release new and previously held serial ports",
+          "[celestron][cgx][protocol][link-lost]") {
+    using namespace alpacacore::vendor::celestron;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    const auto path = mount.slave_path();
+    bool fail_flush = false;
+    auto io = detail::cgx_posix_io();
+    io.flush = [&](int fd, int queue) {
+        if (!fail_flush) return ::tcflush(fd, queue);
+        errno = EIO;
+        return -1;
+    };
+    CelestronCgxProtocol protocol("test CGX", io);
+    bool held = false;
+    bool recovering = false;
+    SECTION("a newly opened fd never establishes a session") {}
+    SECTION("a reused open fd first detects that its device is gone") {
+        protocol.connect_serial(path);
+        REQUIRE(protocol.is_connected());
+        held = true;
+    }
+    SECTION("the device goes away between a reply timeout and input recovery") {
+        protocol.connect_serial(path);
+        mount.set_muted(true);
+        require_alpaca_error(
+            [&] {
+                static_cast<void>(protocol.get_axis_position(CgxAxis::RightAscension, std::chrono::milliseconds(20)));
+            },
+            alpacacore::AlpacaError::DriverException);
+        mount.set_muted(false);
+        held = true;
+        recovering = true;
+    }
+    fail_flush = true;
+    if (recovering) {
+        require_alpaca_error([&] { protocol.resync(); }, alpacacore::AlpacaError::NotConnected);
+        CHECK(protocol.link_fault().find("input flush before recovery") != std::string::npos);
+    } else {
+        require_alpaca_error([&] { protocol.connect_serial(path); },
+                             held ? alpacacore::AlpacaError::NotConnected : alpacacore::AlpacaError::DriverException);
+    }
+    CHECK_FALSE(protocol.is_connected());
+    CHECK(protocol.link_alive() == !held);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(path));
+    CelestronCgxProtocol replacement;
+    replacement.connect_serial(path);
+    CHECK(replacement.get_axis_position(CgxAxis::RightAscension) == mount.axis_position(0x10));
+}
+
+TEST_CASE("Celestron CGX AUX link - serial read and write failures distinguish lost ports from other I/O errors",
+          "[celestron][cgx][protocol][link-lost]") {
+    using namespace alpacacore::vendor::celestron;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    const auto path = mount.slave_path();
+    auto io = detail::cgx_posix_io();
+    int error = EIO;
+    SECTION("a read is the first evidence of an unplug") {
+        io.read = [&](int, void*, std::size_t) -> ssize_t {
+            errno = error;
+            return -1;
+        };
+    }
+    SECTION("the outgoing request detects the unplug") {
+        io.write = [&](int, const void*, std::size_t) -> ssize_t {
+            errno = error;
+            return -1;
+        };
+    }
+    SECTION("a memory pressure error closes the stream without reporting an unplug") {
+        error = ENOMEM;
+        io.read = [&](int, void*, std::size_t) -> ssize_t {
+            errno = error;
+            return -1;
+        };
+    }
+    CelestronCgxProtocol protocol("test CGX", io);
+    protocol.connect_serial(path);
+    require_alpaca_error(
+        [&] { (void)protocol.get_axis_position(CgxAxis::RightAscension); },
+        error == EIO ? alpacacore::AlpacaError::NotConnected : alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(protocol.is_connected());
+    CHECK(protocol.link_alive() == (error != EIO));
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(path));
+}
+
+TEST_CASE("Celestron CGX AUX link - a late or failed transmit poll cannot write a request",
+          "[celestron][cgx][protocol][integration]") {
+    using namespace std::chrono_literals;
+    using namespace alpacacore::vendor::celestron;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    auto io = detail::cgx_posix_io();
+    int writes = 0;
+    io.write = [&](int fd, const void* data, std::size_t size) {
+        ++writes;
+        return ::write(fd, data, size);
+    };
+    const char* reason = "AUX transaction timed out";
+    SECTION("the kernel returned ready after the exchange deadline") {
+        io.poll = [](pollfd* fd, nfds_t, int timeout) {
+            (void)::poll(nullptr, 0, timeout + 10);  // real syscall deadline
+            fd->revents = POLLOUT;
+            return 1;
+        };
+    }
+    SECTION("an interrupted poll has no time left for another attempt") {
+        io.poll = [](pollfd*, nfds_t, int timeout) {
+            (void)::poll(nullptr, 0, timeout + 10);
+            errno = EINTR;
+            return -1;
+        };
+    }
+    SECTION("the poll itself failed before the deadline") {
+        reason = "serial poll failed";
+        io.poll = [](pollfd*, nfds_t, int) {
+            errno = ENOMEM;
+            return -1;
+        };
+    }
+    CelestronCgxProtocol protocol("test CGX", io);
+    protocol.connect_serial(mount.slave_path());
+    const AuxFrame request{.source = 0x00, .destination = 0x10, .command = 0x01, .payload = {}};
+    try {
+        (void)protocol.exchange(request, 50ms);
+        FAIL("the transmit poll failed");
+    } catch (const alpacacore::AlpacaException& error) {
+        CHECK(error.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(error.what()).find(reason) != std::string::npos);
+    }
+    CHECK(writes == 0);
+    CHECK_FALSE(protocol.is_healthy());
+}
+
+TEST_CASE("Celestron CGX AUX link - a complete reply read past its deadline cannot satisfy the request",
+          "[celestron][cgx][protocol][integration]") {
+    using namespace std::chrono_literals;
+    using namespace alpacacore::vendor::celestron;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    const bool delayed = GENERATE(false, true);
+    auto io = detail::cgx_posix_io();
+    int reads = 0;
+    io.read = [&](int fd, void* buffer, std::size_t size) {
+        const auto count = ::read(fd, buffer, size);
+        if (count > 0) {
+            ++reads;
+            if (delayed) (void)::poll(nullptr, 0, 250);  // the reader was descheduled before it could use the reply
+        }
+        return count;
+    };
+    CelestronCgxProtocol protocol("test CGX", io);
+    protocol.connect_serial(mount.slave_path());
+    const AuxFrame request{.source = 0x00, .destination = 0x10, .command = 0x01, .payload = {}};
+    if (delayed) {
+        require_alpaca_error([&] { (void)protocol.exchange(request, 150ms); },
+                             alpacacore::AlpacaError::DriverException);
+        CHECK_FALSE(protocol.is_healthy());
+    } else {
+        const auto reply = protocol.exchange(request, 150ms);
+        CHECK(reply.payload.size() == 3);
+        CHECK(protocol.is_healthy());
+    }
+    CHECK(reads > 0);
 }

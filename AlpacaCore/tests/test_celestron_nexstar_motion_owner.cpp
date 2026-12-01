@@ -23,6 +23,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -245,4 +246,31 @@ TEST_CASE("Celestron motion owner - a pulse chunk is not sent once a newer comma
         CHECK(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
     }
     CHECK(hook_calls.load() == 1);
+}
+
+TEST_CASE("Celestron motion owner - a failed pulse rearm sends no later guide chunk and logs the reason once",
+          "[celestron][telescope][pulseguiding][motion-owner]") {
+    const bool standard_error = GENERATE(false, true);
+    std::atomic<int> warnings{0};
+    const std::string expected =
+        standard_error ? "Pulse-guide chunk chain aborted: failed rearm" : "Pulse-guide chunk chain aborted";
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message == expected) ++warnings;
+    });
+    NexstarRig rig;
+    cel::set_pulse_chunk_hook_for_testing(*rig.driver, [standard_error] {
+        if (standard_error) throw std::runtime_error("failed rearm");
+        throw 1;
+    });
+    REQUIRE(rig.clock.wait_for_waiters(1, 5s));
+    const auto idle = rig.clock.waiter_count();
+    rig.driver->pulse_guide(3, 7000);
+    REQUIRE(rig.clock.wait_for_waiters(idle + 1, 5s));
+    REQUIRE(rig.st->guide_command_count(0) == 1);
+    step_virtual(rig.clock, 2750ms);
+    REQUIRE(wait_until([&] { return warnings.load() == 1; }, 5s));
+    step_virtual(rig.clock, 8s);
+    CHECK(rig.st->guide_command_count(0) == 1);
+    CHECK(warnings.load() == 1);
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
 }

@@ -570,10 +570,10 @@ private:
     // (an earlier connect in this process) every Connect scans for it, so a replug that moved the rotator to another
     // SDK id, or swapped two rotators' ids, still opens the same rotator and never another one (issue #1668).
     // TODO(#1668): confirm on a rig that CAAOpen of a candidate does not move it (the EFW does not, 2026-10-31).
-    SharedOpenTable::Opened bind_rotator_locked() {
+    SharedOpenTable::Opened bind_rotator_locked(SharedOpenTable::Opened opened = {}) {
         if (bound_serial_.empty()) {
             const int id = resolve_rotator_id();
-            auto opened = sdk_.open_rotator_link(id);
+            opened = sdk_.open_rotator_link(id);
             open_id_ = id;
             open_link_ = opened.link;
             bound_serial_ = opened.serial;
@@ -653,11 +653,9 @@ private:
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
-        if (rotator_id_.has_value()) {
-            return rotator_id_.value();
-        }
-
-        throw AlpacaException("Rotator ID not specified", AlpacaError::InvalidValue);
+        // Only an index-bound entry can clear its resolved ID.
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access): the by-ID factory supplies this ID.
+        return rotator_id_.value();
     }
 
     // Reads the connect-time state from the device, then publishes it: the id an index binding resolved to, the info,
@@ -749,10 +747,7 @@ private:
 
     double normalize_angle(double angle) const {
         const double max_degree = max_degree_.load();
-        double wrap = max_degree > 0.0 ? max_degree : 360.0;
-        if (wrap <= 0.0) {
-            return angle;
-        }
+        const double wrap = max_degree > 0.0 ? max_degree : 360.0;  // never 0 or below: NaN takes 360 too
         double normalized = std::fmod(angle, wrap);
         if (normalized < 0.0) {
             normalized += wrap;

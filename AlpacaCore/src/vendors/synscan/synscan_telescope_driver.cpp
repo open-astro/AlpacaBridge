@@ -487,12 +487,10 @@ public:
         try {
             connect_session(protocol);
         } catch (...) {
-            // A throw after the open closes it again and leaves nothing of the half-built session.
+            // Drain the poll, clear the half-built session and rethrow the connect failure. Teardown only
+            // resets local state and closes the transport (SerialLink::close or POSIX close).
             polled_.stop_and_join();
-            try {
-                teardown_session();
-            } catch (...) {  // NOLINT(bugprone-empty-catch): the connect's own error is the one to report
-            }
+            teardown_session();
             throw;
         }
     }
@@ -893,7 +891,7 @@ public:
 
     int get_slew_settle_time() const override {
         check_connected();
-        return slew_settle_time_seconds_;
+        return slew_settle_time_seconds_.load();
     }
 
     void set_slew_settle_time(int seconds) override {
@@ -901,7 +899,7 @@ public:
             throw AlpacaException("Slew settle time must be >= 0 seconds", AlpacaError::InvalidValue);
         }
         check_connected();  // an ASCOM member: InvalidValue first, then NotConnected
-        slew_settle_time_seconds_ = seconds;
+        slew_settle_time_seconds_.store(seconds);
     }
 
     double get_sidereal_time() const override {
@@ -1313,11 +1311,9 @@ public:
                     return message;
                 };
                 const auto complete = [&] {
-                    if (superseded()) {
-                        return;
-                    }
-                    // The measurement is read with mutex_ released and published together with AtPark and
-                    // Slewing, in one locked step.
+                    // run_park_slew checked supersession after verify_at_target with mutex_ still held. A new
+                    // initiator claims the slot under that mutex before it starts another body. Recheck after
+                    // the measurement releases the lock, before publishing AtPark and Slewing together.
                     publish_measurement_released(lock, superseded);
                     if (superseded()) {
                         return;
@@ -1336,7 +1332,7 @@ public:
                 hooks.repeat_allowed = std::ref(repeat_allowed);
                 hooks.verify_at_target = std::ref(verify_at_target);
                 hooks.complete = std::ref(complete);
-                util::run_park_slew(ctx, lock, clock_, slew_settle_time_seconds_, hooks);
+                util::run_park_slew(ctx, lock, clock_, slew_settle_time_seconds_.load(), hooks);
             },
             displaced,
             [&] {
@@ -3177,10 +3173,11 @@ private:
     }
 
     // The stops of stop_park_slew_wire(), then the tracking restore when every stop was answered and `restore_mode`
-    // is a tracking mode: the RA stop ended sidereal tracking. Returns the first stop failure (empty when every stop
-    // was answered); a failed restore goes to `restore_error` and never hides the stop. Runs with mutex_ released.
-    static std::string stop_and_restore_tracking_wire(int restore_mode, std::string& restore_error) {
-        std::string stop_error = stop_park_slew_wire();
+    // is a tracking mode: the RA stop ended sidereal tracking. Keeps the first stop failure in `stop_error` (empty when
+    // every stop was answered); a failed restore goes to `restore_error` and never hides the stop. Runs with mutex_
+    // released.
+    static void stop_and_restore_tracking_wire(int restore_mode, std::string& stop_error, std::string& restore_error) {
+        stop_error = stop_park_slew_wire();
         if (stop_error.empty() && restore_mode > 0) {
             try {
                 SynScanProtocolWrapper::instance().set_tracking_mode(restore_mode);
@@ -3188,7 +3185,6 @@ private:
                 restore_error = e.what();
             }
         }
-        return stop_error;
     }
 
     // Publishes the outcome of stop_and_restore_tracking_wire(), as AbortSlew's restore: a restore that did not land
@@ -3331,7 +3327,7 @@ private:
                     restore_mode = tracking_mode_cached_;
                     return owns();
                 },
-                [&] { stop_error = stop_and_restore_tracking_wire(restore_mode, restore_error); });
+                [&] { stop_and_restore_tracking_wire(restore_mode, stop_error, restore_error); });
         };
         if (!send_stop() || !owns()) {
             check_connected();
@@ -3390,7 +3386,7 @@ private:
                     restore_mode = tracking_mode_cached_;  // read at the turn, as AbortSlew's restore
                     return owns();
                 },
-                [&] { stop_error = stop_and_restore_tracking_wire(restore_mode, restore_error); });
+                [&] { stop_and_restore_tracking_wire(restore_mode, stop_error, restore_error); });
         };
         if (!send_stop()) {
             check_connected();
@@ -3443,7 +3439,7 @@ private:
                     return owns();
                 },
                 [&stop_error, &restore_error, &restore_mode] {
-                    stop_error = stop_and_restore_tracking_wire(restore_mode, restore_error);
+                    stop_and_restore_tracking_wire(restore_mode, stop_error, restore_error);
                 });
         };
         // Always sent: the refused initiator holds initiator_mutex_, under which alone connected_ turns false.
@@ -3488,6 +3484,9 @@ public:
     void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         pulse_ops_[0].set_spawn_for_testing(spawn);
         pulse_ops_[1].set_spawn_for_testing(std::move(spawn));
+    }
+    void set_clock_resync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        clock_resync_.set_spawn_for_testing(std::move(spawn));
     }
     void set_pulse_start_hook_for_testing(std::function<void(int)> hook) { pulse_start_hook_ = std::move(hook); }
 
@@ -4778,9 +4777,9 @@ private:
     // The configured settle time, applied once after the LAST GOTO pass (open-astro#880). `lock` held on entry
     // and on return; false when a concurrent motion command superseded the slew meanwhile.
     bool settle_after_slew_locked(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim) const {
-        if (slew_settle_time_seconds_ > 0) {
+        if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
             lock.unlock();
-            clock_.sleep_for(std::chrono::seconds(slew_settle_time_seconds_));
+            clock_.sleep_for(std::chrono::seconds(settle_seconds));
             lock.lock();
             check_connected();
         }
@@ -5343,7 +5342,7 @@ private:
     // that read is not a data race (PR #281 review).
     std::atomic<int> mount_model_id_;
     bool use_precise_commands_;
-    int slew_settle_time_seconds_ = 0;
+    std::atomic<int> slew_settle_time_seconds_{0};
 
     std::optional<double> pending_site_latitude_;
     std::optional<double> pending_site_longitude_;
@@ -5491,6 +5490,13 @@ void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thre
 void set_pulse_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
         synscan->set_pulse_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
+                                        std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
+        synscan->set_clock_resync_spawn_for_testing(std::move(spawn));
     }
 }
 

@@ -581,3 +581,55 @@ TEST_CASE("SVBONY C API - each named bayer pattern maps, and one the SDK header 
         CHECK(info.bayer_pattern == expected);
     }
 }
+
+// --- #2959: the mutants a Mull run on the SVBONY wrapper left alive ---------------------------------------------
+
+// Falsified by: svbony_sdk_wrapper.cpp:269 `i < 16` becomes `i <= 16` (a 17th bin is read from the format list that
+// follows SupportedBins in the SDK struct).
+TEST_CASE("SVBONY C API - sixteen bins with no end marker stop at the array end", "[svbony][svbony-c-api]") {
+    fs::reset();
+    auto& camera = add_camera(4, "SVBONY SV405CC", "SN4");
+    for (int i = 0; i < 16; ++i) camera.property.SupportedBins[i] = i + 1;
+    camera.property.SupportedVideoFormat[0] = SVB_IMG_RAW16;  // not 0, the value an over-read would stop at
+    camera.property.SupportedVideoFormat[1] = SVB_IMG_END;
+    SVBCameraInfo info;
+    REQUIRE(sdk().get_camera_info_by_index(0, info));
+    CHECK(info.supported_bins == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+}
+
+// Falsified by: svbony_sdk_wrapper.cpp:390 `open_count <= 0` becomes `< 0` (a close after a failed open drives the
+// count to -1, and the next open never reaches SVBOpenCamera).
+TEST_CASE("SVBONY C API - a close after a failed open leaves the next open to reach the SDK",
+          "[svbony][svbony-c-api]") {
+    fs::reset();
+    add_camera(61, "SVBONY SV405CC", "SN61");
+    fs::svb().script("SVBOpenCamera", {SVB_ERROR_CAMERA_REMOVED});
+    CHECK(error_code_of([] { sdk().open_camera(61); }) == AlpacaError::NotConnected);
+    sdk().close_camera(61);  // nothing open: no SDK call
+    CHECK(fs::svb().count("SVBCloseCamera") == 0);
+    {
+        Open open(61);
+        CHECK(fs::svb().count("SVBOpenCamera") == 2);
+        CHECK(fs::svb().cameras[0].open);
+    }
+    CHECK_FALSE(fs::svb().cameras[0].open);
+}
+
+// Falsified by: svbony_sdk_wrapper.cpp:492 the throw_on_error() call around SVBStartVideoCapture is removed, keeping
+// the SDK call (also :497 the same for SVBStopVideoCapture and :577 for SVBSetAutoSaveParam): the SDK's error is
+// dropped.
+TEST_CASE("SVBONY C API - a failed capture start or stop or auto save raises the SDK error", "[svbony][svbony-c-api]") {
+    fs::reset();
+    add_camera(3, "SVBONY SV405CC", "SN3");
+    Open open(3);
+    std::string message;
+    fs::svb().script("SVBStartVideoCapture", {SVB_ERROR_CAMERA_REMOVED});
+    CHECK(error_code_of([] { sdk().start_video_capture(3); }, &message) == AlpacaError::NotConnected);
+    CHECK(message == "SVBStartVideoCapture: SVB_ERROR_CAMERA_REMOVED");
+    fs::svb().script("SVBStopVideoCapture", {SVB_ERROR_GENERAL_ERROR});
+    CHECK(error_code_of([] { sdk().stop_video_capture(3); }, &message) == AlpacaError::DriverException);
+    CHECK(message == "SVBStopVideoCapture: SVB_ERROR_GENERAL_ERROR");
+    fs::svb().script("SVBSetAutoSaveParam", {SVB_ERROR_INVALID_ID});
+    CHECK(error_code_of([] { sdk().set_auto_save_param(3, false); }, &message) == AlpacaError::InvalidValue);
+    CHECK(message == "SVBSetAutoSaveParam: SVB_ERROR_INVALID_ID");
+}

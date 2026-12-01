@@ -61,14 +61,9 @@ public:
           status_cache_(kCacheLabel, kStatusTtl, 3, "iOptron", clock) {}
 
     ~IfrFocuserDriver() override {
-        // Blocks new connection tasks and joins the one in flight: first, before the members it touches go.
+        // Join the connection task while all its state is alive. The session holder releases this device's
+        // shared reference on destruction. The last holder's SerialLink closes the port.
         shutdown_connection();
-        try {
-            std::lock_guard<std::mutex> transition(transition_mutex_);
-            teardown_locked();
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", "Error during iFR focuser destruction: " + std::string(e.what()));
-        }
     }
 
     int get_device_number() const override { return device_number_; }
@@ -352,8 +347,8 @@ std::unique_ptr<FocuserDriver> create_ifr_focuser_deferred(int device_number,
     return std::make_unique<IfrFocuserDriver>(device_number, IfrConnectionConfig{}, std::move(resolver), model, clock);
 }
 
-IfrConnectionConfig resolve_ifr_by_index(int index) {
-    const auto ports = enumerate_ifr_ports();
+IfrConnectionConfig resolve_ifr_by_index(int index, const catalog::AttachedDeviceRoots& roots) {
+    const auto ports = enumerate_ifr_ports(roots);
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("iOptron iFR"), AlpacaError::NotConnected);
     }

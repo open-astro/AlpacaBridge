@@ -66,6 +66,15 @@ struct ConnectionInfo {
 // (192.168.4.1:4030 per the protocol docs). Returns the found devices with
 // their model names. Used by ConnectionType::Auto.
 std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms = 1500);
+// Where that scan looks. The defaults are the real ones; a test points them at a temporary by-id tree, a fallback
+// prefix of its own and a loopback mount (#2895).
+struct ZwoMountScanPaths {
+    std::string serial_by_id = "/dev/serial/by-id";
+    std::string acm_prefix = "/dev/ttyACM";  // ports <prefix>0 to <prefix>3, probed when by-id finds no mount
+    std::string wifi_host = "192.168.4.1";
+    int wifi_port = 4030;
+};
+std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoMountScanPaths& paths);
 // Candidate-input seam: runs the production probes without scanning real ports or the mount AP.
 std::vector<ZWODeviceInfo> enumerate_zwo_mounts(const std::vector<ZWODeviceInfo>& candidates,
                                                 int probe_timeout_ms = 1500);
@@ -129,10 +138,10 @@ class ZWOMountProtocolWrapper {
 public:
     // Driver links require identity admission under the I/O lock; raw transport users keep the default mode.
     // @p resolver looks up a host name for the explicit network connect (default getaddrinfo); a test injects a slow
-    // one.
+    // one. The network connect budget covers lookup, ownership and the TCP handshake together (#2711).
     explicit ZWOMountProtocolWrapper(bool require_identity = false,
                                      std::optional<std::vector<ZWODeviceInfo>> discovery_candidates = std::nullopt,
-                                     util::TcpResolver resolver = {});
+                                     util::TcpResolver resolver = {}, int network_connect_timeout_ms = 7000);
     ~ZWOMountProtocolWrapper();
     ZWOMountProtocolWrapper(const ZWOMountProtocolWrapper&) = delete;
     ZWOMountProtocolWrapper& operator=(const ZWOMountProtocolWrapper&) = delete;
@@ -175,7 +184,6 @@ public:
     EquatorialCoordinates get_current_equatorial(int timeout_ms_override = 0);
     HorizontalCoordinates get_current_horizontal();
 
-    EquatorialCoordinates get_target_equatorial();
     void set_target_ra(double ra_hours);
     void set_target_dec(double dec_degrees);
     void sync_target_equatorial(double ra_hours, double dec_degrees);
@@ -222,8 +230,6 @@ public:
     /// acknowledged: a refused write throws like set_time_info()).
     bool set_time_info_if(const std::function<std::optional<TimeInfo>()>& decide);
 
-    double get_sidereal_time_hours();
-
     char get_mount_direction();
 
     void go_home();
@@ -231,7 +237,6 @@ public:
     bool set_custom_park_here();
     bool unpark();
     ParkStatus get_park_status();
-    bool has_successful_homing();
 
 private:
     class Impl;

@@ -71,6 +71,11 @@ public:
     double max_degree{360.0};
     bool reverse{false};
     bool fail_info{false};
+    // The connect's CAAGetMaxDegree and CAAGetType reads: a generic error (fail_*) or the rotator removed (*_removed).
+    bool fail_max_degree{false};
+    bool max_degree_removed{false};
+    bool fail_type{false};
+    bool type_removed{false};
     int open_calls{0};
     int last_open_id{-1};
     int close_calls{0};
@@ -92,6 +97,12 @@ public:
     int moving_reads{0};
     // Every real open throws while set (a connect that must fail).
     bool fail_open{false};
+    // The next N real opens throw a generic error (a unit of a Connect scan that will not open).
+    int open_failures{0};
+    // The next N real closes throw a generic error, after the table dropped its bookkeeping (CAAClose refused).
+    int close_failures{0};
+    // What get_sdk_version() answers; the wrapper answers "unknown" when CAAGetSDKVersion() gives no string.
+    std::string sdk_version{"1, 7, 0, 0"};
     // A real open sleeps this long before returning (a connect held open).
     std::chrono::milliseconds open_delay{0};
     // get_motion_status() sleeps this long (a status refill held open); moves, stop() and set_reverse() sleep
@@ -243,6 +254,10 @@ public:
         return table_.call(rotator_id, [&] {
             std::lock_guard<std::mutex> lock(mutex_);
             check_unit(rotator_id);
+            if (max_degree_removed)
+                throw AlpacaException("CAAGetMaxDegree: CAA_ERROR_REMOVED", AlpacaError::NotConnected);
+            if (fail_max_degree)
+                throw AlpacaException("CAAGetMaxDegree: CAA_ERROR_GENERAL_ERROR", AlpacaError::DriverException);
             return max_degree;
         });
     }
@@ -285,10 +300,12 @@ public:
         return table_.call(rotator_id, [&] {
             std::lock_guard<std::mutex> lock(mutex_);
             check_unit(rotator_id);
+            if (type_removed) throw AlpacaException("CAAGetType: CAA_ERROR_REMOVED", AlpacaError::NotConnected);
+            if (fail_type) throw AlpacaException("CAAGetType: CAA_ERROR_GENERAL_ERROR", AlpacaError::DriverException);
             return std::string("CAA");
         });
     }
-    std::string get_sdk_version() override { return "1, 7, 0, 0"; }
+    std::string get_sdk_version() override { return sdk_version; }
 
 private:
     // The library under the table: CAAOpen, CAAClose and the serial read on the raw units.
@@ -301,6 +318,10 @@ private:
             throw AlpacaException("CAAOpen: CAA_ERROR_INVALID_ID", AlpacaError::InvalidValue);
         }
         if (fail_open) throw AlpacaException("scripted open failure", AlpacaError::DriverException);
+        if (open_failures > 0) {
+            --open_failures;
+            throw AlpacaException("scripted open failure", AlpacaError::DriverException);
+        }
         ++open_calls;
         last_open_id = rotator_id;
     }
@@ -309,6 +330,10 @@ private:
         ++close_calls;
         // The table erases its bookkeeping, then CAAClose fails on a removed rotator or a vanished id.
         check_unit(rotator_id);
+        if (close_failures > 0) {
+            --close_failures;
+            throw AlpacaException("CAAClose: CAA_ERROR_GENERAL_ERROR", AlpacaError::DriverException);
+        }
     }
     std::string raw_serial(int rotator_id) {
         std::lock_guard<std::mutex> lock(mutex_);

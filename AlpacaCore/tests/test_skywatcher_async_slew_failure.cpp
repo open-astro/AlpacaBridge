@@ -388,6 +388,12 @@ TEST_CASE("SkyWatcher async - a park still running at the 300 s slew budget gets
     REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(10000)));
     // Dec stalls, running in goto mode without moving until a stop clears it.
     mount.set_axis_running(2, true, /*speed_mode=*/false);
+    mount.reject_instant_stop(1, 1);
+    const int stops = mount.frames_seen('L');
+    REQUIRE(run_clock_until(clock, [&] { return mount.frames_seen('L') > stops; }, std::chrono::milliseconds(320000)));
+    // No clock advance here: observe the first stop attempt before the verifier can retry.
+    REQUIRE(mount.wait_for_frames('L', stops + 2, kRendezvous));
+    CHECK_FALSE(mount.axis_running(2));
     std::string message;
     REQUIRE(run_clock_until(
         clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; },
@@ -668,16 +674,18 @@ TEST_CASE("SkyWatcher async - a slew that does not converge after three re-gotos
 }
 
 // open-astro#2407: a stop the board never saw is owed to the next connect. These cases disconnect while the board
-// refuses every ":K" on RA (RA first, so the throw ends the pair), then connect again with no link-loss stamp:
+// refuses both ramped stops, then connect again with no link-loss stamp:
 // only the owed stop (relink_stop_pending_) can stop the axis, since a connect with no stamp preserves motion.
 namespace {
 
 void reconnect_through_refused_disconnect_stop(alpacacore::TelescopeDriver& driver, FakeSkyWatcherMount& mount) {
     mount.reject_ramped_stops(1, 10);
+    mount.reject_ramped_stops(2, 10);
     driver.set_connected(false);
     const bool still_running = mount.axis_running(1) || mount.axis_running(2);
     REQUIRE(still_running);           // the disconnect left an axis running
     mount.reject_ramped_stops(1, 0);  // the board takes stops again
+    mount.reject_ramped_stops(2, 0);
     mount.reject_instant_stop(1, 0);
     driver.set_connected(true);
     REQUIRE(driver.get_connected());
@@ -907,10 +915,9 @@ TEST_CASE("SkyWatcher async - a relink stop that fails stays owed to the next co
     auto driver = connected_driver(mount, clock);
     driver->move_axis(1, 1.0);
     REQUIRE(mount.axis_running(2));
-    // The disconnect's ":K" fails (RA first), so the jog is owed a stop; the connect's own stop on Dec fails too.
-    mount.reject_ramped_stops(1, 10);
+    // Refuse the moving Dec axis on disconnect and its first stop attempt on reconnect.
+    mount.reject_ramped_stops(2, 10);
     driver->set_connected(false);
-    mount.reject_ramped_stops(1, 0);
     mount.reject_ramped_stops(2, 10);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
@@ -979,16 +986,26 @@ TEST_CASE("SkyWatcher async - a cancelled slew body whose stop the board refused
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
+    auto done = std::make_shared<std::promise<void>>();
+    auto ended = done->get_future();
     auto driver = connected_driver(mount, clock);
+    sw::set_slew_spawn_for_testing(*driver, [done](std::function<void()> run) {
+        return std::thread([run = std::move(run), done]() mutable {
+            run();
+            done->set_value();
+        });
+    });
     driver->set_tracking(true);
     sw::set_status_poll_paused_for_testing(*driver, true);  // no polled Slewing frame to mark the motion instead
     const double lst = driver->get_sidereal_time();
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(std::fmod(lst - 5.0 + 24.0, 24.0), 20.0));
-    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(5000)));
+    // Tracking already runs RA before the first slew command. Wait for the board's actual GOTO.
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.axis_in_goto(1) && mount.axis_running(1); }, std::chrono::milliseconds(5000)));
     mount.reject_instant_stop(1, 2);  // AbortSlew's ":L" and the cancelled body's ":L" on RA
     CHECK_THROWS_AS(driver->abort_slew(), alpacacore::AlpacaException);
-    REQUIRE(run_clock_until(
-        clock, [&] { return read_slewing(*driver) != SlewingRead::True; }, std::chrono::milliseconds(5000)));
+    // Cancellation wakes its slot. Once the body returns, only the paused poll is left on the fake clock.
+    REQUIRE(ended.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
     REQUIRE(mount.axis_running(1));
     reconnect_through_refused_disconnect_stop(*driver, mount);
     CHECK_FALSE(mount.axis_running(1));
@@ -996,8 +1013,8 @@ TEST_CASE("SkyWatcher async - a cancelled slew body whose stop the board refused
 }
 
 // #2889 (#2942): a disconnect cancels a Park body while the link is still up, and the body stops both axes itself
-// (stop_axes_if_cancelled_locked()). Here the board refuses that ":L" on RA, so Dec gets no ":L" from the body and the
-// stop is owed; the disconnect's own ":K" on RA is refused too, and the next connect stops RA.
+// (stop_axes_if_cancelled_locked()). Here the board refuses that ":L" on RA, so Dec receives its own stop while the RA
+// stop is still owed; the disconnect's own ":K" on RA is refused too, and the next connect stops RA.
 TEST_CASE(
     "SkyWatcher async - a Park body a disconnect cancels whose stop the board refused is owed to the next connect",
     "[skywatcher][async][parkfailure][goto-safety]") {
@@ -1014,7 +1031,7 @@ TEST_CASE(
     mount.reject_instant_stop(1, 1);
     const int instant_stops = mount.frames_seen('L');
     reconnect_through_refused_disconnect_stop(*driver, mount);
-    CHECK(mount.frames_seen('L') == instant_stops + 1);  // RA's, refused; the body sent no ":L" to Dec after it
+    CHECK(mount.frames_seen('L') == instant_stops + 2);  // RA refused; Dec still received its stop
     CHECK_FALSE(mount.axis_running(1));
     driver->set_connected(false);
 }
@@ -1065,14 +1082,18 @@ TEST_CASE("SkyWatcher async - an Unpark stop the board refused is owed to the ne
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
-    mount.jump_axis_degrees(1, 45.0);  // away from the park position, so the park slew moves RA
+    mount.jump_axis_degrees(1, 45.0);
+    mount.jump_axis_degrees(2, 20.0);
     sw::set_status_poll_paused_for_testing(*driver, true);
     REQUIRE_NOTHROW(driver->park());
-    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(5000)));
-    mount.ignore_instant_stops(1, 10);  // the cancelled body's ":L": acked, RA runs on
-    mount.reject_ramped_stops(1, 10);   // Unpark's ":K" throws
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
+    mount.ignore_instant_stops(1, 10);  // keep both axes moving until Unpark's own ramped stops
+    mount.ignore_instant_stops(2, 10);
+    mount.reject_ramped_stops(1, 10);
     driver->unpark();
     REQUIRE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
     reconnect_through_refused_disconnect_stop(*driver, mount);
     CHECK_FALSE(mount.axis_running(1));
     driver->set_connected(false);
@@ -1318,7 +1339,7 @@ TEST_CASE("SkyWatcher async - a Park whose AbortSlew stop failed is still stoppe
     }
     REQUIRE(body_ended->load());
     CHECK(mount.stop_count(1) > ra_stops);   // the body's RA stop
-    CHECK(mount.stop_count(2) > dec_stops);  // and its Dec stop, which AbortSlew never reached
+    CHECK(mount.stop_count(2) >= dec_stops + 2);  // AbortSlew and the cancelled body both sent Dec its stop
     CHECK_FALSE(mount.axis_running(1));
     CHECK_FALSE(mount.axis_running(2));
     CHECK(read_slewing(*driver) == SlewingRead::False);
@@ -1738,6 +1759,33 @@ TEST_CASE("SkyWatcher async - a MoveAxis whose limit guard cannot start is stopp
     driver->set_connected(false);
 }
 
+TEST_CASE("SkyWatcher async - a limit guard startup failure reports a refused stop and still stops tracking",
+          "[skywatcher][async][limits]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = limited_driver(mount);
+    driver->set_tracking(true);
+    sw::set_limit_guard_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        mount.reject_ramped_stops(2, 1);
+        return refuse_guard_thread(std::move(body));
+    });
+    std::atomic<int> stop_failures{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.starts_with("Motion limit guard: stop failed: "))
+                                               ++stop_failures;
+                                       });
+    std::string error;
+    CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, 1.0); }, &error) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(error.starts_with("Motion limit guard did not start: "));
+    CHECK(stop_failures.load() == 1);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK(mount.axis_running(2));
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - an AbortSlew whose restored tracking has no limit guard stops it and throws",
           "[skywatcher][async][limits]") {
     FakeSkyWatcherMount mount;
@@ -1885,6 +1933,37 @@ TEST_CASE("SkyWatcher async - a connect whose status poll cannot start fails", "
     driver->set_connected(false);
 }
 
+TEST_CASE("SkyWatcher async - an RA stop refusal during link cleanup still stops Dec", "[skywatcher][async]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, {}, clock);
+    int dec_stops = 0;
+    const auto refuse_ra = [&] {
+        dec_stops = mount.stop_count(2);
+        mount.set_axis_running(2, true);
+        mount.reject_ramped_stops(1, 1);
+    };
+    SECTION("status poll startup fails") {
+        sw::set_status_poll_spawn_for_testing(*driver, [&](std::function<void()> body) {
+            refuse_ra();
+            return refuse_thread(std::move(body));
+        });
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(message.starts_with("Status poll did not start: "));
+    }
+    SECTION("client disconnects") {
+        driver->set_connected(true);
+        refuse_ra();
+        driver->set_connected(false);
+    }
+    CHECK_FALSE(driver->get_connected());
+    CHECK(mount.stop_count(2) == dec_stops + 1);
+    CHECK_FALSE(mount.axis_running(2));
+}
+
 // #2889: the rate-applied check after a live RightAscensionRate write is best effort: a check the slot cannot start
 // is logged, and the rate stands.
 TEST_CASE("SkyWatcher async - a rate-applied check that cannot start is logged", "[skywatcher][async]") {
@@ -1913,5 +1992,21 @@ TEST_CASE("SkyWatcher async - a rate-applied check that cannot start is logged",
                           [](const std::string& w) { return w.find("RA rate-applied check did not start: ") == 0; }));
     }
     sw::set_rate_verify_spawn_for_testing(*driver, nullptr);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher AbortSlew stops a running Dec jog when a healthy board refuses the RA stop",
+          "[skywatcher][async][abort][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    const int dec_stops = mount.stop_count(2);
+    mount.reject_instant_stop(1, 1);
+    CHECK_THROWS_AS(driver->abort_slew(), alpacacore::AlpacaException);
+    CHECK(mount.stop_count(2) == dec_stops + 1);
+    CHECK_FALSE(mount.axis_running(2));
     driver->set_connected(false);
 }

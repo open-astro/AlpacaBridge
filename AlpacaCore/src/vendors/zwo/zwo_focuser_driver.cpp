@@ -607,10 +607,10 @@ private:
     // Caller holds io_mutex_. Opens the unit this driver is bound to and records the open. Once a serial is known
     // (an earlier connect in this process) every Connect scans for it, so a replug that moved the unit to another
     // SDK id, or swapped two units' ids, still opens the same unit and never another one (issue #1500).
-    SharedOpenTable::Opened bind_focuser_locked() {
+    SharedOpenTable::Opened bind_focuser_locked(SharedOpenTable::Opened opened = {}) {
         if (bound_serial_.empty()) {
             const int id = resolve_focuser_id();
-            auto opened = sdk_.open_focuser_link(id);
+            opened = sdk_.open_focuser_link(id);
             open_id_ = id;
             open_link_ = opened.link;
             bound_serial_ = opened.serial;
@@ -711,11 +711,9 @@ private:
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
-        if (focuser_id_.has_value()) {
-            return focuser_id_.value();
-        }
-
-        throw AlpacaException("Focuser ID not specified", AlpacaError::InvalidValue);
+        // Only an index-bound entry can clear its resolved ID.
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access): the by-ID factory supplies this ID.
+        return focuser_id_.value();
     }
 
     ZWOEAFSDK& sdk_;

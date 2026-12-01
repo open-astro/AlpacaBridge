@@ -165,6 +165,25 @@ struct HandsetRig {
             std::nullopt, options.alignment, clock);
         if (options.connect) driver->set_connected(true);
     }
+    void drop_link_during_goto() {
+        handset.goto_never_ends.store(true);
+        std::thread::id worker;
+        alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+            std::thread thread(std::move(body));
+            worker = thread.get_id();
+            return thread;
+        });
+        driver->slew_to_coordinates_async(2.0, 46.0);
+        alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, {});
+        // The handset counts a GOTO before sending its acknowledgement. Cut the link only after the driver read
+        // that acknowledgement and parked its own worker to monitor the running motion.
+        REQUIRE(clock.wait_for_waiter_thread(worker, std::chrono::seconds(5)));
+        REQUIRE(handset.goto_count.load() == 1);
+        server->reset_connections();
+        alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+        REQUIRE_FALSE(driver->get_connected());
+    }
+
     ~HandsetRig() { driver->set_connected(false); }
     HandsetRig(const HandsetRig&) = delete;
     HandsetRig& operator=(const HandsetRig&) = delete;
@@ -1750,12 +1769,7 @@ TEST_CASE("SynScan Telescope Driver - a relink stop resend that fails to send is
           "[synscan][telescope][unit]") {
     HandsetRig rig;
     auto& d = *rig.driver;
-    rig.handset.goto_never_ends.store(true);
-    d.slew_to_coordinates_async(2.0, 46.0);
-    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
-    rig.server->reset_connections();
-    alpacacore::vendor::synscan::poll_status_now_for_testing(d);  // the probe meets the reset: the link is lost
-    REQUIRE_FALSE(d.get_connected());
+    rig.drop_link_during_goto();
     rig.handset.ignore_cancels.store(1);  // the relink's first M is answered but the GOTO runs on
     std::atomic<int> cancels{0};
     SendFault fault([&](const std::string& c) { return c == "M" && cancels.fetch_add(1) == 1; });  // the first resend
@@ -1820,12 +1834,7 @@ TEST_CASE("SynScan Telescope Driver - a relink whose stops cannot be sent fails 
           "[synscan][telescope][unit]") {
     HandsetRig rig;
     auto& d = *rig.driver;
-    rig.handset.goto_never_ends.store(true);
-    d.slew_to_coordinates_async(2.0, 46.0);
-    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
-    rig.server->reset_connections();
-    alpacacore::vendor::synscan::poll_status_now_for_testing(d);  // the probe meets the reset: the link is lost
-    REQUIRE_FALSE(d.get_connected());
+    rig.drop_link_during_goto();
     std::string message;
     {
         SendFault fault([](const std::string& c) { return c == "M"; });
