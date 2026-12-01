@@ -416,7 +416,7 @@ std::string probe_network_mount(const std::string& host, int port, int timeout_m
     timeval rcv_timeout{};
     rcv_timeout.tv_sec = timeout_ms / 1000;
     rcv_timeout.tv_usec = static_cast<suseconds_t>(timeout_ms % 1000) * 1000;
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout));
+    if (setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout)) != 0) return "";
 
     const auto query = [&](const std::string& cmd) -> std::optional<std::string> {
         if (!util::send_all(sock, cmd.c_str(), cmd.size(), MSG_NOSIGNAL)) {
@@ -429,6 +429,7 @@ std::string probe_network_mount(const std::string& host, int port, int timeout_m
         while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() <
                timeout_ms) {
             char ch = '\0';
+            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): probe socket has the checked SO_RCVTIMEO.
             const ssize_t n = ::recv(sock, &ch, 1, 0);
             if (n == 1) {
                 if (ch == '#') {

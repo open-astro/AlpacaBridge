@@ -554,9 +554,12 @@ private:
             throw AlpacaException("Filter wheel index not found", AlpacaError::InvalidValue);
         }
 
-        // Every factory passes an SDK id whenever it passes no index, and only an index binding forgets its id.
         std::lock_guard<std::mutex> lock(mutex_);
-        return wheel_id_.value();
+        if (wheel_id_.has_value()) {
+            return wheel_id_.value();
+        }
+
+        throw AlpacaException("Filter wheel ID not specified", AlpacaError::InvalidValue);
     }
 
     ZWOEFWSDK& sdk_;

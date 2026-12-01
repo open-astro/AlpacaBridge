@@ -652,9 +652,12 @@ private:
             throw AlpacaException("Rotator index not found", AlpacaError::InvalidValue);
         }
 
-        // Every factory passes an SDK id whenever it passes no index, and only an index binding forgets its id.
         std::lock_guard<std::mutex> lock(mutex_);
-        return rotator_id_.value();
+        if (rotator_id_.has_value()) {
+            return rotator_id_.value();
+        }
+
+        throw AlpacaException("Rotator ID not specified", AlpacaError::InvalidValue);
     }
 
     // Reads the connect-time state from the device, then publishes it: the id an index binding resolved to, the info,
