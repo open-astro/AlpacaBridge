@@ -4175,6 +4175,17 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
     }
 #endif
 #ifdef ALPACACORE_ENABLE_IOPTRON
+    const auto& identities = catalog.usb_serial_identities();
+    for (const auto& key : {kIoptronTelescopeKey, kIoptronFocuserKey, kIoptronFilterWheelKey}) {
+        CAPTURE(static_cast<int>(key.type));
+        const auto identity = std::find_if(identities.begin(), identities.end(),
+                                           [&](const UsbSerialIdentity& row) { return row.key == key; });
+        REQUIRE(identity != identities.end());
+        const auto& tokens = identity->tokens;
+        CHECK(std::find(tokens.begin(), tokens.end(), "Prolific") != tokens.end());
+        const bool matches_ftdi = std::find(tokens.begin(), tokens.end(), "FTDI") != tokens.end();
+        CHECK(matches_ftdi == (key.type == DeviceType::Telescope));
+    }
     // Nothing here opens a port: the auto paths resolve at connect (#659).
     for (const char* type : {"auto", "serial", "network"}) {
         DeviceConfig config;
