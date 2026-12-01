@@ -21,6 +21,7 @@
 #include <alpacacore/vendor/ioptron/ioptron_iguider_camera_driver.h>
 #include <alpacacore/version.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -429,6 +430,40 @@ TEST_CASE("iOptron iGuider Camera Driver - A new exposure or a geometry write is
     CHECK(c.get_last_exposure_duration() == 0.01);
     CHECK(rig.fake.control(Control::ExposureAbsolute) == 1);
     c.set_num_x(640);  // settings are writable again once the frame is in
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - failed frame reads retry the stream and a good frame clears the fault",
+          "[ioptron][iguider][camera][unit][taskclock]") {
+    alpacacore::test::FakeTaskClock clock;
+    std::atomic<bool> refuse_frame{false};
+    Rig rig("", clock);
+    rig.fake.before_frame_return = [&](std::int32_t) {
+        if (refuse_frame.load()) {
+            throw alpacacore::AlpacaException("iGuider frame read failed", AlpacaError::DriverException);
+        }
+    };
+    auto& camera = *rig.camera;
+    camera.set_connected(true);
+    REQUIRE(rig.fake.wait_for_frames(3, std::chrono::seconds(2)));
+
+    const auto waits = clock.wait_count();
+    refuse_frame.store(true);
+    REQUIRE(clock.wait_for_wait_count(waits + 1, std::chrono::seconds(2)));
+    CHECK(camera.get_link_fault() == "iGuider frame read failed");
+    CHECK(camera.get_connected());
+    CHECK(rig.fake.stream_starts == 1);
+
+    clock.advance(std::chrono::seconds(1));
+    REQUIRE(clock.wait_for_wait_count(waits + 2, std::chrono::seconds(2)));
+    CHECK(rig.fake.stream_starts == 2);
+    CHECK(camera.get_camera_state() == CameraState::Error);
+
+    refuse_frame.store(false);
+    clock.advance(std::chrono::seconds(1));
+    REQUIRE(wait_until([&] { return camera.get_link_fault().empty(); }));
+    CHECK(rig.fake.stream_starts == 3);
+    CHECK(rig.fake.opens == 1);
+    CHECK(camera.get_camera_state() == CameraState::Idle);
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - A stalled stream latches a link fault and recovers",
