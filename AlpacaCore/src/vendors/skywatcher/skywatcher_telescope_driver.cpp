@@ -1654,7 +1654,7 @@ public:
     void find_home() override {
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         bool displaced = false;
-        util::MotionClaim claim;
+        SlewStart claim;
         {
             // Validate before claiming the slot: a refused FindHome during
             // Park must not cancel the park task.
@@ -1688,9 +1688,9 @@ public:
                 // A fresh slot thread's lock table is empty, so this cannot throw today; a cleanup for a refused lock
                 // must store last_slew_error_ and take its locks through the gate (decision 0016 rule 6, #2467).
                 StateLock lock(lock_gate_);
-                SlewClaimScope claim_scope(*this, lock, claim);
-                if (motion_owner_.stop_reason(claim) == util::StopReason::Superseded) {
-                    return;  // the slot could start after a disconnect and reconnect retired its claim
+                SlewClaimScope claim_scope(*this, lock, claim.axes);
+                if (claim.session != session_generation_) {
+                    return;  // the slot could start after the connection that accepted it closed
                 }
                 if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
                     if (owns_slew_state_locked(ctx)) {
@@ -1774,7 +1774,7 @@ public:
         double target_ra_axis = 0.0;
         double target_dec_axis = 0.0;
         bool displaced = false;
-        util::MotionClaim claim;
+        SlewStart claim;
         {
             // Check BEFORE claiming the slot: a new start would supersede a
             // park in flight (its body then leaves parking_ to the newer
@@ -1814,9 +1814,9 @@ public:
                 // A fresh slot thread's lock table is empty, so this cannot throw today; a cleanup for a refused lock
                 // must store last_slew_error_ and take its locks through the gate (decision 0016 rule 6, #2467).
                 StateLock lock(lock_gate_);
-                SlewClaimScope claim_scope(*this, lock, claim);
-                if (motion_owner_.stop_reason(claim) == util::StopReason::Superseded) {
-                    return;  // the slot could start after a disconnect and reconnect retired its claim
+                SlewClaimScope claim_scope(*this, lock, claim.axes);
+                if (claim.session != session_generation_) {
+                    return;  // the slot could start after the connection that accepted it closed
                 }
                 if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
                     if (owns_slew_state_locked(ctx)) {
@@ -2577,10 +2577,10 @@ public:
 
     void slew_to_coordinates(double ra, double dec) override {
         std::unique_lock<std::mutex> ilock(initiator_mutex_);
-        util::MotionClaim first_claim;
+        SlewStart first_claim;
         StateLock lock = start_goto("SlewToCoordinates", ra, dec, nullptr, &first_claim);
         // The goto's claim, followed through its re-dispatches (see "Motion claims").
-        SlewClaimScope owner(*this, lock, first_claim);
+        SlewClaimScope owner(*this, lock, first_claim.axes);
         // A slew with no slot bumps the slot generation itself: its flags are
         // its own until a newer goto, Park or FindHome claims the slot.
         const uint64_t slew_owner = slew_generation_.bump();
@@ -2683,14 +2683,14 @@ public:
         std::lock_guard<std::mutex> ilock(initiator_mutex_);  // see park()
         start_goto(
             "SlewToCoordinatesAsync", ra, dec,
-            [this, ra, dec](util::OperationContext& ctx, uint64_t slew_epoch, const util::MotionClaim& claim) {
+            [this, ra, dec](util::OperationContext& ctx, uint64_t slew_epoch, const SlewStart& claim) {
                 BodyScope scope(ctx);
                 // A fresh slot thread's lock table is empty, so this cannot throw today; a cleanup for a refused lock
                 // must store last_slew_error_ and take its locks through the gate (decision 0016 rule 6, #2467).
                 StateLock lock(lock_gate_);
-                SlewClaimScope claim_scope(*this, lock, claim);
-                if (motion_owner_.stop_reason(claim) == util::StopReason::Superseded) {
-                    return;  // the slot could start after a disconnect and reconnect retired its claim
+                SlewClaimScope claim_scope(*this, lock, claim.axes);
+                if (claim.session != session_generation_) {
+                    return;  // the slot could start after the connection that accepted it closed
                 }
                 if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
                     // Stopped before it dispatched (a newer Park/FindHome/slew,
@@ -3576,6 +3576,7 @@ private:
     }
 
     void reset_runtime_state_locked() {
+        ++session_generation_;
         // Invalidate every unlocked stop-wait from the previous connection.
         // `connected_` alone cannot distinguish a reconnect that completed
         // while an older operation was sleeping outside mutex_. It also ends
@@ -6945,6 +6946,11 @@ private:
         return ctx.stop_reason() != util::StopReason::Superseded;
     }
 
+    struct SlewStart {
+        util::MotionClaim axes;
+        std::uint64_t session;
+    };
+
     // Caller holds mutex_, immediately before it sets the new operation's flags.
     // The body being replaced is Superseded from here on, so it will not clear
     // its own phase flag; clear both here (the initiator sets its own after).
@@ -6955,10 +6961,10 @@ private:
     // (decision 0006 rule 3, #2416): the goto, Park or FindHome re-commands
     // both axes, and the pulse body sends neither axis anything more. A pulse
     // counts as a body in flight, since its axis may be moving at the guide rate.
-    bool claim_slew_slot_locked(util::MotionClaim& claim) {
+    bool claim_slew_slot_locked(SlewStart& claim) {
         const bool displaced = slew_.running() || pulse_ops_[0].running() || pulse_ops_[1].running();
         slew_generation_.bump();
-        claim = motion_owner_.claim(util::MotionCommand::Slew);
+        claim = {motion_owner_.claim(util::MotionCommand::Slew), session_generation_};
         supersede_pulse_locked(0);
         supersede_pulse_locked(1);
         move_axis_cap_[0].cancel();  // #2651: the slew took both axes; no cap has a jog left to stop
@@ -6982,13 +6988,13 @@ private:
     // replaced nothing cancels nothing (a tracking mount keeps tracking).
     template <typename Rollback>
     void start_slew_body(std::function<void(util::OperationContext&)> body, bool displaced,
-                         const util::MotionClaim& claim, Rollback&& rollback_locked) {
+                         const SlewStart& claim, Rollback&& rollback_locked) {
         try {
             slew_.start(std::move(body));
         } catch (...) {
             StateLock lock(lock_gate_);
-            motion_owner_.finished(claim);  // no body will end it
-            if (motion_owner_.stop_reason(claim) == util::StopReason::Superseded) {
+            motion_owner_.finished(claim.axes);  // no body will end it
+            if (claim.session != session_generation_) {
                 throw;  // the refusal belongs to a retired claim; preserve the replacement's state and drive
             }
             rollback_locked();
@@ -7284,8 +7290,8 @@ private:
     //   Synchronous (`body` empty): gates, stops any body in flight, and
     //   returns with mutex_ held for the caller to run the goto itself.
     StateLock start_goto(const char* who, double ra, double dec,
-                         std::function<void(util::OperationContext&, uint64_t, const util::MotionClaim&)> body,
-                         util::MotionClaim* claim_out = nullptr) {
+                         std::function<void(util::OperationContext&, uint64_t, const SlewStart&)> body,
+                         SlewStart* claim_out = nullptr) {
         util::validate_ra_dec(ra, dec, who);  // #2257: the argument check runs first
         const auto check_request_locked = [&] {
             check_writable_locked();
@@ -7308,7 +7314,7 @@ private:
         }
         StateLock lock(lock_gate_);
         check_request_locked();
-        util::MotionClaim claim;
+        SlewStart claim;
         if (!body) {
             // Decision 0006 rule 3: supersede, never join. The claim bumps the
             // slot generation, so a running body sees Superseded under the lock
@@ -7661,6 +7667,9 @@ private:
     // Unlike connected_ it survives a lost link, and it is atomic so
     // get_link_fault() reads it without mutex_.
     std::atomic<bool> session_open_{false};
+    // A delayed slot start still belongs to its original connection. A jog in that connection can take one axis
+    // without retiring the slot itself (#2503). Protected by the state lock.
+    std::uint64_t session_generation_ = 0;
     // Last protocol-side recovery epoch this driver has validated.
     mutable std::uint64_t seen_recovery_epoch_ = 0;
     mutable std::chrono::steady_clock::time_point last_position_update_{};
