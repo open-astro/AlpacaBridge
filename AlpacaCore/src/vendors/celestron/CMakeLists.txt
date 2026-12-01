@@ -13,6 +13,7 @@ if(ALPACACORE_ENABLE_CELESTRON)
         celestron_cgx_protocol_wrapper.cpp
         celestron_cgx_telescope_driver.cpp
         celestron_dew_heater_protocol.cpp
+        celestron_dew_heater_switch_driver.cpp
         celestron_focuser_driver.cpp
         celestron_protocol_wrapper.cpp
         celestron_telescope_driver.cpp

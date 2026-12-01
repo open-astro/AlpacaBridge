@@ -1,0 +1,663 @@
+// AlpacaCore
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaCore.
+//
+// AlpacaCore is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+// Celestron Smart DewHeater Controller 2x Switch driver against a PTY fake of AUX devices 0xBB and 0x17. The
+// driver runs on a FakeTaskClock, so a poll tick is an advance(), not a sleep.
+
+#include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
+#include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/vendor/celestron/celestron_dew_heater_protocol.h>
+#include <alpacacore/vendor/celestron/celestron_dew_heater_switch_driver.h>
+#include <alpacacore/version.h>
+#include <termios.h>
+
+#include <array>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <future>
+#include <limits>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <variant>
+#include <vector>
+
+#include "catch2_compat.h"
+#include "connect_hold_gate.h"
+#include "driver_rig.h"
+#include "fake_celestron_dew_heater.h"
+#include "fake_pty_write.h"
+#include "fake_task_clock.h"
+
+namespace AlpacaError = alpacacore::AlpacaError;
+using alpacacore::test::alpaca_error_message;
+using alpacacore::test::FakeCelestronDewHeater;
+using alpacacore::test::FakeTaskClock;
+using alpacacore::test::require_alpaca_error;
+using alpacacore::vendor::celestron::create_celestron_dew_heater_switch;
+using namespace std::chrono_literals;
+
+namespace {
+
+constexpr auto kTick = 2100ms;  // longer than the 2 s poll period
+constexpr auto kBound = 5000ms;
+
+struct ExpectedSwitch {
+    const char* name;
+    bool writable;
+    double min;
+    double max;
+    double step;
+};
+
+// The Global Constraints table.
+constexpr std::array<ExpectedSwitch, 16> kTable{{
+    {"Dew Heater 1 Power", true, 0, 100, 1},
+    {"Dew Heater 1 Aggression", true, 0, 10, 1},
+    {"Dew Heater 1 Mode", false, 0, 1, 1},
+    {"Dew Heater 1 Output", false, 0, 120, 0.01},
+    {"Dew Heater 1 Ring Temperature", false, -127, 150, 0.001},
+    {"Dew Heater 2 Power", true, 0, 100, 1},
+    {"Dew Heater 2 Aggression", true, 0, 10, 1},
+    {"Dew Heater 2 Mode", false, 0, 1, 1},
+    {"Dew Heater 2 Output", false, 0, 120, 0.01},
+    {"Dew Heater 2 Ring Temperature", false, -127, 150, 0.001},
+    {"12V Output", true, 0, 1, 1},
+    {"Ambient Temperature", false, -127, 150, 0.001},
+    {"Humidity", false, 0, 100, 1},
+    {"Dew Point", false, -127, 150, 0.001},
+    {"Input Voltage", false, 0, 20, 0.001},
+    {"Input Current", false, 0, 10, 0.001},
+}};
+
+// The driver on a PTY fake and a fake clock, not yet connected.
+struct DewRig : alpacacore::test::PolledRig<FakeCelestronDewHeater, alpacacore::SwitchDriver> {
+    DewRig()
+        : PolledRig({kTick, kBound}, [](FakeCelestronDewHeater& fake, FakeTaskClock& clock) {
+              return create_celestron_dew_heater_switch(0, fake.slave_path(), clock);
+          }) {}
+};
+
+// A controller behind a by-id style name, so a replugged controller (a new fake on a new pty) comes back under the
+// name the driver was configured with.
+struct DewLinkRig {
+    FakeTaskClock clock;
+    std::unique_ptr<FakeCelestronDewHeater> fake = std::make_unique<FakeCelestronDewHeater>();
+    alpacacore::test::ReplugPort port{*fake};
+    std::string node = fake->slave_path();
+    std::unique_ptr<alpacacore::SwitchDriver> driver = create_celestron_dew_heater_switch(0, port.path.string(), clock);
+
+    ~DewLinkRig() {
+        try {
+            if (driver) driver->set_connected(false);
+        } catch (...) {  // a destructor must not throw
+        }
+    }
+
+    void replug() {
+        fake = std::make_unique<FakeCelestronDewHeater>();
+        REQUIRE(fake->ok());
+        port.replug(*fake);
+        node = fake->slave_path();
+    }
+
+    // Connected false, operations NotConnected, DeviceState empty, the port released.
+    void check_lost() {
+        CHECK_FALSE(driver->get_connected());
+        CHECK(driver->get_device_state().empty());
+        require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
+        require_alpaca_error([&] { driver->set_switch_value(0, 10); }, AlpacaError::NotConnected);
+        CHECK_FALSE(alpacacore::util::is_serial_port_in_use(node));
+        CHECK_FALSE(driver->get_link_fault().empty());
+    }
+};
+
+// The last request with this command, or an empty frame.
+alpacacore::vendor::celestron::AuxFrame last_request(const FakeCelestronDewHeater& fake, std::uint8_t command) {
+    const auto requests = fake.requests();
+    for (auto it = requests.rbegin(); it != requests.rend(); ++it) {
+        if (it->command == command) return *it;
+    }
+    return {};
+}
+
+}  // namespace
+
+TEST_CASE("Celestron Dew Heater Switch Driver - Defaults", "[celestron][dewheater][switch][unit]") {
+    auto driver = create_celestron_dew_heater_switch(0, "/dev/ttyUSB0");
+
+    REQUIRE(driver->get_device_type() == alpacacore::DeviceType::Switch);
+    REQUIRE(driver->get_device_number() == 0);
+    REQUIRE(driver->get_connected() == false);
+    REQUIRE(driver->get_connecting() == false);
+    CHECK(driver->get_max_switch() == 16);
+    CHECK(driver->get_device_state().empty());
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - Device metadata", "[celestron][dewheater][switch][unit]") {
+    auto driver = create_celestron_dew_heater_switch(3, "/dev/ttyUSB0");
+
+    CHECK(driver->get_device_number() == 3);
+    CHECK(driver->get_name() == "Celestron Smart DewHeater Controller");
+    CHECK(driver->get_description() == "Celestron Smart DewHeater Controller 2x (USB)");
+    CHECK(driver->get_driver_info() == "AlpacaCore Celestron Smart DewHeater Controller Driver");
+    CHECK(driver->get_driver_version() == alpacacore::kVersion);
+    CHECK(driver->get_interface_version() == 3);
+    CHECK(driver->get_unique_id() == "CELESTRON_DEWHEATER_3");
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - Static table", "[celestron][dewheater][switch][unit]") {
+    auto driver = create_celestron_dew_heater_switch(0, "/dev/ttyUSB0");
+
+    for (int id = 0; id < 16; ++id) {
+        INFO("switch " << id);
+        const auto& expected = kTable[static_cast<std::size_t>(id)];
+        CHECK(driver->get_switch_name(id) == expected.name);
+        CHECK_FALSE(driver->get_switch_description(id).empty());
+        CHECK(driver->get_can_write(id) == expected.writable);
+        CHECK_FALSE(driver->get_can_async(id));
+        CHECK(driver->get_min_switch_value(id) == expected.min);
+        CHECK(driver->get_max_switch_value(id) == expected.max);
+        CHECK(driver->get_switch_step(id) == expected.step);
+    }
+    for (int id : {-1, 16}) {
+        INFO("switch " << id);
+        require_alpaca_error([&] { (void)driver->get_switch_name(id); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)driver->get_switch_description(id); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)driver->get_can_write(id); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)driver->get_can_async(id); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)driver->get_min_switch_value(id); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)driver->get_max_switch_value(id); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)driver->get_switch_step(id); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)driver->get_switch(id); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)driver->get_switch_value(id); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { driver->set_switch_value(id, 0); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { driver->set_switch_name(id, "x"); }, AlpacaError::InvalidValue);
+    }
+    // SetSwitchName follows util::PowerPortSwitchDriver: kept while disconnected.
+    driver->set_switch_name(10, "Mount power");
+    CHECK(driver->get_switch_name(10) == "Mount power");
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - Validation order while disconnected",
+          "[celestron][dewheater][switch][unit]") {
+    auto driver = create_celestron_dew_heater_switch(0, "/dev/ttyUSB0");
+
+    require_alpaca_error([&] { driver->set_switch_value(0, 101); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->set_switch_value(0, std::numeric_limits<double>::quiet_NaN()); },
+                         AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->set_switch_value(0, std::numeric_limits<double>::infinity()); },
+                         AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->set_switch_value(0, 50); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_switch(0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_state_change_complete(0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_switch(0, true); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_async(0, true); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_async_value(0, 1); }, AlpacaError::NotConnected);
+    // A read-only switch is refused for the connection first.
+    require_alpaca_error([&] { driver->set_switch_value(3, 0); }, AlpacaError::NotConnected);
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - Connect with no port configured names portPath",
+          "[celestron][dewheater][switch][unit]") {
+    for (const char* path : {"", "auto"}) {
+        INFO("port_path '" << path << "'");
+        auto driver = create_celestron_dew_heater_switch(0, path);
+        const auto message = alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::NotConnected);
+        CHECK(message.find("portPath") != std::string::npos);
+        CHECK_FALSE(driver->get_connected());
+    }
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - Connect reads the live state", "[celestron][dewheater][switch][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+
+    auto& d = rig.driver();
+    CHECK(d.get_connected());
+    CHECK(d.get_switch_value(0) == 100);
+    CHECK(d.get_switch_value(1) == 3);
+    CHECK(d.get_switch_value(2) == 1);
+    CHECK(d.get_switch_value(3) == Catch::Approx(17.64));
+    CHECK(d.get_switch_value(4) == Catch::Approx(47.73));
+    CHECK(d.get_switch_value(5) == 0);
+    CHECK(d.get_switch_value(6) == 1);
+    CHECK(d.get_switch_value(7) == 1);
+    CHECK(d.get_switch_value(8) == 0);
+    CHECK(d.get_switch_value(9) == -127);
+    CHECK(d.get_switch_value(10) == 1);
+    CHECK(d.get_switch_value(11) == Catch::Approx(23.123));
+    CHECK(d.get_switch_value(12) == 75);
+    CHECK(d.get_switch_value(13) == Catch::Approx(18.581));
+    CHECK(d.get_switch_value(14) == Catch::Approx(11.669));
+    CHECK(d.get_switch_value(15) == Catch::Approx(1.587));
+    REQUIRE(d.get_device_firmware().has_value());
+    CHECK(*d.get_device_firmware() == "1.1.1270");
+
+    // Switch is "above Min".
+    CHECK(d.get_switch(0));
+    CHECK(d.get_switch(4));
+    CHECK_FALSE(d.get_switch(5));
+    CHECK_FALSE(d.get_switch(9));
+    for (int id = 0; id < 16; ++id) CHECK(d.get_state_change_complete(id));
+
+    // DeviceState: three members per switch and the TimeStamp, values as doubles.
+    const auto state = d.get_device_state();
+    CHECK(state.size() == 16 * 3 + 1);
+    for (const auto& entry : state) {
+        if (entry.name.starts_with("GetSwitchValue")) CHECK(std::holds_alternative<double>(entry.value));
+    }
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - No set commands during connect, poll or disconnect",
+          "[celestron][dewheater][switch][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    rig.tick();
+    rig.driver().set_connected(false);
+    CHECK_FALSE(rig.driver().get_connected());
+
+    CHECK(rig.fake().count(0x14) == 0);
+    CHECK(rig.fake().count(0x16) == 0);
+    CHECK(rig.fake().count(0x17) == 0);
+    for (const auto& request : rig.fake().requests()) {
+        INFO("command " << static_cast<int>(request.command));
+        CHECK((request.command == 0xFE || request.command == 0x05 || request.command == 0x10 ||
+               request.command == 0x11 || request.command == 0x12 || request.command == 0x18 ||
+               request.command == 0x00));
+        CHECK(request.source == 0x21);
+    }
+    // One poll: 0x12 [0], 0x12 [1], 0x11 [2], 0x18, 0x00.
+    CHECK(rig.fake().count(0x18) >= 2);
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - Identity refusals", "[celestron][dewheater][switch][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+
+    SECTION("a CGX mount's USB port") {
+        rig.fake().act_as_cgx(true);
+        const auto message = alpaca_error_message([&] { rig.driver().set_connected(true); }, AlpacaError::NotConnected);
+        CHECK(message.find("portPath") != std::string::npos);
+        CHECK(message.find(rig.fake().slave_path()) != std::string::npos);
+    }
+    SECTION("the 4x model") {
+        rig.fake().set_model(2);
+        const auto message = alpaca_error_message([&] { rig.driver().set_connected(true); }, AlpacaError::NotConnected);
+        CHECK(message.find("model 2") != std::string::npos);
+        CHECK(message.find("portPath") != std::string::npos);
+    }
+    SECTION("four ports") {
+        rig.fake().set_port_layout({0x01, 0x02, 0x11, 0x12});
+        require_alpaca_error([&] { rig.driver().set_connected(true); }, AlpacaError::NotConnected);
+    }
+    SECTION("a power port where the second heater should be") {
+        rig.fake().set_port_layout({0x01, 0x11, 0x02});
+        require_alpaca_error([&] { rig.driver().set_connected(true); }, AlpacaError::NotConnected);
+    }
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK_FALSE(rig.driver().get_device_firmware().has_value());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
+    CHECK(rig.fake().count(0x14) + rig.fake().count(0x16) + rig.fake().count(0x17) == 0);
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - Writes", "[celestron][dewheater][switch][fake]") {
+    using Payload = std::vector<std::uint8_t>;
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    auto& fake = rig.fake();
+
+    SECTION("power sets manual at that level, published before any poll") {
+        d.set_switch_value(0, 37);
+        CHECK(last_request(fake, 0x17).destination == 0x17);
+        CHECK(last_request(fake, 0x17).payload == Payload{0x00, 0x5e});
+        CHECK(d.get_switch_value(0) == 37);
+        CHECK(d.get_switch_value(2) == 0);
+        rig.tick();
+        CHECK(d.get_switch_value(0) == 37);
+        CHECK(d.get_switch_value(2) == 0);
+    }
+    SECTION("power is quantized to its step") {
+        d.set_switch_value(0, 50.4);
+        CHECK(last_request(fake, 0x17).payload ==
+              Payload{0x00, static_cast<std::uint8_t>(alpacacore::vendor::celestron::dew::level_from_percent(50))});
+        CHECK(d.get_switch_value(0) == 50);
+        rig.tick();
+        CHECK(d.get_switch_value(0) == 50);
+    }
+    SECTION("aggression above 0 sets auto") {
+        d.set_switch_value(0, 37);
+        d.set_switch_value(1, 5);
+        CHECK(last_request(fake, 0x16).payload == Payload{0x00, 0x05});
+        CHECK(d.get_switch_value(1) == 5);
+        CHECK(d.get_switch_value(2) == 1);
+        rig.tick();
+        CHECK(d.get_switch_value(1) == 5);
+        CHECK(d.get_switch_value(2) == 1);
+    }
+    SECTION("aggression 0 sets auto 0 then manual 0") {
+        const auto before = fake.requests().size();
+        d.set_switch_value(1, 0);
+        const auto requests = fake.requests();
+        REQUIRE(requests.size() == before + 2);
+        CHECK(requests[before].command == 0x16);
+        CHECK(requests[before].payload == Payload{0x00, 0x00});
+        CHECK(requests[before + 1].command == 0x17);
+        CHECK(requests[before + 1].payload == Payload{0x00, 0x00});
+        CHECK(d.get_switch_value(1) == 0);
+        CHECK(d.get_switch_value(2) == 0);
+        rig.tick();
+        CHECK(d.get_switch_value(3) == 0);
+        CHECK(d.get_switch_value(2) == 0);
+        CHECK(d.get_switch_value(0) == 0);
+    }
+    SECTION("heater 2 writes address port index 1") {
+        d.set_switch_value(5, 20);
+        CHECK(last_request(fake, 0x17).payload ==
+              Payload{0x01, static_cast<std::uint8_t>(alpacacore::vendor::celestron::dew::level_from_percent(20))});
+        d.set_switch_value(6, 7);
+        CHECK(last_request(fake, 0x16).payload == Payload{0x01, 0x07});
+        CHECK(d.get_switch_value(0) == 100);  // heater 1 untouched
+    }
+    SECTION("12V off") {
+        d.set_switch_value(10, 0);
+        CHECK(last_request(fake, 0x14).payload == Payload{0x02, 0x00});
+        CHECK(d.get_switch_value(10) == 0);
+        CHECK_FALSE(d.get_switch(10));
+        rig.tick();
+        CHECK(d.get_switch_value(10) == 0);
+        d.set_switch(10, true);
+        CHECK(last_request(fake, 0x14).payload == Payload{0x02, 0x01});
+        CHECK(d.get_switch_value(10) == 1);
+    }
+    SECTION("SetSwitch is Max or Min") {
+        d.set_switch_value(0, 10);
+        d.set_switch(0, true);
+        CHECK(last_request(fake, 0x17).payload == Payload{0x00, 0xff});
+        CHECK(d.get_switch_value(0) == 100);
+        const auto before = fake.requests().size();
+        d.set_switch(1, false);
+        const auto requests = fake.requests();
+        REQUIRE(requests.size() == before + 2);
+        CHECK(requests[before].command == 0x16);
+        CHECK(requests[before].payload == Payload{0x00, 0x00});
+        CHECK(requests[before + 1].command == 0x17);
+        CHECK(requests[before + 1].payload == Payload{0x00, 0x00});
+    }
+    SECTION("out-of-range and non-finite values are refused") {
+        require_alpaca_error([&] { d.set_switch_value(1, 10.6); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { d.set_switch_value(0, -0.6); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { d.set_switch_value(10, 2); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { d.set_switch_value(0, std::numeric_limits<double>::quiet_NaN()); },
+                             AlpacaError::InvalidValue);
+        CHECK(fake.count(0x14) + fake.count(0x16) + fake.count(0x17) == 0);
+    }
+    SECTION("read-only switches refuse writes") {
+        for (int id : {2, 3, 4, 7, 8, 9, 11, 12, 13, 14, 15}) {
+            INFO("switch " << id);
+            require_alpaca_error([&] { d.set_switch_value(id, 0); }, AlpacaError::NotImplemented);
+            require_alpaca_error([&] { d.set_switch(id, false); }, AlpacaError::NotImplemented);
+        }
+        CHECK(fake.count(0x14) + fake.count(0x16) + fake.count(0x17) == 0);
+    }
+    SECTION("async writes are not implemented") {
+        require_alpaca_error([&] { d.set_async(0, true); }, AlpacaError::NotImplemented);
+        require_alpaca_error([&] { d.set_async_value(0, 10); }, AlpacaError::NotImplemented);
+        require_alpaca_error([&] { d.set_async(3, true); }, AlpacaError::NotImplemented);
+        CHECK(fake.count(0x14) + fake.count(0x16) + fake.count(0x17) == 0);
+    }
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - Power round-trip", "[celestron][dewheater][switch][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+
+    for (int p = 0; p <= 100; ++p) {
+        INFO("power " << p);
+        rig.driver().set_switch_value(0, p);
+        rig.tick();
+        REQUIRE(rig.driver().get_switch_value(0) == p);
+    }
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - Shorted heater", "[celestron][dewheater][switch][fake]") {
+    std::atomic<int> warnings{0};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn && message.find("shorted") != std::string_view::npos)
+                warnings.fetch_add(1);
+        });
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    CHECK(warnings.load() == 0);
+
+    rig.fake().set_shorted(0, true);
+    rig.tick();
+    CHECK(rig.driver().get_switch_value(2) == 0);
+    rig.tick(2);
+    CHECK(warnings.load() == 1);
+
+    rig.fake().set_shorted(0, false);
+    rig.tick();
+    CHECK(rig.driver().get_switch_value(2) == 1);
+    rig.fake().set_shorted(0, true);
+    rig.tick();
+    CHECK(warnings.load() == 2);
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - Sensor sentinels", "[celestron][dewheater][switch][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_ambient_absent(true);
+    rig.fake().set_thermistor(0, false);
+    REQUIRE(rig.connect());
+
+    auto& d = rig.driver();
+    CHECK(d.get_switch_value(11) == -50);
+    CHECK(d.get_switch_value(12) == 0);
+    CHECK(d.get_switch_value(4) == -127);
+    CHECK(d.get_switch_value(9) == -127);
+    for (int id = 0; id < 16; ++id) {
+        INFO("switch " << id);
+        const double value = d.get_switch_value(id);
+        CHECK(value >= d.get_min_switch_value(id));
+        CHECK(value <= d.get_max_switch_value(id));
+    }
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - a cable pulled during the state poll loses the link",
+          "[celestron][dewheater][switch][fake][link-lost]") {
+    DewLinkRig rig;
+    REQUIRE(rig.fake->ok());
+    REQUIRE(alpacacore::test::connect_and_park(*rig.driver, rig.clock, kBound));
+
+    rig.fake->gate_next(0x18);
+    rig.clock.advance(kTick);
+    REQUIRE(rig.fake->wait_gate_reached(kBound));
+    rig.fake->sever_link();
+    REQUIRE(rig.clock.wait_for_woken_settled(kBound));
+    CHECK(rig.clock.waiter_count() == 0);  // the poll ended in that tick
+    rig.check_lost();
+    CHECK(rig.driver->get_link_fault().find("Celestron dew heater serial link lost (") != std::string::npos);
+
+    rig.driver->set_connected(false);
+    CHECK(rig.driver->get_link_fault().empty());
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - a cable pulled during a write fails it and nothing resends it",
+          "[celestron][dewheater][switch][fake][link-lost]") {
+    DewLinkRig rig;
+    REQUIRE(rig.fake->ok());
+    REQUIRE(alpacacore::test::connect_and_park(*rig.driver, rig.clock, kBound));
+
+    rig.fake->gate_next(0x17);  // the write's reply never comes: the cable is pulled first
+    auto write = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { rig.driver->set_switch_value(0, 37); });
+    });
+    REQUIRE(rig.fake->wait_gate_reached(kBound));
+    rig.fake->sever_link();
+    REQUIRE(write.wait_for(kBound) == std::future_status::ready);
+    CHECK(write.get() == AlpacaError::NotConnected);
+    const int sent = rig.fake->count(0x17);
+    rig.check_lost();
+
+    rig.replug();
+    rig.driver->set_connected(true);
+    REQUIRE(rig.clock.wait_for_waiters(1, kBound));
+    alpacacore::test::tick(rig.clock, kTick, kBound);
+    CHECK(rig.driver->get_connected());
+    CHECK(sent == 1);                   // the write went out once, before the pull
+    CHECK(rig.fake->count(0x17) == 0);  // and nothing sent it again after the reconnect
+    CHECK(rig.driver->get_switch_value(0) == 100);
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - a silent controller faults the link and a reply restores it",
+          "[celestron][dewheater][switch][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+
+    rig.fake().set_muted(true);
+    rig.tick(3);
+    CHECK(rig.driver().get_connected());
+    CHECK_FALSE(rig.driver().get_link_fault().empty());
+    const auto read =
+        alpaca_error_message([&] { (void)rig.driver().get_switch_value(0); }, AlpacaError::DriverException);
+    CHECK(read.find("Celestron dew heater communications compromised") != std::string::npos);
+    require_alpaca_error([&] { (void)rig.driver().get_switch(0); }, AlpacaError::DriverException);
+    const int sets = rig.fake().count(0x17);
+    const auto write =
+        alpaca_error_message([&] { rig.driver().set_switch_value(0, 10); }, AlpacaError::DriverException);
+    CHECK(write.find("communications compromised") != std::string::npos);
+    CHECK(rig.fake().count(0x17) == sets);  // refused before the wire
+    // Static metadata keeps answering.
+    CHECK(rig.driver().get_switch_name(0) == "Dew Heater 1 Power");
+
+    rig.fake().set_muted(false);
+    rig.tick();
+    CHECK(rig.driver().get_switch_value(0) == 100);
+    CHECK(rig.driver().get_link_fault().empty());
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - a fault past the link-loss bound drops Connected",
+          "[celestron][dewheater][switch][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+
+    rig.fake().set_muted(true);
+    rig.tick(3);
+    CHECK(rig.driver().get_connected());
+
+    rig.clock().advance(31s);
+    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+    CHECK_FALSE(rig.driver().get_connected());
+    require_alpaca_error([&] { (void)rig.driver().get_switch_value(0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { rig.driver().set_switch_value(0, 10); }, AlpacaError::NotConnected);
+    CHECK(rig.driver().get_device_state().empty());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
+    CHECK_FALSE(rig.driver().get_link_fault().empty());
+
+    // No autonomous relink; the next Connect re-reads the controller.
+    rig.fake().set_muted(false);
+    rig.driver().set_connected(true);
+    CHECK(rig.driver().get_connected());
+    CHECK(rig.driver().get_switch_value(0) == 100);
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - EBADF on a write loses the link at once",
+          "[celestron][dewheater][switch][fake][link-lost]") {
+    DewLinkRig rig;
+    REQUIRE(rig.fake->ok());
+    const auto before = alpacacore::test::fds_open_on(rig.node);
+    REQUIRE(alpacacore::test::connect_and_park(*rig.driver, rig.clock, kBound));
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(rig.node));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::make_fd_unwritable(fd));
+
+    require_alpaca_error([&] { rig.driver->set_switch_value(10, 0); }, AlpacaError::NotConnected);
+    rig.check_lost();
+    CHECK(rig.driver->get_link_fault().find("(write: " + alpacacore::util::errno_string(EBADF) + ")") !=
+          std::string::npos);
+    rig.driver->set_connected(false);
+    CHECK(rig.driver->get_link_fault().empty());
+}
+
+// Falsified by: celestron_dew_heater_switch_driver.cpp disconnect() joining the connect thread and tearing down
+// before it returns (the held GET_VERSION read then delays it).
+TEST_CASE("Celestron Dew Heater Switch Driver - a Disconnect during a connect returns at once (#1757)",
+          "[celestron][dewheater][switch][fake][issue1757]") {
+    DewLinkRig rig;
+    REQUIRE(rig.fake->ok());
+    rig.fake->gate_next(0xFE);
+    rig.driver->connect();
+    REQUIRE(rig.driver->get_connecting());
+    REQUIRE(rig.fake->wait_gate_reached(kBound));
+    std::promise<void> checked;
+    std::thread opener([&rig, done = checked.get_future()] {
+        (void)done.wait_for(alpacacore::test::ConnectHoldGate::kCap);
+        rig.fake->release_gate();
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    rig.driver->disconnect();
+    const auto call = std::chrono::steady_clock::now() - t0;
+    const bool connecting_on_return = rig.driver->get_connecting();
+    checked.set_value();
+    opener.join();
+    CHECK(call < std::chrono::milliseconds(100));
+    CHECK(connecting_on_return);
+    CHECK(alpacacore::test::wait_until([&] { return !rig.driver->get_connecting(); }, kBound));
+    CHECK_FALSE(rig.driver->get_connected());
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - Unsupported actions", "[celestron][dewheater][switch][unit]") {
+    auto driver = create_celestron_dew_heater_switch(0, "/dev/ttyUSB0");
+
+    CHECK(driver->get_supported_actions().empty());
+    CHECK_FALSE(driver->can_action("x"));
+    require_alpaca_error([&] { driver->action("x", ""); }, AlpacaError::ActionNotImplemented);
+    require_alpaca_error([&] { driver->command_blind("x", false); }, AlpacaError::MethodNotImplemented);
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - destruction while connected releases the port",
+          "[celestron][dewheater][switch][fake]") {
+    FakeTaskClock clock;
+    FakeCelestronDewHeater fake;
+    REQUIRE(fake.ok());
+    auto driver = create_celestron_dew_heater_switch(0, fake.slave_path(), clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    REQUIRE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+
+    driver.reset();
+
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+    std::string error;
+    auto link = alpacacore::util::SerialLink::open(
+        fake.slave_path(), alpacacore::util::SerialClaimKind::Link, "another device", [](struct termios&) {}, &error);
+    CHECK(link);
+    CHECK(error.empty());
+    CHECK(fake.count(0x14) + fake.count(0x16) + fake.count(0x17) == 0);
+}
