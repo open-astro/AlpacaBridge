@@ -305,6 +305,10 @@ inline ReadResult read_until(SerialLink& link, const ReadSpec& spec, std::chrono
 /// and a timeout report reachability, not a gone connection: they are not in it.
 inline bool socket_hangup_errno(int e) { return detail::socket_hangup_errno(e); }
 
+/// Read one byte already queued on a stream socket, waiting up to timeout_ms for the first byte.
+/// Returns 1 for a byte, 0 for silence and -1 with errno for an error (including ECONNRESET on EOF).
+using detail::socket_read_byte;
+
 /// The same read over a connected stream socket. Hangup errnos: socket_hangup_errno();
 /// the peer closing the stream reports ECONNRESET.
 inline ReadResult read_until_socket(int socket_fd, const ReadSpec& spec,

@@ -137,7 +137,7 @@ thread_local const void* tl_state_poll_driver = nullptr;
  * Implements the TelescopeDriver interface for iOptron mounts using
  * the RS-232 command protocol over serial or TCP connection.
  */
-class iOptronTelescopeDriver : public TelescopeDriver, protected alpacacore::AsyncConnectable {
+class iOptronTelescopeDriver final : public TelescopeDriver, protected alpacacore::AsyncConnectable {
     // Decision 0016 (#1829): getters never wait on device I/O. Two driver locks, in this order:
     //   transition_mutex_ -> io_mutex_ (the operation lock) -> mutex_ (the state lock, a leaf)
     // io_mutex_ keeps one command's exchanges and state writes together: every member that reaches the mount
@@ -185,8 +185,8 @@ private:
             }
             // A probe the Disconnect asked to stop sends nothing more (decision 0016 item 4): the exchange in
             // flight finishes, the next one is refused here, whichever effect of the probe asks for it.
-            if (tl_state_poll_driver == &driver_ && driver_.poll_stop_.load()) {
-                throw AlpacaException("iOptron state poll stopped", AlpacaError::DriverException);
+            if (tl_state_poll_driver == &driver_) {
+                driver_.throw_if_poll_stopped();
             }
             return gate.exchange([&]() -> decltype(auto) { return f(wrapper); });
         }
@@ -247,14 +247,17 @@ private:
         void stop_slewing() const {
             call([](auto& p) { p.stop_slewing(); });
         }
-        void start_tracking() const {
-            call([](auto& p) { p.start_tracking(); });
+        void set_tracking(bool tracking) const {
+            call([tracking](auto& p) {
+                if (tracking) {
+                    p.start_tracking();
+                } else {
+                    p.stop_tracking();
+                }
+            });
         }
-        void stop_tracking() const {
-            call([](auto& p) { p.stop_tracking(); });
-        }
-        bool park(bool zero_distance_workaround) const {
-            return call([&](auto& p) { return p.park(zero_distance_workaround); });
+        void park(bool zero_distance_workaround) const {
+            call([&](auto& p) { p.park(zero_distance_workaround); });
         }
         void unpark() const {
             call([](auto& p) { p.unpark(); });
@@ -357,7 +360,6 @@ public:
           fast_cache_until_(std::chrono::steady_clock::time_point{}),
           pending_site_latitude_(site_latitude_deg),
           pending_site_longitude_(site_longitude_deg),
-          pending_site_elevation_(site_elevation_m),
           sync_time_on_connect_(sync_time_on_connect.value_or(true)),
           before_slew_worker_lock_(std::move(before_slew_worker_lock)),
           before_slew_reap_(std::move(before_slew_reap)),
@@ -434,14 +436,15 @@ public:
     }
 
     std::string get_description() const override {
-        std::string description = "iOptron CEM120,70,40,26, GEM, HEM, HAE, HAZ series and SkyHunter Mount Driver";
+        constexpr char description[] = "iOptron CEM120,70,40,26, GEM, HEM, HAE, HAZ series and SkyHunter Mount Driver";
         // Issue #2766: the connect's limit warning, until the next connect or disconnect.
-        if (const int warning = altitude_limit_warning_.load(); warning == kLimitNotRead) {
-            description +=
-                std::string(" (warning: the mount's altitude limit could not be read; ") +
-                (accept_low_altitude_limit_.load() ? "MoveAxis is refused)" : "GOTOs and MoveAxis are refused)");
-        } else if (warning != kNoLimitWarning) {
-            description += " (warning: " + low_altitude_limit_text(warning) + ")";
+        const int warning = altitude_limit_warning_.load();
+        if (warning == kLimitNotRead) {
+            return std::string(description) + " (warning: the mount's altitude limit could not be read; " +
+                   (accept_low_altitude_limit_.load() ? "MoveAxis is refused)" : "GOTOs and MoveAxis are refused)");
+        }
+        if (warning != kNoLimitWarning) {
+            return std::string(description) + " (warning: " + low_altitude_limit_text(warning) + ")";
         }
         return description;
     }
@@ -514,7 +517,7 @@ public:
         // after a check made under the lock would otherwise wait for the next set_connected().
         struct DrainPendingResync {
             iOptronTelescopeDriver& self;
-            ~DrainPendingResync() { self.drain_pending_resync("Host clock changed during a connect or disconnect"); }
+            ~DrainPendingResync() { self.drain_pending_resync(); }
         } drain_pending_resync_on_exit{*this};
         std::lock_guard<std::mutex> transition(transition_mutex_);
         // Test seam: the last thing before transition_mutex_ is released, with no other driver lock held.
@@ -843,8 +846,8 @@ public:
         // connected_ and the wrapper's loss latch are atomic: no mutex_, so a command_* exchange holding it cannot
         // stall this getter. Every action is listed while connected.
         if (!connected_.load() || link_lost()) return {};
-        return {std::string(kGpsStatusAction), std::string(util::kFindHomeSensorSearchAction),
-                std::string(util::kMotionSafetyAction)};
+        constexpr std::array actions{kGpsStatusAction, util::kFindHomeSensorSearchAction, util::kMotionSafetyAction};
+        return {actions.begin(), actions.end()};
     }
 
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
@@ -881,6 +884,7 @@ public:
         const SiteInfo site = wire().get_site_location();
         const bool fix = (site.gps_status == 2);
         if (!fix) return util::format_gps_status(false, std::nullopt, std::nullopt);
+        require_valid_site_coordinates(site);
         return util::format_gps_status(true, site.latitude_degrees, site.longitude_degrees);
     }
 
@@ -1123,11 +1127,7 @@ public:
         if (tracking) {
             ensure_not_parked_locked("Tracking");
         }
-        if (tracking) {
-            protocol.start_tracking();
-        } else {
-            protocol.stop_tracking();
-        }
+        protocol.set_tracking(tracking);
         write_tracking_locked(tracking);
         stop_verify_restore_tracking_.reset();  // #2762: the client's write wins over a bound stop's pending restore
         if (axis_move_active_primary_ || axis_move_active_secondary_) {
@@ -1287,8 +1287,8 @@ public:
     int get_destination_side_of_pier(double ra, double dec) const override {
         util::check_destination_side_of_pier_arguments(ra, dec);
         return serve_cached_or_refill([&] { return site_info_valid_; },
-                                      [&] {
-                                          if (!site_info_valid_) {
+                                      [&](bool cached) {
+                                          if (!cached) {
                                               // A failed site read is "the site is not known", as for MoveAxis
                                               // (#2770): refused, never guessed from the pier digit (#2764).
                                               try {
@@ -1296,7 +1296,6 @@ public:
                                               } catch (const std::exception&) {
                                                   throw_if_link_lost();
                                               }
-                                              // cppcheck-suppress identicalInnerCondition
                                               if (!site_info_valid_) throw_site_unknown("DestinationSideOfPier");
                                           }
 
@@ -1354,12 +1353,10 @@ public:
     }
     
     double get_sidereal_time() const override {
-        return serve_cached_or_refill([&] { return site_info_fresh_locked(); },
-                                      [&] {
-                                          ensure_site_info_cached_locked();
-                                          auto utc_now = current_utc_time_locked();
-                                          return util::local_sidereal_hours(utc_now, site_longitude_cached_);
-                                      });
+        return read_site_member([&] {
+            auto utc_now = current_utc_time_locked();
+            return util::local_sidereal_hours(utc_now, site_longitude_cached_);
+        });
     }
     
     double get_site_elevation() const override {
@@ -1379,15 +1376,10 @@ public:
             );
         }
         site_elevation_m_ = elevation;
-        ++site_elevation_write_generation_;  // the background clock sync must not publish over this write
     }
     
     double get_site_latitude() const override {
-        return serve_cached_or_refill([&] { return site_info_fresh_locked(); },
-                                      [&] {
-                                          ensure_site_info_cached_locked();
-                                          return site_latitude_cached_;
-                                      });
+        return read_site_member([&] { return site_latitude_cached_; });
     }
 
     void set_site_latitude(double latitude) override {
@@ -1421,11 +1413,7 @@ public:
     }
 
     double get_site_longitude() const override {
-        return serve_cached_or_refill([&] { return site_info_fresh_locked(); },
-                                      [&] {
-                                          ensure_site_info_cached_locked();
-                                          return site_longitude_cached_;
-                                      });
+        return read_site_member([&] { return site_longitude_cached_; });
     }
 
     void set_site_longitude(double longitude) override {
@@ -1580,11 +1568,7 @@ public:
             return;
         }
         const bool desired_tracking = tracking_state_before_move_.value();
-        if (desired_tracking) {
-            wire().start_tracking();
-        } else {
-            wire().stop_tracking();
-        }
+        wire().set_tracking(desired_tracking);
         write_tracking_locked(desired_tracking);
         tracking_state_before_move_.reset();
     }
@@ -1657,9 +1641,15 @@ public:
     }
 
     // What the poll decides once the status reads stopped and no early return applies: the GOTO's settle trim, the
-    // async landing gate and, when neither is pending, the end of the slew. True while the slew goes on. `frame` is the
+    // async landing gate and, when neither is pending, the end of the slew. `frame` is the
     // tick's own sample, `sampled_at` the task-clock time its status exchange began.
-    bool advance_motion_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point sampled_at) const {
+    void advance_motion_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point sampled_at) const {
+        // Only the first probe after a connect may publish a partial position sample. It
+        // supplies neither a trim nor either of the two stable landing measurements.
+        if (!frame.position_known) {
+            landing_prev_valid_ = false;
+            return;
+        }
         // HAE29C/HAE16 firmware quirk (hardware-verified 2026-07-14 / 2026-08-25): GOTO stops
         // compensating sidereal motion during its final ~1 s approach, so
         // slews settle a consistent ~11-16 arcsec east of the RA target
@@ -1674,18 +1664,12 @@ public:
             ++slew_refine_count_;
             try {
                 const Wire protocol = wire();
-                // The tick's own position sample; a tick that has none (the seed's read failed) trims nothing.
-                double ra_err_hours = frame.ra_hours - slew_target_ra_hours_;
-                if (ra_err_hours > 12.0) {
-                    ra_err_hours -= 24.0;
-                } else if (ra_err_hours < -12.0) {
-                    ra_err_hours += 24.0;
-                }
+                // Use the tick's own position sample.
+                const double ra_err_hours = util::shortest_ra_delta_hours(frame.ra_hours, slew_target_ra_hours_);
                 const double ra_err_arcsec = ra_err_hours * 15.0 * 3600.0;
                 constexpr double kTrimMinArcsec = 5.0;    // below this: on target
                 constexpr double kTrimMaxArcsec = 120.0;  // above this: not a settle error
-                if (frame.position_known && std::fabs(ra_err_arcsec) > kTrimMinArcsec &&
-                    std::fabs(ra_err_arcsec) < kTrimMaxArcsec) {
+                if (std::fabs(ra_err_arcsec) > kTrimMinArcsec && std::fabs(ra_err_arcsec) < kTrimMaxArcsec) {
                     double guide_fraction = kDefaultGuideRateFraction;
                     try {
                         guide_fraction = protocol.get_guide_rates().first;
@@ -1710,7 +1694,7 @@ public:
                     send_with_slew_hold_locked(std::chrono::milliseconds(duration_ms + 500),
                                                [&] { protocol.pulse_guide(direction, duration_ms); });
                     goto_seen_stopped_ = false;  // the trim pulse is part of the GOTO: Slewing stays true
-                    return true;
+                    return;
                 }
             } catch (const std::exception&) {
                 // Best-effort trim; fall through and report slew complete, unless the link was lost: then
@@ -1722,11 +1706,10 @@ public:
         if (slew_in_progress_ && equatorial_slew_ && landing_gate_claim_.has_value() &&
             owns_locked(*landing_gate_claim_)) {
             if (!async_goto_landed_locked(frame, sampled_at)) {
-                return true;
+                return;
             }
         }
         slew_in_progress_ = false;
-        return false;
     }
 
     // Issue #2396 (AB-7): the async GOTO landing gate, run by the poll once the status reads stopped. The
@@ -1737,10 +1720,6 @@ public:
     // A mount that came to rest more than kSlewFarMissArcsec from the target did not land: the failure is stored and
     // raised (the mount is at rest, so no stop is sent). The gate keeps one sample and its time and never sleeps.
     bool async_goto_landed_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point now) const {
-        if (!frame.position_known) {
-            landing_prev_valid_ = false;
-            return false;
-        }
         const double ra = frame.ra_hours;
         const double dec = frame.dec_degrees;
         const auto target_miss_arcsec = [&](double ra_hours, double dec_degrees) {
@@ -1900,10 +1879,6 @@ public:
             StateLock lock(lock_gate_);
             check_connected();
 
-            if (!get_can_find_home()) {
-                throw AlpacaException("Find home not supported on this mount model");
-            }
-
             ensure_not_parked_locked("FindHome");
             zero_search = zero_search_active();
             // A new FindHome starts over; a zero search's own status 2 would clear the flag anyway, and a :MH# model
@@ -1975,11 +1950,7 @@ public:
 
         const Wire protocol = wire();
         try {
-            send_with_slew_hold_locked(std::chrono::seconds(5), [&] {
-                if (!protocol.park(hae29c_quirks_active())) {
-                    throw AlpacaException("Failed to park mount");
-                }
-            });
+            send_with_slew_hold_locked(std::chrono::seconds(5), [&] { protocol.park(hae29c_quirks_active()); });
         } catch (const std::exception& e) {
             throw_if_link_lost();
             throw AlpacaException(std::string("Failed to park mount: ") + e.what(),
@@ -2075,11 +2046,7 @@ public:
         request_stop_verify_locked();
         if (restore_tracking.has_value()) {
             try {
-                if (*restore_tracking) {
-                    protocol.start_tracking();
-                } else {
-                    protocol.stop_tracking();
-                }
+                protocol.set_tracking(*restore_tracking);
             } catch (const std::exception& e) {
                 throw_if_link_lost();
                 throw AlpacaException(
@@ -2531,70 +2498,32 @@ private:
         throw_if_link_lost();
     }
 
-    // Signalled by a refill helper that, under the state lock alone, finds the cache it would serve was never
-    // primed or was invalidated: serve_cached_or_refill() runs the body again under the operation lock. Not an
-    // std::exception on purpose, so no catch on the way back mistakes it for a failed exchange.
-    struct RefillNeedsOperationLock {};
-
-    // Decision 0016 rule 1 (#1829), for the site members (SiderealTime, SiteLatitude, SiteLongitude and
-    // DestinationSideOfPier, #2491 rule 9: the site is not part of the polled frame): a getter served from the site
-    // cache takes the state lock alone and answers when its cache is fresh (primed at connect, 30 s grace, then its 60
-    // s TTL), so it never waits behind a command, the clock-sync body or another getter's refill on the wire. Only when
-    // the cache has lapsed does it take the operation lock and run `body` under both locks,
-    // where the refill reaches the mount. `fresh` and `body` run under mutex_; `fresh` true must mean `body` reaches no
-    // wire: the refill helpers return early on the same predicates. A latched fault is refused under the state lock,
-    // before any wait on the operation lock (#2677). The check and the refill read the clock
-    // separately, so the TTL can lapse between the two. A refill reached that way serves a primed cache as it stands,
-    // and when the cache it would serve was never primed or was invalidated it signals RefillNeedsOperationLock instead
-    // of reaching the wire: the body is then run again under both locks (serve_as_is_locked()). A body signals before
-    // it writes any state, because the second run repeats everything before the signal.
+    // Decide under the state lock whether the site is ready for this read. A cache hit
+    // remains usable throughout the critical section, even if the TTL expires meanwhile.
+    // A miss must acquire the operation lock before it may reach the wire (decision 0016).
     template <typename Fresh, typename Body>
-    std::invoke_result_t<Body&> serve_cached_or_refill(Fresh&& fresh, Body&& body) const {
+    std::invoke_result_t<Body&, bool> serve_cached_or_refill(Fresh&& fresh, Body&& body) const {
         check_connected_before_lock();
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            if (!connected_) {
-                throw AlpacaException("Not connected to mount", AlpacaError::NotConnected);
-            }
-            throw_if_link_lost();
-            // A latched fault is refused here, under the state lock: under the operation lock it would wait for
-            // the poll's probe, one reply timeout, only to refuse the same way (#2677).
-            if (const std::string fault = polled_.fault(); !fault.empty()) {
-                throw AlpacaException("iOptron mount communications compromised: " + fault,
-                                      AlpacaError::DriverException);
-            }
-            if (fresh()) {
-                try {
-                    return body();
-                } catch (const RefillNeedsOperationLock&) {  // NOLINT(bugprone-empty-catch): the body reruns below
-                    // Lapsed between `fresh` and the body's own check, on a read that needs the exchange: the
-                    // body runs again below, under the operation lock.
-                }
-            }
+            // Refuse the fault under the state lock, before a refill can queue behind an exchange (#2677).
+            check_connected();
+            if (fresh()) return body(true);
         }
         StateLock lock(lock_gate_);
         check_connected();
-        return body();
+        return body(fresh());
     }
 
-    // Whether a cache can be served without a refill: primed and within the post-connect grace or its TTL. The
-    // refill helpers below return early on the same predicate.
-    //
-    // A refill under the state lock alone comes from serve_cached_or_refill(), whose freshness check passed a
-    // moment earlier on its own clock read; the TTL, hold window or override lapsed in between. A primed cache
-    // is served as it stands (true) and the next read refills it under the operation lock. A cache that was
-    // never primed or was invalidated (a slew, Park, FindHome or SetPark drops it, and a hold window can close on
-    // it) needs the exchange, so the refill signals the template to run the body again under both locks. Under
-    // the operation lock the refill goes ahead (false).
-    bool serve_as_is_locked(bool cache_valid) const {
-        if (lock_gate_.holds_io()) {
-            return false;
-        }
-        if (cache_valid) {
-            return true;
-        }
-        throw RefillNeedsOperationLock{};
+    template <typename Read>
+    std::invoke_result_t<Read&> read_site_member(Read&& read) const {
+        return serve_cached_or_refill([&] { return site_info_fresh_locked(); },
+                                      [&](bool cached) {
+                                          if (!cached) ensure_site_info_cached_locked();
+                                          return read();
+                                      });
     }
+
     bool site_info_fresh_locked() const {
         const auto now = clock_.now();
         return site_info_valid_ && (now < fast_cache_until_ || (now - last_site_info_fetch_) < kSiteInfoCacheTtl);
@@ -2638,7 +2567,13 @@ private:
             StateLock lock(lock_gate_);
             wire().lose_link(reason);
         } catch (const std::exception&) {
-            ALPACA_LOG_WARN("iOptron", "The mount link could not be released after the loss");
+            ALPACA_LOG_WARN("iOptron", "The mount link-loss handler reported an error");
+        }
+    }
+
+    void throw_if_poll_stopped() const {
+        if (poll_stop_.load()) {
+            throw AlpacaException("iOptron state poll stopped", AlpacaError::DriverException);
         }
     }
 
@@ -2820,6 +2755,25 @@ private:
         }
     }
 
+    static void require_valid_site_coordinates(const SiteInfo& site) {
+        if (std::abs(site.latitude_degrees) > 90.0 || std::abs(site.longitude_degrees) > 180.0) {
+            throw AlpacaException("Invalid site information reported by mount", AlpacaError::DriverException);
+        }
+    }
+
+    void cache_site_locked(const SiteInfo& site, std::chrono::steady_clock::time_point now) const {
+        require_valid_site_coordinates(site);
+        site_longitude_cached_ = site.longitude_degrees;
+        site_latitude_cached_ = site.latitude_degrees;
+        hemisphere_north_ = site.is_northern_hemisphere;
+        timezone_offset_minutes_ = site.timezone_offset_minutes;
+        timezone_offset_valid_ = true;
+        dst_observed_ = site.dst_observed;
+        site_latitude_known_ = site_longitude_known_ = true;
+        site_info_valid_ = true;
+        last_site_info_fetch_ = now;
+    }
+
     // `gut_reply`: the connect's :GUT# reply, for the site's timezone and DST; null when that read failed, and
     // the site read then sends its own :GUT# as before (#1784). Position, Alt/Az and status are the poll's seed.
     void prefetch_site_locked(const std::string* gut_reply) {
@@ -2827,15 +2781,7 @@ private:
         auto now = clock_.now();
         try {
             SiteInfo site = gut_reply ? protocol.get_site_info(*gut_reply) : protocol.get_site_info();
-            site_longitude_cached_ = site.longitude_degrees;
-            site_latitude_cached_ = site.latitude_degrees;
-            hemisphere_north_ = site.is_northern_hemisphere;
-            timezone_offset_minutes_ = site.timezone_offset_minutes;
-            timezone_offset_valid_ = true;
-            dst_observed_ = site.dst_observed;
-            site_latitude_known_ = site_longitude_known_ = true;
-            site_info_valid_ = true;
-            last_site_info_fetch_ = now;
+            cache_site_locked(site, now);
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("iOptron", "Failed to prefetch site info cache: " + std::string(e.what()));
         }
@@ -2864,9 +2810,7 @@ private:
         const bool seed = seeding_.exchange(false);
         try {
             StateLock lock(lock_gate_);
-            if (poll_stop_.load()) {
-                throw AlpacaException("iOptron state poll stopped", AlpacaError::DriverException);
-            }
+            throw_if_poll_stopped();
             const auto token = polled_.begin_poll();
             const Wire protocol = wire();
             PolledFrame frame;
@@ -2893,9 +2837,7 @@ private:
                 frame.position_known = true;
             });
             read_altaz_optional_locked(protocol, frame);
-            if (poll_stop_.load()) {
-                throw AlpacaException("iOptron state poll stopped", AlpacaError::DriverException);
-            }
+            throw_if_poll_stopped();
             // Nothing the effects throw ends the probe (decision 0010 rule 7): a failed operation keeps its error in
             // last_slew_error_ for Slewing to raise and is not a failed poll, so the tick's frame is published whatever
             // an effect did. A stopped probe publishes nothing, and a lost link ends the poll after this tick.
@@ -2906,9 +2848,7 @@ private:
                 if (!iOptronProtocolWrapper::instance().link_alive()) polled_.lose_link();
                 ALPACA_LOG_DEBUG("iOptron", "A state poll effect did not complete; the tick's frame is published");
             }
-            if (poll_stop_.load()) {
-                throw AlpacaException("iOptron state poll stopped", AlpacaError::DriverException);
-            }
+            throw_if_poll_stopped();
             polled_.publish(token, frame);
             return std::nullopt;
         } catch (...) {
@@ -3001,9 +2941,6 @@ private:
         }
         void check_site() const {
             if (refresh_site || !driver.site_info_valid_) driver.ensure_site_info_cached_locked();
-            if (!driver.site_info_valid_) {
-                throw AlpacaException("Site information unavailable for Alt/Az slew", AlpacaError::ValueNotSet);
-            }
         }
         void check_not_tracking() const { driver.refuse_alt_az_slew_while_tracking_locked(who); }
     };
@@ -3153,6 +3090,7 @@ private:
         const Wire protocol = wire();
         GotoReply reply = GotoReply::Refused;
         bool moving_before = true;
+        bool goto_attempted = false;
         try {
             moving_before = mount_moving_before_goto_locked();
             protocol.set_target_ra(ra);
@@ -3161,9 +3099,12 @@ private:
             // and not from an initiator whose body waited for mutex_.
             slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
             goto_seen_stopped_ = false;  // a stop seen while the body waited predates this GOTO
+            goto_attempted = true;
             reply = protocol.slew_to_ra_dec();
         } catch (...) {
-            // A dispatch that failed (the synchronous initiators throw it on): no GOTO went out.
+            // An unplug can lose the reply after firmware accepted :MS1#. A target write by itself
+            // cannot move the mount. Keep the distinction after the body clears its slew flags.
+            if (goto_attempted && link_lost()) relink_stop_pending_ = true;
             slew_in_progress_ = false;
             clear_slew_hold_locked();
             throw;
@@ -3177,7 +3118,10 @@ private:
             try {
                 confirmed = unanswered_goto_confirmed_locked(moving_before, stop_sent);
             } catch (...) {
-                slew_in_progress_ = false;  // a link lost during the confirmation
+                // The command got as far as its reply. If confirming or stopping it lost the link,
+                // the next Connect must send its stop before it queries the mount.
+                if (link_lost()) relink_stop_pending_ = true;
+                slew_in_progress_ = false;
                 clear_slew_hold_locked();
                 throw;
             }
@@ -3661,7 +3605,7 @@ private:
             wire().stop_slewing();
         } catch (const std::exception& e) {
             if (link_lost()) {
-                last_slew_error_ = failure + "; the link was lost before the stop, so the next Connect sends it";
+                last_slew_error_ = failure + "; the link was lost before the stop could be confirmed";
                 ALPACA_LOG_WARN("iOptron", last_slew_error_);
                 return false;
             }
@@ -3707,22 +3651,32 @@ private:
         stop_verify_pending_.store(true);
     }
 
-    // Starts the stop check a locked stop asked for. Call with no driver lock held. A start the slot refuses is
-    // logged: the stop went out, and the check is the safety net on top of it.
+    // A sent stop still needs verification. Keep a start failure for Slewing while the original motion claim owns
+    // the axes, including a deadline's existing error if the verifier was checking a deadline stop.
+    void note_stop_verify_start_failure(const util::MotionClaim& claim, const char* reason) const {
+        StateLock lock(lock_gate_, StateLock::Mode::State);
+        if (connected_ && !link_lost() && motion_owner_.stop_reason(claim) == util::StopReason::None) {
+            if (!last_slew_error_.empty()) last_slew_error_ += "; ";
+            last_slew_error_ += "The stop could not be verified: ";
+            last_slew_error_ += reason;
+            ALPACA_LOG_WARN("iOptron", last_slew_error_);
+        }
+    }
+
     void start_pending_stop_verify() const noexcept {
         if (!stop_verify_pending_.load()) return;
         util::MotionClaim claim;
+        {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            if (!stop_verify_pending_.exchange(false) || !connected_) return;
+            claim = stop_verify_claim_;
+        }
         try {
-            {
-                StateLock lock(lock_gate_, StateLock::Mode::State);
-                if (!stop_verify_pending_.exchange(false) || !connected_) return;
-                claim = stop_verify_claim_;
-            }
             stop_verify_.start([this, claim](util::OperationContext& ctx) { run_stop_verify(ctx, claim); });
         } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", std::string("The stop check did not start: ") + e.what());
+            note_stop_verify_start_failure(claim, e.what());
         } catch (...) {
-            ALPACA_LOG_WARN("iOptron", "The stop check did not start: unknown exception");
+            note_stop_verify_start_failure(claim, "unknown exception");
         }
     }
 
@@ -3749,8 +3703,7 @@ private:
             return false;
         };
         bool first_stop_already_sent = true;
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [&] {
+        const auto send_stop = [&] {
             if (std::exchange(first_stop_already_sent, false)) return;
             StateLock lock(lock_gate_);
             if (!owns_locked()) return;
@@ -3759,18 +3712,19 @@ private:
             protocol.send_command_blind(":qR#");
             protocol.send_command_blind(":qD#");
         };
-        hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
+        const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
             StateLock lock(lock_gate_);
             if (!owns_locked()) return std::nullopt;
             const bool moving = wire().get_status().is_slewing;
             return util::MotionStatusReading{moving, clock_.now()};
         };
-        hooks.read_position = [&]() -> std::optional<util::PositionReading> {
+        const auto read_position = [&]() -> std::optional<util::PositionReading> {
             StateLock lock(lock_gate_);
             if (!owns_locked()) return std::nullopt;
             const Position position = wire().get_position();
             return util::PositionReading{{position.ra_hours, position.dec_degrees}, clock_.now()};
         };
+        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) {
                 ALPACA_LOG_DEBUG("iOptron", "The stop is verified");
@@ -3799,11 +3753,7 @@ private:
         stop_verify_restore_tracking_.reset();
         try {
             const Wire protocol = wire();
-            if (tracking) {
-                protocol.start_tracking();
-            } else {
-                protocol.stop_tracking();
-            }
+            protocol.set_tracking(tracking);
         } catch (const std::exception& e) {
             if (link_lost()) return;
             last_slew_error_ +=
@@ -3860,7 +3810,8 @@ private:
     // Issue #2770: the body also checks the jog's altitude every kJogFloorCheckInterval. The firmware's :GAL# limit
     // does not apply to arrow motion (RS-232 v3.10), so a jog whose altitude falls below it gets the same verified stop
     // as the 60 s cap. A jog that raises the altitude from below the limit runs on, so the tube can be brought back up.
-    void run_move_axis_cap(int axis, util::HoldWindow window, util::OperationContext& ctx) {
+    void monitor_move_axis_cap(int axis, util::HoldWindow window, util::OperationContext& ctx,
+                               const util::StopVerifyHooks& hooks) {
         std::string stopped = move_axis_cap_prefix() + "; the mount was stopped";
         std::string failure_prefix = move_axis_cap_prefix();
         try {
@@ -3873,11 +3824,10 @@ private:
                 if (!floor) continue;
                 stopped = *floor;
                 failure_prefix = *floor;
-                if (!util::run_verified_stop(ctx, clock_, move_axis_cap_hooks(axis, ctx))) return;
+                if (!util::run_verified_stop(ctx, clock_, hooks)) return;
                 throw AlpacaException(stopped, AlpacaError::DriverException);
             }
-            static_cast<void>(
-                util::enforce_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(axis, ctx), stopped));
+            static_cast<void>(util::enforce_motion_deadline(ctx, clock_, window, hooks, stopped));
         } catch (const AlpacaException& ex) {
             keep_move_axis_cap_outcome(axis, ctx, stopped, failure_prefix, ex);
         }
@@ -3928,9 +3878,8 @@ private:
     // verification reads that axis alone: the status is the whole mount's and so is read as stopped while the other
     // axis jogs, and the position is the axis's own coordinate (the mount is a German equatorial: RA is axis 0, Dec
     // axis 1) with the other field pinned.
-    util::StopVerifyHooks move_axis_cap_hooks(int axis, util::OperationContext& ctx) {
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, &ctx] {
+    void run_move_axis_cap(int axis, util::HoldWindow window, util::OperationContext& ctx) {
+        const auto send_stop = [this, axis, &ctx] {
             StateLock lock(lock_gate_);
             // A stop that a newer command or a disconnect cancelled sends nothing: the initiator cancels the slot while
             // it holds this lock (decision 0006 rule 6), so the check inside the lock is the order on the wire.
@@ -3940,7 +3889,7 @@ private:
             }
             wire().send_command_blind(axis == 0 ? ":qR#" : ":qD#");
         };
-        hooks.read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
+        const auto read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
             StateLock lock(lock_gate_);
             if (!connected_ || link_lost()) return std::nullopt;
             if (axis_move_active_locked(1 - axis)) {
@@ -3950,7 +3899,7 @@ private:
             const bool moving = read_status_direct_locked().is_slewing;
             return util::MotionStatusReading{moving, clock_.now()};
         };
-        hooks.read_position = [this, axis]() -> std::optional<util::PositionReading> {
+        const auto read_position = [this, axis]() -> std::optional<util::PositionReading> {
             StateLock lock(lock_gate_);
             if (!connected_ || link_lost()) return std::nullopt;
             const Position position = read_position_direct_locked();
@@ -3958,7 +3907,8 @@ private:
                                                     axis == 0 ? 0.0 : position.dec_degrees};
             return util::PositionReading{axis_position, clock_.now()};
         };
-        return hooks;
+        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
+        monitor_move_axis_cap(axis, window, ctx, hooks);
     }
 
     // What the cap kept: the stop verified, so the axis stands still and Slewing raises the text once (until the next
@@ -4033,7 +3983,7 @@ private:
             ALPACA_LOG_INFO("iOptron",
                             "Park slew arrived but mount still reports slewing; sending tracking-off "
                             "to finalize (HAE firmware quirk)");
-            protocol.stop_tracking();
+            protocol.set_tracking(false);
             status = protocol.get_status();
             if (status.is_parked) {
                 park_finalize_pending_ = false;
@@ -4045,33 +3995,15 @@ private:
         }
     }
 
-    void ensure_site_info_cached_locked(bool force_refresh = false) const {
+    void ensure_site_info_cached_locked() const {
         auto now = clock_.now();
-        if (!force_refresh && (site_info_fresh_locked() || serve_as_is_locked(site_info_valid_))) {
+        if (site_info_fresh_locked()) {
             return;
         }
         const Wire protocol = wire();
         try {
             SiteInfo site = protocol.get_site_info();
-            if ((std::abs(site.latitude_degrees) > 90.0) ||
-                (std::abs(site.longitude_degrees) > 180.0)) {
-                if (site_info_valid_) {
-                    ALPACA_LOG_WARN("iOptron", "Invalid site info reported by mount; using cached values");
-                    last_site_info_fetch_ = now;
-                    return;
-                }
-                throw AlpacaException("Invalid site information reported by mount",
-                                      AlpacaError::DriverException);
-            }
-            site_latitude_cached_ = site.latitude_degrees;
-            site_longitude_cached_ = site.longitude_degrees;
-            hemisphere_north_ = site.is_northern_hemisphere;
-            timezone_offset_minutes_ = site.timezone_offset_minutes;
-            timezone_offset_valid_ = true;
-            dst_observed_ = site.dst_observed;
-            site_latitude_known_ = site_longitude_known_ = true;
-            site_info_valid_ = true;
-            last_site_info_fetch_ = now;
+            cache_site_locked(site, now);
         } catch (const std::exception& e) {
             throw_if_link_lost();
             if (site_info_valid_) {
@@ -4083,7 +4015,7 @@ private:
                                   AlpacaError::DriverException);
         }
     }
-    
+
     struct LocalTimeInfo {
         int offset_minutes = 0;
         bool dst_active = false;
@@ -4288,34 +4220,6 @@ private:
                dec_arcsec <= kSlewCompletionToleranceArcsec;
     }
 
-    void sync_site_settings_with_mount_locked() {
-        if (pending_site_latitude_.has_value()) {
-            double latitude = pending_site_latitude_.value();
-            if (retry_mount_command("site latitude", [&]() { wire().set_latitude(latitude); })) {
-                site_latitude_cached_ = latitude;
-                hemisphere_north_ = (latitude >= 0.0);
-                note_site_coordinate_locked(site_latitude_known_);
-            }
-        }
-
-        if (pending_site_longitude_.has_value()) {
-            double longitude = pending_site_longitude_.value();
-            if (retry_mount_command("site longitude", [&]() { wire().set_longitude(longitude); })) {
-                site_longitude_cached_ = longitude;
-                note_site_coordinate_locked(site_longitude_known_);
-            }
-        }
-
-        if (pending_site_latitude_.has_value()) {
-            bool is_north = pending_site_latitude_.value() >= 0.0;
-            retry_mount_command("hemisphere", [&]() { wire().set_hemisphere(is_north); });
-        }
-
-        if (pending_site_elevation_.has_value()) {
-            site_elevation_m_ = pending_site_elevation_.value();
-        }
-    }
-
     // The host's timezone and DST at host time `now` (host_utc_now() in the clock-sync body, #2419).
     static LocalTimeInfo compute_local_timezone_info(std::time_t now) {
         LocalTimeInfo info;
@@ -4366,17 +4270,14 @@ private:
     void on_host_clock_changed(const util::HostClockEvent& event) noexcept override {
         // sync_time_on_connect_ is fixed at construction; published_connected_ is lock-free.
         if (!sync_time_on_connect_ || !published_connected_.load()) return;
-        try {
-            host_clock_gate_.owe(event);
-            drain_pending_resync(util::HostClockWriteGate::describe(event));
-        } catch (...) {  // NOLINT(bugprone-empty-catch): a timer-thread hook must not throw (the string building)
-        }
+        host_clock_gate_.owe(event);
+        drain_pending_resync(&event);
     }
 
     // Starts the re-sync a host clock change left pending, unless another thread holds transition_mutex_: every
     // holder (set_connected()) calls this after letting go, so a change stored while the lock was held is never lost.
     // A change seen while disconnected is dropped. Call with no driver lock held.
-    void drain_pending_resync(const std::string& why) noexcept {
+    void drain_pending_resync(const util::HostClockEvent* event = nullptr) noexcept {
         try {
             while (host_clock_gate_.owed()) {
                 std::unique_lock<std::mutex> transition(transition_mutex_, std::try_to_lock);
@@ -4384,6 +4285,9 @@ private:
                     if (host_clock_busy_hook_) host_clock_busy_hook_();  // test seam: no driver lock held
                     return;                                              // its holder drains as it lets go
                 }
+                // Construct the message inside the noexcept boundary, before consuming the owed write.
+                const std::string why = event ? util::HostClockWriteGate::describe(*event)
+                                              : "Host clock changed during a connect or disconnect";
                 if (!host_clock_gate_.take_owed()) return;
                 start_resync_transition_locked(why);
             }
@@ -4479,12 +4383,11 @@ private:
             clock_sync_test_hook_();
         }
         std::optional<double> lat, lon;
-        std::optional<int> elev;
         bool do_clock_sync = false;
         bool connect_pass_done = false;
         std::optional<std::chrono::system_clock::time_point> mount_utc;
         // Client write generations seen with our own write (start snapshot, then the successful send).
-        uint64_t lat_generation = 0, lon_generation = 0, elev_generation = 0;
+        uint64_t lat_generation = 0, lon_generation = 0;
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
             if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
@@ -4492,11 +4395,9 @@ private:
             }
             lat = pending_site_latitude_;
             lon = pending_site_longitude_;
-            elev = pending_site_elevation_;
             do_clock_sync = sync_time_on_connect_;
             lat_generation = site_latitude_write_generation_;
             lon_generation = site_longitude_write_generation_;
-            elev_generation = site_elevation_write_generation_;
             mount_utc = utc_offset_.current(clock_.now());
             connect_pass_done = clock_sync_connect_pass_done_;
         }
@@ -4673,9 +4574,6 @@ private:
                 site_longitude_cached_ = lon.value();
                 note_site_coordinate_locked(site_longitude_known_);
             }
-            if (elev.has_value() && elev_generation == site_elevation_write_generation_) {
-                site_elevation_m_ = elev.value();
-            }
             if (do_clock_sync) {
                 timezone_offset_minutes_ = tz_info.offset_minutes;
                 timezone_offset_valid_ = true;
@@ -4775,6 +4673,9 @@ public:
     void set_zero_search_watchdog_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         zero_search_watchdog_.set_spawn_for_testing(std::move(spawn));
     }
+    void set_stop_verify_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        stop_verify_.set_spawn_for_testing(std::move(spawn));
+    }
     void set_motion_bound_watchdog_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         motion_bound_watchdog_.set_spawn_for_testing(std::move(spawn));
     }
@@ -4788,11 +4689,17 @@ public:
     // ticks on the task clock and probes nothing: a case that scripts the mount's replies or advances the clock while
     // it counts them pauses it so the poll does not consume them. poll_state_now_for_testing() is one full tick on the
     // calling thread, paused or not.
+    void set_clock_sync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        clock_sync_.set_spawn_for_testing(std::move(spawn));
+    }
+
     void set_state_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         polled_.set_spawn_for_testing(std::move(spawn));
     }
 
     void set_state_poll_paused_for_testing(bool paused) { polled_.pause_for_testing(paused); }
+    void read_status_on_calling_thread_for_testing() const { (void)wire().get_status(); }
+
     void poll_state_now_for_testing() { polled_.poll_now_for_testing(); }
     void set_clock_sync_hook_for_testing(std::function<void()> hook) { clock_sync_test_hook_ = std::move(hook); }
     void set_clock_sync_utc_hook_for_testing(std::function<void(bool)> hook) { clock_sync_utc_hook_ = std::move(hook); }
@@ -5167,10 +5074,8 @@ private:
     // Bumped by each client site write (under mutex_), compared like utc_write_generation_; one per field.
     uint64_t site_latitude_write_generation_ = 0;
     uint64_t site_longitude_write_generation_ = 0;
-    uint64_t site_elevation_write_generation_ = 0;
     std::optional<double> pending_site_latitude_;
     std::optional<double> pending_site_longitude_;
-    std::optional<double> pending_site_elevation_;
     bool sync_time_on_connect_;
     const std::function<void()> before_slew_worker_lock_;
     const std::function<void()> before_slew_reap_;
@@ -5305,11 +5210,8 @@ ConnectionInfo resolve_ioptron_network_auto(int mount_index, const std::string& 
         if (remembered && util::parse_network_location(*remembered, host, tcp_port)) {
             if (!probe_ioptron_network_host(host, tcp_port).empty()) {
                 ALPACA_LOG_INFO("iOptron", "Mount answered at remembered address " + *remembered);
-                ConnectionInfo conn;
-                conn.type = ConnectionType::Network;
-                conn.host = host;
-                conn.tcp_port = tcp_port;
-                return conn;
+                return ConnectionInfo{
+                    .type = ConnectionType::Network, .port_path = {}, .host = std::move(host), .tcp_port = tcp_port};
             }
             ALPACA_LOG_INFO("iOptron", "Remembered address " + *remembered + " did not answer; searching");
         }
@@ -5334,11 +5236,8 @@ ConnectionInfo resolve_ioptron_network_auto(int mount_index, const std::string& 
                     " (model " + found.model_code +
                     (model.empty() ? "" : " / " + model) + ")");
 
-    ConnectionInfo conn;
-    conn.type = ConnectionType::Network;
-    conn.host = found.host;
-    conn.tcp_port = found.tcp_port;
-    return conn;
+    return ConnectionInfo{
+        .type = ConnectionType::Network, .port_path = {}, .host = found.host, .tcp_port = found.tcp_port};
 }
 
 std::unique_ptr<TelescopeDriver> create_ioptron_telescope_auto(int device_number, int mount_index,
@@ -5393,6 +5292,13 @@ void set_zero_search_watchdog_spawn_for_testing(TelescopeDriver& driver,
     }
 }
 
+void set_stop_verify_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
+        ioptron->set_stop_verify_spawn_for_testing(std::move(spawn));
+    }
+}
+
 void set_motion_bound_watchdog_spawn_for_testing(TelescopeDriver& driver,
                                                  std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
@@ -5431,6 +5337,11 @@ bool motion_bound_watchdog_running_for_testing(TelescopeDriver& driver) {
     return false;
 }
 
+void set_clock_sync_spawn_for_testing(TelescopeDriver& driver,
+                                      std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<iOptronTelescopeDriver&>(driver).set_clock_sync_spawn_for_testing(std::move(spawn));
+}
+
 void set_state_poll_spawn_for_testing(TelescopeDriver& driver,
                                       std::function<std::thread(std::function<void()>)> spawn) {
     dynamic_cast<iOptronTelescopeDriver&>(driver).set_state_poll_spawn_for_testing(std::move(spawn));
@@ -5440,6 +5351,10 @@ void set_state_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_state_poll_paused_for_testing(paused);
     }
+}
+
+void read_status_on_calling_thread_for_testing(TelescopeDriver& driver) {
+    dynamic_cast<iOptronTelescopeDriver&>(driver).read_status_on_calling_thread_for_testing();
 }
 
 void poll_state_now_for_testing(TelescopeDriver& driver) {
