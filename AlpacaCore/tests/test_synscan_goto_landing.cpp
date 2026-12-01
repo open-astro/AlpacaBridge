@@ -1568,6 +1568,37 @@ TEST_CASE("SynScan GOTO landing - a GOTO the handset ends 49 arcmin off is repea
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan GOTO landing - an acknowledged repeat that never starts gets its own start grace",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_scripted = true;
+    st->ra_offset_script[0] = kFarMissCounts;
+    alpacacore::test::FakeMountServer server([&, reply = responder(st)](const std::string& command) {
+        const bool repeat = command.starts_with('r') && st->goto_count.load() == 1;
+        if (repeat) st->refuse_goto = true;
+        auto answer = reply(command);
+        if (repeat) {
+            st->goto_status_unread = 0;
+            st->goto_ms = 0;
+            clock.advance(std::chrono::seconds(2));  // the retry's forced-Slewing window expires during its ACK
+        }
+        return answer;
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    const auto idle = parked_threads(clock);
+    driver->slew_to_coordinates_async(kTargetRa, kTargetDec);
+    const auto failure = wait_async_slew(clock, *driver, idle);
+    CHECK(failure.find("the mount never started moving") != std::string::npos);
+    CHECK(st->goto_count.load() == 2);
+    CHECK(st->goto_stopped.load());
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan GOTO landing - AbortSlew before or after a repeat dispatch prevents another GOTO",
           "[synscan][telescope][goto-landing]") {
     const bool far_miss = GENERATE(false, true);
