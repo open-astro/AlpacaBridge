@@ -675,7 +675,8 @@ TEST_CASE("SkyWatcher async - a slew that does not converge after three re-gotos
 
 // open-astro#2407: a stop the board never saw is owed to the next connect. These cases disconnect while the board
 // refuses both ramped stops, then connect again with no link-loss stamp:
-// only the owed stop (relink_stop_pending_) can stop the axis, since a connect with no stamp preserves motion.
+// only the owed stop (relink_stop_ or driver_stop_unverified_) can stop the axis, since a connect with no stamp
+// preserves motion.
 namespace {
 
 void reconnect_through_refused_disconnect_stop(alpacacore::TelescopeDriver& driver, FakeSkyWatcherMount& mount) {
@@ -783,6 +784,42 @@ TEST_CASE("SkyWatcher async - an AbortSlew the board ignored is owed to the next
     REQUIRE(mount.axis_running(2));
     reconnect_through_refused_disconnect_stop(*driver, mount);
     CHECK_FALSE(mount.axis_running(2));
+    driver->set_connected(false);
+}
+
+// #3072 review: a driver stop the board ignored is no link loss. The next connect still stops the axis, and says why:
+// an unconfirmed stop, not a GoTo or MoveAxis that lost its link.
+TEST_CASE(
+    "SkyWatcher async - an ignored AbortSlew is owed to the next connect as an unconfirmed stop and not a link loss",
+    "[skywatcher][async][abort][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    mount.ignore_instant_stops(2, 10);
+    driver->abort_slew();
+    REQUIRE(run_clock_until(
+        clock, [&] { return read_slewing(*driver) == SlewingRead::Threw; }, std::chrono::milliseconds(4000)));
+    REQUIRE(mount.axis_running(2));
+    std::mutex mutex;
+    std::vector<std::string> restored;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (!message.starts_with("Link restored after ")) return;
+                                           const std::lock_guard<std::mutex> lock(mutex);
+                                           restored.emplace_back(message);
+                                       });
+    reconnect_through_refused_disconnect_stop(*driver, mount);
+    CHECK_FALSE(mount.axis_running(2));
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        REQUIRE(restored.size() == 1);
+        INFO(restored.front());
+        CHECK(restored.front().find("lost its link") == std::string::npos);
+        CHECK(restored.front().find("a driver stop that was not confirmed") != std::string::npos);
+    }
     driver->set_connected(false);
 }
 
@@ -1518,6 +1555,26 @@ TEST_CASE("SkyWatcher sync - a Sync more than 5 degrees off after the first is r
     REQUIRE_NOTHROW(driver->sync_to_coordinates(ra, dec + 2.0));
     CHECK(mount.frames_seen('E') > writes_before);
     CHECK(std::abs(driver->get_declination() - (dec + 2.0)) < 0.01);
+    driver->set_connected(false);
+}
+
+// #2642: a configured sync bound refuses a Sync just past it and takes one just inside it.
+TEST_CASE("SkyWatcher sync - a configured 2 degree bound refuses 2.1 degrees and takes 1.9",
+          "[skywatcher][sync][goto-safety][motion-limits]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_max_sync_offset_degrees(2.0);
+    const double first_ra = std::fmod(driver->get_right_ascension() + 3.0, 24.0);
+    REQUIRE_NOTHROW(driver->sync_to_coordinates(first_ra, 20.0));  // the first Sync of the session is taken
+    const double ra = driver->get_right_ascension();
+    const double dec = driver->get_declination();
+    const int writes_before = mount.frames_seen('E');
+    CHECK(sync_refused_invalid_value(*driver, ra, dec + 2.1));
+    CHECK(mount.frames_seen('E') == writes_before);
+    REQUIRE_NOTHROW(driver->sync_to_coordinates(ra, dec + 1.9));
+    CHECK(mount.frames_seen('E') > writes_before);
     driver->set_connected(false);
 }
 

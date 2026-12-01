@@ -1967,6 +1967,23 @@ TEST_CASE("ZWO goto-safety - a MoveAxis that is not renewed is stopped after 60 
     CHECK(message.find("ran 60 s with no new MoveAxis") != std::string::npos);
 }
 
+// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
+TEST_CASE("ZWO goto-safety - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s",
+          "[zwo][telescope][async][goto-safety][motion-limits]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->set_move_axis_time_limit(std::chrono::seconds(20));
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));
+    run_polls(rig, std::chrono::seconds(16));
+    CHECK(rig.mount.count(":Qe") == 0);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    run_polls(rig, std::chrono::seconds(8), std::chrono::milliseconds(250));
+    REQUIRE(wait_until([&] { return rig.mount.count(":Qe") == 1 && rig.mount.count(":Qw") == 1; }, 5s));
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("ran 20 s with no new MoveAxis") != std::string::npos);
+}
+
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("ZWO goto-safety - a MoveAxis cap stop ends that MoveAxis in the lease book",
@@ -2643,6 +2660,19 @@ TEST_CASE("ZWO goto-safety - a Sync more than 5 degrees from the reported positi
     REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(12.0, 49.5));  // inside the bound
     CHECK(rig.mount.count(":SMMC") == 1);
     CHECK(std::abs(rig.driver->get_declination() - 49.5) < 1e-6);
+}
+
+// #2642: a configured sync bound refuses a Sync just past it and takes one just inside it.
+TEST_CASE("ZWO goto-safety - a configured 2 degree bound refuses 2.1 degrees and takes 1.9",
+          "[zwo][telescope][async][goto-safety][motion-limits]") {
+    Rig rig;
+    rig.connect();  // the fake mount points at RA 12 h, Dec +45
+    rig.driver->set_max_sync_offset_degrees(2.0);
+    using alpacacore::test::require_alpaca_error;
+    require_alpaca_error([&] { rig.driver->sync_to_coordinates(12.0, 47.1); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(rig.mount.count(":SMMC") == 0);
+    REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(12.0, 46.9));
+    CHECK(rig.mount.count(":SMMC") == 1);
 }
 
 TEST_CASE("ZWO goto-safety - a redundant Connected=true while the driver moves the mount sends no site or time",

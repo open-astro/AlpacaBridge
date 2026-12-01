@@ -18,6 +18,7 @@
 // includes this one and compiles in every build (including vendors-OFF).
 
 #include <alpacacore/catalog/device_catalog.h>
+#include <alpacacore/catalog/motion_limit_fields.h>
 
 #include <cstdint>
 #include <string>
@@ -54,7 +55,9 @@ inline const std::vector<FieldRef>& bisque_telescope_fields() {
                                               kBisqueSiteLongitude.ref(),
                                               kBisqueSiteElevation.ref(),
                                               kBisqueApertureDiameter.ref(),
-                                              kBisqueFocalLength.ref()};
+                                              kBisqueFocalLength.ref(),
+                                              kMoveAxisTimeLimitField.ref(),
+                                              kSyncOffsetLimitField.ref()};
     return fields;
 }
 

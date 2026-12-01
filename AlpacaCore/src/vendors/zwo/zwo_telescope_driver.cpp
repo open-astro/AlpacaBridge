@@ -93,8 +93,6 @@ constexpr double kHoursToDegrees = 15.0;
 constexpr double kMinSiteElevationMeters = -300.0;
 constexpr double kMaxSiteElevationMeters = 10000.0;
 constexpr auto kDefaultSlewTimeout = std::chrono::minutes(15);
-// #2408 (#2396 AB-7): a GOTO that comes to rest farther than this from its target failed; it did not land.
-constexpr double kSlewFarMissArcsec = 600.0;
 constexpr auto kParkMotionSettle = std::chrono::seconds(2);
 constexpr auto kPulseGuideHold = std::chrono::milliseconds(500);
 
@@ -738,12 +736,12 @@ public:
                 bool stop_first = false;
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
-                    stop_first = relink_stop_pending_;
+                    stop_first = relink_stop_.stop_owed();
                 }
                 if (stop_first) {
                     protocol.abort_motion();
                     std::lock_guard<std::mutex> lock(mutex_);
-                    relink_stop_pending_ = false;
+                    relink_stop_.stop_sent();
                     ALPACA_LOG_INFO("ZWO", "Reconnect after a lost link: stopped the motion that was running");
                 }
                 const std::uint64_t client_writes_seen = utc_client_writes_copy();
@@ -1586,7 +1584,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             manual_axis_slewing_[axis] = true;
             // #2408, #2651: each non-zero MoveAxis restarts the dead-man, from the command's return.
-            cap_window.arm(clock_.now(), util::kMaxMoveAxisDuration);
+            cap_window.arm(clock_.now(), move_axis_time_limit());
             if (tracking_before_move.has_value()) {
                 manual_axis_tracking_restore_[axis] = tracking_before_move;
             }
@@ -1612,9 +1610,9 @@ public:
     // while it is neither cancelled nor superseded (a renewal, a stop, a slew, Park, FindHome, AbortSlew or a
     // disconnect ends it, in end_pulses()), and it takes no initiator_mutex_ (decision 0006).
 
-    static std::string move_axis_cap_ran_text(int axis) {
+    std::string move_axis_cap_ran_text(int axis) {
         return "MoveAxis on axis " + std::to_string(axis) + " ran " +
-               std::to_string(std::chrono::duration_cast<std::chrono::seconds>(util::kMaxMoveAxisDuration).count()) +
+               std::to_string(std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count()) +
                " s with no new MoveAxis";
     }
 
@@ -2535,7 +2533,7 @@ public:
             reported = {before.ra_hours + ra_offset_hours_,
                         std::clamp(before.dec_degrees + dec_offset_deg_, -90.0, 90.0)};
         }
-        util::check_sync_bound(operation, reported, {target_ra, target_dec}, util::kMaxSyncOffsetDegrees);
+        util::check_sync_bound(operation, reported, {target_ra, target_dec}, max_sync_offset_degrees());
         // A pending setup/retry must not consume the target registers replaced by Sync.
         // This clears setup ownership/errors, not an accepted physical slew; moving-response recovery below stops it.
         fence_goto();
@@ -3169,7 +3167,7 @@ private:
         if (loss_reason_.empty())
             loss_reason_ = transport_lost ? "ZWO mount transport lost" : "ZWO mount telemetry stalled for 30 s";
         // #2408 (#2396 AB-9): motion that was running when the link dropped is stopped by the next connect.
-        if (own_command_moving_locked()) relink_stop_pending_ = true;
+        relink_stop_.note_link_lost(own_command_moving_locked());
         connected_.store(false);
         caches_ready_.store(false);
         mount_identity_.reset();
@@ -3755,14 +3753,14 @@ private:
         return std::acos(c) / kDegToRad * 3600.0;
     }
 
-    // #2408 (#2396 AB-7): the GOTO this driver started came to rest. Farther than kSlewFarMissArcsec from its target
-    // it failed, and Slewing raises it until the next motion command or a reconnect. The mount is at rest, so nothing
-    // is sent. Under mutex_.
+    // #2408 (#2396 AB-7): the GOTO this driver started came to rest. Farther than util::kLandingFarMissArcsec from its
+    // target it failed, and Slewing raises it until the next motion command or a reconnect. The mount is at rest, so
+    // nothing is sent. Under mutex_.
     void note_goto_landed_locked(const EquatorialCoordinates& at) const {
         if (!goto_accepted_at_ || goto_bound_claim_ != goto_claim_) return;
         goto_accepted_at_.reset();
         const double miss = separation_arcsec(at.ra_hours, at.dec_degrees, goto_bound_ra_, goto_bound_dec_);
-        if (miss <= kSlewFarMissArcsec || !last_slew_error_.empty()) return;
+        if (miss <= util::kLandingFarMissArcsec || !last_slew_error_.empty()) return;
         last_slew_error_ =
             "The slew failed: the mount stopped " + std::to_string(std::lround(miss)) + " arcsec from the target";
         ALPACA_LOG_WARN("ZWO", last_slew_error_);
@@ -4286,7 +4284,7 @@ private:
     bool stop_verify_pending_ = false;
     std::uint64_t stop_verify_epoch_ = 0;
     // A link that dropped while a GOTO or a MoveAxis ran: the next connect stops the mount first (#2396 AB-9).
-    mutable bool relink_stop_pending_ = false;
+    mutable util::RelinkMotionStop relink_stop_;
     // A FindHome this driver started that the poll has not yet seen end (refuse_while_moving()).
     mutable bool home_command_active_ = false;
     std::chrono::steady_clock::time_point home_command_started_{};  // #2823: when ":hC" went out; under mutex_

@@ -162,12 +162,12 @@ datagrams before each send so replies cannot get off-by-one.
 - The driver's blocking `slew_to_coordinates()` is not reachable over HTTP (the router serves the synchronous forms through the async calls, #1660). Called directly, one superseded by a newer motion claim (a goto, Park, FindHome, MoveAxis or pulse that takes its axes) can throw `InvalidOperation` while the hardware GOTO continues to its target; the error reports that the synchronous wait lost ownership and does not prove the mount stopped.
 - **Sync** uses the controller's own `:E` set-position command (motors must be fully
   stopped — the driver pauses tracking around the write), never a driver-side offset.
-- **Sync is bounded (#2407, maintainer decision 2026-11-24).** A Sync more than `util::kMaxSyncOffsetDegrees`
-  (5 deg, on the sky, `util::check_sync_bound()`) from where the mount points is refused with InvalidValue and
+- **Sync is bounded (#2407, maintainer decision 2026-11-24).** A Sync more than `max_sync_offset_degrees()`
+  (per-device `maxSyncOffsetDegrees`, #2642: 1 to 30 deg, default `util::kMaxSyncOffsetDegrees`, 5 deg; on the sky, `util::check_sync_bound()`) from where the mount points is refused with InvalidValue and
   writes nothing, checked before any pulse is cancelled. The board has no sky reference at power-up, so the first
   Sync after each Connect is exempt: it sets the reference (`sync_reference_set_`, cleared by
-  `reset_runtime_state_locked()`). Every later Sync in that session is bounded. The 5 deg bound is a constant;
-  per-device limits are a separate cross-driver issue.
+  `reset_runtime_state_locked()`). Every later Sync in that session is bounded. The bound and the MoveAxis cap
+  are per-device settings (#2642, `maxSyncOffsetDegrees` and `moveAxisTimeLimitSeconds`).
 - **AbortSlew's stop check** (`run_abort_verify()`) is what confirms an acked `:L`. When the check cannot start
   (its thread is refused), the next Slewing read raises "the stop could not be confirmed" and the next connect still
   owes the stop.
@@ -424,26 +424,26 @@ datagrams before each send so replies cannot get off-by-one.
   stops the axes (#2407)` and its timeout and synchronous siblings, and the `(#2552)` cases in
   `test_skywatcher_async_slew_failure.cpp`.
 - **The rest of #2407's motion-safety rules** (#2396 AB-4, AB-7, AB-9; all fake-only, no Sky-Watcher hardware):
-  - *Relink stop.* A GoTo, Park, FindHome or MoveAxis the driver had under way when the link dropped, a
-    failure stop, cancelled-body stop, Unpark stop or cap stop that did not reach the board, an AbortSlew check that ran out
-    of stops, or a failed disconnect stop (judged on the flags sampled before `cancel_async_tasks()`, since a
-    cancelled body clears them) sets `relink_stop_pending_`; a relink stop that fails sets it again, and a
-    disconnect whose two stops are acked clears it
-    (it survives `reset_runtime_state_locked()`), and the next connect stops every axis it finds running,
-    however short the outage. A GOTO-mode axis found running after a link loss is stopped too: it is never
+  - *Relink stop.* A GoTo, Park, FindHome or MoveAxis the driver had under way when the link dropped, or a
+    failed disconnect stop (judged on the flags sampled before `cancel_async_tasks()`, since a cancelled body
+    clears them), sets `relink_stop_`. A failure stop, cancelled-body stop, Unpark stop or cap stop that did not
+    reach the board, or an AbortSlew check that ran out of stops, is no link loss and sets
+    `driver_stop_unverified_` instead (#3072 review). Both survive `reset_runtime_state_locked()`, and the next
+    connect stops every axis it finds running, however short the outage, and clears both only once every such stop
+    went out (a relink stop that fails stays owed); a disconnect whose two stops are acked clears both. A GOTO-mode axis found running after a link loss is stopped too: it is never
     tracking. The #521 window (`kRelinkMotionPreserveWindow`) now keeps only a speed-mode axis the driver
     cannot attribute (tracking, most likely); a first connect with no loss stamp still stops nothing.
-  - *MoveAxis cap* (#2651). One MoveAxis call keeps its axis running for `util::kMaxMoveAxisDuration` (60 s) at
+  - *MoveAxis cap* (#2651). One MoveAxis call keeps its axis running for `move_axis_time_limit()` (#2642: config key `moveAxisTimeLimitSeconds`, 5 to 300 s, default `util::kMaxMoveAxisDuration`, 60 s) at
     most. Each non-zero MoveAxis starts a body in that axis's own slot (`move_axis_cap_[axis]`) that waits on the
     task clock until the window the move armed has passed; a new MoveAxis call on the axis, `MoveAxis(axis, 0)`, a
     stop-completion body or AbortSlew supersedes it, and a disconnect joins it. On expiry the body runs
     `util::run_motion_deadline()`: `:L` on that axis, verified by its running bit and its own axis angle, up to 3
     stops in all. A verified stop leaves RA's drive off (no tracking restore: the client that owned the jog is gone)
     and Slewing raises why (INFO). A stop that does not verify keeps the axis reading as moving, sets
-    `relink_stop_pending_` and stores the failure (`util::kStopNotVerifiedText` after 3 stops) for Slewing at WARN.
+    `driver_stop_unverified_` and stores the failure (`util::kStopNotVerifiedText` after 3 stops) for Slewing at WARN.
     A start the slot refuses stops the axis just started and MoveAxis throws. Seam:
     `set_move_axis_cap_spawn_for_testing()`.
-  - *Non-convergence.* A landing still more than `kFarMissArcsec` (600") off after the three re-gotos is a
+  - *Non-convergence.* A landing still more than `util::kLandingFarMissArcsec` (600") off after the three re-gotos is a
     failed slew (the failure path stops both axes and Slewing raises "did not converge"); a smaller residual
     keeps the old bound. The RA part is measured on the sky (times cos(dec)), so a good landing near the pole is
     not a miss. Every re-goto runs `check_target_altitude_locked()` like the first leg.

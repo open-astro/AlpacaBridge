@@ -183,6 +183,22 @@ TEST_CASE("Celestron CGX goto safety - a Sync more than 5 degrees from the mount
     CHECK(std::abs(rig.driver->get_declination() - (served.dec + 4.9)) < 1e-4);
 }
 
+// #2642: a configured sync bound refuses a Sync just past it and takes one just inside it.
+TEST_CASE("Celestron CGX goto safety - a configured 2 degree sync bound refuses 2.1 degrees and takes 1.9",
+          "[celestron][cgx][telescope][goto-safety][motion-limits]") {
+    GotoSafetyRig rig;
+    rig.driver->set_tracking(true);
+    rig.slew(rig.ra_at_hour_angle(2.0), 40.0);
+    rig.driver->set_max_sync_offset_degrees(2.0);
+    const SkyPoint served{rig.driver->get_right_ascension(), rig.driver->get_declination()};
+    const int labels_before = rig.mount.count_command(kDec, 0x04);
+    require_alpaca_error([&] { rig.run([&] { rig.driver->sync_to_coordinates(served.ra, served.dec + 2.1); }); },
+                         AlpacaError::InvalidValue);
+    CHECK(rig.mount.count_command(kDec, 0x04) == labels_before);
+    rig.run([&] { rig.driver->sync_to_coordinates(served.ra, served.dec + 1.9); });
+    CHECK(rig.mount.count_command(kDec, 0x04) == labels_before + 1);
+}
+
 TEST_CASE("Celestron CGX goto safety - AbortSlew and Unpark stay Slewing until the encoders hold still",
           "[celestron][cgx][telescope][goto-safety]") {
     for (const bool unpark : {false, true}) {

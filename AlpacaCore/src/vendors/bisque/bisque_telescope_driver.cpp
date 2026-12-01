@@ -64,7 +64,7 @@ constexpr int kPositionLinkFailureThreshold = 3;
 // synchronous wait's 120 s deadline, an unconfirmed slew) run on their own slot (slew_stop_, run_slew_stop()) through
 // util::enforce_motion_deadline()'s verified stop, and Slewing raises the outcome. A stop that does not verify is
 // tried again kFailedStopRetry later. AbortSlew's own stop is checked by util::run_verified_stop() on its own slot
-// (abort_verify_, #2966). The MoveAxis cap (util::kMaxMoveAxisDuration) is not here: each axis has its own slot
+// (abort_verify_, #2966). The MoveAxis cap (move_axis_time_limit()) is not here: each axis has its own slot
 // (move_axis_cap_, #2651).
 constexpr auto kFailedStopRetry = std::chrono::seconds(10);
 constexpr auto kSyncSlewDeadline = std::chrono::seconds(120);
@@ -414,7 +414,7 @@ public:
                 } catch (const std::exception& e) {
                     ALPACA_LOG_WARN("Bisque", std::string("Disconnect: stopping MoveAxis failed: ") + e.what());
                     std::lock_guard<std::mutex> relock(mutex_);
-                    relink_move_stop_pending_ = true;
+                    relink_move_stop_.note_link_lost(true);
                 }
             }
             // State is cleared first; the close then takes the wrapper's lock with mutex_ free, so an exchange in
@@ -1095,7 +1095,7 @@ public:
             // #2410: TheSkyX keeps its pointing model at power-up, so every Sync is bounded (a handset mount).
             const auto [current_ra, current_dec] = served_equatorial_locked();
             util::check_sync_bound("SyncToCoordinates", {current_ra, current_dec}, {ra, dec},
-                                   util::kMaxSyncOffsetDegrees);
+                                   max_sync_offset_degrees());
         }
 
         auto& protocol = BisqueProtocolWrapper::instance();
@@ -1231,7 +1231,7 @@ public:
         // threw never gets here, and leaves the cap that was running.
         move_axis_cap_[axis].cancel();
         util::HoldWindow& cap = move_axis_cap_window_[axis];
-        cap.arm(clock_.now(), util::kMaxMoveAxisDuration);
+        cap.arm(clock_.now(), move_axis_time_limit());
         leave_home_locked();  // see note_slew_started_locked()
         drop_poll_in_flight_locked();
         return cap;
@@ -2060,10 +2060,10 @@ private:
     void note_relink_stop_if_moving_locked() {
         note_relink_stop_if_check_owed_locked();
         if (slewing_cached_) {
-            relink_abort_pending_ = true;
+            relink_abort_.note_link_lost(true);
         }
         if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
-            relink_move_stop_pending_ = true;
+            relink_move_stop_.note_link_lost(true);
         }
     }
 
@@ -2071,9 +2071,9 @@ private:
     // link and a client disconnect both leave that stop to the next connect (decision 0009). Under mutex_.
     void note_relink_stop_if_check_owed_locked() {
         if (!abort_verify_owed_) return;
-        relink_abort_pending_ = true;
+        relink_abort_.note_link_lost(true);
         if (abort_verify_owed_->axes[0] || abort_verify_owed_->axes[1]) {
-            relink_move_stop_pending_ = true;
+            relink_move_stop_.note_link_lost(true);
         }
     }
 
@@ -2081,8 +2081,8 @@ private:
     // A stop that fails fails the connect, and the record stays for the next one.
     void send_relink_stop_if_pending(std::unique_lock<std::mutex>& lock) {
         lock.lock();
-        const bool abort_pending = relink_abort_pending_;
-        const bool move_stop_pending = relink_move_stop_pending_;
+        const bool abort_pending = relink_abort_.stop_owed();
+        const bool move_stop_pending = relink_move_stop_.stop_owed();
         lock.unlock();
         if (!abort_pending && !move_stop_pending) {
             return;
@@ -2104,8 +2104,8 @@ private:
                 AlpacaError::DriverException);
         }
         lock.lock();
-        relink_abort_pending_ = false;
-        relink_move_stop_pending_ = false;
+        relink_abort_.stop_sent();
+        relink_move_stop_.stop_sent();
         lock.unlock();
         ALPACA_LOG_INFO("Bisque", "Connect: stopped the motion a lost link left running");
     }
@@ -2669,8 +2669,8 @@ private:
         }
     }
 
-    static std::string move_axis_cap_ran_text(int axis) {
-        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(util::kMaxMoveAxisDuration).count();
+    std::string move_axis_cap_ran_text(int axis) {
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count();
         return "MoveAxis on axis " + std::to_string(axis) + " ran " + std::to_string(seconds) +
                " s, the longest allowed";
     }
@@ -2887,8 +2887,9 @@ private:
     // frame does not clear it: the next slew start then only treats its start as unknown (the 8 s grace).
     bool rest_unpublished_ = false;
     uint64_t session_ = 0;  // bumped by every connect and disconnect: a stop's late write checks it
-    bool relink_abort_pending_ = false;
-    bool relink_move_stop_pending_ = false;
+    // #2700: the stops a lost link left owed: Abort() for a slew, DoCommand(10) for a MoveAxis. Under mutex_.
+    util::RelinkMotionStop relink_abort_;
+    util::RelinkMotionStop relink_move_stop_;
     mutable bool pulse_guiding_ = false;
     std::string pulse_guide_error_;
     uint64_t pulse_request_ = 0;

@@ -5031,6 +5031,32 @@ TEST_CASE("iOptron motion bound - a MoveAxis left running past its dead-man is s
     driver->set_connected(false);
 }
 
+// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
+TEST_CASE("iOptron motion bound - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s",
+          "[ioptron][telescope][unit][fake][goto-safety][motion-limits]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_move_axis_time_limit(std::chrono::seconds(20));
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+
+    driver->move_axis(0, driver->get_axis_rate_range(0).second);
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(19));
+    CHECK(mount.count(":qR#") == 0);
+    CHECK(driver->get_slewing());
+    advance_polling(clock, std::chrono::seconds(2));
+    CHECK(wait_until([&] { return mount.count(":qR#") == 1; }));
+    poll_ticks(clock, 4);
+    CHECK(contains(slewing_failure(*driver), "MoveAxis ran for 20 s"));
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("iOptron motion bound - a dead-man stop ends that MoveAxis in the lease book",
@@ -6551,6 +6577,22 @@ TEST_CASE("iOptron SyncToCoordinates - a 6 h Sync is refused with InvalidValue a
     driver->sync_to_coordinates(3.25, 20.0);
     CHECK(driver->get_right_ascension() == Catch::Approx(3.25).margin(1e-4));
     CHECK(mount.ra_hours() == Catch::Approx(3.0).margin(1e-6));
+    driver->set_connected(false);
+}
+
+// #2642: a configured sync bound refuses a Sync just past it and takes one just inside it.
+TEST_CASE("iOptron SyncToCoordinates - a configured 2 degree bound refuses 2.1 degrees and takes 1.9",
+          "[ioptron][telescope][unit][fake][goto-safety][motion-limits]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_position(3.0, 20.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_max_sync_offset_degrees(2.0);
+    const std::size_t before = mount.commands().size();
+    require_alpaca_error([&] { driver->sync_to_coordinates(3.0, 22.1); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sent_after(mount, before).empty());
+    REQUIRE_NOTHROW(driver->sync_to_coordinates(3.0, 21.9));
     driver->set_connected(false);
 }
 

@@ -1587,6 +1587,30 @@ TEST_CASE("Celestron MoveAxis - a MoveAxis with no new MoveAxis for 60 s is stop
     driver->set_connected(false);
 }
 
+// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
+TEST_CASE("Celestron MoveAxis - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s",
+          "[celestron][telescope][async][goto-safety][motion-limits]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    driver->set_move_axis_time_limit(std::chrono::seconds(20));
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    start_cap(clock, [&] { REQUIRE_NOTHROW(driver->move_axis(0, 1.0)); });
+    const int stops_before = axis_stop_count(*st, 0);
+    step_virtual(clock, std::chrono::seconds(18));
+    CHECK(read_slewing(*driver) == SlewingRead::True);
+    CHECK(axis_stop_count(*st, 0) == stops_before);
+    step_virtual_fine(clock, std::chrono::seconds(6));  // the cap at 20 s, its verified stop after it
+    std::string message;
+    CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("ran 20 s with no new MoveAxis") != std::string::npos);
+    CHECK(axis_stop_count(*st, 0) == stops_before + 2);
+    driver->set_connected(false);
+}
+
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("Celestron MoveAxis - a cap stop ends that MoveAxis in the lease book",
@@ -2838,6 +2862,25 @@ TEST_CASE("Celestron Sync - a Sync more than 5 degrees from the mount's position
     require_alpaca_error([&] { driver->sync_to_coordinates(1.75, 51.0); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(st->command_count('s') + st->command_count('S') == 0);
     REQUIRE_NOTHROW(driver->sync_to_coordinates(1.75, 49.0));
+    CHECK(st->command_count('s') + st->command_count('S') == 1);
+    driver->set_connected(false);
+}
+
+// #2642: a configured sync bound refuses a Sync just past it and takes one just inside it.
+TEST_CASE("Celestron Sync - a configured 2 degree bound refuses 2.1 degrees and takes 1.9",
+          "[celestron][telescope][async][goto-safety][motion-limits]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    driver->set_max_sync_offset_degrees(2.0);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const double ra = driver->get_right_ascension();
+    const double dec = driver->get_declination();
+    using alpacacore::test::require_alpaca_error;
+    require_alpaca_error([&] { driver->sync_to_coordinates(ra, dec + 2.1); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(st->command_count('s') + st->command_count('S') == 0);
+    REQUIRE_NOTHROW(driver->sync_to_coordinates(ra, dec + 1.9));
     CHECK(st->command_count('s') + st->command_count('S') == 1);
     driver->set_connected(false);
 }

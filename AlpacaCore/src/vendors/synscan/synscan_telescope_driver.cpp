@@ -133,10 +133,10 @@ constexpr util::TelescopeCommandLimits kCommandLimits = [] {
 // Equatorial mounts finish the landing with timed moves after at most one re-GOTO; the rule matters most for mounts
 // not known to be equatorial, whose every round is a re-GOTO.
 constexpr double kLandingToleranceArcsec = 3.0;
-// A readback this far from the target is not a landing error a fine re-GOTO corrects. The handset sometimes ends a
-// GOTO ~49' east of the aim (EQM-35 Pro, HC 06.03.00, open-astro#1105) and a repeat GOTO to the same target lands, so
-// a GOTO that moved the mount most of the way is repeated once unchanged; a second miss this large fails the slew.
-constexpr double kLandingRefineLimitArcsec = 600.0;
+// A readback more than util::kLandingFarMissArcsec from the target is not a landing error a fine re-GOTO corrects. The
+// handset sometimes ends a GOTO ~49' east of the aim (EQM-35 Pro, HC 06.03.00, open-astro#1105) and a repeat GOTO to
+// the same target lands, so a GOTO that moved the mount most of the way is repeated once unchanged; a second miss this
+// large fails the slew.
 // open-astro#2763: the protocol has no refusal reply (`r`/`b` answer `#` however the GOTO ends) and no limit status,
 // so a refused or limit-stopped GOTO is told from the #1105 miss by how far the mount travelled: the repeat is sent
 // only when the landing miss is at most this fraction of the miss the GOTO started with (the mount covered 3/4 or
@@ -148,7 +148,7 @@ constexpr double kLandingRefineLimitArcsec = 600.0;
 constexpr double kRepeatMissFraction = 0.25;
 // The fraction alone repeats a limit stop in the last quarter of a long slew. The #1105 misses were RA only,
 // 2,950-3,120" (CHANGELOG.md), so the repeat also needs the second axis (Dec, or altitude for an alt/az Park) within
-// kLandingRefineLimitArcsec and the first axis (RA, or azimuth) within this cap, 1 degree. A limit stop in the last
+// util::kLandingFarMissArcsec and the first axis (RA, or azimuth) within this cap, 1 degree. A limit stop in the last
 // quarter that lands with Dec within 600" and RA within 1 degree still gets the one repeat; a landing outside either
 // bound does not.
 constexpr double kFarMissRepeatCapArcsec = 3600.0;
@@ -431,7 +431,7 @@ public:
             // still command.
             std::lock_guard<std::mutex> lock(mutex_);
             if (slew_.running() || slewing_by_driver_state_locked()) {
-                relink_stop_pending_ = true;
+                relink_stop_.note_link_lost(true);
                 relink_tracking_mode_ = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
             }
         }
@@ -1289,7 +1289,7 @@ public:
                                                               park_target_second)
                             : util::angular_separation_arcsec(landed.ra_hours * kHoursToDegrees, landed.dec_degrees,
                                                               park_target_first * kHoursToDegrees, park_target_second);
-                    if (miss_arcsec <= kLandingRefineLimitArcsec) {
+                    if (miss_arcsec <= util::kLandingFarMissArcsec) {
                         return {};
                     }
                     landed_miss_arcsec = miss_arcsec;
@@ -1305,7 +1305,7 @@ public:
                     }
                     const std::string message = "Park ended " + std::to_string(static_cast<long>(miss_arcsec)) +
                                                 " arcsec from the park position (limit " +
-                                                std::to_string(static_cast<long>(kLandingRefineLimitArcsec)) +
+                                                std::to_string(static_cast<long>(util::kLandingFarMissArcsec)) +
                                                 " arcsec): the mount did not reach it";
                     ALPACA_LOG_WARN("SynScan", message);
                     return message;
@@ -1958,7 +1958,7 @@ public:
         refuse_while_moving_locked("SyncToCoordinates");
         // A handset mount keeps its alignment from power-up, so every Sync is bounded (#2412).
         const auto [current_ra, current_dec] = served_equatorial_or_measure(lock);
-        util::check_sync_bound("SyncToCoordinates", {current_ra, current_dec}, {ra, dec}, util::kMaxSyncOffsetDegrees);
+        util::check_sync_bound("SyncToCoordinates", {current_ra, current_dec}, {ra, dec}, max_sync_offset_degrees());
         auto& protocol = SynScanProtocolWrapper::instance();
         int bits = use_precise_commands_ ? 24 : 16;
         uint32_t ra_raw = encode_ra_raw(ra, bits);
@@ -2104,10 +2104,10 @@ public:
         // the wire finds itself cancelled. A rate command that throws leaves the axis capped again below.
         move_axis_cap_[axis].cancel();
         manual_axis_slewing_[axis] = moving;
-        // A non-zero MoveAxis arms the window its cap waits for (util::kMaxMoveAxisDuration); a stop arms none.
+        // A non-zero MoveAxis arms the window its cap waits for (move_axis_time_limit()); a stop arms none.
         util::HoldWindow cap_window;
         if (moving) {
-            cap_window.arm(clock_.now(), util::kMaxMoveAxisDuration);
+            cap_window.arm(clock_.now(), move_axis_time_limit());
         }
         const std::uint64_t move_id = ++manual_axis_move_id_[axis];
         if (axis == 0) {
@@ -2447,7 +2447,7 @@ private:
                 "take: " +
                 stop_error);
         }
-        relink_stop_pending_ = false;
+        relink_stop_.stop_sent();
         ALPACA_LOG_WARN("SynScan", "Reconnected over a lost link with motion running; sent the stops");
     }
 
@@ -2493,7 +2493,7 @@ private:
                                               " - check that the cable is on the handset's PC port, the handset is "
                                               "powered and past its start-up prompts, and the baud rate is 9600");
                 }
-                if (relink_stop_pending_) {
+                if (relink_stop_.stop_owed()) {
                     send_relink_stops(protocol);
                 }
             },
@@ -2810,7 +2810,7 @@ private:
         }
         manual_axis_slewing_[axis] = true;
         util::HoldWindow window;
-        window.arm(clock_.now(), util::kMaxMoveAxisDuration);
+        window.arm(clock_.now(), move_axis_time_limit());
         const std::uint64_t move_id = ++manual_axis_move_id_[axis];
         try {
             start_move_axis_cap(lock, axis, window, move_id);
@@ -2820,8 +2820,8 @@ private:
         }
     }
 
-    static std::string move_axis_cap_ran_text(int axis) {
-        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(util::kMaxMoveAxisDuration).count();
+    std::string move_axis_cap_ran_text(int axis) {
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count();
         return "MoveAxis on axis " + std::to_string(axis) + " ran " + std::to_string(seconds) +
                " s, the longest allowed";
     }
@@ -2931,7 +2931,7 @@ private:
     // What the cap kept, only while the body still owns its move: the stop verified, so the axis stands still and
     // Slewing raises the text until the next motion command (a client can cause it: INFO, decision 0007 rule 9); or the
     // stop did not verify, so the flag stays and Slewing raises the failure while the axis may still move (WARN; a lost
-    // link keeps the flag for the relink stop, relink_stop_pending_).
+    // link keeps the flag for the relink stop, relink_stop_).
     void keep_move_axis_cap_outcome(int axis, std::uint64_t move_id, util::OperationContext& ctx,
                                     const CapStopRestore& restore, const std::string& expired,
                                     const AlpacaException& ex) {
@@ -4081,13 +4081,13 @@ private:
 
     // True when the GOTO may be repeated once: the mount covered at least 1 - kRepeatMissFraction of the way, so it
     // took the GOTO and moved rather than refusing it or stopping at a limit, and the landing has the #1105 shape:
-    // the second axis within kLandingRefineLimitArcsec and the first within kFarMissRepeatCapArcsec. `miss_of` gives
+    // the second axis within util::kLandingFarMissArcsec and the first within kFarMissRepeatCapArcsec. `miss_of` gives
     // the miss in arcsec of a position (the caller's own metric) from the target; `landed_miss_arcsec` and the two
     // axis misses are the ones just read.
     template <typename MissOf>
     bool goto_repeat_allowed_locked(double landed_miss_arcsec, double first_axis_arcsec, double second_axis_arcsec,
                                     MissOf&& miss_of) const {
-        if (!goto_origin_ || second_axis_arcsec > kLandingRefineLimitArcsec ||
+        if (!goto_origin_ || second_axis_arcsec > util::kLandingFarMissArcsec ||
             first_axis_arcsec > kFarMissRepeatCapArcsec) {
             return false;
         }
@@ -4876,7 +4876,7 @@ private:
     // off by more than kLandingToleranceArcsec, finish the landing with timed guide-rate moves, at most
     // kMaxLandingRounds rounds (open-astro#880). The handset re-rolls every GOTO landing by a whole second of RA,
     // so a residual is never chased with another GOTO; only one beyond a timed move's reach gets a single re-GOTO
-    // first. A landing beyond kLandingRefineLimitArcsec gets one repeat GOTO to the same target, and throws if it
+    // first. A landing beyond util::kLandingFarMissArcsec gets one repeat GOTO to the same target, and throws if it
     // misses that far again (open-astro#1105); a landing that is not the #1105 miss (goto_repeat_allowed_locked(),
     // which a refused or limit-stopped GOTO fails) throws at once with no repeat (open-astro#2763). 16-bit
     // handsets (V3) step ~19.8" in RA, so they are not refined; they get the landing gate instead
@@ -4940,7 +4940,7 @@ private:
             if (ra_error_arcsec <= kLandingToleranceArcsec && dec_error_arcsec <= kLandingToleranceArcsec) {
                 return true;
             }
-            if (ra_error_arcsec > kLandingRefineLimitArcsec || dec_error_arcsec > kLandingRefineLimitArcsec) {
+            if (ra_error_arcsec > util::kLandingFarMissArcsec || dec_error_arcsec > util::kLandingFarMissArcsec) {
                 const std::string miss = "GOTO ended " + std::to_string(ra_error_arcsec) + " arcsec (RA) and " +
                                          std::to_string(dec_error_arcsec) + " arcsec (Dec) from the target";
                 if (far_miss_repeated) {
@@ -5329,7 +5329,7 @@ private:
     // #2412 (#2396 AB-9): a GOTO, Park or MoveAxis was running when the link dropped. Taken by a Connect or a
     // Disconnect over the lost link, before the teardown clears the motion flags, and kept until the stops are sent
     // as the first commands after the next Connect's echo test. Under transition_mutex_.
-    bool relink_stop_pending_ = false;
+    util::RelinkMotionStop relink_stop_;
     // The tracking mode the relink stop restores after its RA stop, as AbortSlew does (taken with the record).
     int relink_tracking_mode_ = 0;
     std::string mount_firmware_version_;

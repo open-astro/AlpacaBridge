@@ -65,10 +65,6 @@ namespace alpacacore::vendor::celestron {
 namespace {
 
 constexpr double kHoursToDegrees = 15.0;
-// A Park that ends farther than this from the saved park position did not arrive (a GOTO the handset acked and never
-// ran). An arrival test, not a pointing-accuracy test: it also covers sidereal drift over the settle time. The same
-// 600 arcsec as the SynScan landing limit.
-constexpr double kParkArrivalToleranceArcsec = 600.0;
 // Decision 0010, Celestron adoption. util::PolledState polls the mount every kStatusPollPeriod (start to start; ticks
 // missed behind a slow link are skipped, never made up): the slewing flag and the equatorial pair on every tick, the
 // slower-moving fields (alt/az, pier side, tracking mode) on every kSlowPollEvery-th. A full frame is up to five
@@ -324,7 +320,7 @@ public:
             // #2409 (#2396 AB-9): a motion this driver started may still run on the mount; the reconnect stops it
             // before anything else (connect_session()).
             std::lock_guard<std::mutex> lock(mutex_);
-            relink_stop_due_ = driver_motion_active_locked();
+            relink_stop_.note_link_lost(driver_motion_active_locked());
         }
         if (!connected || relink) {
             ilock.lock();
@@ -374,7 +370,6 @@ public:
             protocol.disconnect();
             throw;
         }
-        relink_stop_due_ = false;  // only a Connect that completes clears a failed relink stop (#2409)
     }
 
     // "gps_status": whether the mount's GPS module holds a link, with the module's own latitude and longitude
@@ -1459,12 +1454,12 @@ public:
                     }
                     const double miss_arcsec = util::angular_separation_arcsec(ra_hours * kHoursToDegrees, dec_degrees,
                                                                                park_ra * kHoursToDegrees, park_dec);
-                    if (miss_arcsec <= kParkArrivalToleranceArcsec) {
+                    if (miss_arcsec <= util::kLandingFarMissArcsec) {
                         return {};
                     }
                     return "Park ended " + std::to_string(static_cast<long>(miss_arcsec)) +
                            " arcsec from the park position (limit " +
-                           std::to_string(static_cast<long>(kParkArrivalToleranceArcsec)) +
+                           std::to_string(static_cast<long>(util::kLandingFarMissArcsec)) +
                            " arcsec): the mount did not reach it";
                 };
                 // These hooks live through the synchronous park flow. A reference fits std::function in place.
@@ -1654,8 +1649,8 @@ public:
         }
     }
 
-    static std::string move_axis_cap_ran_text(int axis) {
-        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(util::kMaxMoveAxisDuration).count();
+    std::string move_axis_cap_ran_text(int axis) {
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count();
         return "MoveAxis on axis " + std::to_string(axis) + " ran " + std::to_string(seconds) +
                " s with no new MoveAxis";
     }
@@ -2484,7 +2479,7 @@ public:
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         std::unique_lock<std::mutex> lock(mutex_);
         util::check_sync_state(kCommandLimits, GateChecks{*this, "SyncToCoordinates"});
-        // #2409: a Sync that would move the pointing more than util::kMaxSyncOffsetDegrees from where the mount reports
+        // #2409: a Sync that would move the pointing more than max_sync_offset_degrees() from where the mount reports
         // it is refused before anything is sent. Exception (the #2409 Decisions (2026-11-24)): a mount with no
         // reference (no hand controller, so arbitrary motor counts, or a hand controller that reports itself unaligned)
         // cannot slew until a Sync opens check_slew_safety(), so its first Sync of the session sets the reference and
@@ -2504,7 +2499,7 @@ public:
             const auto [current_ra, current_dec] = measure_equatorial(lock);
             check_connected();
             util::check_sync_bound("SyncToCoordinates", {current_ra, current_dec}, {ra, dec},
-                                   util::kMaxSyncOffsetDegrees);
+                                   max_sync_offset_degrees());
         }
         const bool hc = hc_available_;
         const bool precise = use_precise_commands_;
@@ -2678,7 +2673,7 @@ public:
             at_home_ = false;
         }
         if (moving) {
-            cap_window.arm(clock_.now(), util::kMaxMoveAxisDuration);
+            cap_window.arm(clock_.now(), move_axis_time_limit());
         }
         if (!stop_goto) {  // the stops above already sent rate 0 to both axes
             try {
@@ -2962,21 +2957,21 @@ private:
             },
             "Celestron");
         std::string relink_stop_failure;
-        if (std::exchange(relink_stop_due_, false)) {
+        if (relink_stop_.stop_owed()) {
             // Before the poll starts, so nothing else is on the wire: under the relink's initiator_mutex_, or, for a
             // stop kept across a failed open or a Disconnect, with every initiator refused by check_connected().
             const std::string stop_error = stop_park_slew_wire();
             if (stop_error.empty()) {
                 ALPACA_LOG_INFO("Celestron", "Reconnect: the motion under way when the link was lost was stopped");
+                relink_stop_.stop_sent();
             } else {
                 relink_stop_failure =
                     "Reconnect: stopping the motion under way when the link was lost failed: " + stop_error +
                     "; the mount may still be moving";
                 ALPACA_LOG_ERROR("Celestron", relink_stop_failure);
-                // Still owed: a handshake step after this that throws, or a refused status poll start, closes the
-                // port again, and the next Connect that opens it must send the stops. A Connect that completes clears
-                // it (set_connected()), and Slewing then raises the failure in that session.
-                relink_stop_due_ = true;
+                // Still owed: only a stop that went out clears it (#3072 review), so the next Connect that opens the
+                // port sends the stops again, whether this Connect completes or a later handshake step fails it. A
+                // Connect that completes raises the failure through Slewing in that session.
             }
         }
         {
@@ -4731,9 +4726,9 @@ private:
     mutable bool manual_axis_slewing_[2] = {false, false};
     // #2409: a relink found driver motion under way when the link was lost; the next connect_session() that opens the
     // port sends the stops before anything else. Kept across a failed open and a Disconnect, since the mount may still
-    // be moving then too, and re-armed when the stop fails, so a handshake step that then fails keeps it for the
-    // next Connect; only a Connect that completes clears it. Under transition_mutex_.
-    bool relink_stop_due_ = false;
+    // be moving then too, and kept when the stop fails, whether the Connect then completes or not; only a stop that
+    // went out clears it (#3072 review). Under transition_mutex_.
+    util::RelinkMotionStop relink_stop_;
     // #2409: the claim of each axis's running MoveAxis, so the cap's stop (run_move_axis_cap()) acts only
     // while that MoveAxis still owns the axis. Under mutex_.
     mutable util::MotionClaim move_axis_claim_[2];

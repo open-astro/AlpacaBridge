@@ -532,14 +532,12 @@ public:
         // Issue #2396 (AB-9): a GOTO or a MoveAxis that was running when the link dropped is stopped as the first
         // command of the next Connect that opens the port, never forgotten. The record is taken here, before the reap
         // below ends the slew body, on a Connect or a Disconnect over the lost link, and it is kept in
-        // relink_stop_pending_ until the :Q# is sent: a Connect that fails (at the open, or on the :Q# itself) leaves
+        // relink_stop_ until the :Q# is sent: a Connect that fails (at the open, or on the :Q# itself) leaves
         // it for the next one, although the session reset or the teardown has cleared the motion flags. A Disconnect
         // over a live link records nothing (the client left the motion running on a link it could still command).
         if (connected_ && link_lost()) {
             StateLock state(lock_gate_, StateLock::Mode::State);
-            if (slew_in_progress_ || axis_move_active_primary_ || axis_move_active_secondary_) {
-                relink_stop_pending_ = true;
-            }
+            relink_stop_.note_link_lost(slew_in_progress_ || axis_move_active_primary_ || axis_move_active_secondary_);
         }
         if (!connected || (connected_ && link_lost())) {
             // A disconnect, or a connect over a lost link (decision 0009 rule 4), ends the session's bodies
@@ -636,10 +634,10 @@ public:
                     "iOptron");
             });
             ALPACA_LOG_INFO("iOptron", "protocol.connect() returned true");
-            if (relink_stop_pending_) {
+            if (relink_stop_.stop_owed()) {
                 try {
                     protocol.stop_slewing();
-                    relink_stop_pending_ = false;
+                    relink_stop_.stop_sent();
                     ALPACA_LOG_WARN("iOptron", "Reconnected over a lost link with motion running; sent :Q#");
                 } catch (const std::exception& e) {
                     protocol.disconnect();
@@ -1449,7 +1447,7 @@ public:
     void move_axis(int axis, double rate) override {
         const std::optional<util::HoldWindow> cap = move_axis_under_lock(axis, rate);
         // Issue #2396 (AB-9), #2651: every MoveAxis with a non-zero rate restarts the cap of its own axis
-        // (util::kMaxMoveAxisDuration), once the locks are released (decision 0006 rule 4).
+        // (move_axis_time_limit()), once the locks are released (decision 0006 rule 4).
         if (cap) start_move_axis_cap(axis, *cap);
     }
 
@@ -1537,7 +1535,7 @@ public:
                 tracking_state_before_move_ = known_status_locked().value_or(MountStatus{}).is_tracking;
             }
             cap.emplace();
-            cap->arm(clock_.now(), util::kMaxMoveAxisDuration);
+            cap->arm(clock_.now(), move_axis_time_limit());
         }
         // open-astro#575: a fresh initiator is a clean start -- a client
         // that jogs an axis after a failed GOTO must not be told the OLD
@@ -1717,8 +1715,9 @@ public:
     // early, #2396 RC51 trace), so Slewing stays true until two position samples at least kLandingSampleGap apart agree
     // within kLandingStableArcsec, unless a sample finds it within kLandingOnTargetArcsec of the target, which lands it
     // at once (a GOTO that arrived reads as before). A tick with no position sample is no sample: Slewing stays true.
-    // A mount that came to rest more than kSlewFarMissArcsec from the target did not land: the failure is stored and
-    // raised (the mount is at rest, so no stop is sent). The gate keeps one sample and its time and never sleeps.
+    // A mount that came to rest more than util::kLandingFarMissArcsec from the target did not land: the failure is
+    // stored and raised (the mount is at rest, so no stop is sent). The gate keeps one sample and its time and never
+    // sleeps.
     bool async_goto_landed_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point now) const {
         const double ra = frame.ra_hours;
         const double dec = frame.dec_degrees;
@@ -1764,7 +1763,7 @@ public:
         }
         landing_gate_claim_.reset();
         const auto [ra_sky_arcsec, dec_arcsec] = target_miss_arcsec(ra, dec);
-        if (ra_sky_arcsec > kSlewFarMissArcsec || dec_arcsec > kSlewFarMissArcsec) {
+        if (ra_sky_arcsec > util::kLandingFarMissArcsec || dec_arcsec > util::kLandingFarMissArcsec) {
             slew_in_progress_ = false;
             last_slew_error_ = "Async GoTo failed: the mount stopped " +
                                std::to_string(static_cast<long>(std::lround(ra_sky_arcsec))) + " arcsec (RA) and " +
@@ -2302,13 +2301,13 @@ public:
     }
 
     // Issue #2764: a Sync may move the reported pointing (the mount's position plus the current offset, as the
-    // getters serve it) by util::kMaxSyncOffsetDegrees at most, else InvalidValue. The mount keeps its reference
+    // getters serve it) by max_sync_offset_degrees() at most, else InvalidValue. The mount keeps its reference
     // across power-ups, so the first Sync of a session is bounded too.
     void check_sync_bound_locked(const char* label, const Position& mount, double ra, double dec) const {
         util::check_sync_bound(label,
                                {util::wrap_hours(mount.ra_hours + sync_offset_ra_hours_),
                                 std::clamp(mount.dec_degrees + sync_offset_dec_degrees_, -90.0, 90.0)},
-                               {ra, dec}, util::kMaxSyncOffsetDegrees);
+                               {ra, dec}, max_sync_offset_degrees());
     }
 
     // Issue #2995: the Dec a GOTO sends is the target less the Sync offset. One past a pole is refused before any wire
@@ -2442,8 +2441,6 @@ private:
     static constexpr std::chrono::milliseconds kPulseGuideHoldGrace{2000};
     static constexpr std::chrono::milliseconds kPulseGuideCorrectionGrace{5000};
     static constexpr double kSlewCompletionToleranceArcsec = 60.0;
-    // Issue #2396: a synchronous GOTO whose position settles farther than this from the target failed.
-    static constexpr double kSlewFarMissArcsec = 600.0;
     static constexpr double kSiderealSeconds = 86164.0905;
     static constexpr double kSiderealRateDegPerSec = 360.0 / kSiderealSeconds;
     static constexpr double kDefaultGuideRateFraction = 0.5;
@@ -3104,7 +3101,7 @@ private:
         } catch (...) {
             // An unplug can lose the reply after firmware accepted :MS1#. A target write by itself
             // cannot move the mount. Keep the distinction after the body clears its slew flags.
-            if (goto_attempted && link_lost()) relink_stop_pending_ = true;
+            relink_stop_.note_link_lost(goto_attempted && link_lost());
             slew_in_progress_ = false;
             clear_slew_hold_locked();
             throw;
@@ -3120,7 +3117,7 @@ private:
             } catch (...) {
                 // The command got as far as its reply. If confirming or stopping it lost the link,
                 // the next Connect must send its stop before it queries the mount.
-                if (link_lost()) relink_stop_pending_ = true;
+                relink_stop_.note_link_lost(link_lost());
                 slew_in_progress_ = false;
                 clear_slew_hold_locked();
                 throw;
@@ -3312,7 +3309,7 @@ private:
                     const double ra_sky_arcsec = std::abs(util::shortest_ra_delta_hours(cur_ra, target_ra)) * 15.0 *
                                                  3600.0 * std::cos(target_dec * std::numbers::pi / 180.0);
                     const double dec_arcsec = std::abs(cur_dec - target_dec) * 3600.0;
-                    if (ra_sky_arcsec > kSlewFarMissArcsec || dec_arcsec > kSlewFarMissArcsec) {
+                    if (ra_sky_arcsec > util::kLandingFarMissArcsec || dec_arcsec > util::kLandingFarMissArcsec) {
                         fail_synchronous_slew(std::string(label) + " failed: the mount stopped " +
                                                   std::to_string(static_cast<long>(std::lround(ra_sky_arcsec))) +
                                                   " arcsec (RA) and " +
@@ -3554,7 +3551,7 @@ private:
             std::chrono::steady_clock::duration remaining{};
             {
                 StateLock lock(lock_gate_);
-                // A lost link is the relink stop's (relink_stop_pending_, taken from the motion flags by the next
+                // A lost link is the relink stop's (relink_stop_, taken from the motion flags by the next
                 // Connect or Disconnect): send nothing and leave the flags for it.
                 if (!connected_ || link_lost() || ctx.stop_reason() != util::StopReason::None) return;
                 // #2824: a Park the driver started is bounded the same way, by util::park_time_budget(); #2823: a
@@ -3595,7 +3592,7 @@ private:
     // Ends the bounded motion: the error is stored before the stop goes out (the exchange gives up mutex_, and a
     // reader in that gap must not take the motion for finished), then :Q#. The motion flags are cleared only after
     // the stop was sent or failed on a live link: a stop the link loss refused leaves them, so the next Connect or
-    // Disconnect records the relink stop (relink_stop_pending_) from them. Returns false for that case (link lost).
+    // Disconnect records the relink stop (relink_stop_) from them. Returns false for that case (link lost).
     // A bound that ends the motion is a client-visible failure (INFO, decision 0007 rule 9); a stop that could not
     // be sent is WARN.
     bool stop_bounded_motion_locked(const std::string& failure) const {
@@ -3803,8 +3800,10 @@ private:
         }
     }
 
-    static std::string move_axis_cap_prefix() {
-        return "MoveAxis ran for " + std::to_string(util::kMaxMoveAxisDuration.count()) + " s with no new MoveAxis";
+    std::string move_axis_cap_prefix() {
+        return "MoveAxis ran for " +
+               std::to_string(std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count()) +
+               " s with no new MoveAxis";
     }
 
     // Issue #2770: the body also checks the jog's altitude every kJogFloorCheckInterval. The firmware's :GAL# limit
@@ -4944,7 +4943,7 @@ private:
     mutable bool slew_in_progress_ = false;
     // Issue #2396 (AB-9): a GOTO or MoveAxis was running when the link was lost and no :Q# has reached the mount
     // since; the next Connect that opens the port sends it first. Under mutex_.
-    bool relink_stop_pending_ = false;
+    util::RelinkMotionStop relink_stop_;
     // Under mutex_: a fresh status showed the mount stopped while slew_in_progress_ was still set (nobody read
     // Slewing). Reset by every GOTO initiator, by dispatch_slew_command_locked() and by a settle trim dispatch.
     mutable bool goto_seen_stopped_ = false;

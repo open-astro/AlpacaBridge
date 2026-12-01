@@ -2547,6 +2547,22 @@ TEST_CASE("SynScan MoveAxis - a MoveAxis not renewed for 60 s is stopped and Sle
     CHECK(read_slewing(*rig.driver) == SlewingRead::False);
 }
 
+// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
+TEST_CASE("SynScan MoveAxis - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s",
+          "[synscan][telescope][goto-safety][motion-limits]") {
+    MoveAxisBoundRig rig;
+    rig.driver->set_move_axis_time_limit(std::chrono::seconds(20));
+    rig.start_move(0);
+    rig.advance(std::chrono::seconds(19));
+    CHECK(rig.stops(kRaMotor) == 0);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    rig.advance(std::chrono::seconds(2));
+    CHECK(rig.stops(kRaMotor) == kStopCommands);
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("ran 20 s, the longest allowed; the driver stopped it") != std::string::npos);
+}
+
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("SynScan MoveAxis - a 60 s bound stop ends that MoveAxis in the lease book",
@@ -3000,14 +3016,31 @@ TEST_CASE("SynScan GOTO - an unconfirmed start keeps the error when three stops 
     st->land_on_goto.store(false);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    std::atomic<std::thread::id> worker{};
+    std::atomic<bool> finished{false};
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            worker = std::this_thread::get_id();
+            body();
+            finished = true;
+        });
+    });
 
     st->drift_counts.store(1000);  // Each position read moves more than the stop tolerance.
     driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(wait_until([&] { return st->goto_count.load() == 1; }, 5s));
-    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) == SlewingRead::Threw; }));
+    // Step only while the slew body itself waits on the clock. advance_until() meets any waiter, and the paused poll is
+    // always one, so virtual time could run out its steps while the body was still on the socket.
+    REQUIRE(wait_until([&] {
+        if (finished.load() || clock.wait_for_waiter_thread(worker.load(), 10ms)) {
+            clock.advance(250ms);
+            clock.wait_for_woken_settled(2s);
+        }
+        return read_slewing(*driver) == SlewingRead::Threw;
+    }));
 
     std::string message;
     REQUIRE(read_slewing(*driver, &message) == SlewingRead::Threw);
@@ -3062,6 +3095,26 @@ TEST_CASE("SynScan Sync - a Sync more than 5 degrees from the mount's position i
     CHECK(std::abs(driver->get_declination() - dec) < 0.01);
 
     REQUIRE_NOTHROW(driver->sync_to_coordinates(ra, dec + 4.0));  // within the bound
+    CHECK(st->command_count('s') == 1);
+    driver->set_connected(false);
+}
+
+// #2642: a configured sync bound refuses a Sync just past it and takes one just inside it.
+TEST_CASE("SynScan Sync - a configured 2 degree bound refuses 2.1 degrees and takes 1.9",
+          "[synscan][telescope][goto-safety][motion-limits]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
+    driver->set_max_sync_offset_degrees(2.0);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const double ra = driver->get_right_ascension();
+    const double dec = driver->get_declination();
+    REQUIRE(dec < 80.0);
+    require_alpaca_error([&] { driver->sync_to_coordinates(ra, dec + 2.1); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(st->command_count('s') == 0);
+    REQUIRE_NOTHROW(driver->sync_to_coordinates(ra, dec + 1.9));
     CHECK(st->command_count('s') == 1);
     driver->set_connected(false);
 }
