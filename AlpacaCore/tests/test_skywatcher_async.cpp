@@ -9783,6 +9783,16 @@ private:
     const std::thread::id initiator_ = std::this_thread::get_id();
     FakeTaskClock base_;
 };
+
+// Keep four bodies from entering the slot until a fifth command is in the bounded reap wait.
+// Releasing them there lets a complete disconnect retire them before the new thread can start.
+void fill_slew_slot(alpacacore::TelescopeDriver& driver, SlotGate& gate, double target_ra) {
+    gate.close();
+    sw::set_slew_spawn_for_testing(driver, gate.spawn());
+    for (std::size_t i = 0; i <= alpacacore::util::AsyncOperation::kMaxStaleBodies; ++i) {
+        driver.slew_to_coordinates_async(target_ra, 30.0);
+    }
+}
 }  // namespace
 
 TEST_CASE("SkyWatcher slot - a refused Park after a disconnect leaves the next connection alone",
@@ -9794,12 +9804,8 @@ TEST_CASE("SkyWatcher slot - a refused Park after a disconnect leaves the next c
     driver->set_connected(true);
     driver->set_tracking(true);
     SlotGate gate;
-    gate.close();
-    sw::set_slew_spawn_for_testing(*driver, gate.spawn());
     const double ra = std::fmod(driver->get_sidereal_time() + 21.0, 24.0);
-    for (std::size_t i = 0; i <= alpacacore::util::AsyncOperation::kMaxStaleBodies; ++i) {
-        driver->slew_to_coordinates_async(ra, 30.0);
-    }
+    fill_slew_slot(*driver, gate, ra);
 
     sw::set_slew_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
@@ -9825,4 +9831,40 @@ TEST_CASE("SkyWatcher slot - a refused Park after a disconnect leaves the next c
         CHECK(mount.axis_running(1));
         driver->set_connected(false);
     }
+}
+
+TEST_CASE("SkyWatcher slot - a motion accepted after reconnect cannot drive the new session",
+          "[skywatcher][async][slot]") {
+    SlewReapClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    std::atomic<bool> returned{false};
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, {}, clock);
+    driver->set_connected(true);
+    driver->set_tracking(true);
+    SlotGate gate;
+    const double ra = std::fmod(driver->get_sidereal_time() + 22.0, 24.0);
+    fill_slew_slot(*driver, gate, ra);
+
+    sw::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)]() mutable {
+            body();
+            returned = true;
+        });
+    });
+    clock.at_reap_wait = [&] {
+        gate.release();
+        driver->set_connected(false);
+        driver->set_connected(true);
+        driver->set_tracking(true);
+        mount.clear_motion_log();
+    };
+    SECTION("Park") { driver->park(); }
+    SECTION("FindHome") { driver->find_home(); }
+    SECTION("SlewToCoordinatesAsync") { driver->slew_to_coordinates_async(ra, 40.0); }
+    REQUIRE(wait_until([&] { return returned.load() || !mount.motion_log().empty(); }));
+    CHECK(mount.motion_log().empty());
+    CHECK(driver->get_tracking());
+    CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
 }
