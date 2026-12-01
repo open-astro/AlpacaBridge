@@ -290,6 +290,7 @@ std::unique_ptr<TelescopeDriver> create_skywatcher_telescope_auto(
     int device_number, int mount_index = 0, std::optional<double> site_latitude_deg = std::nullopt,
     std::optional<double> site_longitude_deg = std::nullopt, std::optional<double> site_elevation_m = std::nullopt,
     util::MotionLimits motion_limits = {}, DecAxisSenseSetting dec_axis_sense = DecAxisSenseSetting::Auto,
-    BacklashSettings backlash = {});
+    BacklashSettings backlash = {}, const catalog::AttachedDeviceRoots& roots = {},
+    const SkyWatcherDiscoveryTargets& targets = {});
 
 }  // namespace alpacacore::vendor::skywatcher

@@ -9388,6 +9388,19 @@ TEST_CASE("SkyWatcher Wi-Fi discovery - the resolver falls back to Wi-Fi when no
     }
 }
 
+TEST_CASE("SkyWatcher auto factory - Connect discovers mounts using the requested index", "[skywatcher][discovery]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeUsbSerialTree tree;
+    auto driver = sw::create_skywatcher_telescope_auto(0, 1, {}, {}, {}, {}, sw::DecAxisSenseSetting::Auto, {},
+                                                       tree.roots(), loopback_targets(mount, "127.0.0.1", {}));
+    CHECK(mount.frames_seen('e') == 0);
+    std::string message;
+    REQUIRE(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) != 0);
+    CHECK(message.find("Mount index 1 out of range (found 1 mount(s))") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+}
+
 TEST_CASE("SkyWatcher UDP - a Wi-Fi connect names why it failed", "[skywatcher][async][udp]") {
     FakeSkyWatcherMount mount;
     REQUIRE(mount.ok());
