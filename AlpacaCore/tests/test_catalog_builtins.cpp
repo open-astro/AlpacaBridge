@@ -685,6 +685,17 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the Player One dev
 #endif
 }
 
+#ifdef ALPACACORE_ENABLE_PLAYERONE
+// Falsified by: playerone_catalog.cpp:45 config.find(kPlayerOneFilterNames) taken as always set (set_names()
+// reads an empty optional).
+TEST_CASE("Builtin catalog - a Player One wheel made without filterNames has no names", "[catalog][playerone][unit]") {
+    auto driver = builtin_catalog().create(kPlayerOneWheelKey, DeviceConfig{}, 0);
+    auto* wheel = dynamic_cast<FilterWheelDriver*>(driver.get());
+    REQUIRE(wheel != nullptr);
+    CHECK(wheel->get_names().empty());
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_WEEWX
 
 namespace {
