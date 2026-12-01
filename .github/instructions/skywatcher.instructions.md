@@ -424,13 +424,13 @@ datagrams before each send so replies cannot get off-by-one.
   stops the axes (#2407)` and its timeout and synchronous siblings, and the `(#2552)` cases in
   `test_skywatcher_async_slew_failure.cpp`.
 - **The rest of #2407's motion-safety rules** (#2396 AB-4, AB-7, AB-9; all fake-only, no Sky-Watcher hardware):
-  - *Relink stop.* A GoTo, Park, FindHome or MoveAxis the driver had under way when the link dropped, a
-    failure stop, cancelled-body stop, Unpark stop or cap stop that did not reach the board, an AbortSlew check that ran out
-    of stops, or a failed disconnect stop (judged on the flags sampled before `cancel_async_tasks()`, since a
-    cancelled body clears them) sets `relink_stop_pending_`; a relink stop that fails sets it again, and a
-    disconnect whose two stops are acked clears it
-    (it survives `reset_runtime_state_locked()`), and the next connect stops every axis it finds running,
-    however short the outage. A GOTO-mode axis found running after a link loss is stopped too: it is never
+  - *Relink stop.* A GoTo, Park, FindHome or MoveAxis the driver had under way when the link dropped, or a
+    failed disconnect stop (judged on the flags sampled before `cancel_async_tasks()`, since a cancelled body
+    clears them), sets `relink_stop_`. A failure stop, cancelled-body stop, Unpark stop or cap stop that did not
+    reach the board, or an AbortSlew check that ran out of stops, is no link loss and sets
+    `driver_stop_unverified_` instead (#3072 review). Both survive `reset_runtime_state_locked()`, and the next
+    connect stops every axis it finds running, however short the outage, and clears both only once every such stop
+    went out (a relink stop that fails stays owed); a disconnect whose two stops are acked clears both. A GOTO-mode axis found running after a link loss is stopped too: it is never
     tracking. The #521 window (`kRelinkMotionPreserveWindow`) now keeps only a speed-mode axis the driver
     cannot attribute (tracking, most likely); a first connect with no loss stamp still stops nothing.
   - *MoveAxis cap* (#2651). One MoveAxis call keeps its axis running for `util::kMaxMoveAxisDuration` (60 s) at
@@ -440,7 +440,7 @@ datagrams before each send so replies cannot get off-by-one.
     `util::run_motion_deadline()`: `:L` on that axis, verified by its running bit and its own axis angle, up to 3
     stops in all. A verified stop leaves RA's drive off (no tracking restore: the client that owned the jog is gone)
     and Slewing raises why (INFO). A stop that does not verify keeps the axis reading as moving, sets
-    `relink_stop_pending_` and stores the failure (`util::kStopNotVerifiedText` after 3 stops) for Slewing at WARN.
+    `driver_stop_unverified_` and stores the failure (`util::kStopNotVerifiedText` after 3 stops) for Slewing at WARN.
     A start the slot refuses stops the axis just started and MoveAxis throws. Seam:
     `set_move_axis_cap_spawn_for_testing()`.
   - *Non-convergence.* A landing still more than `kFarMissArcsec` (600") off after the three re-gotos is a

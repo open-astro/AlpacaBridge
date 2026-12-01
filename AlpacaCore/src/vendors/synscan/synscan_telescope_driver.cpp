@@ -431,7 +431,7 @@ public:
             // still command.
             std::lock_guard<std::mutex> lock(mutex_);
             if (slew_.running() || slewing_by_driver_state_locked()) {
-                relink_stop_pending_ = true;
+                relink_stop_.note_link_lost(true);
                 relink_tracking_mode_ = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
             }
         }
@@ -2447,7 +2447,7 @@ private:
                 "take: " +
                 stop_error);
         }
-        relink_stop_pending_ = false;
+        relink_stop_.stop_sent();
         ALPACA_LOG_WARN("SynScan", "Reconnected over a lost link with motion running; sent the stops");
     }
 
@@ -2493,7 +2493,7 @@ private:
                                               " - check that the cable is on the handset's PC port, the handset is "
                                               "powered and past its start-up prompts, and the baud rate is 9600");
                 }
-                if (relink_stop_pending_) {
+                if (relink_stop_.stop_owed()) {
                     send_relink_stops(protocol);
                 }
             },
@@ -2931,7 +2931,7 @@ private:
     // What the cap kept, only while the body still owns its move: the stop verified, so the axis stands still and
     // Slewing raises the text until the next motion command (a client can cause it: INFO, decision 0007 rule 9); or the
     // stop did not verify, so the flag stays and Slewing raises the failure while the axis may still move (WARN; a lost
-    // link keeps the flag for the relink stop, relink_stop_pending_).
+    // link keeps the flag for the relink stop, relink_stop_).
     void keep_move_axis_cap_outcome(int axis, std::uint64_t move_id, util::OperationContext& ctx,
                                     const CapStopRestore& restore, const std::string& expired,
                                     const AlpacaException& ex) {
@@ -5329,7 +5329,7 @@ private:
     // #2412 (#2396 AB-9): a GOTO, Park or MoveAxis was running when the link dropped. Taken by a Connect or a
     // Disconnect over the lost link, before the teardown clears the motion flags, and kept until the stops are sent
     // as the first commands after the next Connect's echo test. Under transition_mutex_.
-    bool relink_stop_pending_ = false;
+    util::RelinkMotionStop relink_stop_;
     // The tracking mode the relink stop restores after its RA stop, as AbortSlew does (taken with the record).
     int relink_tracking_mode_ = 0;
     std::string mount_firmware_version_;

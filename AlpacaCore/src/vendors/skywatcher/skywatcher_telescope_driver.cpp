@@ -2889,7 +2889,7 @@ public:
             } catch (...) {
                 // Best effort; status polling still reports the true state, and the next connect owes the
                 // stop (open-astro#2407), as for every other failed stop of a driver motion.
-                relink_stop_pending_ = true;
+                driver_stop_unverified_ = true;
             }
             set_slewing_cached_false_locked();
             slew_hold_.clear();
@@ -3425,8 +3425,10 @@ private:
         // under way when the link dropped, or a failure stop that did not reach the board, is stopped on the way
         // back in, however short the outage: the client that asked for it no longer owns it. The #521 window
         // keeps only motion the driver cannot attribute (tracking, most likely).
-        const bool driver_motion_owed_stop = relink_stop_pending_;
-        relink_stop_pending_ = false;
+        // Cleared only once every axis found running took its stop (#3072 review): a stop that fails stays owed.
+        const bool lost_driver_motion = relink_stop_.stop_owed();
+        const bool driver_motion_owed_stop = lost_driver_motion || driver_stop_unverified_;
+        bool stops_sent = true;
 
         // ONE budget for the whole stop-and-confirm phase, not one per axis.
         // Both axes can take the stopping branch, and this all runs inside
@@ -3516,12 +3518,18 @@ private:
                 message += gap;
                 message += " with ";
                 message += where;
-                message += (driver_motion_owed_stop || goto_after_loss)
+                message += (lost_driver_motion || goto_after_loss)
                                ? " still running after a driver GoTo or MoveAxis lost its link; stopping it"
+                           : driver_stop_unverified_
+                               ? " still running after a driver stop that was not confirmed; stopping it"
                                : " still running and nobody in control; stopping it";
                 ALPACA_LOG_WARN("SkyWatcher", message);
-                stop_surviving_axis_locked(channel, stop_confirm_deadline);
+                stops_sent = stop_surviving_axis_locked(channel, stop_confirm_deadline) && stops_sent;
             }
+        }
+        if (stops_sent) {
+            relink_stop_.stop_sent();
+            driver_stop_unverified_ = false;
         }
     }
 
@@ -3536,21 +3544,21 @@ private:
     // and I/O locks, so no other mutator can run in the gap, and a getter
     // reads NotConnected (session_connecting_) instead of waiting for up to
     // the whole budget.
-    void stop_surviving_axis_locked(int channel, std::chrono::steady_clock::time_point deadline) {
+    // Returns false when the stop did not go out: the caller keeps it owed (open-astro#2407).
+    bool stop_surviving_axis_locked(int channel, std::chrono::steady_clock::time_point deadline) {
         const Wire protocol = wire();
         try {
             protocol.stop_motion(channel);
         } catch (const std::exception& e) {
             ALPACA_LOG_ERROR("SkyWatcher",
                              "Failed to stop surviving motion on axis " + std::to_string(channel) + ": " + e.what());
-            relink_stop_pending_ = true;  // still owed (open-astro#2407)
-            return;
+            return false;
         }
         while (clock_.now() < deadline) {
             try {
                 if (!protocol.inquire_status(channel).running) {
                     cmd_axis_rate_deg_s_[channel - 1] = 0.0;
-                    return;
+                    return true;
                 }
             } catch (const std::exception& e) {
                 // Transient poll failure; keep trying until the deadline.
@@ -3566,6 +3574,7 @@ private:
         ALPACA_LOG_ERROR("SkyWatcher", "Axis " + std::to_string(channel) +
                                            " was stopped at connect but had not reported at rest within the shared "
                                            "stop-confirm budget; it may still be decelerating");
+        return true;
     }
 
     // open-astro#575: every clear of the stored slew failure (new initiator,
@@ -6590,7 +6599,7 @@ private:
             cmd_axis_rate_deg_s_[1] = 0.0;
         } catch (...) {
             // Best effort; the aborter already stopped the axes, or the next connect does (open-astro#2407).
-            relink_stop_pending_ = true;
+            driver_stop_unverified_ = true;
         }
     }
 
@@ -6626,7 +6635,7 @@ private:
                         manual_axis_slewing_[axis] = false;
                     } catch (const std::exception& stop_ex) {
                         stop_error = stop_ex.what();
-                        relink_stop_pending_ = true;
+                        driver_stop_unverified_ = true;
                     }
                 }
             }
@@ -6697,7 +6706,7 @@ private:
     // What the cap kept, only while the body still owns its move. The stop verified: the axis is at rest, with no
     // tracking restore (the client that owned the jog is gone, so the drive stays off), and the next Slewing read
     // raises why (INFO, decision 0007 rule 9: any client jog of 60 s reaches it). The stop did not verify: the flag
-    // stays, the axis may still move, and a stop owed to the next connect is recorded (relink_stop_pending_).
+    // stays, the axis may still move, and a stop owed to the next connect is recorded (driver_stop_unverified_).
     void keep_move_axis_cap_outcome(int axis, std::uint64_t owner, const util::OperationContext& ctx,
                                     const std::string& expired, const AlpacaException& ex) {
         StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -6705,7 +6714,7 @@ private:
             return;
         }
         if (ex.what() != expired) {
-            relink_stop_pending_ = true;  // unverified: the next connect still owes a stop
+            driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
             last_slew_error_ = expired + "; the stop failed (" + ex.what() + "), the mount may still be moving";
             ALPACA_LOG_WARN("SkyWatcher", last_slew_error_);
             return;
@@ -6742,7 +6751,7 @@ private:
                 [this, abort_generation](util::OperationContext& ctx) { run_abort_verify(ctx, abort_generation); });
         } catch (const std::exception& e) {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            relink_stop_pending_ = true;  // unverified: the next connect still owes a stop
+            driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
             const std::string why =
                 std::string("AbortSlew: the stop could not be confirmed (the stop check did not start: ") + e.what() +
                 ")";
@@ -6830,7 +6839,7 @@ private:
         abort_braking_watch_.reset();
         if (!failure.empty()) {
             last_slew_error_ = failure;
-            relink_stop_pending_ = true;  // unverified: the next connect still owes a stop
+            driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
             ALPACA_LOG_ERROR("SkyWatcher", last_slew_error_);
         }
     }
@@ -7018,7 +7027,7 @@ private:
             cmd_axis_rate_deg_s_[1] = 0.0;
             invalidate_position_cache_locked(false);
         } catch (...) {
-            relink_stop_pending_ = true;  // the superseded driver motion may still run on the refusing axis
+            driver_stop_unverified_ = true;  // the superseded driver motion may still run on the refusing axis
         }
         // Same published state as AbortSlew: the drive is stopped, so neither
         // Tracking nor a pending tracking restore may claim otherwise.
@@ -7047,7 +7056,7 @@ private:
         stop(kAxisDec, 1);
         if (!errors.empty()) {
             // open-astro#2407: the axes may still run, and the next connect stops them first.
-            relink_stop_pending_ = true;
+            driver_stop_unverified_ = true;
         }
         return errors;
     }
@@ -7084,19 +7093,16 @@ private:
             }
         }
         if (both_stopped) {
-            relink_stop_pending_ = false;
-        } else if (driver_motion_before_cancel || driver_motion_active_locked()) {
-            relink_stop_pending_ = true;
+            relink_stop_.stop_sent();
+            driver_stop_unverified_ = false;
+        } else {
+            relink_stop_.note_link_lost(driver_motion_before_cancel || driver_motion_active_locked());
         }
     }
 
     // Called where a link loss or a failed disconnect stop ends a session: a driver motion still under way
     // is owed a stop on the next connect (adopt_surviving_motion_locked()), however short the outage.
-    void note_motion_at_link_loss_locked() {
-        if (driver_motion_active_locked()) {
-            relink_stop_pending_ = true;
-        }
-    }
+    void note_motion_at_link_loss_locked() { relink_stop_.note_link_lost(driver_motion_active_locked()); }
 
     // A Park or FindHome body that failed. A MoveAxis is refused while parking and takes no slot claim during a
     // FindHome, so it never supersedes the body and owns neither its axes nor its failure (open-astro#2552): only
@@ -7187,7 +7193,7 @@ private:
             fail_async_phase_locked(ctx, phase_flag, timed_out + "; the driver stopped the mount");
             return;
         }
-        relink_stop_pending_ = true;  // unverified: the next connect still owes a stop
+        driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
         fail_async_phase_locked(ctx, phase_flag,
                                 timed_out + "; the stop failed (" + stop_failure + "), the mount may still be moving");
     }
@@ -7736,10 +7742,14 @@ private:
 
     mutable bool parking_ = false;
     mutable bool homing_ = false;
-    // open-astro#2407: a driver motion was under way when the link dropped (or a failure stop did not reach the
-    // board), so the next connect stops any axis it finds running. Survives reset_runtime_state_locked() on
-    // purpose; adopt_surviving_motion_locked() consumes it.
-    bool relink_stop_pending_ = false;
+    // open-astro#2407: a driver motion was under way when the link dropped or a disconnect's stop failed, so the next
+    // connect stops any axis it finds running. Survives reset_runtime_state_locked() on purpose;
+    // adopt_surviving_motion_locked() clears it once its stops went out.
+    util::RelinkMotionStop relink_stop_;
+    // A driver stop (a failure, cancelled-body, Unpark, AbortSlew or cap stop) that did not reach or did not verify on
+    // the board, with no link loss (#3072 review): the next connect stops any axis it finds running, as for
+    // relink_stop_, and a disconnect whose stops are acked clears it. Survives reset_runtime_state_locked() too.
+    bool driver_stop_unverified_ = false;
     // An AbortSlew whose axes were still braking when it returned (":L" ramps down like ":K" on MC 3.47, rig
     // 2026-11-29): its stop-check watch, so Slewing reads true until the check sees them at rest. A newer motion
     // command or stop, or a reconnect (claim_both_axes_locked()), reaches the watch's axes and ends it. Under mutex_.
