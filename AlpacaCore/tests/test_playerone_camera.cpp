@@ -3373,3 +3373,180 @@ TEST_CASE("Player One Camera Driver - StartExposure refuses a NumX past the binn
     CHECK(sdk.exposure_start_count() == 0);
     driver->set_connected(false);
 }
+
+// Falsified by: playerone_camera_driver.cpp:1401 `max_height / bin` becomes `*` (at bin 2 StartExposure accepts NumY 6
+// on a 4-high binned sensor).
+TEST_CASE("Player One Camera Driver - StartExposure refuses a NumY past the binned sensor height",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_bin_x(2);
+    driver->set_num_y(6);
+    require_alpaca_error([&] { driver->start_exposure(0.001, true); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sdk.exposure_start_count() == 0);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1413 `camera_id < 0` becomes `<=` (CCDTemperature on SDK id 0 says
+// "Camera ID not available").
+TEST_CASE("Player One Camera Driver - a camera with SDK id 0 reads CCDTemperature", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_camera_id(0);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    CHECK(driver->get_ccd_temperature() == -5.0);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1430 `*target_c < caps.target_temp_min` becomes `<=` (a setpoint equal to
+// the camera's minimum is not restored on reconnect).
+TEST_CASE("Player One Camera Driver - a reconnect restores a setpoint at the camera's minimum",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_temperature_control_available(true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_set_ccd_temperature(-30.0);
+    driver->set_connected(false);
+    sdk.update_caps([](FakePlayerOneSDK::ConfigCaps& caps) { caps.target_temp_min = -30; });
+    const int target_writes = sdk.target_writes();
+    driver->set_connected(true);
+    CHECK(sdk.target_writes() == target_writes + 1);
+    CHECK(driver->get_set_ccd_temperature() == Catch::Approx(-30.0));
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1483 `percent < heater_power_min` becomes `<=` (SetHeaterPower 0 is
+// InvalidValue; also :1496 for SetFanPower 0); :1483 `percent > heater_power_max` becomes `>=` (SetHeaterPower 100 is
+// InvalidValue; also :1496 for SetFanPower 100).
+TEST_CASE("Player One Camera Driver - heater and fan actions accept 0 and 100", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    for (const std::string percent : {"100", "0"}) {
+        CAPTURE(percent);
+        CHECK(driver->action("SetHeaterPower", percent) == "");
+        CHECK(driver->action("GetHeaterPower", "") == percent);
+        CHECK(driver->action("SetFanPower", percent) == "");
+        CHECK(driver->action("GetFanPower", "") == percent);
+    }
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1520 `camera_id < 0` becomes `<=` (on SDK id 0 StartExposure skips the
+// retry of the stop a failed exposure left running and starts a second exposure).
+TEST_CASE("Player One Camera Driver - a camera with SDK id 0 retries the stop a failed exposure left running",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_camera_id(0);
+    sdk.set_stop_failure(true);
+    sdk.set_readiness_error(true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->start_exposure(0.001, true);
+    CHECK(exposure_outcome(*driver).find("Player One readiness check failed") == 0);
+
+    require_alpaca_error([&] { driver->start_exposure(0.001, true); }, alpacacore::AlpacaError::DriverException);
+    CHECK(sdk.exposure_start_count() == 1);
+    sdk.set_stop_failure(false);
+    sdk.set_readiness_error(false);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1526 the Disconnect's `sdk_exposure_started_ = false` after a stop assigns
+// true (the cancelled exposure body stops the SDK exposure a second time).
+TEST_CASE("Player One Camera Driver - Disconnect stops a running SDK exposure once", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->start_exposure(10.0, true);
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
+    const int stops_before = sdk.stop_count();
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(sdk.stop_count() == stops_before + 1);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1544 the retried pulse-off's `camera_id = camera_info_.camera_id` assigns
+// 42 (the off goes to camera 42); :1566 `pulse_guiding_.store(false)` is removed (IsPulseGuiding stays true) and :1567
+// `pulse_guide_failure_.clear()` is removed (IsPulseGuiding keeps raising the old failure), seen when the Disconnect
+// is still refused because the exposure stop failed.
+TEST_CASE("Player One Camera Driver - a Disconnect refused by the exposure stop still clears a retried pulse-off",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_has_st4_port(true);
+    sdk.set_pulse_off_failure(true);
+    sdk.set_image_ready(false);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->pulse_guide(0, 1);
+    REQUIRE(wait_until([&] {
+        return alpacacore::test::error_code_of([&] { (void)driver->get_is_pulse_guiding(); }) ==
+               alpacacore::AlpacaError::DriverException;
+    }));
+    driver->start_exposure(10.0, true);
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
+
+    sdk.set_stop_failure(true);
+    sdk.set_pulse_off_failure(false);
+    require_alpaca_error([&] { driver->set_connected(false); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    CHECK(sdk.pulse_off_camera_id() == 17);
+    bool guiding = true;
+    CHECK_NOTHROW(guiding = driver->get_is_pulse_guiding());
+    CHECK_FALSE(guiding);
+
+    sdk.set_stop_failure(false);
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: playerone_camera_driver.cpp:1583 `camera_id >= 0` becomes `>` (a destruction whose Disconnect fails
+// leaves a camera with SDK id 0 open).
+TEST_CASE("Player One Camera Driver - destruction force-closes a camera with SDK id 0",
+          "[playerone][camera][unit][taskclock]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_camera_id(0);
+    sdk.set_image_ready(false);
+    sdk.set_stop_failure(true);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    driver->start_exposure(1.0, true);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));  // the readiness poll
+    REQUIRE_NOTHROW(driver.reset());
+    CHECK(sdk.close_count() == 1);
+    CHECK(sdk.open_refs(0) == 0);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1629 `w - (w % 4)` becomes `+` (an 18-wide sensor at bin 2 reads NumX 10,
+// not 8); :1630 `h - (h % 2)` becomes `+` (NumY 6, not 4) and its `%` becomes `/` (NumY 3).
+TEST_CASE("Player One Camera Driver - a bin change aligns NumX to 4 and NumY to 2 on the binned sensor",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_sensor_size(18, 10);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_bin_x(2);
+    CHECK(driver->get_num_x() == 8);
+    CHECK(driver->get_num_y() == 4);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1634 the bin change's `roi_dirty_ = true` assigns false (the next exposure
+// pushes no frame size to the camera).
+TEST_CASE("Player One Camera Driver - the exposure after a bin change pushes the binned frame size",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    const int sizes = sdk.image_size_set_count();
+    driver->set_bin_x(2);
+    driver->start_exposure(0.001, true);
+    REQUIRE(exposure_outcome(*driver).empty());
+    CHECK(sdk.image_size_set_count() == sizes + 1);
+    CHECK(sdk.last_set_image_size() == std::pair{8, 4});
+    driver->set_connected(false);
+}

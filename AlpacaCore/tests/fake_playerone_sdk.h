@@ -349,10 +349,11 @@ public:
         require_open_locked("pulse_guide_on");
         last_pulse_direction_ = direction;
     }
-    void pulse_guide_off(int, vendor::playerone::PlayerOneGuideDirection) override {
+    void pulse_guide_off(int camera_id, vendor::playerone::PlayerOneGuideDirection) override {
         if (before_call) before_call("pulse_guide_off");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("pulse_guide_off");
+        pulse_off_camera_id_ = camera_id;
         pulse_off_count_.fetch_add(1);
         if (pulse_off_failure_.load()) throw std::runtime_error("scripted pulse-off failure");
     }
@@ -536,6 +537,12 @@ public:
         camera_.is_color = is_color;
         camera_.bayer = bayer;
     }
+    // The default camera's POACameraProperties::maxWidth and maxHeight.
+    void set_sensor_size(int max_width, int max_height) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        camera_.max_width = max_width;
+        camera_.max_height = max_height;
+    }
     // The default camera's POACameraProperties::cameraID.
     void set_camera_id(int camera_id) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -628,6 +635,11 @@ public:
     std::optional<vendor::playerone::PlayerOneGuideDirection> last_pulse_direction() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return last_pulse_direction_;
+    }
+    // The camera id the last pulse_guide_off() was given, nullopt before the first.
+    std::optional<int> pulse_off_camera_id() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return pulse_off_camera_id_;
     }
     int stop_count() const { return stop_count_.load(); }
     int exposure_start_count() const { return exposure_start_count_.load(); }
@@ -752,6 +764,7 @@ private:
     std::string sdk_version_{"fake-playerone-sdk"};
     std::optional<vendor::playerone::PlayerOneGuideDirection> last_pulse_direction_;
     std::optional<int> exposure_camera_id_;
+    std::optional<int> pulse_off_camera_id_;
     std::vector<std::uint8_t> frame_data_ = std::vector<std::uint8_t>(16 * 8 * 2, 0);
     std::atomic<bool> ready_{true};
     std::atomic<bool> ready_on_start_{true};
