@@ -247,11 +247,14 @@ private:
         void stop_slewing() const {
             call([](auto& p) { p.stop_slewing(); });
         }
-        void start_tracking() const {
-            call([](auto& p) { p.start_tracking(); });
-        }
-        void stop_tracking() const {
-            call([](auto& p) { p.stop_tracking(); });
+        void set_tracking(bool tracking) const {
+            call([tracking](auto& p) {
+                if (tracking) {
+                    p.start_tracking();
+                } else {
+                    p.stop_tracking();
+                }
+            });
         }
         void park(bool zero_distance_workaround) const {
             call([&](auto& p) { p.park(zero_distance_workaround); });
@@ -1124,11 +1127,7 @@ public:
         if (tracking) {
             ensure_not_parked_locked("Tracking");
         }
-        if (tracking) {
-            protocol.start_tracking();
-        } else {
-            protocol.stop_tracking();
-        }
+        protocol.set_tracking(tracking);
         write_tracking_locked(tracking);
         stop_verify_restore_tracking_.reset();  // #2762: the client's write wins over a bound stop's pending restore
         if (axis_move_active_primary_ || axis_move_active_secondary_) {
@@ -1569,11 +1568,7 @@ public:
             return;
         }
         const bool desired_tracking = tracking_state_before_move_.value();
-        if (desired_tracking) {
-            wire().start_tracking();
-        } else {
-            wire().stop_tracking();
-        }
+        wire().set_tracking(desired_tracking);
         write_tracking_locked(desired_tracking);
         tracking_state_before_move_.reset();
     }
@@ -2051,11 +2046,7 @@ public:
         request_stop_verify_locked();
         if (restore_tracking.has_value()) {
             try {
-                if (*restore_tracking) {
-                    protocol.start_tracking();
-                } else {
-                    protocol.stop_tracking();
-                }
+                protocol.set_tracking(*restore_tracking);
             } catch (const std::exception& e) {
                 throw_if_link_lost();
                 throw AlpacaException(
@@ -3762,11 +3753,7 @@ private:
         stop_verify_restore_tracking_.reset();
         try {
             const Wire protocol = wire();
-            if (tracking) {
-                protocol.start_tracking();
-            } else {
-                protocol.stop_tracking();
-            }
+            protocol.set_tracking(tracking);
         } catch (const std::exception& e) {
             if (link_lost()) return;
             last_slew_error_ +=
@@ -3993,7 +3980,7 @@ private:
             ALPACA_LOG_INFO("iOptron",
                             "Park slew arrived but mount still reports slewing; sending tracking-off "
                             "to finalize (HAE firmware quirk)");
-            protocol.stop_tracking();
+            protocol.set_tracking(false);
             status = protocol.get_status();
             if (status.is_parked) {
                 park_finalize_pending_ = false;
