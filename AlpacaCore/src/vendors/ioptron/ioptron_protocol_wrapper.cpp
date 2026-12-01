@@ -22,7 +22,6 @@
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <arpa/inet.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netdb.h>
@@ -43,6 +42,7 @@
 #include <ctime>
 #include <filesystem>
 #include <iomanip>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -201,8 +201,8 @@ std::vector<iOptronScanSubnet> get_local_subnets() {
     if (getifaddrs(&ifaddr) != 0) {
         return subnets;
     }
-    ioptron_subnets_from_interfaces(ifaddr, subnets);
-    freeifaddrs(ifaddr);
+    const std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> interfaces(ifaddr, &freeifaddrs);
+    ioptron_subnets_from_interfaces(interfaces.get(), subnets);
     return subnets;
 }
 
@@ -539,16 +539,8 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
         pending.reserve(known_addresses.size());
 
         for (const auto& [host, port] : known_addresses) {
-            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
             if (fd < 0) {
-                continue;
-            }
-
-            // Non-blocking connect for the poll-with-timeout scan; if we can't
-            // set it, connect() would block for the full OS TCP timeout (~127s)
-            // and stall the whole subnet scan, so skip this candidate instead.
-            if (!util::set_nonblocking(fd)) {
-                close(fd);
                 continue;
             }
 
@@ -695,16 +687,8 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
 
             for (std::size_t ci = batch_start; ci < batch_end; ++ci) {
                 const auto& c = candidates[ci];
-                int fd = socket(AF_INET, SOCK_STREAM, 0);
+                const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
                 if (fd < 0) {
-                    continue;
-                }
-
-                // Non-blocking connect for the poll-with-timeout scan; if we
-                // can't set it, connect() would block for the full OS TCP
-                // timeout and stall the scan, so skip this candidate.
-                if (!util::set_nonblocking(fd)) {
-                    close(fd);
                     continue;
                 }
 
@@ -1472,27 +1456,20 @@ void iOptronProtocolWrapper::flush_input() {
 
 // Mount information queries
 MountInfo iOptronProtocolWrapper::get_mount_info() {
-    MountInfo info;
     try {
         std::string response = send_command(":MountInfo", false);
-        info.model_code = response;
-        info.model_name = model_code_to_name(response);
-        info.has_encoder = (response == "0027" || response == "0029" ||
-                            response == "0030" || response == "0032" ||
-                            response == "0034" || response == "0037" ||
-                            response == "0039" || response == "0041" ||
-                            response == "0045" || response == "0047" ||
-                            response == "0049" || response == "0051" ||
-                            response == "0054" || response == "0056" ||
-                            response == "0061" || response == "0063" ||
-                            response == "0065" || response == "0067" ||
-                            response == "0069" || response == "0071" ||
-                            response == "0072" || response == "0121" ||
-                            response == "0122");
+        auto name = model_code_to_name(response);
+        const bool encoder = (response == "0027" || response == "0029" || response == "0030" || response == "0032" ||
+                              response == "0034" || response == "0037" || response == "0039" || response == "0041" ||
+                              response == "0045" || response == "0047" || response == "0049" || response == "0051" ||
+                              response == "0054" || response == "0056" || response == "0061" || response == "0063" ||
+                              response == "0065" || response == "0067" || response == "0069" || response == "0071" ||
+                              response == "0072" || response == "0121" || response == "0122");
+        return {std::move(response), std::move(name), encoder};
     } catch (const std::exception& e) {
         ALPACA_LOG_DEBUG("iOptron", "Mount info unavailable: " + std::string(e.what()));
+        return {};
     }
-    return info;
 }
 
 Position iOptronProtocolWrapper::get_position() {
