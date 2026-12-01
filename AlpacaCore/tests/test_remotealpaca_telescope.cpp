@@ -463,6 +463,89 @@ TEST_CASE("Remote Alpaca Telescope Driver - a CanMoveAxis the upstream refuses t
     CHECK(rig.driver->get_can_move_axis(0));
 }
 
+// Falsified by: remotealpaca_telescope_driver.cpp:316 `answer.value.value_or(false)` replaced with false.
+TEST_CASE("Remote Alpaca Telescope Driver - CanMoveAxis after a Disconnect keeps the last Connect's answers",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->set_connected(false);
+    CHECK(rig.driver->get_can_move_axis(0));
+    CHECK(rig.driver->get_can_move_axis(1));
+    CHECK_FALSE(rig.driver->get_can_move_axis(2));
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:335 `mode < 0` or :344 `system < 0` replaced with `<=`, :344
+// `system > 4` replaced with `>=`, or :353 `s.aperture_area.get()` replaced with 0 or 42.
+TEST_CASE(
+    "Remote Alpaca Telescope Driver - the lowest and highest AlignmentMode and EquatorialSystem and the "
+    "ApertureArea are served",
+    "[remotealpaca][telescope][unit]") {
+    {
+        Rig rig;
+        rig.upstream.set("alignmentmode", "0");
+        rig.upstream.set("equatorialsystem", "0");
+        rig.connect();
+        CHECK(rig.driver->get_alignment_mode() == alpacacore::AlignmentMode::AltAz);
+        CHECK(rig.driver->get_equatorial_system() == alpacacore::EquatorialSystem::Other);
+        CHECK(rig.driver->get_aperture_area() == 0.0269);
+    }
+    Rig rig;
+    rig.upstream.set("equatorialsystem", "4");
+    rig.connect();
+    CHECK(rig.driver->get_equatorial_system() == alpacacore::EquatorialSystem::B1950);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:385 `seconds < 0` replaced with `<=`, or :417 `meters < -300.0`
+// replaced with `<=` or `meters > 10000.0` replaced with `>=`.
+TEST_CASE("Remote Alpaca Telescope Driver - SiteElevation and SlewSettleTime take the ends of their ranges",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    t.set_site_elevation(-300.0);
+    CHECK(t.get_site_elevation() == -300.0);
+    t.set_site_elevation(10000.0);
+    CHECK(t.get_site_elevation() == 10000.0);
+    t.set_slew_settle_time(5);  // the script serves 0 already
+    t.set_slew_settle_time(0);
+    CHECK(t.get_slew_settle_time() == 0);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:408 `util::validate_longitude(degrees)` removed, :417
+// `std::isfinite(meters)` replaced with true, or :463 the Declination `check_guide_rate_arguments` removed.
+TEST_CASE(
+    "Remote Alpaca Telescope Driver - a bad SiteLongitude or SiteElevation or Declination guide rate is "
+    "InvalidValue before NotConnected",
+    "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    auto& t = *rig.driver;
+    require_alpaca_error([&] { t.set_site_longitude(181.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { t.set_site_elevation(nan()); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { t.set_guide_rate({0.003, -0.1}); }, AlpacaError::InvalidValue);
+    CHECK(rig.http.calls() == 0);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:388 `proxy_.require_connected()` or :464 `require_frame()` removed
+// (disconnected: the PUT goes out), or :464, :552 or :575 `require_frame()` removed (faulted: the PUT goes out).
+TEST_CASE(
+    "Remote Alpaca Telescope Driver - SlewSettleTime and GuideRate and UTCDate and SideOfPier writes send "
+    "nothing while disconnected or faulted",
+    "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    auto& t = *rig.driver;
+    require_alpaca_error([&] { t.set_slew_settle_time(3); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { t.set_guide_rate({0.003, 0.002}); }, AlpacaError::NotConnected);
+    CHECK(rig.http.calls() == 0);
+    rig.connect();
+    rig.fault();
+    const std::size_t from = rig.upstream.puts().size();
+    require_alpaca_error([&] { t.set_guide_rate({0.003, 0.002}); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { t.set_utc_date(alpacacore::test::parse_timestamp("2027-01-01T00:00:00.000Z")); },
+                         AlpacaError::DriverException);
+    require_alpaca_error([&] { t.set_side_of_pier(1); }, AlpacaError::DriverException);
+    CHECK(rig.puts_from(from).empty());
+}
+
 // #2923: a mount that moves at the rate offsets it took. The scripted RightAscension and Declination follow the fake
 // task clock: they are set before each upstream call is answered, from the position at `since` plus the rates times
 // the task-clock seconds since then. Declared before the Rig, so it outlives the hook the Rig's script holds.
@@ -1297,6 +1380,56 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - a stop or AbortSlew with no reply 
         CHECK(stop_steps_until_raised(rig, 40) >= 0);
         CHECK_FALSE(rig.upstream.axis_moving(0));
     }
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:606 `cap->cancel()` removed (the pre-abort cap is left in place by
+// the refused start, and stops the axis at its deadline).
+TEST_CASE("Remote Alpaca Telescope MoveAxis - an AbortSlew cancels the cap so a later refused cap start leaves none",
+          "[remotealpaca][telescope][goto-safety]") {
+    int spawns = 0;
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    remote::set_move_axis_cap_spawn_for_testing(t, [&spawns](std::function<void()> f) -> std::thread {
+        if (spawns++ == 0) return std::thread(std::move(f));
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    t.move_axis(1, 1.0);
+    t.abort_slew();
+    require_alpaca_error([&] { t.move_axis(1, 1.0); }, AlpacaError::DriverException);
+    const std::size_t from = rig.upstream.puts().size();
+    run_to_cap(rig);
+    for (int i = 0; i < 8; ++i) rig.poll(alpacacore::util::kStopVerifyPollInterval);
+    CHECK(rig.puts_from(from).empty());
+    CHECK(error_code_of([&] { (void)t.get_slewing(); }) == 0);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:608 `driver_motion_ = false` replaced with true (the loss then owes
+// a second abortslew).
+TEST_CASE("Remote Alpaca Telescope link loss - a loss after an AbortSlew and before any poll owes no relink stop",
+          "[remotealpaca][telescope][goto-safety]") {
+    Rig rig;
+    rig.upstream.hold_motion(true);
+    rig.connect();
+    rig.driver->slew_to_coordinates_async(10.0, 10.0);
+    rig.driver->abort_slew();
+    rig.lose();
+    rig.connect();
+    CHECK(rig.upstream.calls("abortslew") == 1);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:610 `motion_error_.clear()` removed (Slewing keeps the cap's
+// DriverException).
+TEST_CASE("Remote Alpaca Telescope MoveAxis - an AbortSlew after a cap fired ends the kept outcome",
+          "[remotealpaca][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    t.move_axis(0, 2.0);
+    run_to_cap(rig);
+    REQUIRE(stop_steps_until_raised(rig, 40) >= 0);
+    t.abort_slew();
+    CHECK(error_code_of([&] { (void)t.get_slewing(); }) == 0);
 }
 
 TEST_CASE("Remote Alpaca Telescope Disconnect - a jog still running is stopped, and a stop with no reply is owed",
