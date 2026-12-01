@@ -1322,6 +1322,12 @@ jobs:
         # here a change to when it opens or closes an issue fails the PR.
         run: python3 scripts/scheduled_run_issue.py --self-test
 
+      - name: Docs drift - Self-test the mutation survivor comparison
+        if: ${{ !cancelled() }}
+        # mutation-weekly.yml runs it only once a week; here a change to how it
+        # keys or counts survivors fails the PR that makes it.
+        run: python3 -I scripts/mutation_survivors.py --self-test
+
       - name: Docs drift - Self-test the issue label checker
         if: ${{ !cancelled() }}
         # issue-labels.yml runs it on issue events only; here a change to which

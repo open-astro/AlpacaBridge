@@ -173,6 +173,10 @@ author must do. Read the docstring before changing a gate.
   files, relative links offline and then `http(s)` links, Mondays and on dispatch only; a host it
   cannot check goes in `.lycheeignore` with a reason line. `scheduled-failure.yml` watches it by
   workflow name, so its failure shows as one tracked issue.
+- **Weekly mutation testing** (`.github/workflows/mutation-weekly.yml`, issue #2959): Mull on each driver
+  that has a baseline in `scripts/mutation_baselines/`, one matrix row per driver; `scripts/mutation_survivors.py`
+  fails only on a survivor the baseline does not accept. A new driver row needs its triaged baseline in the same PR
+  (docs/development.md, "Mutation testing with Mull"). `scheduled-failure.yml` watches it by workflow name.
 - **Daily APT install check** (`.github/workflows/apt-install-check.yml`, issue #1360): in a
   `debian:trixie` container it runs the install commands cut out of README.md's Installation
   section (never copied into the workflow), compares the installed version with the newest stable
