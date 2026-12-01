@@ -388,6 +388,12 @@ TEST_CASE("SkyWatcher async - a park still running at the 300 s slew budget gets
     REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(10000)));
     // Dec stalls, running in goto mode without moving until a stop clears it.
     mount.set_axis_running(2, true, /*speed_mode=*/false);
+    mount.reject_instant_stop(1, 1);
+    const int stops = mount.frames_seen('L');
+    REQUIRE(run_clock_until(clock, [&] { return mount.frames_seen('L') > stops; }, std::chrono::milliseconds(320000)));
+    // No clock advance here: observe the first stop attempt before the verifier can retry.
+    REQUIRE(mount.wait_for_frames('L', stops + 2, kRendezvous));
+    CHECK_FALSE(mount.axis_running(2));
     std::string message;
     REQUIRE(run_clock_until(
         clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; },
@@ -1065,14 +1071,18 @@ TEST_CASE("SkyWatcher async - an Unpark stop the board refused is owed to the ne
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
-    mount.jump_axis_degrees(1, 45.0);  // away from the park position, so the park slew moves RA
+    mount.jump_axis_degrees(1, 45.0);
+    mount.jump_axis_degrees(2, 20.0);
     sw::set_status_poll_paused_for_testing(*driver, true);
     REQUIRE_NOTHROW(driver->park());
-    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(5000)));
-    mount.ignore_instant_stops(1, 10);  // the cancelled body's ":L": acked, RA runs on
-    mount.reject_ramped_stops(1, 10);   // Unpark's ":K" throws
+    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1) && mount.axis_running(2); },
+                            std::chrono::milliseconds(5000)));
+    mount.ignore_instant_stops(1, 10);  // keep both axes moving until Unpark's own ramped stops
+    mount.ignore_instant_stops(2, 10);
+    mount.reject_ramped_stops(1, 10);
     driver->unpark();
     REQUIRE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
     reconnect_through_refused_disconnect_stop(*driver, mount);
     CHECK_FALSE(mount.axis_running(1));
     driver->set_connected(false);

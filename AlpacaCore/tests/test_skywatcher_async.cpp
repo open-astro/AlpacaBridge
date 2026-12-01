@@ -4845,7 +4845,7 @@ TEST_CASE("SkyWatcher async - a refused slew start whose stop throws a non-stand
                              alpacacore::AlpacaError::DriverException);
     }
     CHECK(thrown.load());
-    CHECK(mount.frames_seen('L') == instant_stops + 1);  // the throw ended the stop before Dec's
+    CHECK(mount.frames_seen('L') == instant_stops + 2);  // RA's exception still leaves Dec its own stop
     CHECK_FALSE(driver->get_tracking());
     driver->set_connected(false);
 }
@@ -6643,6 +6643,7 @@ TEST_CASE("SkyWatcher async - a Park or FindHome body a disconnect cancels stops
     sw::set_stopped_body_wake_hook_for_testing(*driver, [&] {
         if (thrown.fetch_add(1) == 0) throw 7;
     });
+    mount.reject_instant_stop(1, 1);  // the cancelled body must still send Dec its instant stop
     const int instant_stops = mount.frames_seen('L');
     driver->set_connected(false);
     sw::set_stopped_body_wake_hook_for_testing(*driver, {});
