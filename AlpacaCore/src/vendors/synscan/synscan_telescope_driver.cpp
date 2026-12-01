@@ -4624,41 +4624,34 @@ private:
         }
     }
 
-    // Both coordinate systems claim the same slew state before dispatch and publish a successful GOTO only
-    // if the same caller still owns it after the unlocked wire exchange (decisions 0006 and 0022).
-    template <typename Owns, typename Send>
-    bool dispatch_position_goto_locked(std::unique_lock<std::mutex>& lock, Owns&& owns, Send&& send, bool altaz,
-                                       bool ends_slewing) {
-        if (!owns()) {
-            return false;
-        }
-        record_goto_origin_locked(altaz);
-        drop_poll_in_flight_locked();
-        set_slewing_locked(true);
-        // A fresh initiator must not report the previous GOTO's error (#575).
-        last_slew_error_.clear();
-        slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
-        position_override_until_ = util::TaskClock::clock::time_point::min();
-        guide_position_valid_ = false;
-        if (!send_goto_in_turn_locked(lock, owns, std::forward<Send>(send), ends_slewing) || !owns()) {
-            return false;
-        }
-        parked_ = false;
-        at_home_ = false;
-        return true;
-    }
-
+    // The GOTO is sent in its wire turn with mutex_ released (`lock` is held on entry and on return). `owns` says the
+    // caller still owns the slew, at the start and again at the turn: a caller superseded meanwhile sends nothing and
+    // leaves the target and the flags to the operation that replaced it.
+    // `ends_slewing`: see send_goto_in_turn_locked().
     template <typename Owns>
     void do_slew_to_coordinates_locked(double ra, double dec, std::unique_lock<std::mutex>& lock, Owns&& owns,
                                        bool ends_slewing) {
         util::validate_ra_dec(ra, dec, "SlewToCoordinates");
-        const int bits = use_precise_commands_ ? 24 : 16;
-        const uint32_t ra_raw = encode_ra_raw(ra, bits);
-        const uint32_t dec_raw = encode_angle(dec, bits);
-        const auto send = [&] {
-            SynScanProtocolWrapper::instance().goto_ra_dec_raw(ra_raw, dec_raw, use_precise_commands_);
-        };
-        if (!dispatch_position_goto_locked(lock, owns, send, /*altaz=*/false, ends_slewing)) {
+        if (!owns()) {
+            return;
+        }
+        auto& protocol = SynScanProtocolWrapper::instance();
+        int bits = use_precise_commands_ ? 24 : 16;
+        uint32_t ra_raw = encode_ra_raw(ra, bits);
+        uint32_t dec_raw = encode_angle(dec, bits);
+        record_goto_origin_locked(false);
+        drop_poll_in_flight_locked();
+        set_slewing_locked(true);
+        // open-astro#575: a fresh initiator is a clean start -- a client
+        // that retries a rejected goto (even via the blocking
+        // SlewToCoordinates) must not be told the OLD goto failed.
+        last_slew_error_.clear();
+        slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
+        position_override_until_ = util::TaskClock::clock::time_point::min();
+        guide_position_valid_ = false;
+        if (!send_goto_in_turn_locked(
+                lock, owns, [&] { protocol.goto_ra_dec_raw(ra_raw, dec_raw, use_precise_commands_); }, ends_slewing) ||
+            !owns()) {
             return;
         }
         target_ra_hours_ = ra;
@@ -4668,18 +4661,34 @@ private:
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
         cancel_move_axis_caps_locked();
+        parked_ = false;
+        at_home_ = false;
     }
 
-    // A failed Park dispatch leaves Slewing to the verified stop in fail_park_locked.
+    // Park's Alt-Az dispatch: a failed send clears the window only (see send_goto_in_turn_locked()).
     template <typename Owns>
     void do_slew_to_altaz_locked(double altitude, double azimuth, std::unique_lock<std::mutex>& lock, Owns&& owns) {
-        const int bits = use_precise_commands_ ? 24 : 16;
-        const uint32_t az_raw = encode_angle(azimuth, bits);
-        const uint32_t alt_raw = encode_angle(altitude, bits);
-        const auto send = [&] {
-            SynScanProtocolWrapper::instance().goto_alt_az_raw(az_raw, alt_raw, use_precise_commands_);
-        };
-        dispatch_position_goto_locked(lock, owns, send, /*altaz=*/true, /*ends_slewing=*/false);
+        if (!owns()) {
+            return;
+        }
+        auto& protocol = SynScanProtocolWrapper::instance();
+        int bits = use_precise_commands_ ? 24 : 16;
+        uint32_t az_raw = encode_angle(azimuth, bits);
+        uint32_t alt_raw = encode_angle(altitude, bits);
+        record_goto_origin_locked(true);
+        drop_poll_in_flight_locked();
+        set_slewing_locked(true);
+        last_slew_error_.clear();
+        slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
+        position_override_until_ = util::TaskClock::clock::time_point::min();
+        guide_position_valid_ = false;
+        if (!send_goto_in_turn_locked(
+                lock, owns, [&] { protocol.goto_alt_az_raw(az_raw, alt_raw, use_precise_commands_); }, false) ||
+            !owns()) {
+            return;
+        }
+        parked_ = false;
+        at_home_ = false;
     }
 
     // Poll for slew completion, RELEASING the driver mutex around every sleep
