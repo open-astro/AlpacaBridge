@@ -92,6 +92,9 @@ public:
     int listener_fd_for_test() const { return static_cast<int>(server_fd_.load()); }
 
 #ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+    // Install before stop() to schedule a restart between its stopped read and thread reap.
+    void set_before_stopped_reap_for_test(std::function<void()> hook) { before_stopped_reap_ = std::move(hook); }
+
     // Test-only: shorten the per-response send deadline (120 s, or the
     // serialized header/body size at 64 KiB/s when longer), the send
     // no-progress bound (30 s when `stall` is above zero) and, when
@@ -327,7 +330,7 @@ private:
     // are erased.
     std::mutex per_ip_mutex_;
     std::unordered_map<std::string, std::size_t> per_ip_connections_;
-    // Per-response send deadline override; zero means kSendDeadlineSeconds
+    // Per-response send deadline override; zero means kSendDeadline
     // (server.cpp). Only the test hook sets it.
     std::chrono::milliseconds send_deadline_{0};
     // Send no-progress override; zero means kSocketTimeoutSeconds.
@@ -339,6 +342,10 @@ private:
     // Header-phase deadline override; zero means kHeaderDeadlineSeconds
     // (server.cpp). Only the test hook sets it.
     std::chrono::milliseconds header_deadline_{0};
+
+#ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+    std::function<void()> before_stopped_reap_;
+#endif
 
     void run_server();
     void reactor_loop();
