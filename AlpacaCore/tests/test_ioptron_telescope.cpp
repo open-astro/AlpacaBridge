@@ -4763,6 +4763,30 @@ TEST_CASE("iOptron reports a failed Unpark or post-abort tracking write while ke
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron Slewing keeps an unknown asynchronous dispatch failure until a replacement GOTO succeeds",
+          "[ioptron][telescope][unit][fake][async-motion]") {
+    FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(0, [](const std::string& command) {
+        if (command.starts_with(":SRA")) throw 7;
+        return false;
+    });
+    fault.arm();
+    driver->slew_to_coordinates_async(12.0, 20.0);
+    const std::string expected = "SlewToCoordinatesAsync failed with an unknown error";
+    REQUIRE(wait_until([&] { return contains(slewing_failure(*driver), expected); }));
+    CHECK(contains(slewing_failure(*driver), expected));
+    CHECK(mount.count(":MS1#") == 0);
+    CHECK(driver->get_connected());
+    fault.disarm();
+    driver->slew_to_coordinates_async(12.0, 20.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    CHECK(slewing_failure(*driver).empty());
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron AbortSlew keeps a refused stop verifier visible to Slewing until reconnect",
           "[ioptron][telescope][unit][fake][stop-verify-spawn]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
