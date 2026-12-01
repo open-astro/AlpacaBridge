@@ -511,6 +511,16 @@ endif()
 include(${Catch2_DIR}/Catch.cmake)
 catch_discover_tests(alpacacore_tests)
 
+if(TARGET alpacacore_ioptron)
+    add_executable(alpacacore_iguider_v4l2_tests
+        test_iguider_v4l2_wrapper.cpp
+        ${AlpacaCore_SOURCE_DIR}/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp)
+    target_link_libraries(alpacacore_iguider_v4l2_tests PRIVATE alpacacore ${CATCH2_MAIN_TARGET})
+    target_link_options(alpacacore_iguider_v4l2_tests PRIVATE
+        "LINKER:--wrap=open,--wrap=ioctl,--wrap=close,--wrap=mmap,--wrap=munmap,--wrap=poll")
+    catch_discover_tests(alpacacore_iguider_v4l2_tests)
+endif()
+
 # A vendor's SDK wrappers over a fake of its C library (testing instructions, #2878): the wrapper sources and SDK
 # headers the vendor target publishes (ALPACACORE_SDK_WRAPPER_SOURCES, ALPACACORE_SDK_INCLUDE_DIRS), compiled again
 # with the fake and its cases into <vendor target>_c_api_tests. No vendor library is linked, so the fake's C symbols
@@ -553,4 +563,9 @@ endif()
 
 if(TARGET alpacacore_altair)
     alpacacore_add_fake_c_api_tests(alpacacore_altair fake_altaircam_c_api.cpp test_altair_c_api_wrappers.cpp)
+endif()
+
+if(TARGET alpacacore_gphoto)
+    alpacacore_add_fake_c_api_tests(alpacacore_gphoto fake_gphoto_c_api.cpp test_gphoto_c_api_wrapper.cpp)
+    target_link_options(alpacacore_gphoto_c_api_tests PRIVATE "LINKER:--wrap=nanosleep,--wrap=_Znwm")
 endif()
