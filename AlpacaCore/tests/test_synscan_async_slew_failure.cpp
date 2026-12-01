@@ -3265,7 +3265,6 @@ bool is_stop_command(const std::string& command) {
 
 }  // namespace
 
-// #2263: a MoveAxis whose rate command fails on a live link still keeps the slew error a refused GOTO stored.
 TEST_CASE("SynScan - lost transport during an unstarted or timed-out GOTO stop stays NotConnected",
           "[synscan][telescope][goto-safety][send-fault]") {
     const bool never_started = GENERATE(false, true);
@@ -3303,6 +3302,7 @@ TEST_CASE("SynScan - lost transport during an unstarted or timed-out GOTO stop s
     driver->set_connected(false);
 }
 
+// #2263: a MoveAxis whose rate command fails on a live link still keeps the slew error a refused GOTO stored.
 TEST_CASE("SynScan MoveAxis - a dispatch whose send fails on a live link preserves a stored slew error",
           "[synscan][telescope][async][slewfailure][send-fault]") {
     auto st = make_handset();

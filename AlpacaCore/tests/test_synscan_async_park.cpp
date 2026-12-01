@@ -1356,7 +1356,6 @@ TEST_CASE("SynScan - a park that misses by 49 arcmin twice fails", "[park][synsc
     driver->set_connected(false);
 }
 
-// An AZ GOTO mount parks in alt/az: the check compares the alt/az reply with the saved azimuth and altitude.
 TEST_CASE("SynScan Park - overtaking an alt-az GOTO before its wire turn or during its reply",
           "[park][synscan][telescope]") {
     const bool before_send = GENERATE(false, true);
@@ -1397,6 +1396,7 @@ TEST_CASE("SynScan Park - overtaking an alt-az GOTO before its wire turn or duri
     CHECK(handset->command_count('M') == 1);
 }
 
+// An AZ GOTO mount parks in alt/az: the check compares the alt/az reply with the saved azimuth and altitude.
 TEST_CASE("SynScan - an alt-az park the mount does not reach fails and one it reaches parks", "[park][synscan]") {
     for (const bool moves : {false, true}) {
         alpacacore::test::FakeTaskClock clock;
