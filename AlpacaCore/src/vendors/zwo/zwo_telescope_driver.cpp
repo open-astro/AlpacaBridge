@@ -3886,12 +3886,12 @@ private:
     // of the stored failure (clear_last_slew_error_locked(): a new initiator, AbortSlew, a connect or a disconnect)
     // ends it. A stop alone (Sync, SetPark, MoveAxis(axis, 0)) does not: a ":Q" after it stops nothing new.
 
-    void request_stop_verify_locked() { stop_verify_pending_ = stop_verify_epoch_; }
+    void request_stop_verify_locked() { stop_verify_pending_ = true; }
 
     // The epoch a body owns moves on, so a body started late owns nothing. cancel() never blocks, so mutex_ may be
     // held.
     void end_stop_verify_locked() {
-        stop_verify_pending_.reset();
+        stop_verify_pending_ = false;
         ++stop_verify_epoch_;
         stop_verify_slot_.cancel();
     }
@@ -3905,9 +3905,8 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!stop_verify_pending_ || !connected_.load()) return;
-                epoch = *stop_verify_pending_;
-                stop_verify_pending_.reset();
-                if (epoch != stop_verify_epoch_) return;
+                epoch = stop_verify_epoch_;
+                stop_verify_pending_ = false;
             }
             if (stop_verify_hook_) stop_verify_hook_("before_start");  // test seam, no lock held
             stop_verify_slot_.start([this, epoch](util::OperationContext& ctx) { run_stop_verify(ctx, epoch); });
@@ -4296,9 +4295,9 @@ private:
     mutable std::optional<std::chrono::steady_clock::time_point> goto_accepted_at_;
     double goto_bound_ra_ = 0.0;
     double goto_bound_dec_ = 0.0;
-    // #2966: the motion epoch of a stop whose check was asked for and not yet started (request_stop_verify_locked()),
-    // and the epoch a stop check owns; every claim, stop and clear of the stored failure moves it on. Under mutex_.
-    std::optional<std::uint64_t> stop_verify_pending_;
+    // #2966: a pending stop check belongs to the current epoch. Ending the epoch clears the request under the
+    // same mutex. A started worker keeps its captured epoch and checks it before each exchange.
+    bool stop_verify_pending_ = false;
     std::uint64_t stop_verify_epoch_ = 0;
     // A link that dropped while a GOTO or a MoveAxis ran: the next connect stops the mount first (#2396 AB-9).
     mutable bool relink_stop_pending_ = false;
