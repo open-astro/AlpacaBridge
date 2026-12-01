@@ -3489,6 +3489,9 @@ public:
         pulse_ops_[0].set_spawn_for_testing(spawn);
         pulse_ops_[1].set_spawn_for_testing(std::move(spawn));
     }
+    void set_clock_resync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        clock_resync_.set_spawn_for_testing(std::move(spawn));
+    }
     void set_pulse_start_hook_for_testing(std::function<void(int)> hook) { pulse_start_hook_ = std::move(hook); }
 
     // Forward the module's seams (util::PolledState::pause_for_testing / poll_now_for_testing). A paused poll waits its
@@ -5491,6 +5494,13 @@ void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thre
 void set_pulse_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
         synscan->set_pulse_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
+                                        std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
+        synscan->set_clock_resync_spawn_for_testing(std::move(spawn));
     }
 }
 
