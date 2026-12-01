@@ -9798,27 +9798,35 @@ TEST_CASE("SkyWatcher async - SyncToTarget and the synchronous SlewToTarget use 
     driver->set_connected(false);
 }
 
-// #2889 (#2942): a Park body that starts after an AbortSlew cancelled it sends nothing: the abort owned the end of
-// the park. The body is held at its thread start until the abort has returned.
+// Hold the worker until AbortSlew returns. Its cancellation must prevent either command from sending a GOTO.
 TEST_CASE("SkyWatcher slot - a Park body cancelled before it starts sends no goto", "[skywatcher][async][slot]") {
     SlotGate gate;
+    std::promise<void> finished;
+    auto done = finished.get_future();
     FakeTaskClock clock;
-    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    FakeSkyWatcherMount mount(FakeMountProfile::eqm35_pro(), clock);  // FindHome goes to the power-on index.
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
-    mount.jump_axis_degrees(2, 20.0);  // away from the park position, so a park that ran would goto
+    mount.jump_axis_degrees(2, 20.0);
     gate.close();
-    sw::set_slew_spawn_for_testing(*driver, gate.spawn());
-    driver->park();
+    sw::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return gate.spawn()([&, body = std::move(body)] {
+            body();
+            finished.set_value();
+        });
+    });
+    SECTION("Park") { driver->park(); }
+    SECTION("FindHome") { driver->find_home(); }
     driver->abort_slew();
     const std::size_t sent = mount.motion_log().size();
     gate.release();
-    driver->set_connected(false);  // joins the released body
+    const bool returned = done.wait_for(kRendezvous) == std::future_status::ready;
     const auto log = mount.motion_log();
     CHECK(std::none_of(log.begin() + static_cast<std::ptrdiff_t>(sent), log.end(), [](const std::string& frame) {
         return frame.rfind(":S", 0) == 0 || frame.rfind(":G", 0) == 0;
     }));
-    driver->set_connected(true);
+    CHECK(returned);
+    CHECK_FALSE(driver->get_at_home());
     CHECK_FALSE(driver->get_at_park());
     driver->set_connected(false);
 }
