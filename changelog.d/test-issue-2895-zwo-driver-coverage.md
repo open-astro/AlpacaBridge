@@ -1,8 +1,9 @@
-### Added (tests)
-
-- Cover AM mount discovery on serial and Wi-Fi, reply parsing, transport loss, guide pulse limits, and telescope motion and time reporting. The mount tests use pseudo-terminals and loopback sockets.
-- Cover ASI camera sensor patterns and readout controls, accessory discovery and link failures for EAF focusers, EFW wheels and CAA rotators, dew heater SDK errors, and ASIAIR Plus PWM write failures. These tests use fake devices. (#2895)
-
 ### Fixed
 
-- ZWO ASI cameras now report InvalidValue for a malformed guide pulse even when disconnected or when the camera has no ST4 guide port. Valid pulses keep the existing connection and capability checks. (#2895)
+- ZWO ASI cameras report InvalidValue for malformed guide pulses even when disconnected or when the camera has no ST4 guide port. (#2895)
+- ASI camera geometry retains the last accepted bin, size and position when SDK writes fail. The next exposure restores the sensor window before capture. Very large sensor dimensions are checked before padding a region or allocating an SDK download buffer. (#2895)
+
+### Added (tests)
+
+- Cover AM mount discovery over serial and Wi-Fi, disconnection during a reply, clock and site synchronization, guide pulses, motion deadlines, and reconnect handling. The tests use pseudo-terminals and loopback sockets. (#2895)
+- Cover ASI camera sensor formats, device identity and SDK failures, accessory discovery and link handling for EAF focusers, EFW wheels, CAA rotators, and dew heaters, and ASIAIR Plus PWM write failures. The tests use simulated devices. (#2895)
