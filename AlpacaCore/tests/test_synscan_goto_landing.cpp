@@ -1678,7 +1678,10 @@ TEST_CASE("SynScan GOTO landing - AbortSlew before or after a repeat dispatch pr
     driver->slew_to_coordinates_async(kTargetRa, kTargetDec);
     const auto deadline = Clock::now() + kRealLimit;
     const auto ready = [&] { return before_dispatch ? first_repeat.load() : st->goto_count.load() == 2; };
-    while (!ready() && Clock::now() < deadline) step_virtual(clock, 1, idle);
+    while (!ready() && Clock::now() < deadline) {
+        // The wire-turn latch holds the woken worker. Waiting for it to park again would exhaust the latch.
+        if (clock.wait_for_waiter_other_than(idle, std::chrono::milliseconds(10))) clock.advance(kVirtualStep);
+    }
     REQUIRE(ready());
     run_virtual_on_own_thread(clock, [&] { driver->abort_slew(); });
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});

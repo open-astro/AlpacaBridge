@@ -3294,7 +3294,7 @@ TEST_CASE("SynScan deadline - AbortSlew taking over the timeout stop keeps its c
     st->land_on_goto = !never_started;
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
-    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    // The 120 s deadline spans the 30 s link freshness bound; the poll keeps serving fresh frames.
     alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
         return std::thread([&, body = std::move(body)] {
             body_id = std::this_thread::get_id();
