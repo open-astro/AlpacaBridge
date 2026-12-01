@@ -24,6 +24,7 @@
 
 #ifdef FAKE_CONFORMU_REMOTEALPACA
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/vendor/remotealpaca/remotealpaca_filterwheel_driver.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_safetymonitor_driver.h>
 
@@ -48,7 +49,10 @@ namespace alpacacore::test::conformu {
 // real task clock at the default period.
 template <AlpacaUpstreamScript::Kind kind>
 inline FakeHttpClient& remotealpaca_upstream() {
-    static AlpacaUpstreamScript upstream(kind);  // first, so it outlives the client whose responder calls it
+    static AlpacaUpstreamScript upstream(kind,
+                                         kind == AlpacaUpstreamScript::Kind::FilterWheel
+                                             ? &util::default_task_clock()
+                                             : nullptr);  // first, so it outlives the client whose responder calls it
     static FakeHttpClient http;
     static const bool installed = [] {
         upstream.install(http);
@@ -71,6 +75,14 @@ inline std::unique_ptr<SafetyMonitorDriver> make_remotealpaca_safetymonitor(int 
     config.port = 32323;
     return vendor::remotealpaca::create_remotealpaca_safetymonitor(
         device_number, config, remotealpaca_upstream<AlpacaUpstreamScript::Kind::SafetyMonitor>().client(), {},
+        util::default_task_clock());
+}
+inline std::unique_ptr<FilterWheelDriver> make_remotealpaca_filterwheel(int device_number) {
+    vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 32323;
+    return vendor::remotealpaca::create_remotealpaca_filterwheel(
+        device_number, config, remotealpaca_upstream<AlpacaUpstreamScript::Kind::FilterWheel>().client(), {},
         util::default_task_clock());
 }
 #endif
