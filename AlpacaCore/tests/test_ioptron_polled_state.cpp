@@ -897,6 +897,26 @@ TEST_CASE("iOptron polled state - DestinationSideOfPier with no site throws Inva
     CHECK(mount.dec_degrees() == dec);
 }
 
+TEST_CASE("iOptron refuses an impossible site at connect and recovers when the mount corrects it",
+          "[ioptron][telescope][polled][invalid-site-on-connect]") {
+    auto rig = make_tcp_rig();
+    auto& mount = rig.fake();
+    SECTION("latitude north of the pole") { mount.set_gps(2, 91.0, 30.0); }
+    SECTION("longitude beyond the antimeridian") { mount.set_gps(2, 45.0, 181.0); }
+    static_cast<void>(rig.connect());
+    auto& driver = rig.driver();
+    REQUIRE(driver.get_connected());
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_site_latitude(); }, AlpacaError::DriverException);
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_site_longitude(); }, AlpacaError::DriverException);
+    alpacacore::test::require_alpaca_error([&] { (void)driver.get_destination_side_of_pier(12.0, 20.0); },
+                                           AlpacaError::InvalidOperation);
+    alpacacore::test::require_alpaca_error([&] { (void)driver.action("gps_status", ""); },
+                                           AlpacaError::DriverException);
+    mount.set_gps(2, -33.0, 151.0);
+    CHECK(driver.get_site_latitude() == Catch::Approx(-33.0));
+    CHECK(driver.get_site_longitude() == Catch::Approx(151.0));
+}
+
 TEST_CASE("iOptron site refresh retains both stored coordinates until the next retry after a bad reply",
           "[ioptron][telescope][polled]") {
     auto rig = make_tcp_rig();
