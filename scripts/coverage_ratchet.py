@@ -162,8 +162,11 @@ def summary(findings, base_label, mode):
 
 
 def annotation(f, level):
-    first = (f["lost"] or f["new_uncovered"] or [1])[0]
-    return "::%s file=%s,line=%d,title=Coverage ratchet::%s %s" % (level, f["file"], first, f["file"], describe(f))
+    lines = f["lost"] or f["new_uncovered"]
+    location = "file=%s" % f["file"]
+    if lines:
+        location += ",line=%d" % lines[0]
+    return "::%s %s,title=Coverage ratchet::%s %s" % (level, location, f["file"], describe(f))
 
 
 # --- base lookup -------------------------------------------------------------
@@ -358,6 +361,7 @@ def self_test():
     check("an old stable summary catches a dropped line by its exact counts",
           run(dropped, legacy, "stable", "fail", out=out) == 1
           and "missed lines grew from 1 to 2 (3/4 covered before, 2/4 now)" in out.getvalue()
+          and "::error file=a.cpp,title=Coverage ratchet" in out.getvalue()
           and "no longer run: lines" not in out.getvalue())
     check("a raise against an old stable summary passes", run(raised, legacy, "stable", "fail", out=io.StringIO()) == 0)
     out = io.StringIO()
