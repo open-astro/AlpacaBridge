@@ -1995,16 +1995,11 @@ public:
             return;
         }
         auto& protocol = protocol_;
-        try {
-            if (protocol.get_status().mode == MountMode::AltAzimuth) {
-                throw AlpacaException(
-                    "Park is only supported by the mount in equatorial (GEM) mode",
-                    AlpacaError::InvalidOperation);
-            }
-        } catch (const AlpacaException&) {
-            throw;
-        } catch (const std::exception&) {
-            // Continue: older firmware may not expose mode flags consistently.
+        // Older firmware can omit both mode flags: get_status() returns Unknown in that case.
+        // An exception means there was no usable read on which to authorize this motion.
+        if (protocol.get_status().mode == MountMode::AltAzimuth) {
+            throw AlpacaException("Park is only supported by the mount in equatorial (GEM) mode",
+                                  AlpacaError::InvalidOperation);
         }
         bump_motion_epoch();  // open-astro#1925: before ":Td" and ":hP", after the no-op and AltAz returns
         // open-astro#2097: an AM5 on firmware 1.8.8 ignores ":hP#" while tracking is on (rig: no motion for 30 s, then
