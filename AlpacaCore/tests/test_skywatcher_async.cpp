@@ -9755,3 +9755,25 @@ TEST_CASE("SkyWatcher async - a second FindHome or Park changes nothing", "[skyw
     }
     driver->set_connected(false);
 }
+
+TEST_CASE("SkyWatcher duty - a short Dec pulse releases its claim before the burst stop is due",
+          "[skywatcher][async][duty]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    mount.jump_axis_degrees(2, 45.0);
+    driver->set_declination_rate(0.2);  // roughly 2.2 seconds on, followed by a rest until 3 seconds
+    REQUIRE(wait_until([&] { return mount.axis_running(2); }, kRendezvous));
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));
+    driver->pulse_guide(0, 100);
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter + 2, kRendezvous));
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, 500ms));
+    const int stops_after_pulse = mount.stop_count(2);
+    REQUIRE(advance_through(clock, 2400ms));
+    CHECK(mount.stop_count(2) == stops_after_pulse + 1);
+    CHECK_FALSE(mount.axis_running(2));
+    driver->set_declination_rate(0.0);
+    driver->set_connected(false);
+}
