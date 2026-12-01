@@ -3366,6 +3366,28 @@ TEST_CASE("SkyWatcher async - sub-floor DeclinationRate duty-cycles the axis", "
     driver->set_connected(false);
 }
 
+TEST_CASE("SkyWatcher AbortSlew resumes a sub-floor Dec tracking burst as soon as a jog ends",
+          "[skywatcher][async][duty][abort]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_declination_rate(0.1);
+    REQUIRE(wait_until([&] { return mount.axis_running(2); }, kRendezvous));
+    const int first_burst = mount.start_count(2);
+    REQUIRE(run_clock_until(clock, [&] { return !mount.axis_running(2); }, 1800ms));
+    REQUIRE(mount.start_count(2) == first_burst);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    const int with_jog = mount.start_count(2);
+    driver->abort_slew();
+    REQUIRE(driver->get_tracking());
+    CHECK(wait_until([&] { return mount.start_count(2) > with_jog; }, kRendezvous));
+    CHECK(mount.axis_running(2));
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - duty burst end does not truncate a concurrent Dec pulse", "[skywatcher][async]") {
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
