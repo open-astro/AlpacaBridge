@@ -70,9 +70,10 @@ public:
     // instead of retrying. It is view-only:
     // start(), start_async() and stop() keep testing the raw running_, so the
     // !running_ reap-only path and the idempotency early-returns are unchanged.
+    // listener_failed_ drops it when the accept loop ended on its own.
     bool is_running() const {
         const std::uint64_t epoch = restart_epoch_.load();
-        const bool running = running_.load();
+        const bool running = running_.load() && !listener_failed_.load();
         return (epoch & 1U) != 0 || restart_epoch_.load() != epoch || running;
     }
 
@@ -137,13 +138,53 @@ public:
     // over across a re-install.
     Router& router_for_test() { return router_; }
 
+    // The system calls and the clock the server uses where a test must fail a
+    // call or move time (issue #2897), one field per call with that call's own
+    // signature. The defaults are the real functions and steady_clock, so
+    // Server(config) makes exactly the calls it made before the table existed.
+    // A test passes a table whose fields wrap the real ones. Calls no test
+    // needs to fail stay direct: fcntl, shutdown, close, the wake pipe's drain
+    // read, the reactor's non-blocking drain recv and every send. The response
+    // send deadline and the RTC probe timer keep steady_clock, since
+    // socket_send_allv and the condition variable measure against it.
+    struct SystemCalls {
+        std::function<int(int*)> pipe = ::pipe;
+        std::function<int(int, int, int)> socket = ::socket;
+        std::function<int(int, int, int, const void*, socklen_t)> setsockopt = ::setsockopt;
+        std::function<int(int, int, int, void*, socklen_t*)> getsockopt = ::getsockopt;
+        std::function<int(int, const sockaddr*, socklen_t)> bind = ::bind;
+        std::function<int(int, int)> listen = ::listen;
+        std::function<int(int, sockaddr*, socklen_t*)> getsockname = ::getsockname;
+        std::function<int(util::SocketHandle, fd_set*, fd_set*, fd_set*, timeval*)> select = util::socket_select;
+        std::function<int(int, sockaddr*, socklen_t*)> accept = ::accept;
+        std::function<bool(util::SocketHandle, int)> set_timeouts = util::socket_set_timeouts;
+        std::function<int(pollfd*, nfds_t, int)> poll = ::poll;
+        std::function<int(util::SocketHandle, char*, int)> recv = util::socket_recv;
+        std::function<ssize_t(int, const void*, std::size_t)> write = ::write;
+        std::function<std::chrono::steady_clock::time_point()> now = std::chrono::steady_clock::now;
+        std::function<void(std::chrono::milliseconds)> sleep_for = [](std::chrono::milliseconds duration) {
+            std::this_thread::sleep_for(duration);
+        };
+    };
+
+    // As above, making its system calls through `calls` (tests only).
+    Server(const Config& config, SystemCalls calls);
+
 private:
     // getsockname() port of a listening socket, 0 if `fd` is not one.
-    static std::uint16_t listening_port(util::SocketHandle fd);
+    std::uint16_t listening_port(util::SocketHandle fd) const;
 
+    const SystemCalls calls_;
     Config config_;
     Router router_;
     std::atomic<bool> running_{false};
+    // Set when the accept loop ended with running_ still set: a select error,
+    // or a lost listener no rebind could replace. Nothing listens any more,
+    // so is_running() reads false and the embedder exits 1 for systemd to
+    // restart the service. running_ itself stays set, because the reactor,
+    // the workers and the RTC timer still run and stop() must join them.
+    // Cleared by start() and start_async().
+    std::atomic<bool> listener_failed_{false};
     std::atomic<util::SocketHandle> server_fd_{util::kInvalidSocket};
     std::thread server_thread_;
     // Guards ownership of server_thread_ only (not the lifecycle phases).
@@ -318,7 +359,7 @@ private:
     // Joins server_thread_ if it is joinable, keeping it as an orphan when it
     // IS the calling thread. Called from the end of stop(), and from stop()'s
     // and start_async()'s !running_ paths: a run_server() that returned early
-    // (bad port, bind() failure, no wake pipe) leaves a joinable thread behind
+    // (bind() failure, no wake pipe) leaves a joinable thread behind
     // with running_ already false, and destroying a joinable std::thread calls
     // std::terminate() (issue #402).
     // `only_if_stopped` is how stop()'s !running_ path asks for "reap a thread
