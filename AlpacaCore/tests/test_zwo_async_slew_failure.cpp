@@ -2962,3 +2962,38 @@ TEST_CASE("ZWO SideOfPier - a failed direction fallback clears the last side whe
     CHECK(rig.driver->get_connected());
     CHECK_NOTHROW(rig.driver->get_right_ascension());
 }
+
+TEST_CASE("ZWO goto-safety - telemetry loss after an unconfirmed GOTO transfers its stop to reconnect",
+          "[zwo][telescope][async][goto-safety]") {
+    alpacacore::test::Latch unconfirmed;
+    std::promise<void> finished;
+    auto body_done = finished.get_future();
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn,
+                                      [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                          if (level == alpacacore::logging::LogLevel::Warn &&
+                                              message.ends_with("; stopping the mount"))
+                                              unconfirmed.block();
+                                      });
+    Rig rig;
+    alpacacore::vendor::zwo::set_goto_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+        return std::thread([&finished, body = std::move(body)] {
+            body();
+            finished.set_value();
+        });
+    });
+    rig.connect();
+    rig.mount.override_reply(":MS", "N/A", 1);
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(unconfirmed.wait_entered());
+    // Dispatch paused the poll. Expire its mandatory frame after the mount replied, before the stop send.
+    rig.clock.advance(31s);
+    const bool lost = !rig.driver->get_connected();
+    unconfirmed.release();
+    REQUIRE(lost);
+    REQUIRE(body_done.wait_for(5s) == std::future_status::ready);
+    CHECK(count_exact(rig.mount, ":Q") == 0);
+    CHECK(rig.mount.count(":MS") == 1);
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
