@@ -1402,6 +1402,11 @@ TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or 
     driver->park();
     REQUIRE(park_body.parked(clock));
     clock.advance(8s);
+    if (during_verification) {
+        REQUIRE(wait_until([&] { return park_cancels.load() > 0; }, 5s));
+        REQUIRE(park_body.parked(clock));
+        clock.advance(1s);  // the stop verifier waits for the next motor sample
+    }
     REQUIRE(stop_stage.wait_entered());
     alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});

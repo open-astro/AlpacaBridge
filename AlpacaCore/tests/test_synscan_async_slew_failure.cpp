@@ -497,8 +497,8 @@ TEST_CASE("SynScan PulseGuide - short Dec pulse keeps the position override of a
 
     // The fake mount never moves, so any difference from this reading is the private estimate.
     const double live_ra = driver->get_right_ascension();
-    driver->pulse_guide(2, 1500);  // East, RA: the estimate is held until about 5.5 s
-    driver->pulse_guide(0, 100);   // North, Dec: its own hold would end at about 4.1 s
+    driver->pulse_guide(2, 1500);                        // East, RA: the estimate is held until about 5.5 s
+    driver->pulse_guide(0, 100);                         // North, Dec: its own hold would end at about 4.1 s
     clock.wait_for_waiters(2, std::chrono::seconds(5));  // both pulse timers are parked
     clock.advance(std::chrono::milliseconds(4500));
     clock.wait_for_woken_settled(std::chrono::seconds(2));
@@ -3267,6 +3267,7 @@ bool is_stop_command(const std::string& command) {
 
 TEST_CASE("SynScan deadline - AbortSlew taking over the timeout stop keeps its completion state",
           "[synscan][telescope][async][slewfailure]") {
+    const bool never_started = GENERATE(false, true);
     const bool during_verification = GENERATE(false, true);
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);
@@ -3288,7 +3289,12 @@ TEST_CASE("SynScan deadline - AbortSlew taking over the timeout stop keeps its c
         }
         return false;
     });
-    auto driver = connect_with_hanging_goto(*st, server, clock);
+    st->goto_never_ends = !never_started;
+    st->no_motion = never_started;
+    st->land_on_goto = !never_started;
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
         return std::thread([&, body = std::move(body)] {
             body_id = std::this_thread::get_id();
@@ -3299,9 +3305,14 @@ TEST_CASE("SynScan deadline - AbortSlew taking over the timeout stop keeps its c
     observe.arm();
     driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
-    const auto started = clock.now();
-    REQUIRE(advance_virtual_until(clock, [&] { return clock.now() - started >= kSlewDeadline - 2s; }));
-    clock.advance(5s);
+    // A stopped mount enters this path at the start grace; a moving mount reaches its slew deadline.
+    REQUIRE(wait_until(
+        [&] {
+            if (held.load()) return true;
+            if (clock.wait_for_waiter_thread(body_id.load(), 10ms)) clock.advance(1s);
+            return held.load();
+        },
+        10s));
     REQUIRE(timeout_stop.wait_entered());
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
         abort_claimed = true;
