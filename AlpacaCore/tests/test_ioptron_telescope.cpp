@@ -20,6 +20,10 @@
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #include <alpacacore/version.h>
+
+#ifdef ALPACACORE_ENABLE_BISQUE
+#include <alpacacore/vendor/bisque/bisque_telescope_driver.h>
+#endif
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -62,6 +66,20 @@ using alpacacore::test::age_past_connect_grace;
 using alpacacore::test::require_alpaca_error;
 
 } // namespace
+
+#ifdef ALPACACORE_ENABLE_BISQUE
+TEST_CASE("iOptron mount settings and active-operation queries ignore a telescope from a different vendor",
+          "[ioptron][telescope][unit]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    auto other = alpacacore::vendor::bisque::create_bisque_telescope(0, {});
+    ioptron::set_accept_low_altitude_limit(*other, true);
+    CHECK_FALSE(ioptron::accept_low_altitude_limit(*other));
+    CHECK_FALSE(ioptron::motion_bound_watchdog_running_for_testing(*other));
+    CHECK_FALSE(ioptron::clock_sync_running_for_testing(*other));
+    CHECK_FALSE(ioptron::clock_sync_failure_for_testing(*other).has_value());
+    CHECK_FALSE(other->get_connected());
+}
+#endif
 
 TEST_CASE("iOptron Telescope Driver - Defaults", "[ioptron][telescope][unit]") {
     alpacacore::vendor::ioptron::ConnectionInfo conn;
