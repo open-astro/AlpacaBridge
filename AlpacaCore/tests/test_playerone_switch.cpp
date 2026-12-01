@@ -20,6 +20,7 @@
 #include <functional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -732,5 +733,148 @@ TEST_CASE("Player One Switch Driver - async members and SetSwitchName while conn
     require_alpaca_error([&] { driver->set_switch_name(1, "Radiator"); }, alpacacore::AlpacaError::NotConnected);
     driver->set_connected(true);
     CHECK(driver->get_switch_name(1) == "Fan");
+    driver->set_connected(false);
+}
+
+// --- #2959 ------------------------------------------------------------------
+
+namespace {
+
+// Holds the switch's connect task at its entry log line until release(), so a Disconnect can be sent while it is in
+// flight.
+struct HeldConnectEntry {
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink{alpacacore::logging::LogLevel::Trace,
+                                       [this](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       }};
+};
+
+}  // namespace
+
+// Falsified by: playerone_switch_driver.cpp:107 `has_thermal` assigned true (a cooled camera with neither a heater nor
+// a fan is listed with them).
+TEST_CASE("Player One thermal camera listing - a cooled camera without a heater or fan is listed without controls",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    FakePlayerOneSDK::CameraInfo info;
+    info.camera_id = 18;
+    info.name = "Ares-C Pro";
+    info.serial_number = "POA-18";
+    info.has_cooler = true;
+    sdk.add_listed_camera(info, FakePlayerOneSDK::ConfigCaps{});
+
+    const auto cameras = alpacacore::vendor::playerone::list_playerone_thermal_cameras(sdk);
+    REQUIRE(cameras.size() == 2);
+    CHECK_FALSE(cameras[1].has_thermal);
+    CHECK(sdk.open_count() == 1);  // it was probed
+    CHECK(sdk.open_refs(18) == 0);
+}
+
+// Falsified by: playerone_switch_driver.cpp:202 record_disconnect_if_connect_in_flight() is passed false (a sync
+// Disconnect of a connected switch is only recorded, and the switch stays connected until the connect task ends).
+TEST_CASE("Player One Switch Driver - a sync Disconnect while a connect task is held tears down at once",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    driver->set_connected(true);
+    HeldConnectEntry entry;
+    driver->connect();
+    REQUIRE(entry.held.wait_entered());
+    driver->set_connected(false);
+    const bool connected_on_return = driver->get_connected();
+    const int refs_on_return = sdk.open_refs(17);
+    entry.held.release();
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(connected_on_return);
+    CHECK(refs_on_return == 0);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: playerone_switch_driver.cpp:205 consume_pending_disconnect() is passed true (a held connect of a
+// disconnected switch opens the camera before the recorded Disconnect runs); also passed false (a no-op connect of a
+// connected switch eats the recorded Disconnect and the switch stays connected).
+TEST_CASE("Player One Switch Driver - a Disconnect recorded against a held connect wins",
+          "[playerone][switch][unit][fakesdk]") {
+    for (const bool connected_before : {false, true}) {
+        CAPTURE(connected_before);
+        FakePlayerOneSDK sdk;
+        sdk.set_thermal_controls(true, true);
+        auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+        if (connected_before) driver->set_connected(true);
+        const int opens_before = sdk.open_count();
+        {
+            HeldConnectEntry entry;
+            driver->connect();
+            REQUIRE(entry.held.wait_entered());
+            driver->disconnect();
+            entry.held.release();
+            CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+        }
+        CHECK_FALSE(driver->get_connected());
+        CHECK(sdk.open_count() == opens_before);
+        CHECK(sdk.open_refs(17) == 0);
+    }
+}
+
+// Falsified by: playerone_switch_driver.cpp:263 `close_id >= 0` becomes `>` (a camera with SDK id 0 is never closed);
+// also :321 `camera_id < 0` becomes `<=` (its status read says the camera is closed).
+TEST_CASE("Player One Switch Driver - a camera with SDK id 0 reads and is closed on Disconnect",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_camera_id(0);
+    sdk.set_thermal_controls(true, true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    driver->set_connected(true);
+    CHECK(driver->get_switch_value(0) == 0.0);
+    driver->set_connected(false);
+    CHECK(sdk.open_refs(0) == 0);
+}
+
+// Falsified by: playerone_switch_driver.cpp:272 the connected check reads false (a camera with a heater only reports
+// MaxSwitch 2).
+TEST_CASE("Player One Switch Driver - a camera with a heater only has one switch",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, false);
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    driver->set_connected(true);
+    CHECK(driver->get_max_switch() == 1);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_switch_driver.cpp:285 dropping validate_switch_id() in get_can_async() (a disconnected
+// out-of-range id is NotConnected); also :308 dropping ensure_connected() in get_switch_value() (a disconnected read
+// says "Camera ID not available").
+TEST_CASE("Player One Switch Driver - disconnected CanAsync checks the id first and a read says Switch not connected",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    require_alpaca_error([&] { (void)driver->get_can_async(2); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { (void)driver->get_can_async(-1); }, alpacacore::AlpacaError::InvalidValue);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_switch_value(0); }, &message) ==
+          alpacacore::AlpacaError::NotConnected);
+    CHECK(message == "Switch not connected");
+}
+
+// Falsified by: playerone_switch_driver.cpp:291 get_switch() reading a constant 42 (a heater at 0 reads on); :292
+// `value > min` becomes `>=` (a heater at its minimum reads on); :296 set_switch() writing a constant 42 (on writes
+// 42, not the maximum).
+TEST_CASE("Player One Switch Driver - SetSwitch writes the maximum and the minimum and GetSwitch reads them back",
+          "[playerone][switch][unit][fakesdk]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_thermal_controls(true, true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    driver->set_connected(true);
+    CHECK_FALSE(driver->get_switch(0));
+    driver->set_switch(0, true);
+    CHECK(driver->get_switch_value(0) == 100.0);
+    CHECK(driver->get_switch(0));
+    driver->set_switch(0, false);
+    CHECK(driver->get_switch_value(0) == 0.0);
+    CHECK_FALSE(driver->get_switch(0));
     driver->set_connected(false);
 }
