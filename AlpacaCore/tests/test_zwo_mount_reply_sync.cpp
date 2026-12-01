@@ -747,18 +747,21 @@ TEST_CASE("ZWO mount wrapper - connect refusals and a reconnect over a live link
     CHECK(code_of([&] { wrapper.finish_identity_check(); }, &message) == AlpacaError::NotConnected);
     CHECK(message == "ZWO mount transport lost during identity check");
 
-    ScriptedMount mount;
-    alpacacore::test::FakeMountServer first(mount.responder());
-    alpacacore::test::FakeMountServer second(mount.responder());
+    ScriptedMount first_mount;
+    first_mount.set(":GVP", "AM5#");
+    ScriptedMount second_mount;
+    second_mount.set(":GVP", "AM7#");
+    alpacacore::test::FakeMountServer first(first_mount.responder());
+    alpacacore::test::FakeMountServer second(second_mount.responder());
     REQUIRE(first.ok());
     REQUIRE(second.ok());
     network.host = "127.0.0.1";
     network.tcp_port = first.port();
     REQUIRE(wrapper.connect(network));
+    REQUIRE(wrapper.get_mount_info() == "AM5");  // the first fake has accepted and answered before reconnect
     network.tcp_port = second.port();
     REQUIRE(wrapper.connect(network));  // closes the first link, opens the second
-    mount.set(":GU", "GN#");
-    CHECK(wrapper.send_command(":GU") == "GN");
+    REQUIRE(wrapper.get_mount_info() == "AM7");
     CHECK(second.accepted_connections() == 1);
     CHECK(first.accepted_connections() == 1);
 }
