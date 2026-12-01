@@ -443,7 +443,7 @@ datagrams before each send so replies cannot get off-by-one.
     `driver_stop_unverified_` and stores the failure (`util::kStopNotVerifiedText` after 3 stops) for Slewing at WARN.
     A start the slot refuses stops the axis just started and MoveAxis throws. Seam:
     `set_move_axis_cap_spawn_for_testing()`.
-  - *Non-convergence.* A landing still more than `kFarMissArcsec` (600") off after the three re-gotos is a
+  - *Non-convergence.* A landing still more than `util::kLandingFarMissArcsec` (600") off after the three re-gotos is a
     failed slew (the failure path stops both axes and Slewing raises "did not converge"); a smaller residual
     keeps the old bound. The RA part is measured on the sky (times cos(dec)), so a good landing near the pole is
     not a miss. Every re-goto runs `check_target_altitude_locked()` like the first leg.

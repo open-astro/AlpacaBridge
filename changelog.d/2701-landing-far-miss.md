@@ -1,0 +1,3 @@
+### Changed
+
+- **One far-miss bound for every mount driver**, iOptron, Sky-Watcher, ZWO AM, SynScan and Celestron NexStar drivers, issue #2701. The local 600 arcsec constants (`kSlewFarMissArcsec` in iOptron and ZWO AM, `kFarMissArcsec` in Sky-Watcher, `kLandingRefineLimitArcsec` in SynScan, `kParkArrivalToleranceArcsec` in NexStar) are deleted, and each check reads the shared `util::kLandingFarMissArcsec` (600 arcsec). No behaviour change: the value is the same, and iOptron, Sky-Watcher and ZWO AM keep their own miss metric (RA on the sky, or the great-circle angle) rather than `util::LandingGate`'s unprojected RA, so a GOTO near the pole that lands on target is not failed.

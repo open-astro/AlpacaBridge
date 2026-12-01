@@ -5557,8 +5557,6 @@ private:
     static constexpr double kTrackingResumeSeconds = 0.7;
     // Landing deadband per axis (~8 arcsec; ConformU checks RA to 10 arcsec).
     static constexpr double kLandingDeadbandDeg = 8.0 / 3600.0;
-    // A landing this far off after the re-gotos is a failed slew (open-astro#2407; the iOptron #2396 AB-7 bound).
-    static constexpr double kFarMissArcsec = 600.0;
 
     // First goto aimed at the ARRIVAL-time sky position: estimate the slew
     // duration from the distance and advance the LST used for the axis
@@ -5651,15 +5649,15 @@ private:
             }
             if (iter >= 3) {
                 // Three re-gotos did not converge. A residual near the deadband keeps the old bound; one past
-                // kFarMissArcsec is a failed slew, not a landing (open-astro#2407, #2396 AB-7): the throw reaches
-                // the slew's failure path, which stops both axes before Slewing raises it.
+                // util::kLandingFarMissArcsec is a failed slew, not a landing (open-astro#2407, #2396 AB-7): the throw
+                // reaches the slew's failure path, which stops both axes before Slewing raises it.
                 const double axis_deg_per_second = kHoursToDegrees * kLstHoursPerSecond;
                 // On the sky: an RA-axis angle shrinks by cos(dec), so a good landing near the pole is not a miss.
                 const double ra_miss_arcsec = std::abs(landing_lead_seconds_locked(ra, dec)) * axis_deg_per_second *
                                               3600.0 * std::cos(dec * std::numbers::pi / 180.0);
                 const double dec_miss_arcsec = std::abs(dec_target - cached_dec_axis_deg_) * 3600.0;
                 const double miss_arcsec = std::max(ra_miss_arcsec, dec_miss_arcsec);
-                if (miss_arcsec > kFarMissArcsec) {
+                if (miss_arcsec > util::kLandingFarMissArcsec) {
                     throw AlpacaException("Slew did not converge: " + std::to_string(std::lround(miss_arcsec)) +
                                           " arcsec from the target after three re-gotos");
                 }
