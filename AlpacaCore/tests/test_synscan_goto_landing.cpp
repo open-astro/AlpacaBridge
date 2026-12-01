@@ -28,11 +28,13 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -54,6 +56,7 @@
 #include "driver_rig.h"
 #include "fake_mount_server.h"
 #include "fake_task_clock.h"
+#include "send_fault_guard.h"
 
 namespace {
 
@@ -2183,11 +2186,9 @@ TEST_CASE("SynScan PulseGuide - an intervening keypad slew invalidates the old r
     st->sawtooth = true;
     st->sawtooth_epoch = clock.now().time_since_epoch().count();
     std::atomic<bool> keypad_busy{false};
-    std::atomic<bool> reject_dec{false};
     auto reply = responder(st);
     alpacacore::test::FakeMountServer server([&](const std::string& command) -> std::string {
         if (command == "L" && keypad_busy) return "1#";
-        if (reject_dec && is_dec_rate(command) && !is_dec_rate_stop(command)) return {};
         return reply(command);
     });
     REQUIRE(server.ok());
@@ -2202,9 +2203,13 @@ TEST_CASE("SynScan PulseGuide - an intervening keypad slew invalidates the old r
                                            alpacacore::AlpacaError::InvalidOperation);
     st->ra_raw.fetch_add(static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa)));  // 15 arcsec of keypad motion
     keypad_busy = false;
-    reject_dec = true;  // the new pulse observes the slew end but never starts another guide estimate
+    // Variable-rate writes are blind; fail the write itself so it cannot publish a new guide estimate.
+    alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper> reject_dec(
+        EHOSTUNREACH, [](const std::string& command) { return is_dec_rate(command) && !is_dec_rate_stop(command); });
+    reject_dec.arm();
     alpacacore::test::require_alpaca_error([&] { driver->pulse_guide(0, 100); },
                                            alpacacore::AlpacaError::DriverException);
+    CHECK(reject_dec.failed() == 1);
     wait_pulse_done(clock, *driver);
     advance_to_sawtooth_phase(clock, *st, 0.5);
     alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
