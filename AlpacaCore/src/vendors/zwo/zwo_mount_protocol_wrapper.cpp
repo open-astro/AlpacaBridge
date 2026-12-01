@@ -641,6 +641,10 @@ public:
         connection_info_ = info;
         last_connect_error_.clear();
         identity_verified_ = false;
+        if (closing_.load()) {
+            last_connect_error_ = "ZWO mount connection cancelled";
+            return false;
+        }
 
         bool ok = false;
         if (info.type == ConnectionType::Serial) {
@@ -1030,6 +1034,15 @@ private:
                 last_connect_error_ = "ZWO mount connection cancelled";
             ALPACA_LOG_DEBUG("ZWO", "Skipping held network endpoint " + host + ":" + std::to_string(port));
             return false;
+        }
+        if (closing_.load()) {
+            last_connect_error_ = "ZWO mount connection cancelled";
+            return false;
+        }
+        // A lookup that used the whole budget leaves the connect none: say so, not "no answer".
+        if (out_of_time) {
+            return fail("the " + std::to_string(kNetworkConnectTimeoutMs) +
+                        " ms connect deadline passed before the TCP connect started");
         }
         util::TcpAddress address;
         std::memcpy(&address.storage, &addr, sizeof(addr));

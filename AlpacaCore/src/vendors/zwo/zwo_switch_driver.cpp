@@ -289,7 +289,6 @@ public:
         // EFW/CAA/EAF siblings, per the driver-lifecycle.instructions.md
         // disconnect rule.
         std::optional<int> close_id;
-        std::function<void()> published_hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             close_id = camera_id_;
@@ -297,9 +296,7 @@ public:
             dew_caps_.reset();
             lost_reason_.clear();
             connected_.store(false);
-            published_hook = disconnect_hook_;
         }
-        if (published_hook) published_hook();  // test seam: the window before the cache reset
         status_cache_.reset();
         std::lock_guard<std::mutex> io(io_mutex_);
         if (close_id.has_value()) {
@@ -491,11 +488,6 @@ public:
         validate_switch_id(id);
         ensure_connected();
         return 1.0;
-    }
-
-    void set_disconnect_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        disconnect_hook_ = std::move(hook);
     }
 
 private:
@@ -749,8 +741,6 @@ private:
     mutable std::mutex mutex_;
     std::string switch_name_;
     std::string switch_description_;
-    // Guarded by mutex_. Test seam (set_dew_heater_disconnect_hook_for_testing); empty in production.
-    std::function<void()> disconnect_hook_;
 };
 
 std::unique_ptr<SwitchDriver> create_zwo_dew_heater_switch(int device_number, int camera_id) {
@@ -776,12 +766,6 @@ std::unique_ptr<SwitchDriver> create_zwo_dew_heater_switch_by_index(int device_n
                                                                     const std::string& camera_serial) {
     return std::make_unique<ZWODewHeaterSwitchDriver>(device_number, std::nullopt, camera_index, camera_serial,
                                                       production_sdk(), util::default_task_clock());
-}
-
-void set_dew_heater_disconnect_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
-    if (auto* heater = dynamic_cast<ZWODewHeaterSwitchDriver*>(&driver)) {
-        heater->set_disconnect_hook_for_testing(std::move(hook));
-    }
 }
 
 std::vector<util::ThermalCameraCandidate> list_zwo_dew_heater_cameras() {

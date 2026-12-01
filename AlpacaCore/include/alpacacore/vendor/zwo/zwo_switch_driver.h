@@ -131,10 +131,4 @@ std::unique_ptr<SwitchDriver> create_zwo_dew_heater_switch_by_index(
     int device_number, int camera_index, ZWODewHeaterSdk& sdk, const std::string& camera_serial = {},
     util::TaskClock& clock = util::default_task_clock());
 
-/**
- * @brief Test seam (#2895): runs @p hook inside a Disconnect of a ZWO dew heater @p driver, after it publishes
- * Connected false and before it resets its heater read cache, with no driver lock held. Empty in production.
- */
-void set_dew_heater_disconnect_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
-
 } // namespace alpacacore::vendor::zwo
