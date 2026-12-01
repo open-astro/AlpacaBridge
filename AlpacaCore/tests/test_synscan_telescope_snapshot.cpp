@@ -23,7 +23,6 @@
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
-
 #include <sys/resource.h>
 
 #include <algorithm>
