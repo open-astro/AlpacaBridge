@@ -3322,7 +3322,10 @@ TEST_CASE("SynScan deadline - AbortSlew taking over the timeout stop keeps its c
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
     REQUIRE(released_after_claim.load());
     REQUIRE(wait_until([&] { return body_done.load(); }, 5s));
-    CHECK(read_slewing(*driver) == SlewingRead::False);
+    std::string failure;
+    const auto completion = read_slewing(*driver, &failure);
+    CAPTURE(never_started, during_verification, failure);
+    CHECK(completion == SlewingRead::False);
     CHECK_FALSE(st->goto_in_progress());
     CHECK(st->command_count('M') == 2);  // one deadline cancel followed by the explicit abort
     driver->set_connected(false);
