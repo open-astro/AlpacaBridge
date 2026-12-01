@@ -866,6 +866,7 @@ private:
                 const int ready = ::poll(&pfd, 1, slice_ms);
                 if (ready < 0 && errno == EINTR) continue;
                 count = ready;
+                // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): MSG_DONTWAIT makes this read nonblocking.
                 if (ready > 0) count = ::recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
                 if (ready > 0 && count == 0) link_lost_.store(true);
                 if (count < 0 && (errno == EAGAIN || errno == EINTR)) count = 0;
@@ -914,6 +915,7 @@ private:
         char discarded[256];
         ssize_t count;
         do {
+            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): MSG_DONTWAIT makes this read nonblocking.
             count = recv(socket_fd_, discarded, sizeof(discarded), MSG_DONTWAIT);
             if (count > 0 && saw_hash != nullptr &&
                 std::memchr(discarded, '#', static_cast<std::size_t>(count)) != nullptr)

@@ -28,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -506,7 +507,7 @@ private:
     // reopens on its own; the camera binding is forgotten by the Disconnect or Connect that follows. Caller holds
     // io_mutex_, so a Connect or Disconnect cannot interleave; one that already published disconnected wins. No loss
     // stamp: a heater times no motion (#521).
-    enum class HeaterLoss { Removed, Stale };
+    enum class HeaterLoss : std::uint8_t { Removed, Stale };
 
     // Both loss paths hold io_mutex_. Commit the verdict under the same state lock that Disconnect uses to
     // clear it. A loss from before an explicit disconnect must never become the reason for a later connection.

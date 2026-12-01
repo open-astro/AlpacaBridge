@@ -236,13 +236,13 @@ public:
           pending_site_elevation_(site_elevation_m),
           sync_time_on_connect_(sync_time_on_connect.value_or(true)) {}
 
-    enum class CloseTarget { Driver, Transport };
+    enum class CloseTarget : std::uint8_t { Driver, Transport };
 
     // Both the driver's destructor and the deferred transport close are best effort, with the original cause logged.
     void close_and_warn(CloseTarget target) {
         try {
             if (target == CloseTarget::Driver) {
-                set_connected(false);
+                ZWOTelescopeDriver::set_connected(false);
             } else {
                 protocol_.disconnect();
             }
