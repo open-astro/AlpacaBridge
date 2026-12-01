@@ -17,6 +17,7 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/zwo/zwo_caa_wrapper.h>
+#include <alpacacore/vendor/zwo/zwo_camera_driver.h>
 #include <alpacacore/vendor/zwo/zwo_eaf_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_efw_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_sdk_wrapper.h>
@@ -1125,5 +1126,33 @@ TEST_CASE("ZWO C API - an id-bound dew heater sends its selected camera the requ
     CHECK(camera.values.at(ASI_ANTI_DEW_HEATER) == 63);
     CHECK(heater->get_switch_value(0) == 63);
     heater->set_connected(false);
+    CHECK_NOTHROW(fz::reset());
+}
+
+TEST_CASE("ZWO C API - camera setup trims its model filter and preserves the matching SDK slot",
+          "[zwo][camera][c-api]") {
+    fz::reset();
+    add_camera(17, "ASI120MM Mini", 0x10);
+    add_camera(42, "ASI2600MM Pro", 0x20);
+    const auto found = alpacacore::vendor::zwo::enumerate_zwo_cameras("  ASI2600MM Pro  ");
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].index == 1);
+    CHECK(found[0].camera_id == 42);
+    CHECK(found[0].serial == "2021222324252627");
+    CHECK(fz::asi().count("ASICloseCamera") == 1);
+    CHECK_NOTHROW(fz::reset());
+}
+
+TEST_CASE("ZWO C API - the camera index factory binds the requested SDK slot independently of the device number",
+          "[zwo][camera][c-api]") {
+    fz::reset();
+    add_camera(17, "ASI120MM Mini", 0x10);
+    auto& selected = add_camera(42, "ASI2600MM Pro", 0x20);
+    selected.controls.push_back(make_caps(ASI_EXPOSURE, "Exposure", 1, 1000000, 10000));
+    auto driver = alpacacore::vendor::zwo::create_zwo_camera_by_index(6, 1, camera_sdk());
+    driver->set_connected(true);
+    CHECK(driver->get_device_number() == 6);
+    CHECK(driver->get_name() == "ZWO ASI2600MM Pro");
+    driver->set_connected(false);
     CHECK_NOTHROW(fz::reset());
 }
