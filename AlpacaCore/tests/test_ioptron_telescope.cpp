@@ -33,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -1204,6 +1205,33 @@ TEST_CASE("iOptron Link - a fault standing past the staleness bound loses the li
     CHECK(driver->get_connected());
     require_alpaca_error([&] { (void)driver->get_tracking(); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// Issue #3088: a log sink that throws on the lost-link ERROR line must not leave the port open. The wrapper records
+// the fault and releases the port before it logs; the sink's exception reaches the caller only after that.
+TEST_CASE("iOptron Link - a lost-link log sink that throws still releases the port",
+          "[ioptron][telescope][unit][fake][link-lost][issue-3088]") {
+    FakeTaskClock clock;
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    auto driver = link_driver(loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    latch_fault(*driver, mount);
+
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
+    } sink_guard;
+    alpacacore::logging::set_log_sink([](alpacacore::logging::LogLevel, std::string_view, std::string_view message) {
+        if (message.rfind("Mount link lost on ", 0) == 0) {
+            throw std::runtime_error("the sink refused the lost-link notification");
+        }
+    });
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    CHECK_THROWS((void)driver->get_tracking());  // the call that finds the stale fault meets the sink's exception
+    require_lost(*driver, "stood for 30 s");
     driver->set_connected(false);
 }
 
