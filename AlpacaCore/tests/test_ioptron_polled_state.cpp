@@ -540,9 +540,10 @@ TEST_CASE("iOptron polled state - a stale frame is served, never refused", "[iop
     // transport fault text yet because its release callback runs on the next poll.
     ioptron::set_state_poll_paused_for_testing(driver, true);
     step(rig.clock(), alpacacore::util::kLinkStalenessBound);
-    alpacacore::test::require_alpaca_error([&] { static_cast<void>(driver.get_tracking()); }, AlpacaError::NotConnected);
-    const auto message = alpacacore::test::alpaca_error_message([&] { static_cast<void>(driver.get_slew_settle_time()); },
-                                                               AlpacaError::NotConnected);
+    alpacacore::test::require_alpaca_error([&] { static_cast<void>(driver.get_tracking()); },
+                                           AlpacaError::NotConnected);
+    const auto message = alpacacore::test::alpaca_error_message(
+        [&] { static_cast<void>(driver.get_slew_settle_time()); }, AlpacaError::NotConnected);
     CHECK(message.find("Mount link lost; Connect again") != message.npos);
     CHECK_FALSE(driver.get_connected());
     CHECK(sent(mount) == before);
