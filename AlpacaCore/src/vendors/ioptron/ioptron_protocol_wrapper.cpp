@@ -22,7 +22,6 @@
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <arpa/inet.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netdb.h>
@@ -43,6 +42,7 @@
 #include <ctime>
 #include <filesystem>
 #include <iomanip>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -86,6 +86,21 @@ util::SerialLineConfigure mount_line(speed_t speed) {
     return [speed](struct termios& tty) { util::make_raw_8n1(tty, speed); };
 }
 
+// :MountInfo# returns exactly four ASCII digits without a terminator on USB and TCP.
+std::string read_probe_model_code(int fd, ConnectionType type, std::chrono::milliseconds timeout) {
+    util::ReadSpec spec;
+    spec.stop = util::ReadSpec::Stop::Length;
+    spec.length = 4;
+    spec.skip.clear();
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto reply = type == ConnectionType::Serial ? util::read_until(fd, spec, deadline)
+                                                      : util::read_until_socket(fd, spec, deadline);
+    if (reply.outcome != util::ReadOutcome::Length) return {};
+    const bool digits =
+        std::all_of(reply.bytes.begin(), reply.bytes.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+    return digits ? reply.bytes : std::string{};
+}
+
 // Probe a serial port for an iOptron mount by sending :MountInfo# and checking
 // for a valid 4-digit model code response.
 // iOptron returns exactly 4 ASCII digits with no '#' terminator.
@@ -109,24 +124,7 @@ std::string probe_ioptron_port(const std::string& port_path) {
         return "";
     }
 
-    // iOptron :MountInfo# returns exactly 4 ASCII digit bytes, no terminator.
-    util::ReadSpec spec;
-    spec.stop = util::ReadSpec::Stop::Length;
-    spec.length = 4;
-    spec.skip.clear();  // all four bytes count, CR/LF included
-    const auto reply = util::read_until(fd, spec, std::chrono::steady_clock::now() + std::chrono::seconds(3));
-
-    link.close();
-
-    if (reply.outcome == util::ReadOutcome::Length) {
-        const bool all_digit = std::all_of(reply.bytes.begin(), reply.bytes.end(),
-                                           [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; });
-        if (all_digit) {
-            return reply.bytes;
-        }
-    }
-
-    return "";
+    return read_probe_model_code(fd, ConnectionType::Serial, std::chrono::seconds(3));
 }
 
 // Probe a TCP host:port for an iOptron mount by sending :MountInfo# with a
@@ -137,62 +135,20 @@ std::string probe_ioptron_network(const std::string& host, int port, int timeout
     if (connected.fd < 0) {
         return "";
     }
-    const int fd = connected.fd;
+    struct ProbeSocket {
+        int fd;
+        ~ProbeSocket() { close(fd); }
+    } socket{connected.fd};
 
     struct timeval tv{};
     tv.tv_sec = timeout_ms / 1000;
     tv.tv_usec = (timeout_ms % 1000) * 1000;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(socket.fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
     const char cmd[] = ":MountInfo#";
-    // This is a TCP socket, not a serial fd: use send_all with MSG_NOSIGNAL so a
-    // probed host closing the connection mid-send can't SIGPIPE-kill the server.
-    if (!util::send_all(fd, cmd, sizeof(cmd) - 1, MSG_NOSIGNAL)) {
-        close(fd);
-        return "";
-    }
-
-    char resp[4] = {};
-    int total = 0;
-    auto start = std::chrono::steady_clock::now();
-    while (total < 4) {
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start).count();
-        if (elapsed > timeout_ms) {
-            break;
-        }
-        char ch = 0;
-        // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): connect_tcp released its resolver lock on return
-        ssize_t r = read(fd, &ch, 1);
-        if (r == 1) {
-            resp[total++] = ch;
-        } else if (r == 0) {
-            break;
-        } else {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                continue;
-            }
-            break;
-        }
-    }
-
-    close(fd);
-
-    if (total == 4) {
-        bool all_digit = true;
-        for (int i = 0; i < 4; ++i) {
-            if (!std::isdigit(static_cast<unsigned char>(resp[i]))) {
-                all_digit = false;
-                break;
-            }
-        }
-        if (all_digit) {
-            return std::string(resp, 4);
-        }
-    }
-
-    return "";
+    // MSG_NOSIGNAL keeps a host that disappears mid-probe from terminating the server.
+    if (!util::send_all(socket.fd, cmd, sizeof(cmd) - 1, MSG_NOSIGNAL)) return {};
+    return read_probe_model_code(socket.fd, ConnectionType::Network, std::chrono::milliseconds(timeout_ms));
 }
 
 std::vector<iOptronScanSubnet> get_local_subnets() {
@@ -201,8 +157,8 @@ std::vector<iOptronScanSubnet> get_local_subnets() {
     if (getifaddrs(&ifaddr) != 0) {
         return subnets;
     }
-    ioptron_subnets_from_interfaces(ifaddr, subnets);
-    freeifaddrs(ifaddr);
+    const std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> interfaces(ifaddr, &freeifaddrs);
+    ioptron_subnets_from_interfaces(interfaces.get(), subnets);
     return subnets;
 }
 
@@ -508,6 +464,22 @@ iOptronNetworkHostInfo try_known_address(const char* host, int port, int timeout
     return {"", 0, ""};
 }
 
+// Start one pending IPv4 connection for either discovery phase. An immediate error
+// leaves the caller with no descriptor to poll or close.
+static int start_scan_connect(in_addr address, int port) {
+    const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -1;
+    sockaddr_in endpoint{};
+    endpoint.sin_family = AF_INET;
+    endpoint.sin_port = htons(static_cast<uint16_t>(port));
+    endpoint.sin_addr = address;
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&endpoint), sizeof(endpoint)) == 0 || errno == EINPROGRESS) {
+        return fd;
+    }
+    close(fd);
+    return -1;
+}
+
 std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
     if (const auto& enumerate = scan_hooks().enumerate_hosts) return enumerate();
     std::vector<iOptronNetworkHostInfo> results;
@@ -539,31 +511,10 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
         pending.reserve(known_addresses.size());
 
         for (const auto& [host, port] : known_addresses) {
-            int fd = socket(AF_INET, SOCK_STREAM, 0);
-            if (fd < 0) {
-                continue;
-            }
-
-            // Non-blocking connect for the poll-with-timeout scan; if we can't
-            // set it, connect() would block for the full OS TCP timeout (~127s)
-            // and stall the whole subnet scan, so skip this candidate instead.
-            if (!util::set_nonblocking(fd)) {
-                close(fd);
-                continue;
-            }
-
-            sockaddr_in sin{};
-            std::memset(&sin, 0, sizeof(sin));
-            sin.sin_family = AF_INET;
-            sin.sin_port = htons(static_cast<uint16_t>(port));
-            inet_pton(AF_INET, host.c_str(), &sin.sin_addr);
-
-            int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&sin), sizeof(sin));
-            if (rc == 0 || errno == EINPROGRESS) {
-                pending.push_back({fd, host, port});
-            } else {
-                close(fd);
-            }
+            in_addr address{};
+            inet_pton(AF_INET, host.c_str(), &address);
+            const int fd = start_scan_connect(address, port);
+            if (fd >= 0) pending.push_back({fd, host, port});
         }
 
         if (!pending.empty()) {
@@ -695,34 +646,13 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
 
             for (std::size_t ci = batch_start; ci < batch_end; ++ci) {
                 const auto& c = candidates[ci];
-                int fd = socket(AF_INET, SOCK_STREAM, 0);
-                if (fd < 0) {
-                    continue;
-                }
-
-                // Non-blocking connect for the poll-with-timeout scan; if we
-                // can't set it, connect() would block for the full OS TCP
-                // timeout and stall the scan, so skip this candidate.
-                if (!util::set_nonblocking(fd)) {
-                    close(fd);
-                    continue;
-                }
-
-                sockaddr_in addr{};
-                std::memset(&addr, 0, sizeof(addr));
-                addr.sin_family = AF_INET;
-                addr.sin_port = htons(static_cast<uint16_t>(c.port));
-                addr.sin_addr.s_addr = htonl(c.ip);
-
-                int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-                if (rc == 0 || errno == EINPROGRESS) {
-                    struct in_addr a{};
-                    a.s_addr = htonl(c.ip);
+                in_addr address{};
+                address.s_addr = htonl(c.ip);
+                const int fd = start_scan_connect(address, c.port);
+                if (fd >= 0) {
                     char ip_str[INET_ADDRSTRLEN];
-                    inet_ntop(AF_INET, &a, ip_str, sizeof(ip_str));
+                    inet_ntop(AF_INET, &address, ip_str, sizeof(ip_str));
                     pending.push_back({fd, std::string(ip_str), c.port});
-                } else {
-                    close(fd);
                 }
             }
 
@@ -1083,23 +1013,12 @@ public:
     }
 
     void drain_network_stale(int wait_ms) {
-        struct pollfd pfd{};
-        pfd.fd = socket_fd_;
-        pfd.events = POLLIN;
-        while (true) {
-            int ret = poll(&pfd, 1, wait_ms);
-            if (ret <= 0) break;
-            char ch;
-            ssize_t n = recv(socket_fd_, &ch, 1, 0);
-            // The peer's EOF (0) or reset is a hangup, not a quiet line (decision 0009 rule 2a); EAGAIN and EINTR end
-            // the drain.
-            if (n == 0) throw_link_lost(ECONNRESET);
-            if (n < 0) {
-                if (util::socket_hangup_errno(errno)) throw_link_lost(errno);
-                break;
-            }
-            wait_ms = 0;
+        char byte;
+        ssize_t result = util::socket_read_byte(socket_fd_, &byte, wait_ms);
+        while (result == 1) {
+            result = util::socket_read_byte(socket_fd_, &byte, 0);
         }
+        if (result < 0 && util::socket_hangup_errno(errno)) throw_link_lost(errno);
     }
 
     void flush_input() {
@@ -1275,11 +1194,11 @@ private:
 
     // Caller holds mutex_ and the link is connected.
     void latch_link_lost_locked(const std::string& reason) {
-        ALPACA_LOG_ERROR("iOptron", "Mount link lost on " + location_locked() + ": " + reason +
-                                        " (port released; reconnect to resume)");
         set_fault(reason);
         link_lost_.store(true);
         disconnect_locked();
+        ALPACA_LOG_ERROR("iOptron", "Mount link lost on " + location_locked() + ": " + reason +
+                                        " (port released; reconnect to resume)");
     }
 
     std::string location_locked() const {
@@ -1472,27 +1391,20 @@ void iOptronProtocolWrapper::flush_input() {
 
 // Mount information queries
 MountInfo iOptronProtocolWrapper::get_mount_info() {
-    MountInfo info;
     try {
         std::string response = send_command(":MountInfo", false);
-        info.model_code = response;
-        info.model_name = model_code_to_name(response);
-        info.has_encoder = (response == "0027" || response == "0029" ||
-                            response == "0030" || response == "0032" ||
-                            response == "0034" || response == "0037" ||
-                            response == "0039" || response == "0041" ||
-                            response == "0045" || response == "0047" ||
-                            response == "0049" || response == "0051" ||
-                            response == "0054" || response == "0056" ||
-                            response == "0061" || response == "0063" ||
-                            response == "0065" || response == "0067" ||
-                            response == "0069" || response == "0071" ||
-                            response == "0072" || response == "0121" ||
-                            response == "0122");
+        auto name = model_code_to_name(response);
+        const bool encoder = (response == "0027" || response == "0029" || response == "0030" || response == "0032" ||
+                              response == "0034" || response == "0037" || response == "0039" || response == "0041" ||
+                              response == "0045" || response == "0047" || response == "0049" || response == "0051" ||
+                              response == "0054" || response == "0056" || response == "0061" || response == "0063" ||
+                              response == "0065" || response == "0067" || response == "0069" || response == "0071" ||
+                              response == "0072" || response == "0121" || response == "0122");
+        return {std::move(response), std::move(name), encoder};
     } catch (const std::exception& e) {
         ALPACA_LOG_DEBUG("iOptron", "Mount info unavailable: " + std::string(e.what()));
+        return {};
     }
-    return info;
 }
 
 Position iOptronProtocolWrapper::get_position() {

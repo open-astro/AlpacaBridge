@@ -28,9 +28,12 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -153,11 +156,11 @@ struct UntrustedConnect {
     std::atomic<int> passes{0};
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
-    void connect() {
+    void connect(std::optional<double> elevation = std::nullopt) {
         REQUIRE(mount.ok());
         mount.set_utc_reply(gut_reply_for(kMountPowerUp));
         driver = ioptron::create_ioptron_telescope_with_site(0, endpoint(mount.port()), -33.856784, 151.215297,
-                                                             std::nullopt, true, clock);
+                                                             elevation, true, clock);
         ioptron::set_state_poll_paused_for_testing(
             *driver, true);  // the case is about the clock sync: the poll only waits its ticks
         ioptron::set_host_utc_source_for_testing(
@@ -522,6 +525,89 @@ TEST_CASE("iOptron Telescope Driver - an untrusted host clock leaves the mount c
     rig.driver->set_connected(false);
 }
 
+TEST_CASE("iOptron clock sync keeps fractional configured elevation and a later client elevation",
+          "[ioptron][telescope][unit][utcdate][taskclock][elevation-sync]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    UntrustedConnect rig;
+    rig.connect(42.75);
+    CHECK(rig.driver->get_site_elevation() == 42.75);
+    rig.driver->set_site_elevation(100.25);
+    rig.set_host(kRealHost);
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    rig.host_clock_changed(kStepped);
+    REQUIRE(wait_until([&] { return rig.passes.load() == 2; }));
+    REQUIRE(wait_until([&] { return !ioptron::clock_sync_running_for_testing(*rig.driver); }));
+    CHECK(rig.driver->get_site_elevation() == 100.25);
+    rig.driver->set_connected(false);
+}
+
+TEST_CASE("iOptron clock sync clamps a host UTC offset to the range accepted by the mount",
+          "[ioptron][telescope][unit][utcdate][taskclock][timezone-limit]") {
+    struct RestoreTimezone {
+        std::optional<std::string> previous;
+        RestoreTimezone() {
+            if (const auto* tz = std::getenv("TZ")) previous = tz;
+        }
+        ~RestoreTimezone() {
+            if (previous) {
+                ::setenv("TZ", previous->c_str(), 1);
+            } else {
+                ::unsetenv("TZ");
+            }
+            ::tzset();
+        }
+    } restore_timezone;
+    std::string command;
+    SECTION("west of UTC minus twelve") {
+        REQUIRE(::setenv("TZ", "UTC+14", 1) == 0);
+        command = ":SG-720#";
+    }
+    SECTION("east of UTC plus thirteen") {
+        REQUIRE(::setenv("TZ", "UTC-14", 1) == 0);
+        command = ":SG+780#";
+    }
+    ::tzset();
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    UntrustedConnect rig;
+    rig.connect();
+    rig.set_host(kRealHost);
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    rig.host_clock_changed(kStepped);
+    REQUIRE(wait_until([&] { return rig.passes.load() == 2; }));
+    CHECK(rig.mount.count(command) == 1);
+    rig.driver->set_connected(false);
+}
+
+TEST_CASE("iOptron host clock resynchronization retries the next event after a refused worker start",
+          "[ioptron][telescope][unit][utcdate][taskclock]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    IoptronLog log;
+    UntrustedConnect rig;
+    rig.connect();
+    rig.set_host(kRealHost);
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    std::string expected = "Could not start the mount clock re-sync";
+    SECTION("the operating system refuses a worker") {
+        ioptron::set_clock_sync_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+        expected += ":";
+    }
+    SECTION("a non-standard exception comes from the thread factory") {
+        ioptron::set_clock_sync_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread { throw 1; });
+    }
+    rig.driver->on_host_clock_changed(kStepped);
+    CHECK(log.contains(expected));
+    CHECK(rig.mount.count(":SUT") == 0);
+    CHECK(rig.passes.load() == 1);
+    ioptron::set_clock_sync_spawn_for_testing(*rig.driver,
+                                              [](std::function<void()> body) { return std::thread(std::move(body)); });
+    rig.host_clock_changed(kBecameTrusted);
+    REQUIRE(wait_until([&] { return rig.passes.load() == 2; }));
+    CHECK(rig.mount.count(":SUT") == 1);
+    rig.driver->set_connected(false);
+}
+
 TEST_CASE("iOptron Telescope Driver - a host clock step after an untrusted connect re-syncs the mount clock",
           "[ioptron][telescope][unit][utcdate][taskclock]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
@@ -573,6 +659,25 @@ TEST_CASE("iOptron Telescope Driver - a host clock that becomes trusted with no 
     REQUIRE(rig.mount.count(":SUT") == 1);
     for (const auto& command : rig.mount.commands()) {
         if (command.rfind(":SUT", 0) == 0) CHECK(sut_time(command) == kStaleHost);
+    }
+}
+
+TEST_CASE("iOptron clock resync writes trusted UTC even when the mount cannot report its time",
+          "[ioptron][telescope][unit][utcdate][taskclock]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    IoptronLog log;
+    UntrustedConnect rig;
+    rig.connect();
+    rig.mount.set_utc_reply("bad#");
+    rig.set_host(kRealHost);
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    rig.host_clock_changed(kStepped);
+    REQUIRE(wait_until([&] { return rig.passes.load() == 2; }));
+    CHECK(log.contains("mount UTC unknown -> unknown"));
+    rig.driver->set_connected(false);
+    REQUIRE(rig.mount.count(":SUT") == 1);
+    for (const auto& command : rig.mount.commands()) {
+        if (command.rfind(":SUT", 0) == 0) CHECK(sut_time(command) == kRealHost);
     }
 }
 
@@ -769,6 +874,12 @@ TEST_CASE("iOptron host clock re-sync - a change stored just before set_connecte
     rig.connect();
     rig.set_host(kRealHost);
     alpacacore::util::HostClockTrust::mark_set("test step");
+    const bool callback_fails = GENERATE(false, true);
+    std::atomic<bool> busy{false};
+    ioptron::set_host_clock_busy_hook_for_testing(*rig.driver, [&] {
+        busy = true;
+        if (callback_fails) throw std::runtime_error("clock notifier interrupted");
+    });
     std::atomic<bool> delivered{false};
     ioptron::set_connected_exit_hook_for_testing(*rig.driver, [&] {
         if (delivered.exchange(true)) return;
@@ -779,6 +890,8 @@ TEST_CASE("iOptron host clock re-sync - a change stored just before set_connecte
     });
     rig.driver->set_connected(true);  // a redundant Connected=true, as ConformU sends
     REQUIRE(delivered.load());
+    CHECK(busy.load());
+    ioptron::set_host_clock_busy_hook_for_testing(*rig.driver, {});
     ioptron::set_connected_exit_hook_for_testing(*rig.driver, {});
 
     REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the re-sync, parked in its start delay

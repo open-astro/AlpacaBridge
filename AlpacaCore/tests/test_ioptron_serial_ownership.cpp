@@ -20,6 +20,7 @@
 
 #include <alpacacore/util/device_location_store.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_focuser_driver.h>
@@ -32,6 +33,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -202,6 +204,27 @@ ioptron::ConnectionInfo mount_serial(const std::string& path) {
 }  // namespace
 
 // --- Mount (serial path of the shared protocol wrapper) ---
+
+TEST_CASE("iOptron serial discovery releases the probe claim when the model request cannot be written",
+          "[ioptron][telescope][serial][probe-write]") {
+    alpacacore::test::PtyIoptronMount mount("0025");
+    {
+        auto& syscall = alpacacore::util::tty_write_syscall_for_testing();
+        const auto previous = syscall.exchange([](int, const void*, std::size_t) -> ssize_t {
+            errno = EIO;
+            return -1;
+        });
+        struct Restore {
+            alpacacore::util::TtyWriteFn previous;
+            ~Restore() { alpacacore::util::tty_write_syscall_for_testing().store(previous); }
+        } restore{previous};
+        CHECK(ioptron::probe_ioptron_serial_port(mount.slave_path()).empty());
+    }
+    CHECK(mount.model().count(":MountInfo#") == 0);
+    CHECK_FALSE(is_serial_port_in_use(mount.slave_path()));
+    CHECK(ioptron::probe_ioptron_serial_port(mount.slave_path()) == "0025");
+    CHECK(mount.model().count(":MountInfo#") == 1);
+}
 
 TEST_CASE("iOptron mount serial - a port another connected device holds is refused with its name",
           "[ioptron][serial][issue1202]") {
@@ -583,6 +606,25 @@ TEST_CASE("iOptron mount serial scan - finds mounts by by-id name and raw node a
     CHECK(ports[1].model_code == "0012");
     CHECK(ports[2].port_path == canonical(connected_port.slave_path()));
     CHECK(ports[2].model_code.empty());  // counted without a probe
+}
+
+TEST_CASE("iOptron mount wrapper rejects an unterminated 64 KiB reply without losing its TCP link",
+          "[ioptron][telescope][unit][fake][reply-limit]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    ioptron::ConnectionInfo info;
+    info.type = ioptron::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = mount.port();
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(info));
+    mount.set_position_reply(std::string(65536, '0'));
+    CHECK(thrown_message([&] { (void)wrapper.send_command(":GEP", true, 15000); }) ==
+          "iOptron mount response too long");
+    CHECK(wrapper.is_connected());
+    mount.set_position_reply("");
+    CHECK_FALSE(wrapper.send_command(":GEP").empty());
+    wrapper.disconnect();
 }
 
 TEST_CASE("iOptron mount wrapper - out-of-range arguments are refused before the wire and in-range ones are sent",
