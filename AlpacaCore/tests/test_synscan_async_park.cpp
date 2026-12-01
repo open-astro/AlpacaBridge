@@ -1362,6 +1362,56 @@ TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples 
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or during verification",
+          "[park][synscan][send-fault]") {
+    const bool during_verification = GENERATE(false, true);
+    alpacacore::test::FakeTaskClock clock;
+    auto handset = make_handset(clock);
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    alpacacore::test::Latch stop_stage;
+    std::atomic<bool> failed_tracking_stop{false};
+    std::atomic<bool> abort_claimed{false};
+    std::atomic<int> park_cancels{0};
+    SynScanSendFault fault(EHOSTUNREACH, [&](const std::string& command) {
+        if (!park_body.on_body_thread()) return false;
+        if (command == std::string("T\0", 2)) {
+            failed_tracking_stop = true;
+            return true;
+        }
+        if (command == "M") ++park_cancels;
+        if (during_verification && park_cancels.load() && command == "L") stop_stage.block();
+        return false;
+    });
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_park();
+    park_body.install(*driver);
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (!failed_tracking_stop) return;
+        if (park_body.on_body_thread()) {
+            if (!during_verification) stop_stage.block();
+        } else {
+            abort_claimed = true;
+            stop_stage.release();
+        }
+    });
+    fault.arm();
+    driver->park();
+    REQUIRE(park_body.parked(clock));
+    clock.advance(8s);
+    REQUIRE(stop_stage.wait_entered());
+    alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    CHECK(abort_claimed.load());
+    CHECK(park_cancels.load() == (during_verification ? 1 : 0));
+    CHECK_FALSE(driver->get_at_park());
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
 // #1105: the park GOTO runs no landing refinement, so the handset's far miss gets one repeat GOTO here.
 TEST_CASE("SynScan - a park GOTO the handset ends 49 arcmin off is repeated once and parks", "[park][synscan]") {
     alpacacore::test::FakeTaskClock clock;
