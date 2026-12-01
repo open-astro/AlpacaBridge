@@ -5716,7 +5716,6 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
     SECTION("the mount is reachable but the stop write fails") {
         FakeIoptronMount mount("0012", 0.0);
         auto driver = hold_driver(mount, clock);
-        io::set_state_poll_paused_for_testing(*driver, true);
         watchdog.attach(*driver);
         driver->park();
         mount.set_system_status(2);
@@ -5724,7 +5723,7 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
             EHOSTUNREACH, [](const std::string& command) { return command == ":Q#"; });
         fault.arm();
         REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
-        clock.advance(std::chrono::seconds(301));
+        advance_polling(clock, std::chrono::seconds(301));
         REQUIRE(wait_until([&] { return fault.failed() == 1; }));
         REQUIRE(wait_until([&] { return contains(slewing_failure(*driver), "stopping the mount failed"); }));
         CHECK(mount.count(":Q#") == 0);
@@ -5744,15 +5743,15 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
         mount.model().set_system_status(1);
         port.point_at(mount.slave_path());
         auto driver = link_driver(serial_endpoint(port.path()), clock);
+        io::set_state_poll_paused_for_testing(*driver, false);
         driver->set_connected(true);
         wait_for_ioptron_connect_parked(clock);
-        io::set_state_poll_paused_for_testing(*driver, true);
         watchdog.attach(*driver);
         driver->park();
         mount.model().set_system_status(2);
         mount.unplug_on(on_command(":Q#"));
         REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
-        clock.advance(std::chrono::seconds(301));
+        advance_polling(clock, std::chrono::seconds(301));
         REQUIRE(wait_until([&] { return mount.unplugged() && !driver->get_connected(); }));
         REQUIRE(wait_until([&] { return unconfirmed.load(); }));
         require_alpaca_error([&] { (void)driver->get_slewing(); }, AlpacaError::NotConnected);
@@ -5991,7 +5990,7 @@ TEST_CASE("iOptron keeps a verified deadline stop and its failed Tracking restor
     alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
         EHOSTUNREACH, [](const std::string& command) { return command == ":ST1#"; });
     fault.arm();
-    clock.advance(budget);
+    advance_polling(clock, budget);
     REQUIRE(wait_until([&] { return mount.count(stop_command) == 1; }));
     REQUIRE(advance_verify_until(clock,
                                  [&] { return contains(slewing_failure(*driver), "Tracking could not be restored"); }));
