@@ -9434,15 +9434,17 @@ TEST_CASE("SkyWatcher slot - a FindHome held across a jog on the same connection
     FakeSkyWatcherMount mount(FakeMountProfile::eqm35_pro(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
+    mount.set_stop_ramp_ms(0);
     mount.jump_axis_degrees(2, 1.0);
     driver->set_tracking(true);
     gate.close();
     sw::set_slew_spawn_for_testing(*driver, gate.spawn());
     driver->find_home();
     driver->move_axis(0, 1.0);  // a jog claims RA without replacing the homing slot
+    const int targets = mount.frames_seen('S');
     gate.release();
-    const bool dispatched = pump_until(clock, mount, [&] { return mount.axis_in_goto(2); }, kRendezvous);
-    CHECK(dispatched);
+    // The no-indexer home writes a target for each axis. No motion clock advancement is needed to see those writes.
+    CHECK(mount.wait_for_frames('S', targets + 2, kRendezvous));
 
     driver->abort_slew();
     driver->set_connected(false);
