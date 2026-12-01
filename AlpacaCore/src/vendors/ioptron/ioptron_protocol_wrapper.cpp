@@ -1013,23 +1013,12 @@ public:
     }
 
     void drain_network_stale(int wait_ms) {
-        struct pollfd pfd{};
-        pfd.fd = socket_fd_;
-        pfd.events = POLLIN;
-        while (true) {
-            int ret = poll(&pfd, 1, wait_ms);
-            if (ret <= 0) break;
-            char ch;
-            ssize_t n = recv(socket_fd_, &ch, 1, 0);
-            // The peer's EOF (0) or reset is a hangup, not a quiet line (decision 0009 rule 2a); EAGAIN and EINTR end
-            // the drain.
-            if (n == 0) throw_link_lost(ECONNRESET);
-            if (n < 0) {
-                if (util::socket_hangup_errno(errno)) throw_link_lost(errno);
-                break;
-            }
-            wait_ms = 0;
+        char byte;
+        ssize_t result = util::socket_read_byte(socket_fd_, &byte, wait_ms);
+        while (result == 1) {
+            result = util::socket_read_byte(socket_fd_, &byte, 0);
         }
+        if (result < 0 && util::socket_hangup_errno(errno)) throw_link_lost(errno);
     }
 
     void flush_input() {
