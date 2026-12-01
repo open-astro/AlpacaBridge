@@ -327,7 +327,7 @@ bool zwo_mount_candidate_free(const std::string& port, const std::string& name, 
             return false;
         case util::SerialCandidateUse::HeldBySibling:
             ALPACA_LOG_DEBUG("ZWO", "Auto-detect: listing " + port + " unprobed: a connected ZWO mount holds it");
-            results.push_back({ConnectionType::Serial, port, "", 4030, "", name});
+            results.emplace_back(ConnectionType::Serial, port, "", 4030, "", name);
             return false;
         case util::SerialCandidateUse::Free:
             break;
@@ -505,7 +505,7 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoM
                 found_msg += " on USB ";
                 found_msg += resolved;
                 ALPACA_LOG_INFO("ZWO", found_msg);
-                results.push_back({ConnectionType::Serial, resolved, "", 4030, model, name});
+                results.emplace_back(ConnectionType::Serial, resolved, "", 4030, model, name);
             }
         }
     }
@@ -526,7 +526,7 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoM
                 found_msg += " on USB ";
                 found_msg += port;
                 ALPACA_LOG_INFO("ZWO", found_msg);
-                results.push_back({ConnectionType::Serial, port, "", 4030, model, port});
+                results.emplace_back(ConnectionType::Serial, port, "", 4030, model, port);
             }
         }
     }
@@ -538,7 +538,7 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoM
         if (!model.empty()) {
             const std::string endpoint = paths.wifi_host + ":" + std::to_string(paths.wifi_port);
             ALPACA_LOG_INFO("ZWO", "Auto-detect: found " + model + " on WiFi " + endpoint);
-            results.push_back({ConnectionType::Network, "", paths.wifi_host, paths.wifi_port, model, "WiFi AP"});
+            results.emplace_back(ConnectionType::Network, "", paths.wifi_host, paths.wifi_port, model, "WiFi AP");
         }
     }
 
