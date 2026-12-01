@@ -2975,7 +2975,7 @@ TEST_CASE("SynScan GOTO - an unconfirmed start keeps the error when three stops 
           "[synscan][telescope][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);
-    st->no_motion.store(true);     // The handset never reports a GOTO in progress.
+    st->no_motion.store(true);  // The handset never reports a GOTO in progress.
     st->land_on_goto.store(false);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
