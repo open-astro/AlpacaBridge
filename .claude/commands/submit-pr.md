@@ -345,7 +345,7 @@ Build the body from the branch's commits and diffs. The body is
 - Delete the HTML comments.
 - Driver PRs: the vendor and device model, the unit-test case and assertion counts, the ConformU result and the report path (`AlpacaCore/conformu/<Vendor>/<Model>/<arch>/`) go under **Verification**.
 - Web UI Before / After tables go under **Verification**.
-- The body ends with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+- Do not add a "🤖 Generated with Claude Code" footer; the **Model Used** section is the AI disclosure.
 - Check the shape before you submit: save the body to a file and run `python3 scripts/check_pr_template.py --body-file <file>` (pre-flight runs it when `PR_BODY_FILE` is set). The `pr-template` job in `.github/workflows/pr-body.yml` runs the same check on the PR.
 
 ### Falsified by (new test cases)
@@ -576,8 +576,6 @@ Match the established pattern (e.g. issues #135–#137 from PR #134). One issue 
 gh issue create --title "<component>: <concise defect summary>" --body "$(cat <<'EOF'
 From the PR #<N> review (a Note, non-blocking): <full technical description of the finding,
 including file/function references and the suggested fix direction from the review comment>.
-
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
 EOF
 )"
 ```
