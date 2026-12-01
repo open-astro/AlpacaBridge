@@ -39,4 +39,12 @@ std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_numb
 std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_number, const std::string& port_path,
                                                                  util::TaskClock& clock);
 
+/**
+ * @brief As create_celestron_dew_heater_switch(), for a configuration whose Connection is Manual: the port is used
+ * as given and never auto-detected. An empty port refuses Connect with NotConnected naming portPath, without
+ * scanning (a saved Manual entry with no port; the API refuses one).
+ */
+std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch_manual(int device_number,
+                                                                        const std::string& port_path);
+
 }  // namespace alpacacore::vendor::celestron

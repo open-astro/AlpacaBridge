@@ -18,7 +18,9 @@
 // The controller runs its own heater loops: this driver never sends a set command on connect, disconnect, link
 // loss or destruction, and never sends the factory-reset, fuse-reset, power-enable, current-limit, LED or
 // self-heater commands at all. A write is one exchange (two for aggression 0: auto 0 alone keeps heating, so it
-// is followed by manual level 0), and a write that timed out is never resent.
+// is followed by manual level 0), and a write that timed out is never resent, except that idempotent manual-0
+// follow-up, which gets one retry so an "off" never stays in auto 0. Writes and the state poll share one command
+// lock, so a poll exchange never lands between the two halves of an aggression-0 write.
 
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/async_operation.h>
@@ -136,6 +138,27 @@ double sanitize(int id, double value) {
 
 bool is_auto_port(const std::string& path) { return path.empty() || path == "auto"; }
 
+// The shared CGX transport names itself in its errors ("Celestron CGX USB: ..."); an operator of this controller
+// must not be sent looking at a mount. Same code, the transport's prefix replaced by this driver's.
+std::string dew_heater_message(const std::string& message) {
+    for (const char* prefix : {"Celestron CGX USB: ", "Celestron CGX TCP: "}) {
+        const std::string p(prefix);
+        if (message.rfind(p, 0) == 0) return std::string(kTag) + ": " + message.substr(p.size());
+    }
+    std::string text = message;
+    for (const std::string from : {"Celestron CGX USB", "Celestron CGX TCP", "Celestron CGX"}) {
+        for (auto at = text.find(from); at != std::string::npos; at = text.find(from, at)) {
+            text.replace(at, from.size(), kTag);
+            at += std::string(kTag).size();
+        }
+    }
+    return text;
+}
+
+[[noreturn]] void rethrow_as_dew_heater(const AlpacaException& e) {
+    throw AlpacaException(dew_heater_message(e.what()), e.error_code());
+}
+
 }  // namespace
 
 class CelestronDewHeaterSwitchDriver final : public SwitchDriver, protected alpacacore::AsyncConnectable {
@@ -143,12 +166,15 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
+    // `manual`: the configuration names the port (Connection is Manual), so an empty path refuses the connect
+    // instead of auto-detecting.
     CelestronDewHeaterSwitchDriver(int device_number, std::string port_path,
-                                   util::TaskClock& clock = util::default_task_clock())
+                                   util::TaskClock& clock = util::default_task_clock(), bool manual = false)
         : AsyncConnectable(kTag),
           clock_(clock),
           device_number_(device_number),
           port_path_(std::move(port_path)),
+          manual_(manual),
           state_(
               clock_, state_poll_generation_, {kStatePollPeriod, kFaultThreshold, kStateMaxAge, kTag},
               [this] { return probe(); }, [this] { protocol_.disconnect(); }) {
@@ -213,9 +239,19 @@ public:
                 // Stale connection over a lost link: start from a clean driver.
                 teardown_locked();
             }
-            // Auto-detect resolves here, at connect, never in the factory; a configured port is used as given.
-            active_port_ = is_auto_port(port_path_) ? resolve_auto_port() : port_path_;
-            protocol_.connect_serial(active_port_, AuxLinkSpeed::Baud115200);
+            // Auto-detect resolves here, at connect, never in the factory; a configured port is used as given. A
+            // Manual entry with no port refuses without scanning (as the Gemini PDH switch does).
+            if (manual_ && port_path_.empty()) {
+                throw AlpacaException(
+                    "Connection is Manual but no serial port path is set; set portPath or choose Auto-detect",
+                    AlpacaError::NotConnected);
+            }
+            active_port_ = !manual_ && is_auto_port(port_path_) ? resolve_auto_port() : port_path_;
+            try {
+                protocol_.connect_serial(active_port_, AuxLinkSpeed::Baud115200);
+            } catch (const AlpacaException& e) {
+                rethrow_as_dew_heater(e);
+            }
             try {
                 check_identity();
                 check_port_layout();
@@ -451,22 +487,22 @@ private:
     // One write on the wire, then the commanded values (and the mode the write selects) published at once.
     void write(int id, int value) {
         std::lock_guard<std::mutex> command(command_mutex_);
-        const auto session = protocol_.session_generation();
-        // A lost poll reply must not fail this write; the resync only flushes, so a timed-out write is never resent.
-        resync_if_needed();
-        if (id == k12VOutput) {
-            exchange(dew::Cmd::SetPortEnabled, {kPowerPortIndex, static_cast<std::uint8_t>(value)});
-        } else {
-            const auto index = static_cast<std::uint8_t>(id / kSwitchesPerHeater);
-            if (id % kSwitchesPerHeater == kHeaterPower) {
-                exchange(dew::Cmd::DhEnableManual, {index, static_cast<std::uint8_t>(dew::level_from_percent(value))});
+        auto session = protocol_.session_generation();
+        try {
+            if (id == k12VOutput) {
+                command_exchange(dew::Cmd::SetPortEnabled, {kPowerPortIndex, static_cast<std::uint8_t>(value)});
             } else {
-                exchange(dew::Cmd::DhEnableAuto, {index, static_cast<std::uint8_t>(value)});
-                if (value == 0) {
-                    // Auto at aggression 0 keeps heating; manual level 0 turns the heater off.
-                    exchange(dew::Cmd::DhEnableManual, {index, 0});
+                const auto index = static_cast<std::uint8_t>(id / kSwitchesPerHeater);
+                if (id % kSwitchesPerHeater == kHeaterPower) {
+                    command_exchange(dew::Cmd::DhEnableManual,
+                                     {index, static_cast<std::uint8_t>(dew::level_from_percent(value))});
+                } else {
+                    command_exchange(dew::Cmd::DhEnableAuto, {index, static_cast<std::uint8_t>(value)});
+                    if (value == 0) turn_off_after_auto_zero(index, session);
                 }
             }
+        } catch (const AlpacaException& e) {
+            rethrow_as_dew_heater(e);
         }
         // A disconnect and reconnect in between reset the state for its own session.
         if (protocol_.session_generation() != session) {
@@ -487,6 +523,42 @@ private:
                 if (value == 0) heater.power = 0;
             }
         });
+    }
+
+    // One write exchange. Caller holds command_mutex_. A lost poll reply must not fail this write; the resync only
+    // flushes, so a timed-out write is never resent by it.
+    void command_exchange(dew::Cmd command, std::vector<std::uint8_t> payload) {
+        resync_if_needed();
+        (void)exchange(command, std::move(payload));
+    }
+
+    // Auto at aggression 0 keeps heating; manual level 0 turns the heater off. That follow-up is idempotent, so a
+    // lost reply gets one retry: giving up would leave the heater in auto 0, still heating, after the client asked
+    // for off. Caller holds command_mutex_. A failed exchange bumps the wrapper's session generation once, so the
+    // retry runs only when nothing else moved it (no disconnect or reconnect since), and `session` then follows it.
+    void turn_off_after_auto_zero(std::uint8_t index, std::uint64_t& session) {
+        const auto warn_still_heating = [index] {
+            ALPACA_LOG_WARN(kTag, "Dew heater " + std::to_string(index + 1) +
+                                      " may still be heating in auto with aggression 0: the manual level 0 that "
+                                      "turns it off was not acknowledged");
+        };
+        try {
+            command_exchange(dew::Cmd::DhEnableManual, {index, 0});
+            return;
+        } catch (const AlpacaException&) {
+            // The port gone, or another session since: nothing to retry on.
+            if (!protocol_.link_alive() || protocol_.session_generation() != session + 1) {
+                warn_still_heating();
+                throw;
+            }
+        }
+        try {
+            command_exchange(dew::Cmd::DhEnableManual, {index, 0});
+            session = protocol_.session_generation();
+        } catch (const AlpacaException&) {
+            warn_still_heating();
+            throw;
+        }
     }
 
     std::vector<std::uint8_t> exchange(std::uint8_t destination, std::uint8_t command,
@@ -521,7 +593,7 @@ private:
             model = exchange(dew::kIdentity, static_cast<std::uint8_t>(dew::Cmd::GetModel));
         } catch (const AlpacaException& e) {
             if (!protocol_.link_alive()) throw AlpacaException(protocol_.link_fault(), AlpacaError::NotConnected);
-            if (e.error_code() != AlpacaError::DriverException) throw;
+            if (e.error_code() != AlpacaError::DriverException) rethrow_as_dew_heater(e);
             throw AlpacaException("No Celestron Smart DewHeater Controller answered on " + active_port_ +
                                       "; check portPath or use auto-detect",
                                   AlpacaError::NotConnected);
@@ -562,7 +634,7 @@ private:
             }
         } catch (const AlpacaException& e) {
             if (!protocol_.link_alive()) throw AlpacaException(protocol_.link_fault(), AlpacaError::NotConnected);
-            if (e.error_code() != AlpacaError::DriverException) throw;
+            if (e.error_code() != AlpacaError::DriverException) rethrow_as_dew_heater(e);
             seen += " (no answer)";
             matches = false;
         }
@@ -602,13 +674,20 @@ private:
             return sample_frame();
         } catch (const std::invalid_argument& e) {
             throw AlpacaException(std::string("short reply: ") + e.what(), AlpacaError::DriverException);
+        } catch (const AlpacaException& e) {
+            if (!protocol_.link_alive()) state_.lose_link();
+            rethrow_as_dew_heater(e);
         } catch (...) {
             if (!protocol_.link_alive()) state_.lose_link();
             throw;
         }
     }
 
+    // Under command_mutex_, so a poll exchange never lands between a write's exchanges (or between its resync and
+    // its first exchange). Lock order: command_mutex_, then the wrapper's. The poll runs on the PolledState slot (or
+    // inline in start() at connect), never on a getter's thread, so no getter waits on this.
     StateFrame sample_frame() {
+        std::lock_guard<std::mutex> command(command_mutex_);
         StateFrame frame;
         resync_if_needed();
         for (int i = 0; i < kHeaterCount; ++i) {
@@ -624,6 +703,7 @@ private:
         }
         const auto power_port = dew::decode_power_port(exchange(dew::Cmd::GetPortInfo, {kPowerPortIndex}));
         frame.output_12v = power_port.enabled;
+        note_shorted(kPowerPortIndex, power_port.shorted);
         const auto environment = dew::decode_environment(exchange(dew::Cmd::GetEnvironment));
         frame.ambient_c = environment.ambient_c;
         frame.humidity = environment.humidity_pct;
@@ -634,12 +714,14 @@ private:
         return frame;
     }
 
-    // Logged once per transition, not on every poll.
-    void note_shorted(int heater, bool shorted) {
-        if (shorted_[static_cast<std::size_t>(heater)].exchange(shorted) == shorted) return;
-        const std::string name = "Dew heater " + std::to_string(heater + 1);
+    // Per port (heater 1, heater 2, the 12 V port), logged once per transition, not on every poll.
+    void note_shorted(int port, bool shorted) {
+        if (shorted_[static_cast<std::size_t>(port)].exchange(shorted) == shorted) return;
+        const std::string name =
+            port == kPowerPortIndex ? std::string("The 12V output") : "Dew heater " + std::to_string(port + 1);
         if (shorted) {
-            ALPACA_LOG_WARN(kTag, name + " is shorted; the controller has turned it off");
+            ALPACA_LOG_WARN(kTag, name + (port == kPowerPortIndex ? " reports a short"
+                                                                  : " is shorted; the controller has turned it off"));
         } else {
             ALPACA_LOG_INFO(kTag, name + " is no longer shorted");
         }
@@ -667,14 +749,16 @@ private:
     util::TaskClock& clock_;
     int device_number_;
     std::string port_path_;
+    bool manual_;
     std::string active_port_;  // the configured port, or the one auto-detect found; under transition_mutex_
     std::atomic<bool> connected_{false};
     CelestronCgxProtocol protocol_{kTag};
-    // Serializes the writes (aggression 0 is two exchanges). Held across an exchange; taken before the protocol's
-    // mutex, never by the poll.
+    // Serializes the writes (aggression 0 is two exchanges) with the state poll's exchanges. Held across an
+    // exchange and taken before the protocol's mutex, by write() and by the poll's sample_frame(); never by a
+    // getter, and never with transition_mutex_ taken after it.
     std::mutex command_mutex_;
-    // Per heater, whether the last poll saw it shorted; the probe's alone.
-    std::array<std::atomic<bool>, kHeaterCount> shorted_{};
+    // Per port (heaters 1 and 2, then the 12 V port), whether the last poll saw it shorted; the probe's alone.
+    std::array<std::atomic<bool>, kPortLayout.size()> shorted_{};
     util::OperationGeneration state_poll_generation_;
     // The readings served to the getters. Declared after clock_, protocol_ and shorted_, which its probe uses: it
     // is destroyed first and joins its poll body while they are alive.
@@ -694,6 +778,11 @@ std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_numb
 std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_number, const std::string& port_path,
                                                                  util::TaskClock& clock) {
     return std::make_unique<CelestronDewHeaterSwitchDriver>(device_number, port_path, clock);
+}
+
+std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch_manual(int device_number,
+                                                                        const std::string& port_path) {
+    return std::make_unique<CelestronDewHeaterSwitchDriver>(device_number, port_path, util::default_task_clock(), true);
 }
 
 }  // namespace alpacacore::vendor::celestron

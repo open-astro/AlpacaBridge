@@ -125,10 +125,11 @@ void register_celestron_factory(DeviceCatalog& catalog) {
     dew_heater.key = DeviceKey{"celestron", DeviceType::Switch};
     dew_heater.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
         // "serial" names the port; anything else auto-detects at connect (the scan never runs here). The API refuses
-        // "serial" with no port; a saved one is only warned about by normalize, and its empty path auto-detects.
+        // "serial" with no port; a saved one is warned about by normalize and built anyway, and its connect refuses
+        // rather than auto-detecting (as the Gemini PDH switch does).
         if (config.get(kCelestronDewHeaterConnectionType) == "serial") {
-            return vendor::celestron::create_celestron_dew_heater_switch(device_number,
-                                                                         config.get(kCelestronDewHeaterPortPath));
+            return vendor::celestron::create_celestron_dew_heater_switch_manual(
+                device_number, config.get(kCelestronDewHeaterPortPath));
         }
         return vendor::celestron::create_celestron_dew_heater_switch(device_number, "");
     };

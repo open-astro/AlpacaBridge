@@ -464,6 +464,128 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Shorted heater", "[celestron][de
     CHECK(warnings.load() == 2);
 }
 
+// Falsified by: sample_frame() not taking command_mutex_, so a poll that woke while the aggression-0 write waited on
+// its 0x16 reply sends its reads between 0x16 and the manual-0 0x17.
+TEST_CASE("Celestron Dew Heater Switch Driver - a poll never lands between the two exchanges of aggression 0",
+          "[celestron][dewheater][switch][fake]") {
+    using Payload = std::vector<std::uint8_t>;
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& fake = rig.fake();
+    const auto before = fake.requests().size();
+    const int polls = fake.count(0x12);
+
+    fake.gate_next(0x16);
+    auto write = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { rig.driver().set_switch_value(1, 0); });
+    });
+    REQUIRE(fake.wait_gate_reached(kBound));
+    const auto calls = rig.clock().now_calls();
+    rig.clock().advance(kTick);
+    REQUIRE(rig.clock().wait_for_now_calls(calls + 1, kBound));  // the poll has woken and begun its cycle
+    fake.release_gate();
+    REQUIRE(write.wait_for(kBound) == std::future_status::ready);
+    CHECK(write.get() == 0);
+    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+    REQUIRE(rig.clock().wait_for_waiters(1, kBound));
+
+    const auto requests = fake.requests();
+    std::size_t auto_zero = requests.size();
+    for (std::size_t i = before; i < requests.size(); ++i) {
+        if (requests[i].command == 0x16) {
+            auto_zero = i;
+            break;
+        }
+    }
+    REQUIRE(auto_zero + 1 < requests.size());
+    CHECK(requests[auto_zero].payload == Payload{0x00, 0x00});
+    CHECK(requests[auto_zero + 1].command == 0x17);
+    CHECK(requests[auto_zero + 1].payload == Payload{0x00, 0x00});
+    CHECK(fake.count(0x12) > polls);  // the poll did run, after the write
+    CHECK(rig.driver().get_switch_value(2) == 0);
+    CHECK(rig.driver().get_switch_value(0) == 0);
+}
+
+// Falsified by: the manual-0 follow-up of an aggression-0 write giving up on its first lost reply (the heater stays
+// in auto 0, still heating), or retrying more than once.
+TEST_CASE("Celestron Dew Heater Switch Driver - a lost manual-0 reply after auto 0 is retried once",
+          "[celestron][dewheater][switch][fake]") {
+    std::atomic<int> warnings{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                           if (level == alpacacore::logging::LogLevel::Warn &&
+                                               message.find("may still be heating") != std::string_view::npos)
+                                               warnings.fetch_add(1);
+                                       });
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& fake = rig.fake();
+
+    SECTION("one lost reply: the retry turns the heater off") {
+        fake.drop_next_reply(0x17, 1);
+        rig.driver().set_switch_value(1, 0);
+        CHECK(fake.count(0x16) == 1);
+        CHECK(fake.count(0x17) == 2);
+        CHECK(warnings.load() == 0);
+        rig.tick();
+        CHECK(rig.driver().get_switch_value(2) == 0);  // Manual
+        CHECK(rig.driver().get_switch_value(0) == 0);
+        CHECK(rig.driver().get_switch_value(3) == 0);  // 0 W
+        CHECK(rig.driver().get_link_fault().empty());
+    }
+    SECTION("two lost replies: the write fails with a WARN and names the dew heater, not the CGX") {
+        fake.drop_next_reply(0x17, 2);
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { rig.driver().set_switch_value(1, 0); }, &message) ==
+              AlpacaError::DriverException);
+        CHECK(fake.count(0x17) == 2);
+        CHECK(warnings.load() == 1);
+        CHECK(message.find("CGX") == std::string::npos);
+        CHECK(message.find("Celestron dew heater") != std::string::npos);
+    }
+}
+
+// Falsified by: connect_serial()'s transport error reaching the client unrewritten ("Celestron CGX USB: ...").
+TEST_CASE("Celestron Dew Heater Switch Driver - a bad explicit port names the dew heater, not the CGX",
+          "[celestron][dewheater][switch][unit]") {
+    FakeTaskClock clock;
+    auto driver = create_celestron_dew_heater_switch(0, "/dev/alpacacore-no-such-dew-heater", clock);
+    std::string message;
+    const int code = alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message);
+    CHECK(code != 0);
+    CHECK(message.find("CGX") == std::string::npos);
+    CHECK(message.find("Celestron dew heater") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: note_shorted() covering only the two heaters, or logging the 12 V short on every poll.
+TEST_CASE("Celestron Dew Heater Switch Driver - a shorted 12V port is logged once per transition",
+          "[celestron][dewheater][switch][fake]") {
+    std::atomic<int> warnings{0};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn && message.find("12V output") != std::string_view::npos &&
+                message.find("short") != std::string_view::npos)
+                warnings.fetch_add(1);
+        });
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    CHECK(warnings.load() == 0);
+
+    rig.fake().set_shorted(2, true);
+    rig.tick(3);
+    CHECK(warnings.load() == 1);
+    rig.fake().set_shorted(2, false);
+    rig.tick();
+    CHECK(warnings.load() == 1);
+    rig.fake().set_shorted(2, true);
+    rig.tick();
+    CHECK(warnings.load() == 2);
+}
+
 TEST_CASE("Celestron Dew Heater Switch Driver - Sensor sentinels", "[celestron][dewheater][switch][fake]") {
     DewRig rig;
     REQUIRE(rig.fake().ok());
@@ -543,6 +665,8 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a silent controller faults the l
     const auto read =
         alpaca_error_message([&] { (void)rig.driver().get_switch_value(0); }, AlpacaError::DriverException);
     CHECK(read.find("Celestron dew heater communications compromised") != std::string::npos);
+    CHECK(read.find("CGX") == std::string::npos);
+    CHECK(rig.driver().get_link_fault().find("CGX") == std::string::npos);
     require_alpaca_error([&] { (void)rig.driver().get_switch(0); }, AlpacaError::DriverException);
     const int sets = rig.fake().count(0x17);
     const auto write =
@@ -844,11 +968,30 @@ TEST_CASE("Celestron Dew Heater Switch Driver - auto-detect with nothing found r
     }
 }
 
+// Falsified by: the scan logging a 4x (model 2) below WARN, so its owner never sees why auto-detect found nothing.
+TEST_CASE("Celestron Dew Heater scan - a 4x is passed over with a WARN", "[celestron][dewheater][autodetect][fake]") {
+    std::atomic<int> warnings{0};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn &&
+                message.find("model 2 (4x); only the 2x is supported") != std::string_view::npos)
+                warnings.fetch_add(1);
+        });
+    DewScanTree rig;
+    REQUIRE(rig.real.ok());
+    rig.real.set_model(2);
+
+    const auto ports = celestron::enumerate_celestron_dew_heater_ports(rig.tree.roots());
+
+    CHECK(ports.empty());
+    CHECK(warnings.load() == 1);
+}
+
 TEST_CASE("Celestron Dew Heater scan - USB tokens", "[celestron][dewheater][autodetect][unit]") {
     CHECK(celestron::celestron_dew_heater_usb_tokens() == std::vector<std::string>{"15a2", "Celestron"});
 }
 
-TEST_CASE("Celestron catalog - a Manual dew heater with no port is refused from the API and auto-detects when saved",
+TEST_CASE("Celestron catalog - a Manual dew heater with no port is refused from the API and warned about when saved",
           "[celestron][dewheater][catalog]") {
     using namespace alpacacore::catalog;
     DeviceCatalog catalog;
@@ -864,5 +1007,40 @@ TEST_CASE("Celestron catalog - a Manual dew heater with no port is refused from 
     CHECK_FALSE(saved.rejection.has_value());
     REQUIRE(saved.warnings.size() == 1);
     CHECK(saved.warnings[0] ==
-          "Connection is Manual but no serial port path is set; the controller will be auto-detected");
+          "Connection is Manual but no serial port path is set; set portPath or choose Auto-detect");
+}
+
+// Falsified by: the factory building a saved Manual entry with no port as auto-detect (the scan runs), or its
+// connect refusing with another code or without naming portPath.
+TEST_CASE("Celestron catalog - a saved Manual dew heater with no port refuses Connect without scanning",
+          "[celestron][dewheater][catalog]") {
+    using namespace alpacacore::catalog;
+    std::atomic<int> scans{0};
+    ProbeLog probes;
+    celestron::CelestronDewHeaterScanHooks hooks;
+    hooks.on_probe = [&](const std::string& path) { probes.add(path); };
+    hooks.enumerate = [&] {
+        scans.fetch_add(1);
+        return std::vector<std::string>{};
+    };
+    celestron::set_celestron_dew_heater_scan_hooks_for_testing(std::move(hooks));
+    DewScanReset reset;
+
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    register_builtin_factories(catalog);
+    const DeviceKey key{"celestron", alpacacore::DeviceType::Switch};
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    config.set("portPath", std::string{});
+    const auto saved = catalog.normalize(key, config, Source::Persisted);
+    REQUIRE_FALSE(saved.rejection.has_value());
+    auto driver = catalog.create(key, saved.config, 0);
+    REQUIRE(driver);
+    const auto message = alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::NotConnected);
+    CHECK(message == "Connection is Manual but no serial port path is set; set portPath or choose Auto-detect");
+    CHECK(message.find("portPath") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(scans.load() == 0);
+    CHECK(probes.empty());
 }

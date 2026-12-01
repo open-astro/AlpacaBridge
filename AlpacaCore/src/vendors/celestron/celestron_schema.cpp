@@ -125,7 +125,7 @@ NormalizeResult normalize_celestron_focuser(const DeviceConfig& in, Source sourc
 }
 
 // The dew heater controller auto-detects; Manual ("serial") names the port, so it needs one. A saved entry
-// without one is kept and warned about (#380), and the factory builds it with the empty path (auto-detect).
+// without one is kept and warned about (#380); the factory builds it, and its connect refuses (no auto-detect).
 NormalizeResult normalize_celestron_dew_heater(const DeviceConfig& in, Source source) {
     NormalizeResult result;
     result.config = in;
@@ -134,7 +134,7 @@ NormalizeResult normalize_celestron_dew_heater(const DeviceConfig& in, Source so
             result.rejection = "Serial port path is required when Connection is Manual";
         } else {
             result.warnings.emplace_back(
-                "Connection is Manual but no serial port path is set; the controller will be auto-detected");
+                "Connection is Manual but no serial port path is set; set portPath or choose Auto-detect");
         }
     }
     return result;

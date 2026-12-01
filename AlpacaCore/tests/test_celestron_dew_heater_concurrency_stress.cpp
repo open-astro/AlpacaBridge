@@ -153,6 +153,7 @@ TEST_CASE("Celestron dew heater - destruction races an in-flight connect", "[cel
 
 TEST_CASE("Celestron dew heater - racing disconnect is never dropped", "[celestron][dewheater][switch][stress]") {
     FakeCelestronDewHeater fake;
+    REQUIRE(fake.ok());
     auto driver = alpacacore::vendor::celestron::create_celestron_dew_heater_switch(0, fake.slave_path());
     CHECK(alpacacore::test::connect_then_disconnect_settles_disconnected(*driver) == false);
 }

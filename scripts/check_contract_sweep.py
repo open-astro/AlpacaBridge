@@ -79,7 +79,13 @@ GUARD_OVERRIDE = {
 
 # (vendor, device_type, factory) -> reason the router's factory has no registry entry. Empty: every
 # backend a swept pair can construct is swept. Factory names are normalised (no _by_index suffix).
-BACKEND_ALLOWLIST: dict[tuple[str, str, str], str] = {}
+BACKEND_ALLOWLIST: dict[tuple[str, str, str], str] = {
+    ("celestron", "switch", "create_celestron_dew_heater_switch_manual"): (
+        "the same CelestronDewHeaterSwitchDriver the celestron_switch entry builds with "
+        "create_celestron_dew_heater_switch(); the Manual flag only stops an empty portPath from auto-detecting "
+        "at Connect (it refuses instead), which no swept member reaches before a connect"
+    ),
+}
 
 FACTORY_RE = re.compile(r"::(?P<f>create_[a-z0-9_]+)\s*\(")
 # The vendor id of a catalog file's key: DeviceKey{"<vendor>", DeviceType::X}.

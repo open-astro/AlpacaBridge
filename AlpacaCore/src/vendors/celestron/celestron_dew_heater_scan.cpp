@@ -115,7 +115,14 @@ bool probe_port(const std::string& port_path, CelestronDewHeaterInfo& info) {
     const auto model = probe_exchange(link, dew::Cmd::GetModel);
     if (!model || model->empty() || (*model)[0] != 1) {
         if (model && !model->empty()) {
-            ALPACA_LOG_DEBUG(kTag, port_path + " answered as model " + std::to_string((*model)[0]) + ", not the 2x");
+            if ((*model)[0] == 2) {
+                ALPACA_LOG_WARN(kTag, port_path +
+                                          " answered as a Smart DewHeater Controller model 2 (4x); only the 2x is "
+                                          "supported");
+            } else {
+                ALPACA_LOG_DEBUG(kTag,
+                                 port_path + " answered as model " + std::to_string((*model)[0]) + ", not the 2x");
+            }
         }
         return false;
     }
