@@ -2170,6 +2170,45 @@ TEST_CASE("SynScan MoveAxis - an RA jog after a landing drops the last known RA 
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan PulseGuide - an intervening keypad slew invalidates the old readback reference",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts = 0;
+    st->sawtooth = true;
+    st->sawtooth_epoch = clock.now().time_since_epoch().count();
+    std::atomic<bool> keypad_busy{false};
+    std::atomic<bool> reject_dec{false};
+    auto reply = responder(st);
+    alpacacore::test::FakeMountServer server([&](const std::string& command) -> std::string {
+        if (command == "L" && keypad_busy) return "1#";
+        if (reject_dec && is_dec_rate(command) && !is_dec_rate_stop(command)) return {};
+        return reply(command);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); });
+    driver->set_guide_rate(alpacacore::GuideRate{0.0, 7.5 / 3600.0});
+    driver->pulse_guide(2, 1000);  // the RA timer runs while the motor keeps sidereal speed
+    keypad_busy = true;
+    alpacacore::test::require_alpaca_error([&] { driver->pulse_guide(0, 100); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    st->ra_raw.fetch_add(static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa)));  // 15 arcsec of keypad motion
+    keypad_busy = false;
+    reject_dec = true;  // the new pulse observes the slew end but never starts another guide estimate
+    alpacacore::test::require_alpaca_error([&] { driver->pulse_guide(0, 100); },
+                                           alpacacore::AlpacaError::DriverException);
+    wait_pulse_done(clock, *driver);
+    advance_to_sawtooth_phase(clock, *st, 0.5);
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    const double true_ra = st->ra_now() / (kCountsMask + 1.0) * 24.0;
+    CHECK(ra_error_arcsec(*driver, true_ra) < 2.0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan GOTO landing - a superseded synchronous landing move leaves the newer MoveAxis running (#1030)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;
