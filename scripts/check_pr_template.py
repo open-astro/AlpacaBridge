@@ -56,7 +56,7 @@ LABEL_LINE_RE = re.compile(r"^\s*(\w+):\s+((?:\*\*[^*]+\*\*\s*)+)$", re.M)
 LABEL_RE = re.compile(r"\*\*([^*]+)\*\*")
 LINK_TARGET = r"(?:#\d+|https://github\.com/open-astro/AlpacaBridge/(?:issues|pull)/\d+)"
 PART_OF_RE = re.compile(r"\bpart of #\d+", re.I)
-INLINE_CMD_RE = re.compile(r"`[^`\n]*\S\s+\S[^`\n]*`")
+CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 COMMAND_SECTIONS = ("verification",)
 
 
@@ -130,7 +130,7 @@ def has_command(lines):
             in_fence = not in_fence
         elif in_fence and line:
             return True
-        elif INLINE_CMD_RE.search(line):
+        elif any(" " in span.strip() for span in CODE_SPAN_RE.findall(line)):
             return True
     return False
 
@@ -263,7 +263,7 @@ def self_test():
     for ok in ("```\n$ ctest -R x\n100% passed\n```", "Ran `python3 scripts/x.py --self-test`: OK.", "- `node --test web/` passed"):
         expect(check("## Verification\n%s\n" % ok, vtpl) == [], "verification %r rejected" % ok)
     for bad in ("The full preflight passed.", "Covered `ioptron.cpp` 81/81 lines.", "```\n```\nAll passed.",
-                "<!-- `ctest -R x` -->All passed."):
+                "<!-- `ctest -R x` -->All passed.", "| `a.py` | `b.py` |", "Changed `a.py` and `b.py`; all passed."):
         expect(any("has no command" in e for e in check("## Verification\n%s\n" % bad, vtpl)), "verification %r accepted" % bad)
     fenced = good.replace("## What Changed\n- `a.py`: did a thing\n", "## Other\n```\n## What Changed\n```\n")
     expect(any("missing" in e and "What Changed" in e for e in check(fenced, tpl)), "heading inside a fence counted")
