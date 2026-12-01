@@ -19,6 +19,7 @@
 // end-to-end exactly as they do against the Wave 100i.
 
 #include <alpacacore/telescope_driver.h>
+#include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/host_clock.h>
 #include <alpacacore/util/link_health.h>
@@ -566,9 +567,9 @@ TEST_CASE("SkyWatcher async - a pulse that supersedes another still reports IsPu
     driver->set_tracking(true);
     mount.jump_axis_degrees(2, 45.0);
 
-    driver->pulse_guide(0, 2000);                     // North
+    driver->pulse_guide(0, 2000);                                     // North
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // its hold is parked on the clock
-    driver->pulse_guide(0, 2000);                     // supersedes the first mid-pulse
+    driver->pulse_guide(0, 2000);                                     // supersedes the first mid-pulse
     REQUIRE(advance_through(clock, std::chrono::milliseconds(300)));
     CHECK(mount.axis_running(2));
     CHECK(driver->get_is_pulse_guiding());
@@ -609,7 +610,7 @@ TEST_CASE("SkyWatcher async - a reconnect after a mid-pulse disconnect leaves no
     driver->set_tracking(true);
     mount.jump_axis_degrees(2, 45.0);
 
-    driver->pulse_guide(0, 2000);                     // North
+    driver->pulse_guide(0, 2000);                                     // North
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // its hold is parked on the clock
     REQUIRE(mount.axis_running(2));
     REQUIRE(call_on_clock(clock, [&] { driver->set_connected(false); }, std::chrono::milliseconds(5000)));
@@ -689,10 +690,10 @@ TEST_CASE("SkyWatcher async - an RA pulse does not leave a running Dec pulse's a
     driver->set_tracking(true);
     mount.jump_axis_degrees(2, 45.0);  // east-pointing branch (a2 > 0)
 
-    driver->pulse_guide(0, 3000);                     // Dec North, 3 s
+    driver->pulse_guide(0, 3000);                                     // Dec North, 3 s
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // its hold is parked on the clock
     REQUIRE(advance_through(clock, std::chrono::milliseconds(500)));
-    driver->pulse_guide(2, 300);                      // RA East, 300 ms -- concurrent, different axis
+    driver->pulse_guide(2, 300);                                      // RA East, 300 ms -- concurrent, different axis
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 2, kRendezvous));  // both holds parked
     REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::milliseconds(5000)));
     INFO("IsPulseGuiding=" << driver->get_is_pulse_guiding() << " Slewing=" << driver->get_slewing());
@@ -721,7 +722,7 @@ TEST_CASE("SkyWatcher async - a Dec pulse does not leave a running RA pulse's ax
     REQUIRE(wait_until([&] { return mount.step_period(1) != sidereal_preset; }, 3s));
     // Through the dispatch rate check (settle + window) and into the hold.
     REQUIRE(advance_through(clock, std::chrono::milliseconds(500)));
-    driver->pulse_guide(0, 300);                      // Dec North, 300 ms -- concurrent, different axis
+    driver->pulse_guide(0, 300);                                      // Dec North, 300 ms -- concurrent, different axis
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 2, kRendezvous));  // both holds parked
     // The RA pulse ends with its restore and the post-stop rate check.
     REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::milliseconds(5000)));
@@ -777,7 +778,7 @@ TEST_CASE("SkyWatcher async - MoveAxis(RA, 0) with no manual motion leaves a run
     driver->set_tracking(true);
     mount.jump_axis_degrees(2, 45.0);
 
-    driver->pulse_guide(0, 3000);  // Dec North, 3 s
+    driver->pulse_guide(0, 3000);                                     // Dec North, 3 s
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // its hold is parked on the clock
     REQUIRE(advance_through(clock, std::chrono::milliseconds(500)));
     CHECK(mount.axis_running(2));
@@ -821,7 +822,7 @@ TEST_CASE("SkyWatcher async - MoveAxis(RA, rate) leaves a running Dec pulse to e
     driver->set_tracking(true);
     mount.jump_axis_degrees(2, 45.0);
 
-    driver->pulse_guide(0, 3000);  // Dec North, 3 s
+    driver->pulse_guide(0, 3000);                                     // Dec North, 3 s
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // its hold is parked on the clock
     REQUIRE(advance_through(clock, std::chrono::milliseconds(500)));
     CHECK(mount.axis_running(2));
@@ -1350,6 +1351,39 @@ TEST_CASE(
     driver->set_connected(false);
 }
 
+TEST_CASE("SkyWatcher - a Dec jog keeps its reported rate when it supersedes a sub-floor rate write",
+          "[skywatcher][async][motion-owner]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.jump_axis_degrees(2, 45.0);
+    auto driver = connected_driver(mount, clock);
+    sw::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_tracking(true);
+    driver->set_declination_rate(10.0);
+    REQUIRE(mount.axis_running(2));
+    mount.hold_running(2, true);
+    const int stops = mount.frames_seen('K');
+    auto writing = std::async(std::launch::async, [&] { driver->set_declination_rate(0.1); });
+    const bool braking = wait_until([&] { return mount.frames_seen('K') > stops; }, kRendezvous);
+    const bool waiting = clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous);
+    mount.hold_running(2, false);
+    driver->move_axis(1, 1.0);
+    const bool finished =
+        run_clock_until(clock, [&] { return writing.wait_for(0ms) == std::future_status::ready; }, 5s);
+    REQUIRE(braking);
+    REQUIRE(waiting);
+    REQUIRE(finished);
+    REQUIRE_NOTHROW(writing.get());
+    const double measured = mount.axis_degrees(2);
+    const double reported = driver->get_declination();
+    elapse(clock, 500ms);
+    const double travelled = std::abs(mount.axis_degrees(2) - measured);
+    REQUIRE(travelled > 0.4);
+    CHECK(std::abs(std::abs(driver->get_declination() - reported) - travelled) < 0.05);
+    driver->set_connected(false);
+}
+
 // #1706 review: the duty worker stops a sub-floor RA burst with its own bump, at the burst's end and
 // when a rate write restarts the worker. A Dec pulse in its stop-wait must still run.
 // Falsified by: skywatcher_telescope_driver.cpp:4635 a bare ++motion_generation_ in place of
@@ -1799,7 +1833,7 @@ TEST_CASE("SkyWatcher async - MoveAxis(Dec, 0) with no manual motion leaves a ru
     driver->set_tracking(true);
     mount.jump_axis_degrees(2, 45.0);
 
-    driver->pulse_guide(0, 3000);  // Dec North, 3 s
+    driver->pulse_guide(0, 3000);                                     // Dec North, 3 s
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // its hold is parked on the clock
     REQUIRE(advance_through(clock, std::chrono::milliseconds(500)));
     CHECK(mount.axis_running(2));
@@ -1820,7 +1854,7 @@ TEST_CASE("SkyWatcher async - SyncToCoordinates during a Dec pulse succeeds and 
     driver->set_tracking(true);
     mount.jump_axis_degrees(2, 45.0);
 
-    driver->pulse_guide(0, 3000);  // Dec North, 3 s
+    driver->pulse_guide(0, 3000);                                     // Dec North, 3 s
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // its hold is parked on the clock
     REQUIRE(advance_through(clock, std::chrono::milliseconds(500)));
     CHECK(mount.axis_running(2));
@@ -1882,7 +1916,7 @@ TEST_CASE("SkyWatcher async - a refused SyncToCoordinates during a Dec pulse lea
     driver->set_tracking(true);
     mount.jump_axis_degrees(2, 45.0);
 
-    driver->pulse_guide(0, 3000);  // Dec North, 3 s
+    driver->pulse_guide(0, 3000);                                     // Dec North, 3 s
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // its hold is parked on the clock
     REQUIRE(advance_through(clock, std::chrono::milliseconds(500)));
     CHECK(mount.axis_running(2));
@@ -1903,7 +1937,7 @@ TEST_CASE("SkyWatcher async - a refused MoveAxis(Dec) during a Dec pulse leaves 
     driver->set_tracking(true);
     mount.jump_axis_degrees(2, 45.0);
 
-    driver->pulse_guide(0, 3000);  // Dec North, 3 s
+    driver->pulse_guide(0, 3000);                                     // Dec North, 3 s
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // its hold is parked on the clock
     REQUIRE(advance_through(clock, std::chrono::milliseconds(500)));
     CHECK(mount.axis_running(2));
@@ -3297,7 +3331,7 @@ TEST_CASE("SkyWatcher async - Dec pulse guide restores an active DeclinationRate
     driver->set_declination_rate(10.0);  // continuous (above-floor) offset
     REQUIRE(wait_until([&] { return mount.axis_running(2); }, 3s));
 
-    driver->pulse_guide(0, 600);                      // North pulse pre-empts the offset motion
+    driver->pulse_guide(0, 600);                                      // North pulse pre-empts the offset motion
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // its hold is parked on the clock
     REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::milliseconds(2000)));
 
@@ -3320,9 +3354,9 @@ TEST_CASE("SkyWatcher async - MoveAxis Dec stop restores an active DeclinationRa
     driver->set_declination_rate(10.0);
     REQUIRE(wait_until([&] { return mount.axis_running(2); }, 3s));
 
-    driver->move_axis(1, 1.0);  // manual Dec nudge
+    driver->move_axis(1, 1.0);                      // manual Dec nudge
     clock.advance(std::chrono::milliseconds(300));  // mount motion only
-    driver->move_axis(1, 0.0);  // stop task must re-apply the offset
+    driver->move_axis(1, 0.0);                      // stop task must re-apply the offset
     REQUIRE(run_clock_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::milliseconds(10000)));
 
     REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(5000)));
@@ -3363,6 +3397,28 @@ TEST_CASE("SkyWatcher async - sub-floor DeclinationRate duty-cycles the axis", "
 
     driver->set_declination_rate(0.0);
     REQUIRE(wait_until([&] { return !mount.axis_running(2); }, 5s));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher AbortSlew resumes a sub-floor Dec tracking burst as soon as a jog ends",
+          "[skywatcher][async][duty][abort]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_declination_rate(0.1);
+    REQUIRE(wait_until([&] { return mount.axis_running(2); }, kRendezvous));
+    const int first_burst = mount.start_count(2);
+    REQUIRE(run_clock_until(clock, [&] { return !mount.axis_running(2); }, 1800ms));
+    REQUIRE(mount.start_count(2) == first_burst);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    const int with_jog = mount.start_count(2);
+    driver->abort_slew();
+    REQUIRE(driver->get_tracking());
+    CHECK(wait_until([&] { return mount.start_count(2) > with_jog; }, kRendezvous));
+    CHECK(mount.axis_running(2));
     driver->set_connected(false);
 }
 
@@ -4845,7 +4901,7 @@ TEST_CASE("SkyWatcher async - a refused slew start whose stop throws a non-stand
                              alpacacore::AlpacaError::DriverException);
     }
     CHECK(thrown.load());
-    CHECK(mount.frames_seen('L') == instant_stops + 1);  // the throw ended the stop before Dec's
+    CHECK(mount.frames_seen('L') == instant_stops + 2);  // RA's exception still leaves Dec its own stop
     CHECK_FALSE(driver->get_tracking());
     driver->set_connected(false);
 }
@@ -5321,7 +5377,7 @@ TEST_CASE("SkyWatcher async - a pending RightAscensionRate check is reaped by Tr
     mount.ignore_start_relatches(1, 1);
     driver->set_right_ascension_rate(0.5);
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // the check is parked in its sample window
-    driver->set_tracking(false);                      // lands inside that window
+    driver->set_tracking(false);                                      // lands inside that window
     REQUIRE(wait_until([&] { return !mount.axis_running(1); }, 3s));
     // Give a leaked check its whole window and then some: nothing may
     // restart the axis, and no second ":J" may reach the board.
@@ -5336,7 +5392,7 @@ TEST_CASE("SkyWatcher async - a pending RightAscensionRate check is reaped by Tr
     REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3s));
     mount.stall_live_rate_writes(1, 1);
     mount.ignore_start_relatches(1, 1);
-    driver->set_right_ascension_rate(0.0);            // live change back to sidereal: spawns a check
+    driver->set_right_ascension_rate(0.0);                            // live change back to sidereal: spawns a check
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // parked in its settle
     const auto t0 = std::chrono::steady_clock::now();
     driver->set_connected(false);
@@ -6643,6 +6699,7 @@ TEST_CASE("SkyWatcher async - a Park or FindHome body a disconnect cancels stops
     sw::set_stopped_body_wake_hook_for_testing(*driver, [&] {
         if (thrown.fetch_add(1) == 0) throw 7;
     });
+    mount.reject_instant_stop(1, 1);  // the cancelled body must still send Dec its instant stop
     const int instant_stops = mount.frames_seen('L');
     driver->set_connected(false);
     sw::set_stopped_body_wake_hook_for_testing(*driver, {});
@@ -7464,7 +7521,8 @@ TEST_CASE("SkyWatcher async - a MoveAxis stop-wait cannot dispatch into a reconn
 // pulse task's end-of-pulse restore used to put the drive step period back and
 // send ":J" regardless, so RA ran at sidereal while Tracking read false.
 // Same contract as the MoveAxis(0) restore (#535/#630): a restore never
-// restarts an axis the client has switched off.
+// restarts an axis the client has switched off. In these three cases the fake stops RA immediately, so the
+// caller sets Tracking=false at the chosen virtual time without advancing the pulse or its verification window.
 TEST_CASE("SkyWatcher async - Tracking=false during an East pulse stays stopped after the pulse (#770)",
           "[skywatcher][async]") {
     FakeTaskClock clock;
@@ -7475,7 +7533,7 @@ TEST_CASE("SkyWatcher async - Tracking=false during an East pulse stays stopped 
 
     driver->pulse_guide(2, 2000);  // East, 2 s
     REQUIRE(advance_through(clock, std::chrono::milliseconds(500)));
-    REQUIRE(call_on_clock(clock, [&] { driver->set_tracking(false); }, std::chrono::milliseconds(5000)));
+    driver->set_tracking(false);
     REQUIRE_FALSE(driver->get_tracking());
 
     REQUIRE(run_clock_until(
@@ -7506,7 +7564,7 @@ TEST_CASE("SkyWatcher async - Tracking=false during the post-pulse rate check st
     REQUIRE(
         run_clock_until(clock, [&] { return mount.step_period(1) == drive_period; }, std::chrono::milliseconds(3000)));
     REQUIRE(driver->get_is_pulse_guiding());
-    REQUIRE(call_on_clock(clock, [&] { driver->set_tracking(false); }, std::chrono::milliseconds(5000)));
+    driver->set_tracking(false);
 
     REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::milliseconds(5000)));
     elapse(clock, std::chrono::milliseconds(300));
@@ -7532,7 +7590,7 @@ TEST_CASE("SkyWatcher async - Tracking=false during the West pulse dispatch chec
     driver->pulse_guide(3, 3000);  // West, 3 s
     // Tracking=false has to land inside the check's 150 ms settle: no clock step has run yet.
     REQUIRE(wait_until([&] { return mount.step_period(1) != drive_period; }, 3s));  // the in-place dispatch landed
-    REQUIRE(call_on_clock(clock, [&] { driver->set_tracking(false); }, std::chrono::milliseconds(5000)));
+    driver->set_tracking(false);
     REQUIRE_FALSE(driver->get_tracking());
 
     elapse(clock, std::chrono::milliseconds(1200));  // check over, pulse still on
@@ -7563,7 +7621,7 @@ TEST_CASE("SkyWatcher async - Tracking=true during a non-restoring RA pulse keep
     driver->set_tracking(false);
     REQUIRE_FALSE(mount.axis_running(1));
 
-    driver->pulse_guide(2, 2000);                     // East, 2 s, Tracking off: software-timed
+    driver->pulse_guide(2, 2000);                                     // East, 2 s, Tracking off: software-timed
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // its hold is parked on the clock
     REQUIRE(advance_through(clock, std::chrono::milliseconds(500)));
     driver->set_tracking(true);
@@ -7782,8 +7840,8 @@ TEST_CASE("SkyWatcher UDP - silence is a timeout that latches a fault, a late da
     const int served_before_hold = mount.transactions_served();
     mount.hold_next_reply(std::chrono::milliseconds(4000));
     require_alpaca_error([&] { (void)proto.inquire_position(sw::kAxisRa); },
-                         alpacacore::AlpacaError::DriverException);                               // timed out: 1
-    REQUIRE(wait_until([&] { return mount.transactions_served() > served_before_hold; }, 8s));    // late reply sent
+                         alpacacore::AlpacaError::DriverException);                             // timed out: 1
+    REQUIRE(wait_until([&] { return mount.transactions_served() > served_before_hold; }, 8s));  // late reply sent
     mount.set_silent(true);
     require_alpaca_error([&] { (void)proto.inquire_position(sw::kAxisRa); },
                          alpacacore::AlpacaError::DriverException);  // sees stale frame: reset
@@ -7834,6 +7892,118 @@ void refused_slot_start_stops_axes(const std::function<void(alpacacore::Telescop
 }
 
 }  // namespace
+
+namespace {
+// The fifth slew waits for room in AsyncOperation while its slot mutex is free. Hold just the
+// initiating thread at that wait until a disconnect has drained the old slot, exactly as an
+// OS scheduler can do. All motor and driver timers still share the normal fake clock.
+class SlewReapClock final : public alpacacore::util::TaskClock {
+public:
+    clock::time_point now() const override { return base_.now(); }
+    void sleep_for(std::chrono::nanoseconds duration) override { base_.sleep_for(duration); }
+
+    bool wait_for(std::unique_lock<std::mutex>& lock, std::condition_variable& cv, std::chrono::nanoseconds timeout,
+                  const std::function<bool()>& pred) override {
+        if (std::this_thread::get_id() == initiator_ && at_reap_wait && !pred() &&
+            timeout == alpacacore::util::AsyncOperation::kStaleReapTimeout) {
+            auto run = std::move(at_reap_wait);
+            lock.unlock();
+            run();
+            lock.lock();
+        }
+        return base_.wait_for(lock, cv, timeout, pred);
+    }
+    std::function<void()> at_reap_wait;
+
+private:
+    const std::thread::id initiator_ = std::this_thread::get_id();
+    FakeTaskClock base_;
+};
+
+// Keep four bodies from entering the slot until a fifth command is in the bounded reap wait.
+// Releasing them there lets a complete disconnect retire them before the new thread can start.
+void fill_slew_slot(alpacacore::TelescopeDriver& driver, SlotGate& gate, double target_ra) {
+    gate.close();
+    sw::set_slew_spawn_for_testing(driver, gate.spawn());
+    for (std::size_t i = 0; i <= alpacacore::util::AsyncOperation::kMaxStaleBodies; ++i) {
+        driver.slew_to_coordinates_async(target_ra, 30.0);
+    }
+}
+}  // namespace
+
+TEST_CASE("SkyWatcher slot - a refused Park after a disconnect leaves the next connection alone",
+          "[skywatcher][async][slot]") {
+    SlewReapClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, {}, clock);
+    driver->set_connected(true);
+    driver->set_tracking(true);
+    SlotGate gate;
+    const double ra = std::fmod(driver->get_sidereal_time() + 21.0, 24.0);
+    fill_slew_slot(*driver, gate, ra);
+
+    sw::set_slew_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    bool reconnect = false;
+    SECTION("the session stays disconnected") {}
+    SECTION("the new session has already started tracking") { reconnect = true; }
+    bool drained = false;
+    clock.at_reap_wait = [&] {
+        gate.release();
+        driver->set_connected(false);
+        if (reconnect) {
+            driver->set_connected(true);
+            driver->set_tracking(true);
+        }
+        drained = true;
+    };
+    require_alpaca_error([&] { driver->park(); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE(drained);
+    CHECK(driver->get_connected() == reconnect);
+    if (reconnect) {
+        CHECK(driver->get_tracking());
+        CHECK(mount.axis_running(1));
+        driver->set_connected(false);
+    }
+}
+
+TEST_CASE("SkyWatcher slot - a motion accepted after reconnect cannot drive the new session",
+          "[skywatcher][async][slot]") {
+    SlewReapClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    std::atomic<bool> returned{false};
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, {}, clock);
+    driver->set_connected(true);
+    driver->set_tracking(true);
+    SlotGate gate;
+    const double ra = std::fmod(driver->get_sidereal_time() + 22.0, 24.0);
+    fill_slew_slot(*driver, gate, ra);
+
+    sw::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)]() mutable {
+            body();
+            returned = true;
+        });
+    });
+    clock.at_reap_wait = [&] {
+        gate.release();
+        driver->set_connected(false);
+        driver->set_connected(true);
+        driver->set_tracking(true);
+        mount.clear_motion_log();
+    };
+    SECTION("Park") { driver->park(); }
+    SECTION("FindHome") { driver->find_home(); }
+    SECTION("SlewToCoordinatesAsync") { driver->slew_to_coordinates_async(ra, 40.0); }
+    REQUIRE(wait_until([&] { return returned.load() || !mount.motion_log().empty(); }));
+    CHECK(mount.motion_log().empty());
+    CHECK(driver->get_tracking());
+    CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
 
 TEST_CASE("SkyWatcher slot - a refused goto start leaves the axes stopped when it replaced a goto",
           "[skywatcher][async][slot]") {
@@ -8017,6 +8187,32 @@ TEST_CASE("SkyWatcher async - SiteLatitude crossing the equator inside the pulse
     // South of the equator RA tracks the other way round.
     CHECK(mount.axis_dir(1) != north_dir);
     driver->set_tracking(false);
+    driver->set_connected(false);
+}
+
+TEST_CASE(
+    "SkyWatcher - a hemisphere crossing prearms the new RA burst direction if the pulse release cannot restore it",
+    "[skywatcher][async][duty][pulseguide]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_right_ascension_rate(0.99);
+    REQUIRE(wait_until([&] { return mount.axis_running(1); }, kRendezvous));
+    const char northern_drive = mount.axis_dir(1);
+    ParkedPulseHook hook(sw::detail::set_pulse_release_hook);
+    driver->pulse_guide(2, 500);
+    REQUIRE(run_clock_until(clock, [&] { return hook.parked(); }, 5s));
+    driver->set_site_latitude(-33.0);
+    // The first restore already stopped RA. The crossing changed its sign while
+    // the pulse owns it. Make the release's second restore fail at its stop.
+    mount.answer_next('K', "!0");
+    const int starts = mount.start_count(1);
+    hook.release();
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, 5s));
+    REQUIRE(run_clock_until(clock, [&] { return mount.start_count(1) > starts; }, 5s));
+    CHECK(mount.axis_dir(1) != northern_drive);
     driver->set_connected(false);
 }
 
@@ -9232,6 +9428,29 @@ TEST_CASE(
     driver->set_connected(false);
 }
 
+TEST_CASE("SkyWatcher slot - a FindHome held across a jog on the same connection still dispatches its home move",
+          "[skywatcher][async][slot]") {
+    SlotGate gate;
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::eqm35_pro(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.set_stop_ramp_ms(0);
+    mount.jump_axis_degrees(2, 1.0);
+    driver->set_tracking(true);
+    gate.close();
+    sw::set_slew_spawn_for_testing(*driver, gate.spawn());
+    driver->find_home();
+    driver->move_axis(0, 1.0);  // a jog claims RA without replacing the homing slot
+    const int targets = mount.frames_seen('S');
+    gate.release();
+    // The no-indexer home writes a target for each axis. No motion clock advancement is needed to see those writes.
+    CHECK(mount.wait_for_frames('S', targets + 2, kRendezvous));
+
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
 // ── Wi-Fi discovery and the UDP transport's failure paths (#2889) ──────────────────────────────────────────────────
 
 namespace {
@@ -9603,27 +9822,35 @@ TEST_CASE("SkyWatcher async - SyncToTarget and the synchronous SlewToTarget use 
     driver->set_connected(false);
 }
 
-// #2889 (#2942): a Park body that starts after an AbortSlew cancelled it sends nothing: the abort owned the end of
-// the park. The body is held at its thread start until the abort has returned.
+// Hold the worker until AbortSlew returns. Its cancellation must prevent either command from sending a GOTO.
 TEST_CASE("SkyWatcher slot - a Park body cancelled before it starts sends no goto", "[skywatcher][async][slot]") {
     SlotGate gate;
+    std::promise<void> finished;
+    auto done = finished.get_future();
     FakeTaskClock clock;
-    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    FakeSkyWatcherMount mount(FakeMountProfile::eqm35_pro(), clock);  // FindHome goes to the power-on index.
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
-    mount.jump_axis_degrees(2, 20.0);  // away from the park position, so a park that ran would goto
+    mount.jump_axis_degrees(2, 20.0);
     gate.close();
-    sw::set_slew_spawn_for_testing(*driver, gate.spawn());
-    driver->park();
+    sw::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return gate.spawn()([&, body = std::move(body)] {
+            body();
+            finished.set_value();
+        });
+    });
+    SECTION("Park") { driver->park(); }
+    SECTION("FindHome") { driver->find_home(); }
     driver->abort_slew();
     const std::size_t sent = mount.motion_log().size();
     gate.release();
-    driver->set_connected(false);  // joins the released body
+    const bool returned = done.wait_for(kRendezvous) == std::future_status::ready;
     const auto log = mount.motion_log();
     CHECK(std::none_of(log.begin() + static_cast<std::ptrdiff_t>(sent), log.end(), [](const std::string& frame) {
         return frame.rfind(":S", 0) == 0 || frame.rfind(":G", 0) == 0;
     }));
-    driver->set_connected(true);
+    CHECK(returned);
+    CHECK_FALSE(driver->get_at_home());
     CHECK_FALSE(driver->get_at_park());
     driver->set_connected(false);
 }
@@ -9753,5 +9980,27 @@ TEST_CASE("SkyWatcher async - a second FindHome or Park changes nothing", "[skyw
         CHECK(sent_after(sent) == 0);
         CHECK(driver->get_at_park());
     }
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher duty - a short Dec pulse releases its claim before the burst stop is due",
+          "[skywatcher][async][duty]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    mount.jump_axis_degrees(2, 45.0);
+    driver->set_declination_rate(0.2);  // roughly 2.2 seconds on, followed by a rest until 3 seconds
+    REQUIRE(wait_until([&] { return mount.axis_running(2); }, kRendezvous));
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));
+    driver->pulse_guide(0, 100);
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter + 2, kRendezvous));
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, 500ms));
+    const int stops_after_pulse = mount.stop_count(2);
+    REQUIRE(advance_through(clock, 2400ms));
+    CHECK(mount.stop_count(2) == stops_after_pulse + 1);
+    CHECK_FALSE(mount.axis_running(2));
+    driver->set_declination_rate(0.0);
     driver->set_connected(false);
 }

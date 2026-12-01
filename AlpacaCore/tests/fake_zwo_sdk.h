@@ -1028,7 +1028,7 @@ public:
     std::vector<vendor::zwo::ZWOCameraInfo> enumerate_cameras_reporting_unreadable(
         std::vector<vendor::zwo::ZwoUnreadableSlot>* slots) override {
         if (slots != nullptr) *slots = unreadable;
-        return enumerate_cameras();
+        return ZWODewHeaterSdk::enumerate_cameras_reporting_unreadable(slots);
     }
     bool get_camera_info_by_id(int id, vendor::zwo::ZWOCameraInfo& info) override {
         touch(id);
