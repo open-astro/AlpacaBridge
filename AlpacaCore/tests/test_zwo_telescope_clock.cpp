@@ -2095,3 +2095,52 @@ TEST_CASE("ZWO telescope - a west guide pulse crossing zero reports right ascens
     rig.advance(500ms);
     CHECK(rig.driver->get_right_ascension() == Catch::Approx(expected).margin(1e-8));
 }
+
+TEST_CASE("ZWO telescope - a zero guide rate read from the mount leaves a requested pulse idle",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.mount.override_reply(":Ggr", "0");
+    rig.connect();
+    REQUIRE(rig.driver->get_guide_rate().ra == 0.0);
+    const double ra = rig.driver->get_right_ascension();
+    rig.driver->pulse_guide(2, 1000);
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.driver->get_right_ascension() == ra);
+    rig.advance(1500ms);
+    CHECK(rig.mount.count(":Mg") == 0);
+}
+
+TEST_CASE("ZWO telescope - a repeated time and site refusal reaches the synchronous slew caller",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.reject_goto("e7");
+    auto& slew = rig.call([&] { rig.driver->slew_to_coordinates(6.0, 30.0); });
+    REQUIRE(rig.mount.wait_for_count(":MS", 2, kReal));
+    rig.advance_until([&] { return ready(slew, 2ms); }, 200ms, 5s);
+    REQUIRE(ready(slew, kReal));
+    std::string reason;
+    CHECK(alpacacore::test::error_code_of([&] { slew.get(); }, &reason) == AlpacaError::DriverException);
+    CHECK(reason.find("e7") != std::string::npos);
+    CHECK(rig.mount.count(":MS") == 2);
+}
+
+TEST_CASE("ZWO telescope - a synchronous slew whose dispatch stays pending observes its own deadline",
+          "[zwo][telescope][unit][clock]") {
+    alpacacore::test::Latch latch;
+    Rig rig;
+    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+        if (name == ":Sr") latch.block();
+    });
+    rig.connect();
+    auto& slew = rig.call([&] { rig.driver->slew_to_coordinates(6.0, 30.0); });
+    REQUIRE(latch.wait_entered());
+    rig.wait_for_blocked_caller();  // the synchronous 200 ms wait is armed alongside the paused poll
+    rig.clock.advance(15min + 5s);
+    const bool returned = ready(slew, 1000ms);
+    latch.release();
+    REQUIRE(returned);
+    std::string reason;
+    CHECK(alpacacore::test::error_code_of([&] { slew.get(); }, &reason) == AlpacaError::DriverException);
+    CHECK(reason == "Slew operation timed out");
+}
