@@ -42,6 +42,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::celestron {
 
@@ -103,6 +104,10 @@ std::string probe_nexstar_port(const std::string& port_path) {
         return "";
     }
 
+    // Binary: chr(major) chr(minor) '#'. A version byte can be 0x23 (firmware 5.35), so the read counts three bytes
+    // instead of ending on the first '#'.
+    spec.stop = util::ReadSpec::Stop::Length;
+    spec.length = 3;
     spec.max_len = 3;
     const auto ver = util::read_until(link, spec, std::chrono::steady_clock::now() + std::chrono::seconds(3));
 
@@ -123,8 +128,8 @@ std::string probe_nexstar_port(const std::string& port_path) {
 // unrelated FTDI dongles, GPS receivers, or another mount controller sharing
 // the ttyUSB namespace -- not just Celestron-shaped USB-serial hardware.
 // Filters the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_celestron_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_celestron_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, celestron_usb_tokens());
 }
@@ -150,16 +155,24 @@ bool celestron_candidate_free(const std::string& resolved, const std::string& na
     return true;
 }
 
+CelestronScanHooks& scan_hooks() {
+    static CelestronScanHooks hooks;
+    return hooks;
+}
+
 } // anonymous namespace
 
+void set_celestron_scan_hooks_for_testing(CelestronScanHooks hooks) { scan_hooks() = std::move(hooks); }
+
 std::vector<CelestronPortInfo> enumerate_celestron_ports() {
+    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
     std::vector<CelestronPortInfo> results;
 
     // Resolved (canonical) paths already probed via by-id, so the raw-node
     // pass below never re-opens a port the by-id pass already tried.
     std::set<std::string> probed;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -206,14 +219,14 @@ std::vector<CelestronPortInfo> enumerate_celestron_ports() {
     // resolved canonical path so a port already tried via by-id isn't opened
     // a second time.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code canon_ec;
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_celestron_candidate(resolved)) continue;
+        if (!raw_port_looks_like_celestron_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         if (!celestron_candidate_free(resolved, "", results)) continue;
 
@@ -410,10 +423,8 @@ public:
 
     std::string get_handset_firmware_version() {
         // NexStar "V" command returns chr(major) & chr(minor) & "#"
+        // A binary read returns exactly the bytes it asked for or throws.
         std::string response = send_command("V", true, 0, 2);
-        if (response.size() < 2) {
-            return "0.0";
-        }
         int major = static_cast<unsigned char>(response[0]);
         int minor = static_cast<unsigned char>(response[1]);
         return std::to_string(major) + "." + std::to_string(minor);
@@ -422,9 +433,6 @@ public:
     int get_model_id() {
         // NexStar "m" command returns chr(model) & "#"
         std::string response = send_command("m", true, 0, 1);
-        if (response.empty()) {
-            return -1;
-        }
         return static_cast<unsigned char>(response[0]);
     }
 
@@ -441,10 +449,6 @@ public:
     bool is_aligned() {
         // NexStar "J" command: chr(1) if aligned, chr(0) if not
         std::string response = send_command("J", true, 0, 1);
-        if (response.empty()) {
-            ALPACA_LOG_WARN("Celestron", "is_aligned (J): empty response → false");
-            return false;
-        }
         unsigned char ch = static_cast<unsigned char>(response[0]);
         bool aligned = aligned_reply(ch);
         {
@@ -485,52 +489,6 @@ public:
         // NexStar "M" command: responds "#"
         ALPACA_LOG_WARN("Celestron", "cancel_goto (M) sent");
         (void)send_command("M", true, 0);
-    }
-
-    void seek_index(int axis) {
-        // MC_SEEK_INDEX (command 0x19): tells motor controller to seek the index mark.
-        // Pass-through: P chr(1) chr(dev) chr(0x19) chr(0) chr(0) chr(0) chr(0)
-        // Supported on mounts with index marks (CGX, CGX-L, CGE Pro, NexStar+ HC).
-        if (axis < 0 || axis > 1) {
-            throw AlpacaException("Invalid Celestron axis index for seek_index");
-        }
-        const int dev = (axis == 0) ? 16 : 17;
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(dev));
-        cmd.push_back(static_cast<char>(0x19));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        (void)send_command(cmd, true, 0);
-    }
-
-    bool is_at_index(int axis) {
-        // MC_AT_INDEX (command 0x18): checks if axis is at the index position.
-        // Pass-through: P chr(1) chr(dev) chr(0x18) chr(0) chr(0) chr(0) chr(1)
-        // Response: chr(x) & "#" where x=0 means not at index, x!=0 means at index.
-        if (axis < 0 || axis > 1) {
-            throw AlpacaException("Invalid Celestron axis index for is_at_index");
-        }
-        const int dev = (axis == 0) ? 16 : 17;
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(dev));
-        cmd.push_back(static_cast<char>(0x18));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(1));
-        std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            return false;
-        }
-        return static_cast<unsigned char>(response[0]) != 0;
     }
 
     void level_start(int axis) {
@@ -577,9 +535,6 @@ public:
         cmd.push_back(static_cast<char>(0));
         cmd.push_back(static_cast<char>(1));
         std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            throw AlpacaException("Home completion query returned no response", AlpacaError::DriverException);
-        }
         const auto status = static_cast<unsigned char>(response[0]);
         if (status != 0x00 && status != 0xFF) {
             throw AlpacaException("Home completion query returned an invalid response", AlpacaError::DriverException);
@@ -603,11 +558,9 @@ public:
         cmd.push_back(static_cast<char>(2));
         try {
             std::string response = send_command(cmd, true, 1000, 2);
-            if (response.size() >= 2) {
-                int major = static_cast<unsigned char>(response[0]);
-                int minor = static_cast<unsigned char>(response[1]);
-                return std::to_string(major) + "." + std::to_string(minor);
-            }
+            int major = static_cast<unsigned char>(response[0]);
+            int minor = static_cast<unsigned char>(response[1]);
+            return std::to_string(major) + "." + std::to_string(minor);
         } catch (...) {
             // Device not present or not responding.
         }
@@ -647,7 +600,7 @@ public:
                 devices.push_back(std::move(dev));
             }
         }
-        return devices;
+        return std::vector<CelestronProtocolWrapper::BusDevice>(std::move(devices));
     }
 
     void pulse_guide_axis(int axis, int velocity, int duration_cs) {
@@ -675,34 +628,8 @@ public:
         (void)send_command(cmd, true, 0);
     }
 
-    bool is_aux_guide_active(int axis) {
-        // MTR_IS_AUX_GUIDE_ACTIVE (0x27): P chr(1) chr(dev) chr(0x27) chr(0) chr(0) chr(0) chr(1)
-        if (axis < 0 || axis > 1) {
-            throw AlpacaException("Invalid axis for is_aux_guide_active");
-        }
-        const int dev = (axis == 0) ? 0x10 : 0x11;
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(dev));
-        cmd.push_back(static_cast<char>(0x27));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(1));
-        std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            return false;
-        }
-        return static_cast<unsigned char>(response[0]) != 0;
-    }
-
     char get_pier_side() {
         std::string response = send_command("p", true, 0, 1);
-        if (response.empty()) {
-            return '\0';
-        }
         return response[0];
     }
 
@@ -739,131 +666,6 @@ public:
         (void)send_command(cmd, true, 0);
     }
 
-    double get_autoguide_rate(int axis) {
-        // MC_GET_AUTOGUIDE_RATE (0x47): P chr(1) chr(dev) chr(0x47) chr(0) chr(0) chr(0) chr(1)
-        // Response: chr(val) '#', percentage = 100.0 * val / 256.0
-        if (axis < 0 || axis > 1) {
-            throw AlpacaException("Invalid axis for get_autoguide_rate");
-        }
-        const int dev = (axis == 0) ? 0x10 : 0x11;
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(dev));
-        cmd.push_back(static_cast<char>(0x47));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(1));
-        std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            ALPACA_LOG_WARN("Celestron", "get_autoguide_rate: empty response → 0.0");
-            return 0.0;
-        }
-        int val = static_cast<unsigned char>(response[0]);
-        double percent = 100.0 * static_cast<double>(val) / 256.0;
-        {
-            char buf[128];
-            std::snprintf(buf, sizeof(buf), "get_autoguide_rate axis=%d dev=0x%02X response_byte=0x%02X → %.4f%%", axis,
-                          dev, val, percent);
-            ALPACA_LOG_WARN("Celestron", std::string(buf));
-        }
-        return percent;
-    }
-
-    void pec_seek_index() {
-        // MC_SEEK_INDEX on RA axis only — same as seek_index(0) but semantically for PEC.
-        seek_index(0);
-    }
-
-    bool pec_at_index() { return is_at_index(0); }
-
-    void pec_record_start() {
-        // MC_PEC_RECORD_START (0x0C): P chr(1) chr(0x10) chr(0x0C) chr(0) chr(0) chr(0) chr(0)
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(0x10));
-        cmd.push_back(static_cast<char>(0x0C));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        (void)send_command(cmd, true, 0);
-    }
-
-    void pec_record_stop() {
-        // MC_PEC_RECORD_STOP (0x16): P chr(1) chr(0x10) chr(0x16) chr(0) chr(0) chr(0) chr(0)
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(0x10));
-        cmd.push_back(static_cast<char>(0x16));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        (void)send_command(cmd, true, 0);
-    }
-
-    bool pec_record_done() {
-        // MC_PEC_RECORD_DONE (0x15): P chr(1) chr(0x10) chr(0x15) chr(0) chr(0) chr(0) chr(1)
-        // Response: chr(x) '#' — 0xFF = done, 0x00 = still recording.
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(0x10));
-        cmd.push_back(static_cast<char>(0x15));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(1));
-        std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            return false;
-        }
-        return static_cast<unsigned char>(response[0]) != 0;
-    }
-
-    void pec_playback(bool enable) {
-        // MC_PEC_PLAYBACK (0x0D): P chr(2) chr(0x10) chr(0x0D) chr(flag) chr(0) chr(0) chr(0)
-        // flag: 0x01 = start playback, 0x00 = stop playback.
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(2));
-        cmd.push_back(static_cast<char>(0x10));
-        cmd.push_back(static_cast<char>(0x0D));
-        cmd.push_back(static_cast<char>(enable ? 0x01 : 0x00));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        (void)send_command(cmd, true, 0);
-    }
-
-    int pec_get_bin() {
-        // MTR_PECBIN (0x0E): P chr(1) chr(0x10) chr(0x0E) chr(0) chr(0) chr(0) chr(1)
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(0x10));
-        cmd.push_back(static_cast<char>(0x0E));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(1));
-        std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            return -1;
-        }
-        return static_cast<unsigned char>(response[0]);
-    }
-
     bool is_slew_done(int axis) {
         // MC_SLEW_DONE (0x13): P chr(1) chr(dev) chr(0x13) chr(0) chr(0) chr(0) chr(1)
         // Response: chr(0xFF) = done, chr(0x00) = still slewing.
@@ -882,10 +684,6 @@ public:
         cmd.push_back(static_cast<char>(0));
         cmd.push_back(static_cast<char>(1));
         std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            throw AlpacaException("Motor-controller slew completion query returned no response",
-                                  AlpacaError::DriverException);
-        }
         const auto status = static_cast<unsigned char>(response[0]);
         if (status != 0x00 && status != 0xFF) {
             throw AlpacaException("Motor-controller slew completion query returned an invalid response",
@@ -906,11 +704,7 @@ public:
         cmd.push_back(static_cast<char>(0));
         cmd.push_back(static_cast<char>(0));
         cmd.push_back(static_cast<char>(reply_bytes));
-        std::string response = send_command(cmd, true, 0, reply_bytes);
-        if (response.size() < static_cast<size_t>(reply_bytes)) {
-            throw AlpacaException("Invalid GPS module response", AlpacaError::DriverException);
-        }
-        return response;
+        return send_command(cmd, true, 0, reply_bytes);
     }
 
     // 24-bit signed fraction of a full rotation (GPS_GET_LAT / GPS_GET_LONG) to degrees.
@@ -949,9 +743,6 @@ public:
         cmd.push_back(static_cast<char>(0));
         cmd.push_back(static_cast<char>(3));
         std::string response = send_command(cmd, true, 0, 3);
-        if (response.size() < 3) {
-            throw AlpacaException("Invalid MC_GET_POSITION response");
-        }
         uint32_t result = (static_cast<uint32_t>(static_cast<unsigned char>(response[0])) << 16) |
                           (static_cast<uint32_t>(static_cast<unsigned char>(response[1])) << 8) |
                           static_cast<uint32_t>(static_cast<unsigned char>(response[2]));
@@ -1239,18 +1030,6 @@ public:
         }
     }
 
-    void goto_alt_az_raw(uint32_t az_raw, uint32_t alt_raw, bool precise) {
-        // NexStar: "B" for standard, "b" for precise GOTO AZM-ALT
-        std::string az_hex = build_hex(az_raw, precise ? 6 : 4);
-        std::string alt_hex = build_hex(alt_raw, precise ? 6 : 4);
-        if (precise) {
-            az_hex += "00";
-            alt_hex += "00";
-        }
-        std::string cmd = std::string(precise ? "b" : "B") + az_hex + "," + alt_hex;
-        (void)send_command(cmd, true, 0);
-    }
-
     void sync_ra_dec_raw(uint32_t ra_raw, uint32_t dec_raw, bool precise) {
         // NexStar: "S" for standard, "s" for precise Sync RA/DEC (v4.10+)
         std::string ra_hex = build_hex(ra_raw, precise ? 6 : 4);
@@ -1275,9 +1054,6 @@ public:
         // Format: lat_deg, lat_min, lat_sec, lat_sign(0=N,1=S),
         //         lon_deg, lon_min, lon_sec, lon_sign(0=E,1=W)
         std::string response = send_command("w", true, 0, 8);
-        if (response.size() < 8) {
-            throw AlpacaException("Invalid Celestron location response");
-        }
         auto to_u8 = [&](std::size_t index) {
             return static_cast<unsigned char>(response[index]);
         };
@@ -1313,9 +1089,6 @@ public:
     TimeInfo get_time() {
         // NexStar "h" to get time: 8 binary bytes + "#"
         std::string response = send_command("h", true, 0, 8);
-        if (response.size() < 8) {
-            throw AlpacaException("Invalid Celestron time response");
-        }
         auto to_u8 = [&](std::size_t index) {
             return static_cast<unsigned char>(response[index]);
         };
@@ -1349,7 +1122,7 @@ public:
         return true;
     }
 
-    // `J`, the caller's checks and the write in one exchange. A failed, empty or unrecognised `J` reaches `prepare`
+    // `J`, the caller's checks and the write in one exchange. A failed or unrecognised `J` reaches `prepare`
     // unanswered.
     bool set_time_if_alignment_checked(
         const std::function<std::optional<TimeInfo>(const CelestronProtocolWrapper::AlignmentAnswer&)>& prepare) {
@@ -1358,10 +1131,8 @@ public:
         try {
             // Strict, unlike is_aligned(): only 0/1 (binary or ASCII) is an answer; any other byte is unknown.
             const std::string response = send_command_locked("J", true, 0, 1);
-            const unsigned char ch = response.empty() ? 0xFF : static_cast<unsigned char>(response[0]);
-            if (response.empty()) {
-                answer.error = "empty reply to J";
-            } else if (ch == 0 || ch == 1 || ch == '0' || ch == '1') {
+            const unsigned char ch = static_cast<unsigned char>(response[0]);
+            if (ch == 0 || ch == 1 || ch == '0' || ch == '1') {
                 answer.answered = true;
                 answer.aligned = aligned_reply(ch);
             } else {
@@ -1388,18 +1159,15 @@ public:
             tz_byte = 256 + tz_byte;
         }
 
-        std::string cmd;
-        cmd.reserve(1 + 8);
-        cmd.push_back('H');
-        cmd.push_back(static_cast<char>(info.hour));
-        cmd.push_back(static_cast<char>(info.minute));
-        cmd.push_back(static_cast<char>(info.second));
-        cmd.push_back(static_cast<char>(info.month));
-        cmd.push_back(static_cast<char>(info.day));
-        cmd.push_back(static_cast<char>(info.year));
-        cmd.push_back(static_cast<char>(tz_byte));
-        cmd.push_back(static_cast<char>(info.dst_enabled ? 1 : 0));
-        return cmd;
+        return std::string{'H',
+                           static_cast<char>(info.hour),
+                           static_cast<char>(info.minute),
+                           static_cast<char>(info.second),
+                           static_cast<char>(info.month),
+                           static_cast<char>(info.day),
+                           static_cast<char>(info.year),
+                           static_cast<char>(tz_byte),
+                           static_cast<char>(info.dst_enabled ? 1 : 0)};
     }
 
 private:
@@ -1661,11 +1429,6 @@ std::string CelestronProtocolWrapper::send_command(const std::string& command,
     return pimpl_->send_command(command, require_hash_terminator, timeout_ms_override);
 }
 
-std::string CelestronProtocolWrapper::send_raw_command(const std::string& bytes, bool require_hash_terminator,
-                                                       int timeout_ms_override) {
-    return pimpl_->send_command(bytes, require_hash_terminator, timeout_ms_override);
-}
-
 void CelestronProtocolWrapper::send_command_blind(const std::string& command) {
     pimpl_->send_command_blind(command);
 }
@@ -1694,20 +1457,12 @@ void CelestronProtocolWrapper::cancel_goto() {
     pimpl_->cancel_goto();
 }
 
-void CelestronProtocolWrapper::seek_index(int axis) { pimpl_->seek_index(axis); }
-
-bool CelestronProtocolWrapper::is_at_index(int axis) { return pimpl_->is_at_index(axis); }
-
 void CelestronProtocolWrapper::level_start(int axis) {
     pimpl_->level_start(axis);
 }
 
 bool CelestronProtocolWrapper::is_level_done(int axis) {
     return pimpl_->is_level_done(axis);
-}
-
-std::string CelestronProtocolWrapper::get_device_firmware(int device_address) {
-    return pimpl_->get_device_firmware(device_address);
 }
 
 std::vector<CelestronProtocolWrapper::BusDevice> CelestronProtocolWrapper::probe_bus() {
@@ -1718,8 +1473,6 @@ void CelestronProtocolWrapper::pulse_guide_axis(int axis, int velocity, int dura
     pimpl_->pulse_guide_axis(axis, velocity, duration_cs);
 }
 
-bool CelestronProtocolWrapper::is_aux_guide_active(int axis) { return pimpl_->is_aux_guide_active(axis); }
-
 char CelestronProtocolWrapper::get_pier_side() {
     return pimpl_->get_pier_side();
 }
@@ -1727,22 +1480,6 @@ char CelestronProtocolWrapper::get_pier_side() {
 void CelestronProtocolWrapper::set_autoguide_rate(int axis, double percent) {
     pimpl_->set_autoguide_rate(axis, percent);
 }
-
-double CelestronProtocolWrapper::get_autoguide_rate(int axis) { return pimpl_->get_autoguide_rate(axis); }
-
-void CelestronProtocolWrapper::pec_seek_index() { pimpl_->pec_seek_index(); }
-
-bool CelestronProtocolWrapper::pec_at_index() { return pimpl_->pec_at_index(); }
-
-void CelestronProtocolWrapper::pec_record_start() { pimpl_->pec_record_start(); }
-
-void CelestronProtocolWrapper::pec_record_stop() { pimpl_->pec_record_stop(); }
-
-bool CelestronProtocolWrapper::pec_record_done() { return pimpl_->pec_record_done(); }
-
-void CelestronProtocolWrapper::pec_playback(bool enable) { pimpl_->pec_playback(enable); }
-
-int CelestronProtocolWrapper::pec_get_bin() { return pimpl_->pec_get_bin(); }
 
 bool CelestronProtocolWrapper::is_slew_done(int axis) {
     return pimpl_->is_slew_done(axis);
@@ -1788,10 +1525,6 @@ std::pair<uint32_t, uint32_t> CelestronProtocolWrapper::get_alt_az_raw(bool prec
 
 void CelestronProtocolWrapper::goto_ra_dec_raw(uint32_t ra_raw, uint32_t dec_raw, bool precise) {
     pimpl_->goto_ra_dec_raw(ra_raw, dec_raw, precise);
-}
-
-void CelestronProtocolWrapper::goto_alt_az_raw(uint32_t az_raw, uint32_t alt_raw, bool precise) {
-    pimpl_->goto_alt_az_raw(az_raw, alt_raw, precise);
 }
 
 void CelestronProtocolWrapper::sync_ra_dec_raw(uint32_t ra_raw, uint32_t dec_raw, bool precise) {

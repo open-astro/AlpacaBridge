@@ -236,8 +236,7 @@ public:
     // Disconnect hides it with connected_.
     std::string get_link_fault() const override {
         if (connected_.load() && !protocol_.link_alive()) {
-            auto lost = protocol_.link_fault();
-            if (!lost.empty()) return lost;
+            if (auto lost = protocol_.link_fault(); !lost.empty()) return lost;
         }
         auto fault = polled_.fault();
         if (!fault.empty()) return fault;
@@ -404,6 +403,10 @@ public:
     void set_stop_worker_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(mutex_);
         stop_worker_hook_for_testing_ = std::move(hook);
+    }
+    void set_stop_completion_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stop_completion_hook_for_testing_ = std::move(hook);
     }
     void set_drain_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -707,6 +710,7 @@ private:
     // Test seam (set_stop_worker_hook_for_testing): runs at the top of stop_motion_worker_checked(), before it takes
     // motion_start_mutex_. Guarded by mutex_.
     std::function<void()> stop_worker_hook_for_testing_;
+    std::function<void()> stop_completion_hook_for_testing_;  // guarded by mutex_
     // Test seam (set_drain_hook_for_testing): runs in MotionTransition's guide handoff (the join of the pulse
     // bodies, or a slew, Park or FindHome's wait on the mount), with motion_start_mutex_ released. Guarded by mutex_.
     std::function<void()> drain_hook_for_testing_;
@@ -861,10 +865,8 @@ void CelestronCgxTelescopeDriver::log_superseded_failure(const char* body, const
     std::string reason;
     try {
         std::rethrow_exception(failure);
-    } catch (const std::exception& error) {
+    } catch (const std::exception& error) {  // every motion body throws a std::exception
         reason = error.what();
-    } catch (...) {
-        reason = "unknown exception";
     }
     ALPACA_LOG_INFO("Celestron CGX", std::string(body) + " ended after a newer command took its axes: " + reason);
 }
@@ -1748,10 +1750,8 @@ double CelestronCgxTelescopeDriver::get_sidereal_time() const {
                                          configured_site_coordinate(info_.site_longitude_degrees, "SiteLongitude"));
 }
 
+// set_tracking_rate(), the only caller, refused a rate outside 0 .. 2 (kCommandLimits.tracking_rate_max).
 void CelestronCgxTelescopeDriver::set_tracking_rate_locked(int rate, std::unique_lock<std::mutex>& lock) {
-    if (rate < 0 || rate > 2) {
-        throw AlpacaException("TrackingRate must be Sidereal, Lunar, or Solar", AlpacaError::InvalidValue);
-    }
     if (!tracking_state_valid_)
         throw AlpacaException("Set Tracking before changing TrackingRate after a partial controller update",
                               AlpacaError::InvalidOperation);
@@ -2269,7 +2269,10 @@ void CelestronCgxTelescopeDriver::start_stop_operation(bool unpark) {
     const bool was_transitioning = motion_transition_;
     motion_transition_ = true;
     try {
-        stop_slot_.start([this](util::OperationContext& context) { run_stop_operation(context); });
+        stop_slot_.start([this](util::OperationContext& context) {
+            run_stop_operation(context);
+            run_hook_for_testing(stop_completion_hook_for_testing_);
+        });
     } catch (...) {
         motion_transition_ = was_transitioning;
         std::lock_guard<std::mutex> lock(mutex_);
@@ -3161,6 +3164,12 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
 void set_stop_worker_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
         cgx->set_stop_worker_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_stop_completion_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
+        cgx->set_stop_completion_hook_for_testing(std::move(hook));
     }
 }
 
