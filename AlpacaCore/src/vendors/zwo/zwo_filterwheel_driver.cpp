@@ -555,7 +555,7 @@ private:
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
-        // The by-ID factory supplies this value. Only an index-bound entry clears its resolved ID.
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access): the by-ID factory supplied it; only index entries clear it.
         return wheel_id_.value();
     }
 

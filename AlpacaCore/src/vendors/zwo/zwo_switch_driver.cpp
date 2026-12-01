@@ -586,9 +586,7 @@ private:
     // rule 3).
     int resolve_camera_id(std::vector<ZwoDewHeaterCamera>& listing, std::string& listed_name) {
         if (camera_bound_by_id_only()) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            // The by-ID factory supplies this value. Only an index-bound entry clears its resolved ID.
-            return camera_id_.value();
+            return camera_id_value();
         }
 
         std::vector<ZwoUnreadableSlot> unreadable;
