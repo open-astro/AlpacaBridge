@@ -23,6 +23,7 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -289,6 +290,22 @@ TEST_CASE("iOptron network sweep - known addresses then gateway then subnet find
             };
         };
     }
+    SECTION("A missing route table still searches the directly connected subnet") {
+        std::filesystem::remove(route);
+        hooks.known_addresses.emplace();
+        hooks.local_subnets = [] {
+            return std::vector<ioptron::iOptronScanSubnet>{
+                {ipv4("127.0.0.0"), ipv4("255.255.255.252"), ipv4("127.0.0.2"), "fake0"}};
+        };
+    }
+    SECTION("An empty route table still searches the directly connected subnet") {
+        std::ofstream{route, std::ios::trunc};
+        hooks.known_addresses.emplace();
+        hooks.local_subnets = [] {
+            return std::vector<ioptron::iOptronScanSubnet>{
+                {ipv4("127.0.0.0"), ipv4("255.255.255.252"), ipv4("127.0.0.2"), "fake0"}};
+        };
+    }
     SweepEnvironment environment(std::move(hooks));
 
     const auto hosts = ioptron::enumerate_ioptron_network_hosts();
@@ -309,6 +326,43 @@ TEST_CASE("iOptron network sweep - no interface ends the sweep after the known a
     hooks.route_table = "/nonexistent/2884-route";
     SweepEnvironment environment(std::move(hooks));
     CHECK(ioptron::enumerate_ioptron_network_hosts().empty());
+}
+
+TEST_CASE("iOptron network sweep returns no mounts with no probe ports or no sockets available",
+          "[ioptron][telescope][unit][scan-resources]") {
+    ioptron::iOptronScanHooks hooks;
+    SECTION("system interfaces are enumerated with no probe port") {
+        hooks.known_addresses.emplace();
+        hooks.probe_ports.emplace();
+        SweepEnvironment environment(std::move(hooks));
+        CHECK(ioptron::enumerate_ioptron_network_hosts().empty());
+    }
+    SECTION("descriptor exhaustion skips addresses, including when interfaces cannot be listed") {
+        const bool loopback_subnet = GENERATE(false, true);
+        if (loopback_subnet) {
+            hooks.local_subnets = [] {
+                return std::vector<ioptron::iOptronScanSubnet>{
+                    {ipv4("127.0.0.0"), ipv4("255.255.255.252"), ipv4("127.0.0.2"), "fake0"}};
+            };
+        }
+        SweepEnvironment environment(std::move(hooks));
+        rlimit saved{};
+        REQUIRE(::getrlimit(RLIMIT_NOFILE, &saved) == 0);
+        bool limited = false;
+        std::vector<ioptron::iOptronNetworkHostInfo> hosts;
+        {
+            struct RestoreLimit {
+                rlimit previous;
+                ~RestoreLimit() { ::setrlimit(RLIMIT_NOFILE, &previous); }
+            } restore{saved};
+            rlimit none = saved;
+            none.rlim_cur = 0;
+            limited = ::setrlimit(RLIMIT_NOFILE, &none) == 0;
+            if (limited) hosts = ioptron::enumerate_ioptron_network_hosts();
+        }
+        REQUIRE(limited);
+        CHECK(hosts.empty());
+    }
 }
 
 TEST_CASE("iOptron network sweep - subnets come from up IPv4 interfaces with a netmask once per subnet",
