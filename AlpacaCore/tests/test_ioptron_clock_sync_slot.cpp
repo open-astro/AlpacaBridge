@@ -31,6 +31,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -155,11 +156,11 @@ struct UntrustedConnect {
     std::atomic<int> passes{0};
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
-    void connect() {
+    void connect(std::optional<double> elevation = std::nullopt) {
         REQUIRE(mount.ok());
         mount.set_utc_reply(gut_reply_for(kMountPowerUp));
         driver = ioptron::create_ioptron_telescope_with_site(0, endpoint(mount.port()), -33.856784, 151.215297,
-                                                             std::nullopt, true, clock);
+                                                             elevation, true, clock);
         ioptron::set_host_utc_source_for_testing(
             *driver, [this] { return std::chrono::system_clock::time_point(std::chrono::seconds(host_s.load())); });
         ioptron::set_clock_sync_utc_hook_for_testing(*driver, [this](bool after_send) {
@@ -531,6 +532,32 @@ TEST_CASE("iOptron Telescope Driver - a host clock step after an untrusted conne
         const auto utc = rig.driver->get_utc_date();
         return utc >= kRealHost && utc - kRealHost < std::chrono::seconds(2);
     }));
+    rig.driver->set_connected(false);
+}
+
+// Issue #3077: the clock sync copied the configured SiteElevation into an int and republished it, so 42.75 m read
+// back as 42.0 m and a later client write was overwritten on the next sync. Each re-sync publishes its UTC anchor in
+// the same locked step as its site state, so UTCDate following the host marks that step done.
+TEST_CASE("iOptron Telescope Driver - a clock sync keeps a fractional configured elevation and a later client write",
+          "[ioptron][telescope][unit][utcdate][taskclock][issue-3077]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    UntrustedConnect rig;
+    rig.connect(42.75);
+    const auto resync_to = [&](std::chrono::system_clock::time_point host, int pass) {
+        rig.set_host(host);
+        alpacacore::util::HostClockTrust::mark_set("test step");
+        rig.host_clock_changed(kStepped);
+        REQUIRE(eventually([&] { return rig.passes.load() == pass; }));
+        REQUIRE(eventually([&] {
+            const auto utc = rig.driver->get_utc_date();
+            return utc >= host && utc - host < std::chrono::seconds(2);
+        }));
+    };
+    resync_to(kRealHost, 2);
+    CHECK(rig.driver->get_site_elevation() == 42.75);
+    rig.driver->set_site_elevation(100.25);
+    resync_to(kRealHost + std::chrono::hours(1), 3);
+    CHECK(rig.driver->get_site_elevation() == 100.25);
     rig.driver->set_connected(false);
 }
 

@@ -278,7 +278,6 @@ public:
           fast_cache_until_(std::chrono::steady_clock::time_point{}),
           pending_site_latitude_(site_latitude_deg),
           pending_site_longitude_(site_longitude_deg),
-          pending_site_elevation_(site_elevation_m),
           sync_time_on_connect_(sync_time_on_connect.value_or(true)),
           before_slew_worker_lock_(std::move(before_slew_worker_lock)),
           before_slew_reap_(std::move(before_slew_reap)),
@@ -1276,7 +1275,6 @@ public:
             );
         }
         site_elevation_m_ = elevation;
-        ++site_elevation_write_generation_;  // the background clock sync must not publish over this write
     }
     
     double get_site_latitude() const override {
@@ -3792,34 +3790,6 @@ private:
         }
     }
 
-    void sync_site_settings_with_mount_locked() {
-        if (pending_site_latitude_.has_value()) {
-            double latitude = pending_site_latitude_.value();
-            if (retry_mount_command("site latitude", [&]() { wire().set_latitude(latitude); })) {
-                site_latitude_cached_ = latitude;
-                hemisphere_north_ = (latitude >= 0.0);
-                mark_site_coordinate_known_locked(/*latitude=*/true);
-            }
-        }
-
-        if (pending_site_longitude_.has_value()) {
-            double longitude = pending_site_longitude_.value();
-            if (retry_mount_command("site longitude", [&]() { wire().set_longitude(longitude); })) {
-                site_longitude_cached_ = longitude;
-                mark_site_coordinate_known_locked(/*latitude=*/false);
-            }
-        }
-
-        if (pending_site_latitude_.has_value()) {
-            bool is_north = pending_site_latitude_.value() >= 0.0;
-            retry_mount_command("hemisphere", [&]() { wire().set_hemisphere(is_north); });
-        }
-
-        if (pending_site_elevation_.has_value()) {
-            site_elevation_m_ = pending_site_elevation_.value();
-        }
-    }
-
     // The host's timezone and DST at host time `now` (host_utc_now() in the clock-sync body, #2419).
     static LocalTimeInfo compute_local_timezone_info(std::time_t now) {
         LocalTimeInfo info;
@@ -3981,12 +3951,11 @@ private:
             clock_sync_test_hook_();
         }
         std::optional<double> lat, lon;
-        std::optional<int> elev;
         bool do_clock_sync = false;
         bool connect_pass_done = false;
         std::optional<std::chrono::system_clock::time_point> mount_utc;
         // Client write generations seen with our own write (start snapshot, then the successful send).
-        uint64_t lat_generation = 0, lon_generation = 0, elev_generation = 0;
+        uint64_t lat_generation = 0, lon_generation = 0;
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
             if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
@@ -3994,11 +3963,9 @@ private:
             }
             lat = pending_site_latitude_;
             lon = pending_site_longitude_;
-            elev = pending_site_elevation_;
             do_clock_sync = sync_time_on_connect_;
             lat_generation = site_latitude_write_generation_;
             lon_generation = site_longitude_write_generation_;
-            elev_generation = site_elevation_write_generation_;
             mount_utc = utc_offset_.current(clock_.now());
             connect_pass_done = clock_sync_connect_pass_done_;
         }
@@ -4176,9 +4143,6 @@ private:
             if (lon.has_value() && lon_generation == site_longitude_write_generation_) {
                 site_longitude_cached_ = lon.value();
                 mark_site_coordinate_known_locked(/*latitude=*/false);
-            }
-            if (elev.has_value() && elev_generation == site_elevation_write_generation_) {
-                site_elevation_m_ = elev.value();
             }
             if (do_clock_sync) {
                 timezone_offset_minutes_ = tz_info.offset_minutes;
@@ -4651,10 +4615,8 @@ private:
     // Bumped by each client site write (under mutex_), compared like utc_write_generation_; one per field.
     uint64_t site_latitude_write_generation_ = 0;
     uint64_t site_longitude_write_generation_ = 0;
-    uint64_t site_elevation_write_generation_ = 0;
     std::optional<double> pending_site_latitude_;
     std::optional<double> pending_site_longitude_;
-    std::optional<double> pending_site_elevation_;
     bool sync_time_on_connect_;
     const std::function<void()> before_slew_worker_lock_;
     const std::function<void()> before_slew_reap_;
