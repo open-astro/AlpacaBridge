@@ -62,7 +62,8 @@ sw::ConnectionInfo endpoint(const FakeSkyWatcherMount& mount) {
     return info;
 }
 
-std::unique_ptr<alpacacore::TelescopeDriver> connected_driver(const FakeSkyWatcherMount& mount, alpacacore::util::TaskClock& clock) {
+std::unique_ptr<alpacacore::TelescopeDriver> connected_driver(const FakeSkyWatcherMount& mount,
+                                                              alpacacore::util::TaskClock& clock) {
     auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, {}, clock);
     driver->set_connected(true);
     return driver;
@@ -497,15 +498,17 @@ TEST_CASE("SkyWatcher snapshot - a frame that expires during a position read is 
         clock.inner.advance(last_tick);
         return true;
     });
+    bool crossed_in_getter = false;
     clock.on_now = [&] {
         if (--connected_reads == 0) {
             checked_connection.set_value();
-            ticked.wait_for(kRendezvous);
+            crossed_in_getter = ticked.wait_for(kRendezvous) == std::future_status::ready;
         }
     };
     const int error = alpacacore::test::error_code_of([&] { (void)driver->get_right_ascension(); });
     clock.on_now = nullptr;
     REQUIRE(ticked.get());
+    REQUIRE(crossed_in_getter);
     CHECK(error == alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     driver->set_connected(false);
