@@ -4857,6 +4857,35 @@ TEST_CASE("iOptron motion bound - a MoveAxis whose cap cannot start is stopped a
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron refuses to confirm an emergency MoveAxis stop that never reached the mount",
+          "[ioptron][telescope][unit][fake][cap-fallback-refused]") {
+    FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    io::set_move_axis_cap_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::runtime_error("cap worker unavailable");
+    });
+    alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command == ":qR#"; });
+    fault.arm();
+    std::string message;
+    const auto result = alpacacore::test::error_code_of(
+        [&] { driver->move_axis(0, driver->get_axis_rate_range(0).second); }, &message);
+    CHECK(result == alpacacore::AlpacaError::DriverException);
+    CHECK(fault.failed() == 1);
+    CHECK(mount.count(":mw#") == 1);
+    CHECK(mount.count(":qR#") == 0);
+    CHECK(contains(message, "cap worker unavailable"));
+    CHECK_FALSE(contains(message, "the axis was stopped"));
+    CHECK(contains(message, "stop failed"));
+    fault.disarm();
+    driver->move_axis(0, 0.0);
+    CHECK(mount.count(":qR#") == 1);
+    driver->set_connected(false);
+}
+
 // Issue #2769: the GOTO from RA 0 h, Dec 0 to RA 12 h, Dec 20 under the fake's south pole site gets 2 x 200 degrees
 // (the Dec axis over the pole) / 6 degree/s + 10 s = 76.7 s, not the flat 300 s.
 TEST_CASE("iOptron motion bound - an async GOTO still slewing at its deadline is stopped with no client polling",
