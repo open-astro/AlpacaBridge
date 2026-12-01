@@ -136,6 +136,39 @@ TEST_CASE("SynScan slot - a refused park start stops the mount when it replaced 
     refused_slot_start_stops_mount([](alpacacore::TelescopeDriver& d) { d.park(); });
 }
 
+TEST_CASE("SynScan slot - disconnect during a refused start's verified stop preserves the start error",
+          "[synscan][telescope][async][slot]") {
+    Rig rig;
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    refuse_slot_threads(*rig.driver);
+    std::atomic<bool> closing{false};
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*rig.driver, [&] { closing = true; });
+    std::atomic<bool> refusal_done{false};
+    int refusal_code = 0;
+    std::string refusal_message;
+    std::jthread refusal([&] {
+        refusal_code = alpacacore::test::error_code_of([&] { rig.driver->slew_to_coordinates_async(6.5, 25.0); },
+                                                       &refusal_message);
+        refusal_done = true;
+    });
+    const bool in_verifier = rig.clock.wait_for_waiter_thread(refusal.get_id(), 5s);
+    const int cancels = rig.st->command_count('M');
+    std::jthread disconnect([&] { rig.driver->set_connected(false); });
+    const bool closing_during_stop = wait_until([&] { return closing.load(); }, 5s);
+    const bool completed = rig.clock.drain_until([&] { return refusal_done.load(); }, 100ms, 5s);
+    refusal.join();
+    disconnect.join();
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*rig.driver, {});
+    REQUIRE(in_verifier);
+    CHECK(closing_during_stop);
+    CHECK(completed);
+    CHECK(cancels == 1);
+    CHECK(refusal_code == alpacacore::AlpacaError::DriverException);
+    CHECK(refusal_message.find("start") != std::string::npos);
+    CHECK_FALSE(rig.driver->get_connected());
+}
+
 TEST_CASE("SynScan slot - a refused goto start on an idle mount cancels nothing", "[synscan][telescope][async][slot]") {
     Rig rig;
     const int cancels_before = rig.st->command_count('M');

@@ -1672,6 +1672,30 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - a cap that cannot start stops the 
         CHECK(puts.back() == "moveaxis 0 0");
         CHECK_FALSE(rig.upstream.axis_moving(0));
     }
+    SECTION("a stop refused by the upstream or lost in transit keeps both failure reasons") {
+        const bool refused = GENERATE(false, true);
+        Rig rig;
+        rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+            if (request.method == "PUT" && request.url.find("/moveaxis") != std::string::npos &&
+                request.form_body.find("Rate=0&") != std::string::npos) {
+                if (refused) {
+                    return alpacacore::util::HttpResponse{
+                        200, R"({"ErrorNumber":1035,"ErrorMessage":"stop refused"})", {}};
+                }
+                return alpacacore::util::HttpResponse{500, "", {}};
+            }
+            return rig.upstream.answer(request);
+        });
+        rig.connect();
+        remote::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+            throw std::runtime_error("cap worker unavailable");
+        });
+        const auto message = alpaca_error_message([&] { rig.driver->move_axis(0, 2.0); }, AlpacaError::DriverException);
+        CHECK(message.find("cap worker unavailable") != message.npos);
+        CHECK(message.find(refused ? "stop refused" : "HTTP status 500") != message.npos);
+        CHECK(message.find("the axis was stopped") == message.npos);
+        CHECK(rig.upstream.axis_moving(0));
+    }
     SECTION("the slot is being stopped: InvalidOperation, try again") {
         Rig rig;
         rig.connect();

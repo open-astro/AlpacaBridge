@@ -976,6 +976,8 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a panel already lit connects R
     driver->set_connected(true);
     CHECK(driver->get_calibrator_state() == alpacacore::CalibratorState::Ready);
     CHECK(driver->get_brightness() == 120);
+    driver->set_brightness(75);
+    CHECK(driver->get_brightness() == 75);
     CHECK_FALSE(driver->get_calibrator_changing());
     CHECK(driver->get_device_firmware() == "2025-05-04");
     driver->set_connected(false);
@@ -992,6 +994,11 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - an idle cover between its ends
     driver->set_connected(true);
     CHECK(driver->get_cover_state() == alpacacore::CoverState::Unknown);
     CHECK_FALSE(driver->get_cover_moving());
+    driver->open_cover();
+    REQUIRE(driver->get_cover_moving());
+    driver->halt_cover();
+    CHECK_FALSE(driver->get_cover_moving());
+    CHECK(driver->get_cover_state() == alpacacore::CoverState::Unknown);
     driver->set_connected(false);
 }
 

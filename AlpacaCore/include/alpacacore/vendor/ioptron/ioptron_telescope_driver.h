@@ -115,6 +115,10 @@ void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thre
 void set_zero_search_watchdog_spawn_for_testing(TelescopeDriver& driver,
                                                 std::function<std::thread(std::function<void()>)> spawn);
 
+/// Replaces the stop verifier's thread factory. Install while no verification starts.
+void set_stop_verify_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+
 /// Test seam (issue #2396): replaces the thread factory of the motion bound watchdog slot (the async GOTO bound), so a
 /// case can find its thread. A driver not from the factories is ignored.
 void set_motion_bound_watchdog_spawn_for_testing(TelescopeDriver& driver,
@@ -138,8 +142,14 @@ bool motion_bound_watchdog_running_for_testing(TelescopeDriver& driver);
 /// commands sent, does not have the poll consume them. A driver not from the factories is ignored.
 void set_state_poll_paused_for_testing(TelescopeDriver& driver, bool paused);
 
+/// Set the clock synchronization thread factory while the slot is idle.
+void set_clock_sync_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+
 /// Set the status poll thread factory on a disconnected iOptron telescope.
 void set_state_poll_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+
+/// Probe the operation-lock guard of an iOptron telescope with a read-only status request (decision 0016).
+void read_status_on_calling_thread_for_testing(TelescopeDriver& driver);
 
 /// Test seam (decision 0010, #2491): one full poll tick on the calling thread, paused or not, with the effects it
 /// applies. A driver not from the factories is ignored.

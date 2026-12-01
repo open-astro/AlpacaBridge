@@ -76,8 +76,6 @@ constexpr std::size_t kMaxReplyLen = 65536;
 constexpr int kOwedReplyBoundMs = 600;
 // Once the owed reply's terminator has arrived, the fence waits this long for the line to go quiet.
 constexpr int kOwedReplyQuietMs = 30;
-// An explicit network Connect ends within this, as the SynScan, Celestron, iOptron and Bisque connects do (#2711).
-constexpr int kNetworkConnectTimeoutMs = 7000;
 
 // The twelve hexadecimal characters ZWO ASCOM 6.5.37 GetMountSN validates from :GMA#.
 bool is_zwo_mount_serial(const std::string& reply) {
@@ -329,7 +327,7 @@ bool zwo_mount_candidate_free(const std::string& port, const std::string& name, 
             return false;
         case util::SerialCandidateUse::HeldBySibling:
             ALPACA_LOG_DEBUG("ZWO", "Auto-detect: listing " + port + " unprobed: a connected ZWO mount holds it");
-            results.push_back({ConnectionType::Serial, port, "", 4030, "", name});
+            results.emplace_back(ConnectionType::Serial, port, "", 4030, "", name);
             return false;
         case util::SerialCandidateUse::Free:
             break;
@@ -507,7 +505,7 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoM
                 found_msg += " on USB ";
                 found_msg += resolved;
                 ALPACA_LOG_INFO("ZWO", found_msg);
-                results.push_back({ConnectionType::Serial, resolved, "", 4030, model, name});
+                results.emplace_back(ConnectionType::Serial, resolved, "", 4030, model, name);
             }
         }
     }
@@ -528,7 +526,7 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoM
                 found_msg += " on USB ";
                 found_msg += port;
                 ALPACA_LOG_INFO("ZWO", found_msg);
-                results.push_back({ConnectionType::Serial, port, "", 4030, model, port});
+                results.emplace_back(ConnectionType::Serial, port, "", 4030, model, port);
             }
         }
     }
@@ -540,7 +538,7 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoM
         if (!model.empty()) {
             const std::string endpoint = paths.wifi_host + ":" + std::to_string(paths.wifi_port);
             ALPACA_LOG_INFO("ZWO", "Auto-detect: found " + model + " on WiFi " + endpoint);
-            results.push_back({ConnectionType::Network, "", paths.wifi_host, paths.wifi_port, model, "WiFi AP"});
+            results.emplace_back(ConnectionType::Network, "", paths.wifi_host, paths.wifi_port, model, "WiFi AP");
         }
     }
 
@@ -550,10 +548,11 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoM
 class ZWOMountProtocolWrapper::Impl {
 public:
     explicit Impl(bool require_identity, std::optional<std::vector<ZWODeviceInfo>> discovery_candidates,
-                  util::TcpResolver resolver)
+                  util::TcpResolver resolver, int network_connect_timeout_ms)
         : require_identity_(require_identity),
           discovery_candidates_(std::move(discovery_candidates)),
           resolver_(std::move(resolver)),
+          network_connect_timeout_ms_(network_connect_timeout_ms),
           connected_(false),
           connection_type_(ConnectionType::Serial),
           serial_fd_(-1),
@@ -642,19 +641,10 @@ public:
         connection_info_ = info;
         last_connect_error_.clear();
         identity_verified_ = false;
-        if (closing_.load()) {
-            last_connect_error_ = "ZWO mount connection cancelled";
-            return false;
+        if (!closing_.load()) {
+            connected_ = info.type == ConnectionType::Serial ? connect_serial(info.port_path, info.baud_rate)
+                                                             : connect_network(info.host, info.tcp_port, automatic);
         }
-
-        bool ok = false;
-        if (info.type == ConnectionType::Serial) {
-            ok = connect_serial(info.port_path, info.baud_rate);
-        } else {
-            ok = connect_network(info.host, info.tcp_port, automatic);
-        }
-
-        connected_ = ok;
         if (closing_.load()) {
             disconnect_locked();
             last_connect_error_ = "ZWO mount connection cancelled";
@@ -664,7 +654,7 @@ public:
         link_lost_.store(false);
         // A connect, failed or done, starts with a clear verdict; a loss in the handshake that follows latches.
         link_.clear_loss();
-        return ok;
+        return connected_;
     }
 
     void disconnect() {
@@ -865,10 +855,8 @@ private:
             const auto now = Clock::now();
             if (now >= deadline || (terminated && now >= quiet_until)) break;
             const auto end = terminated ? std::min(quiet_until, deadline) : deadline;
-            const int slice_ms = static_cast<int>(std::max<std::chrono::milliseconds::rep>(
-                1,
-                std::min<std::chrono::milliseconds::rep>(
-                    kReadPollDelay.count(), std::chrono::duration_cast<std::chrono::milliseconds>(end - now).count())));
+            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(end - now);
+            const int slice_ms = static_cast<int>(std::min(kReadPollDelay, remaining).count());
             char buf[128];
             ssize_t count = 0;
             if (connection_type_ == ConnectionType::Serial) {
@@ -877,10 +865,9 @@ private:
                 pollfd pfd = {fd, POLLIN, 0};
                 const int ready = ::poll(&pfd, 1, slice_ms);
                 if (ready < 0 && errno == EINTR) continue;
-                if (ready < 0)
-                    count = -1;
-                else if (ready > 0)
-                    count = ::recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+                count = ready;
+                // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): MSG_DONTWAIT makes this read nonblocking.
+                if (ready > 0) count = ::recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
                 if (ready > 0 && count == 0) link_lost_.store(true);
                 if (count < 0 && (errno == EAGAIN || errno == EINTR)) count = 0;
             }
@@ -928,6 +915,7 @@ private:
         char discarded[256];
         ssize_t count;
         do {
+            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): MSG_DONTWAIT makes this read nonblocking.
             count = recv(socket_fd_, discarded, sizeof(discarded), MSG_DONTWAIT);
             if (count > 0 && saw_hash != nullptr &&
                 std::memchr(discarded, '#', static_cast<std::size_t>(count)) != nullptr)
@@ -1011,7 +999,7 @@ private:
             return false;
         };
         // One deadline for the lookup, the claim wait and the TCP connect (#2711).
-        const auto deadline = util::TcpDeadline::in(kNetworkConnectTimeoutMs);
+        const auto deadline = util::TcpDeadline::in(network_connect_timeout_ms_);
         sockaddr_in addr{};
         // shortcut: a driver's cancel flag replaces closing_ for the lookup, the claim and the TCP connect (one flag
         // per wait); nothing sets closing_ during a driver's connect. Upgrade if a caller ever needs both.
@@ -1027,7 +1015,7 @@ private:
             last_connect_error_ = "ZWO mount network endpoint is held by another ZWO entry or discovery probe";
             if (result == NetworkEndpointClaim::Result::TimedOut)
                 last_connect_error_ =
-                    out_of_time ? "ZWO mount network connect deadline (" + std::to_string(kNetworkConnectTimeoutMs) +
+                    out_of_time ? "ZWO mount network connect deadline (" + std::to_string(network_connect_timeout_ms_) +
                                       " ms) passed while a discovery probe held the endpoint; retry Connect"
                                 : "ZWO mount network endpoint claim deadline expired after waiting up to 1500 ms for a "
                                   "discovery probe; retry Connect";
@@ -1042,7 +1030,7 @@ private:
         }
         // A lookup that used the whole budget leaves the connect none: say so, not "no answer".
         if (out_of_time) {
-            return fail("the " + std::to_string(kNetworkConnectTimeoutMs) +
+            return fail("the " + std::to_string(network_connect_timeout_ms_) +
                         " ms connect deadline passed before the TCP connect started");
         }
         util::TcpAddress address;
@@ -1190,6 +1178,7 @@ private:
     const bool require_identity_;
     const std::optional<std::vector<ZWODeviceInfo>> discovery_candidates_;
     const util::TcpResolver resolver_;  // empty: getaddrinfo
+    const int network_connect_timeout_ms_;
     bool identity_verified_ = false;
     bool connected_;
     std::atomic<bool> link_lost_{false};
@@ -1214,8 +1203,9 @@ private:
 
 ZWOMountProtocolWrapper::ZWOMountProtocolWrapper(bool require_identity,
                                                  std::optional<std::vector<ZWODeviceInfo>> discovery_candidates,
-                                                 util::TcpResolver resolver)
-    : pimpl_(std::make_unique<Impl>(require_identity, std::move(discovery_candidates), std::move(resolver))) {}
+                                                 util::TcpResolver resolver, int network_connect_timeout_ms)
+    : pimpl_(std::make_unique<Impl>(require_identity, std::move(discovery_candidates), std::move(resolver),
+                                    network_connect_timeout_ms)) {}
 
 ZWOMountProtocolWrapper::~ZWOMountProtocolWrapper() = default;
 

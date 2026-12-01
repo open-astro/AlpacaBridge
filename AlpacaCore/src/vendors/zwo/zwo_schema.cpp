@@ -23,7 +23,6 @@
 // warned about and kept. An empty or missing connection type is "auto", as for
 // every other mount (#508 item 3).
 
-#include <functional>
 #include <string>
 
 #include "../../catalog/builtin_descriptors.h"
@@ -36,24 +35,20 @@ namespace {
 constexpr std::string_view kZwoBuildOption = "ALPACACORE_ENABLE_ZWO";
 
 void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view display_name,
-                const std::vector<FieldRef>& fields,
-                std::function<NormalizeResult(const DeviceConfig&, Source)> normalize = nullptr) {
+                const std::vector<FieldRef>& fields, NormalizeResult (*normalize)(const DeviceConfig&, Source)) {
     Schema schema;
     schema.key = DeviceKey{"zwo", type};
     schema.display_name = display_name;
     schema.build_option = kZwoBuildOption;
     schema.fields = fields;
-    schema.normalize = std::move(normalize);
+    schema.normalize = normalize;
     // The ZWO selectors are catalog fields now: a stored one normalize drops is forgotten in the file.
     schema.forget_dropped_selectors = true;
     catalog.add(std::move(schema));
 }
 
 NormalizeResult refusal_only(const DeviceConfig& in, std::optional<std::string> refusal) {
-    NormalizeResult result;
-    result.config = in;
-    result.rejection = std::move(refusal);
-    return result;
+    return {.config = in, .warnings = {}, .rejection = std::move(refusal)};
 }
 
 NormalizeResult normalize_telescope(const DeviceConfig& in, Source source) {
@@ -101,9 +96,8 @@ NormalizeResult normalize_telescope(const DeviceConfig& in, Source source) {
 // The camera's selector range, identity strings and selector rule, in the router arm's
 // order. The API refuses an invalid value ("Invalid value for <field>"); a saved config
 // loses it and relearns it at registration, so the camera stays listed.
-NormalizeResult normalize_camera(const DeviceConfig& in, Source source) {
-    NormalizeResult result;
-    result.config = in;
+NormalizeResult normalize_camera(NormalizeResult result, Source source) {
+    const DeviceConfig& in = result.config;
     // The selectors first, cameraId before cameraIndex, as the arm read them.
     for (const Field<std::int64_t>* selector : {&kZwoCamId, &kZwoCamIndex}) {
         const std::optional<std::int64_t> value = in.find(*selector);
@@ -138,51 +132,58 @@ NormalizeResult normalize_camera(const DeviceConfig& in, Source source) {
     return result;
 }
 
+NormalizeResult normalize_camera_schema(const DeviceConfig& in, Source source) {
+    return normalize_camera({.config = in, .warnings = {}, .rejection = {}}, source);
+}
+
+NormalizeResult normalize_filterwheel(const DeviceConfig& in, Source source) {
+    return refusal_only(in, source == Source::Api
+                                ? zwo_bound_refusal(in, kZwoFilterwheelId, kZwoFilterwheelIndex,
+                                                    "ZWO filter wheel requires filterwheelIndex or filterwheelId")
+                                : std::nullopt);
+}
+
+NormalizeResult normalize_focuser(const DeviceConfig& in, Source source) {
+    return refusal_only(in, source == Source::Api
+                                ? zwo_bound_refusal(in, kZwoFocuserId, kZwoFocuserIndex,
+                                                    "ZWO EAF focuser requires focuserIndex or focuserId")
+                                : std::nullopt);
+}
+
+NormalizeResult normalize_rotator(const DeviceConfig& in, Source source) {
+    return refusal_only(in, source == Source::Api ? zwo_bound_refusal(in, kZwoRotatorId, kZwoRotatorIndex,
+                                                                      "ZWO rotator requires rotatorIndex or rotatorId")
+                                                  : std::nullopt);
+}
+
+NormalizeResult normalize_switch(const DeviceConfig& in, Source source) {
+    if (auto refusal = zwo_switch_refusal(in)) return refusal_only(in, std::move(refusal));
+    // A dew heater with no camera selector is Auto (cameraIndex -1): the one
+    // attached camera with a heater. A bad serial is refused from the API and
+    // dropped from a saved entry, which then binds by index.
+    NormalizeResult result;
+    result.config = in;
+    if (zwo_switch_type(in) == "dewheater" && !zwo_serial_valid(in.get(kZwoSwitchSerial))) {
+        if (source == Source::Api) {
+            result.rejection = "Invalid value for serialNumber";
+            return result;
+        }
+        result.warnings.emplace_back("Ignoring invalid ZWO dew heater serialNumber in the stored entry");
+        result.config.erase(kZwoSwitchSerial.key);
+    }
+    return result;
+}
+
 }  // namespace
 
 void register_zwo_schema(DeviceCatalog& catalog) {
     add_schema(catalog, DeviceType::Telescope, "ZWO AM Mount", zwo_telescope_fields(), normalize_telescope);
-    add_schema(catalog, DeviceType::Camera, "ZWO Camera", zwo_camera_fields(), normalize_camera);
+    add_schema(catalog, DeviceType::Camera, "ZWO Camera", zwo_camera_fields(), normalize_camera_schema);
     add_schema(catalog, DeviceType::FilterWheel, "ZWO EFW Filter Wheel", zwo_filterwheel_fields(),
-               [](const DeviceConfig& in, Source source) {
-                   return refusal_only(
-                       in, source == Source::Api
-                               ? zwo_bound_refusal(in, kZwoFilterwheelId, kZwoFilterwheelIndex,
-                                                   "ZWO filter wheel requires filterwheelIndex or filterwheelId")
-                               : std::nullopt);
-               });
-    add_schema(catalog, DeviceType::Focuser, "ZWO EAF Focuser", zwo_focuser_fields(),
-               [](const DeviceConfig& in, Source source) {
-                   return refusal_only(in, source == Source::Api
-                                               ? zwo_bound_refusal(in, kZwoFocuserId, kZwoFocuserIndex,
-                                                                   "ZWO EAF focuser requires focuserIndex or focuserId")
-                                               : std::nullopt);
-               });
-    add_schema(catalog, DeviceType::Rotator, "ZWO CAA Rotator", zwo_rotator_fields(),
-               [](const DeviceConfig& in, Source source) {
-                   return refusal_only(in, source == Source::Api
-                                               ? zwo_bound_refusal(in, kZwoRotatorId, kZwoRotatorIndex,
-                                                                   "ZWO rotator requires rotatorIndex or rotatorId")
-                                               : std::nullopt);
-               });
-    add_schema(catalog, DeviceType::Switch, "ZWO Switch", zwo_switch_fields(),
-               [](const DeviceConfig& in, Source source) {
-                   if (auto refusal = zwo_switch_refusal(in)) return refusal_only(in, std::move(refusal));
-                   // A dew heater with no camera selector is Auto (cameraIndex -1): the one
-                   // attached camera with a heater. A bad serial is refused from the API and
-                   // dropped from a saved entry, which then binds by index.
-                   NormalizeResult result;
-                   result.config = in;
-                   if (zwo_switch_type(in) == "dewheater" && !zwo_serial_valid(in.get(kZwoSwitchSerial))) {
-                       if (source == Source::Api) {
-                           result.rejection = "Invalid value for serialNumber";
-                           return result;
-                       }
-                       result.warnings.emplace_back("Ignoring invalid ZWO dew heater serialNumber in the stored entry");
-                       result.config.erase(kZwoSwitchSerial.key);
-                   }
-                   return result;
-               });
+               normalize_filterwheel);
+    add_schema(catalog, DeviceType::Focuser, "ZWO EAF Focuser", zwo_focuser_fields(), normalize_focuser);
+    add_schema(catalog, DeviceType::Rotator, "ZWO CAA Rotator", zwo_rotator_fields(), normalize_rotator);
+    add_schema(catalog, DeviceType::Switch, "ZWO Switch", zwo_switch_fields(), normalize_switch);
 }
 
 }  // namespace alpacacore::catalog

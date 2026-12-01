@@ -24,6 +24,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <memory>
 #include <string>
@@ -330,6 +331,24 @@ TEST_CASE("iOptron iFR Rotator Driver - a reversed Sync refused its direction ch
     CHECK(fake.count(":RY") == 1);
     CHECK(fake.count(":RR0#") == 1);
     d->set_connected(false);
+}
+
+TEST_CASE("iOptron iFR reversed Sync preserves the serial failure when the cable is pulled during the write",
+          "[ioptron][ifr][rotator][link-lost]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_rotator_reversed(true);
+    auto driver = connected_rotator(fake, clock);
+    fake.override_reply(":RY", "");  // Keep Sync waiting for the acknowledgement until the cable is pulled.
+    auto sync = std::async(std::launch::async, [&] { driver->sync(20.0); });
+    const bool waiting = alpacacore::test::wait_until([&] { return fake.count(":RY") == 1; });
+    fake.unplug();
+    REQUIRE(waiting);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { sync.get(); }, &message) ==
+          static_cast<int>(AlpacaError::NotConnected));
+    CHECK(message.find("iFR serial link lost (errno ") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
 }
 
 TEST_CASE("iOptron iFR Rotator Driver - the deferred factory needs a resolver and StepSize needs a connection",

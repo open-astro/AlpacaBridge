@@ -344,9 +344,8 @@ private:
     }
 
     // Disconnect body shared by the explicit disconnect and the connect. Caller holds transition_mutex_ and no other
-    // driver lock. Driver state first, port close second (driver-lifecycle.instructions.md, issue #387): if the close
-    // throws the driver must not stay half-connected. The wrapper's disconnect() also clears the kept loss reason;
-    // after a lost link the port is already released and the close is a no-op.
+    // driver lock. Driver state first, port close second (driver-lifecycle.instructions.md, issue #387). The wrapper
+    // releases the serial claim and clears its loss text. After a lost link the port is already closed.
     void teardown_locked() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -355,13 +354,9 @@ private:
             connected_.store(false);
         }
         status_cache_.reset();
-        try {
-            // Waits for an exchange in flight: the port is never closed under one.
-            std::lock_guard<std::mutex> io(io_mutex_);
-            protocol_.disconnect();
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", "iEFW disconnect error: " + std::string(e.what()));
-        }
+        // Serialize with the last exchange before the wrapper releases its SerialLink.
+        std::lock_guard<std::mutex> io(io_mutex_);
+        protocol_.disconnect();
     }
 
     // Serial mode uses the configured port; auto mode scans at connect so a

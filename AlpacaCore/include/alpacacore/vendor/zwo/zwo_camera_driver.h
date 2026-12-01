@@ -25,6 +25,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace alpacacore::vendor::zwo {
@@ -51,6 +52,8 @@ std::unique_ptr<CameraDriver> create_zwo_camera(int device_number, int camera_id
 struct ZwoCameraTestHooks {
     std::function<void()> after_loss_cancel;
     std::function<void(std::optional<util::TaskClock::clock::time_point>)> on_relink{};
+    // Supply a thread factory to exercise a refused ST4 timer start after the SDK activated a guide line.
+    std::function<std::thread(std::function<void()>)> pulse_spawn{};
 };
 std::unique_ptr<CameraDriver> create_zwo_camera(int device_number, int camera_id, ZWOSDK& sdk, util::TaskClock& clock,
                                                 ZwoCameraTestHooks hooks);
@@ -110,7 +113,7 @@ struct ZwoCameraBinding {
     std::optional<std::int64_t> usb_bandwidth;
 };
 
-/// Every connected camera with its serial (opens each one briefly).
+/// List every camera. Only the named model is opened to read its serial, or every model when the filter is empty.
 std::vector<ZwoEnumeratedCamera> enumerate_zwo_cameras(const std::string& only_model_name = {});
 
 /// Create a camera driver for a config entry. See ZwoCameraBinding.

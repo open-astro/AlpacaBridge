@@ -118,6 +118,27 @@ long ms_since(Clock::time_point t) {
 
 }  // namespace
 
+TEST_CASE("ZWO mount reply sync - unplug while waiting for an owed serial reply marks the transport lost",
+          "[zwo][reply-sync]") {
+    alpacacore::test::PtyResponder device([](const std::string&) { return std::string{}; }, "ZWO mount");
+    ZWOMountProtocolWrapper wrapper;
+    ConnectionInfo info;
+    info.type = ConnectionType::Serial;
+    info.port_path = device.slave_path();
+    REQUIRE(wrapper.connect(info));
+    REQUIRE_THROWS_AS(wrapper.send_command(":GD", true, 50), alpacacore::AlpacaException);
+    REQUIRE_FALSE(wrapper.link_lost());
+    device.unplug();
+    try {
+        (void)wrapper.send_command(":GU", false, 250);
+        FAIL("The lost mount accepted another status query");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == static_cast<int>(alpacacore::AlpacaError::NotConnected));
+        CHECK(std::string(e.what()) == "ZWO mount transport lost");
+    }
+    CHECK(wrapper.link_lost());
+}
+
 TEST_CASE("ZWO mount reply sync - a late Dec reply is not read as the next status", "[zwo][reply-sync][issue1527]") {
     on_both_transports(slow_position_mount(), [](ZWOMountProtocolWrapper& wrapper) {
         CHECK_THROWS(wrapper.send_command(":GD", true, kQueryTimeoutMs));
@@ -726,20 +747,25 @@ TEST_CASE("ZWO mount wrapper - connect refusals and a reconnect over a live link
     CHECK(code_of([&] { wrapper.finish_identity_check(); }, &message) == AlpacaError::NotConnected);
     CHECK(message == "ZWO mount transport lost during identity check");
 
-    ScriptedMount mount;
-    alpacacore::test::FakeMountServer first(mount.responder());
-    alpacacore::test::FakeMountServer second(mount.responder());
+    ScriptedMount first_mount;
+    first_mount.set(":GVP", "AM5#");
+    ScriptedMount second_mount;
+    second_mount.set(":GVP", "AM7#");
+    alpacacore::test::FakeMountServer first(first_mount.responder());
+    alpacacore::test::FakeMountServer second(second_mount.responder());
     REQUIRE(first.ok());
     REQUIRE(second.ok());
     network.host = "127.0.0.1";
     network.tcp_port = first.port();
     REQUIRE(wrapper.connect(network));
+    REQUIRE(wrapper.get_mount_info() == "AM5");  // the first fake has accepted and answered before reconnect
     network.tcp_port = second.port();
     REQUIRE(wrapper.connect(network));  // closes the first link, opens the second
-    mount.set(":GU", "GN#");
-    CHECK(wrapper.send_command(":GU") == "GN");
+    REQUIRE(wrapper.get_mount_info() == "AM7");
     CHECK(second.accepted_connections() == 1);
-    CHECK(first.accepted_connections() == 1);
+    // The first link finished its handshake in the listen backlog and nothing ever crossed it, so the first
+    // server's accept thread may count it only after the round trip on the second link (#3099).
+    CHECK(alpacacore::test::wait_until([&] { return first.accepted_connections() == 1; }));
 }
 
 TEST_CASE("ZWO mount wrapper - every supported serial baud rate opens the port", "[zwo][telescope][unit][wrapper]") {

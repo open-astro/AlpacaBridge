@@ -269,6 +269,42 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - two Position reads inside the TTL 
     CHECK(wheel.fake.count(":WP#") == before + 2);
 }
 
+TEST_CASE("iOptron wheel Position refuses a disconnect between entering the cache and reading the port",
+          "[ioptron][filterwheel][unit][position-cache]") {
+    struct RefillClock final : alpacacore::util::TaskClock {
+        alpacacore::test::FakeTaskClock inner;
+        mutable alpacacore::test::Latch refill;
+        mutable std::atomic<bool> hold{false};
+        clock::time_point now() const override {
+            if (hold.exchange(false)) refill.block();
+            return inner.now();
+        }
+        bool wait_for(std::unique_lock<std::mutex>& lock, std::condition_variable& cv, std::chrono::nanoseconds time,
+                      const std::function<bool()>& pred) override {
+            return inner.wait_for(lock, cv, time, pred);
+        }
+        void sleep_for(std::chrono::nanoseconds time) override { inner.sleep_for(time); }
+    } clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw15", clock);
+    driver->set_connected(true);
+    clock.inner.advance(kPastTtl);
+    const int reads = fake.count(":WP#");
+    clock.hold = true;
+    auto position = std::async(std::launch::async, [&] { return driver->get_position(); });
+    const bool in_cache = clock.refill.wait_entered();
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    const bool closed = alpacacore::test::wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(1));
+    clock.refill.release();
+    disconnect.get();
+    REQUIRE(in_cache);
+    REQUIRE(closed);
+    require_alpaca_error([&] { (void)position.get(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(fake.count(":WP#") == reads);
+    CHECK(driver->get_link_fault().empty());
+}
+
 // Falsified by: ioptron_filterwheel_driver.cpp set_position() without status_cache_.invalidate() after
 // :WM (the read after the move is served from the pre-move frame: one :WP#, and the latch reads -1 over the cached
 // old slot instead of the target 4).

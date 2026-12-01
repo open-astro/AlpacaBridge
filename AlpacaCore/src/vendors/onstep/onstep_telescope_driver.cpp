@@ -1668,7 +1668,7 @@ public:
 
     int get_slew_settle_time() const override {
         check_connected_lock_free();
-        return slew_settle_time_seconds_;
+        return slew_settle_time_seconds_.load();
     }
 
     void set_slew_settle_time(int seconds) override {
@@ -1676,7 +1676,7 @@ public:
             throw AlpacaException("Slew settle time must be >= 0 seconds", AlpacaError::InvalidValue);
         }
         check_connected_lock_free();  // an ASCOM member: InvalidValue first, then NotConnected
-        slew_settle_time_seconds_ = seconds;
+        slew_settle_time_seconds_.store(seconds);
     }
 
     double get_sidereal_time() const override {
@@ -2146,11 +2146,10 @@ public:
         refuse_while_goto_running_locked(who);
         // The #2406 Decisions (2026-11-24): an OnStep mount has no reference at power-up, so the first sync
         // after each Connect sets it and is not bounded. Every later one may move the pointing by
-        // util::kMaxSyncOffsetDegrees at most, from the position the frame holds.
+        // max_sync_offset_degrees() at most, from the position the frame holds.
         if (synced_this_session_) {
             const Position current = served_position_locked();
-            util::check_sync_bound(who, {current.ra_hours, current.dec_degrees}, {ra, dec},
-                                   util::kMaxSyncOffsetDegrees);
+            util::check_sync_bound(who, {current.ra_hours, current.dec_degrees}, {ra, dec}, max_sync_offset_degrees());
         }
         const Wire protocol = wire();
         // Use the mount's own sync command — do NOT maintain a driver-level
@@ -2258,7 +2257,7 @@ public:
             // the operation lock this call holds and checks its stop reason there. A move command that threw never
             // gets here, and leaves the cap that was running.
             move_axis_cap_[axis].cancel();
-            move_axis_cap_window_[axis].arm(clock_.now(), util::kMaxMoveAxisDuration);
+            move_axis_cap_window_[axis].arm(clock_.now(), move_axis_time_limit());
             // Decision 0006 rule 3: supersede the running re-send under mutex_
             // before this move's flags change; start() below replaces it. Only
             // once the move went out: a failed send must leave the other
@@ -2996,8 +2995,8 @@ private:
             [this, axis, window](util::OperationContext& ctx) { run_move_axis_cap(axis, window, ctx); });
     }
 
-    static std::string move_axis_cap_ran_text(int axis) {
-        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(util::kMaxMoveAxisDuration).count();
+    std::string move_axis_cap_ran_text(int axis) {
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count();
         return "MoveAxis on axis " + std::to_string(axis) + " ran " + std::to_string(seconds) +
                " s, the longest allowed";
     }
@@ -4538,9 +4537,9 @@ private:
         // Decide the restore here; the status was just read (#1230). A slew the mount stopped owes none (#2296), and
         // one the driver stopped for a far miss gave it up (#2406).
         finish_slew_tracking_from_frame_locked();
-        if (slew_settle_time_seconds_ > 0) {
+        if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
             lock.unlock();
-            clock_.sleep_for(std::chrono::seconds(slew_settle_time_seconds_));
+            clock_.sleep_for(std::chrono::seconds(settle_seconds));
             lock.lock();
             check_connected();
         }
@@ -5754,7 +5753,7 @@ private:
     std::optional<double> guide_rate_multiple_;
     int guide_rate_digit_read_ = -1;
     std::optional<RateWatch> rate_watch_;
-    int slew_settle_time_seconds_ = 0;
+    std::atomic<int> slew_settle_time_seconds_{0};
 
     std::optional<double> pending_site_latitude_;
     std::optional<double> pending_site_longitude_;

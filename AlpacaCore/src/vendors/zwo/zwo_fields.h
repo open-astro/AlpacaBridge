@@ -21,6 +21,7 @@
 // in every build (including vendors-OFF).
 
 #include <alpacacore/catalog/device_catalog.h>
+#include <alpacacore/catalog/motion_limit_fields.h>
 #include <alpacacore/util/hardware_config_refusal.h>
 #include <alpacacore/util/power_port_state_store.h>
 
@@ -31,6 +32,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Designated initializers of Field<T> leave most members defaulted on purpose
@@ -183,7 +185,9 @@ inline const std::vector<FieldRef>& zwo_telescope_fields() {
                                               kZwoSyncTimeOnConnect.ref(),
                                               kZwoApertureDiameter.ref(),
                                               kZwoFocalLength.ref(),
-                                              kZwoAllowRawMotionCommands.ref()};
+                                              kZwoAllowRawMotionCommands.ref(),
+                                              kMoveAxisTimeLimitField.ref(),
+                                              kSyncOffsetLimitField.ref()};
     return fields;
 }
 
@@ -254,15 +258,11 @@ struct ZwoDewHeaterBinding {
     std::string serial;
 };
 inline ZwoDewHeaterBinding zwo_dew_heater_binding(const DeviceConfig& config) {
-    ZwoDewHeaterBinding binding;
-    binding.serial = config.get(kZwoSwitchSerial);
+    auto serial = config.get(kZwoSwitchSerial);
     const auto camera_id = static_cast<int>(config.get(kZwoCameraId));
-    if (camera_id >= 0 && binding.serial.empty()) {
-        binding.camera_id = camera_id;
-        return binding;
-    }
-    binding.camera_index = static_cast<int>(std::max<std::int64_t>(config.get(kZwoCameraIndex), kZwoSelectorMin));
-    return binding;
+    if (camera_id >= 0 && serial.empty()) return {.camera_id = camera_id, .camera_index = -1, .serial = {}};
+    const auto index = static_cast<int>(std::max<std::int64_t>(config.get(kZwoCameraIndex), kZwoSelectorMin));
+    return {.camera_id = std::nullopt, .camera_index = index, .serial = std::move(serial)};
 }
 
 // The switch's cross-field refusals, in the router arm's order. normalize reports

@@ -63,6 +63,15 @@ TcpEndpointRegistry& tcp_endpoints() {
     return *registry;
 }
 
+template <speed_t Baud>
+void configure_aux_serial(struct termios& tty) {
+    ::cfmakeraw(&tty);
+    tty.c_cflag &= ~(PARENB | CSTOPB | CSIZE | CRTSCTS);
+    tty.c_cflag |= CS8 | CREAD | CLOCAL;
+    ::cfsetispeed(&tty, Baud);
+    ::cfsetospeed(&tty, Baud);
+}
+
 const char* link_prefix(bool tcp) { return tcp ? "Celestron CGX TCP: " : "Celestron CGX USB: "; }
 
 [[noreturn]] void throw_link_error(bool tcp, const std::string& message) {
@@ -191,6 +200,8 @@ bool decode_guide_active(bool tcp, const AuxFrame& response) {
 
 }  // namespace
 
+detail::CgxIoOps detail::cgx_posix_io() { return {::tcflush, ::poll, ::read, ::write, ::recv, util::set_nonblocking}; }
+
 // poll() takes whole milliseconds. A positive wait shorter than 1 ms still gets one millisecond.
 int detail::cgx_poll_timeout_ms(std::chrono::steady_clock::duration remaining) {
     const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(remaining).count();
@@ -227,9 +238,8 @@ void CelestronCgxProtocol::connect_serial(const std::string& port_path, AuxLinkS
         held.st_ino == current.st_ino && held.st_rdev == current.st_rdev) {
         // The held fd kept collecting bus traffic while logically disconnected (rig 2026-11-22: an hour of stale
         // frames failed the first reply's checksum), so every reuse starts from clear input, as a fresh open does.
-        if (::tcflush(serial_fd_, TCIFLUSH) != 0) {
-            disconnect_locked();
-            throw_link_error(false, "cannot clear stale AUX input before reconnect");
+        if (io_.flush(serial_fd_, TCIFLUSH) != 0) {
+            fail_serial_locked("input flush before reconnect", errno);
         }
         receive_buffer_.clear();
         // Recovery after a desync keeps no ownership gap. The failed exchange already advanced the session
@@ -244,25 +254,18 @@ void CelestronCgxProtocol::connect_serial(const std::string& port_path, AuxLinkS
     // takes TIOCEXCL and keeps the fd non-blocking. The lock is Required: the
     // process-local registry cannot exclude another daemon's serial probe, and
     // decision 0011 keeps this fd across logical disconnects.
-    const speed_t baud = speed == AuxLinkSpeed::Baud9600 ? B9600 : B115200;
+    const auto configure =
+        speed == AuxLinkSpeed::Baud9600 ? configure_aux_serial<B9600> : configure_aux_serial<B115200>;
     std::string error;
-    util::SerialLink link = util::SerialLink::open(
-        port_path, util::SerialClaimKind::Link, owner_,
-        [baud](struct termios& settings) {
-            ::cfmakeraw(&settings);
-            settings.c_cflag &= ~(PARENB | CSTOPB | CSIZE | CRTSCTS);
-            settings.c_cflag |= CS8 | CREAD | CLOCAL;
-            ::cfsetispeed(&settings, baud);
-            ::cfsetospeed(&settings, baud);
-        },
-        &error, probe_wait, util::SerialExclusive::Required);
+    util::SerialLink link = util::SerialLink::open(port_path, util::SerialClaimKind::Link, owner_, configure, &error,
+                                                   probe_wait, util::SerialExclusive::Required);
     if (!link) {
         if (util::serial_port_holder(port_path)) {
             throw AlpacaException("Celestron CGX USB: " + error, AlpacaError::InvalidOperation);
         }
         throw_link_error(false, error);
     }
-    if (::tcflush(link.fd(), TCIFLUSH) != 0) {
+    if (io_.flush(link.fd(), TCIFLUSH) != 0) {
         throw_link_error(false, "cannot clear stale AUX input before reconnect: " + util::errno_string(errno));
     }
 
@@ -344,7 +347,7 @@ void CelestronCgxProtocol::connect_tcp(const std::string& host, int port, std::c
     }
     try {
         // Every read and write below waits with poll(), on a non-blocking socket as before.
-        if (!util::set_nonblocking(serial_fd_)) {
+        if (!io_.set_nonblocking(serial_fd_)) {
             throw_link_error(true, "cannot make the socket non-blocking: " + util::errno_string(errno));
         }
         drain_backlog_locked();
@@ -368,7 +371,7 @@ void CelestronCgxProtocol::drain_backlog_locked() {
         descriptor.events = POLLIN;
         const auto deadline = std::min(std::chrono::steady_clock::now() + kTcpBacklogQuiet, bound);
         const int ready =
-            ::poll(&descriptor, 1, detail::cgx_poll_timeout_ms(deadline - std::chrono::steady_clock::now()));
+            io_.poll(&descriptor, 1, detail::cgx_poll_timeout_ms(deadline - std::chrono::steady_clock::now()));
         if (ready == 0) break;
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -408,7 +411,7 @@ void CelestronCgxProtocol::read_available_locked() {
     std::array<std::uint8_t, 128> incoming{};
     while (true) {
         // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): MSG_DONTWAIT on an O_NONBLOCK socket
-        const ssize_t count = ::recv(serial_fd_, incoming.data(), incoming.size(), MSG_DONTWAIT);
+        const ssize_t count = io_.receive(serial_fd_, incoming.data(), incoming.size(), MSG_DONTWAIT);
         if (count > 0) {
             receive_buffer_.insert(receive_buffer_.end(), incoming.begin(),
                                    incoming.begin() + static_cast<std::ptrdiff_t>(count));
@@ -431,6 +434,14 @@ void CelestronCgxProtocol::fail_socket_locked(const char* operation, int code) {
     throw_link_error(true, std::string("socket ") + operation + " failed: " + error);
 }
 
+// A flush on a held serial fd can be the first operation to observe an unplug, just like a read or write.
+void CelestronCgxProtocol::fail_serial_locked(const char* operation, int code) {
+    const auto error = util::errno_string(code);
+    if (link_.note_error(code)) lose_link_locked(std::string(operation) + ": " + error);
+    disconnect_locked();
+    throw_link_error(false, std::string("serial ") + operation + " failed: " + error);
+}
+
 void CelestronCgxProtocol::resync() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (serial_fd_ < 0) {
@@ -441,9 +452,8 @@ void CelestronCgxProtocol::resync() {
     }
     if (tcp_.load()) {
         drain_input_locked(std::chrono::steady_clock::now() + kTcpRetryAfter);  // tcflush() fails on a socket
-    } else if (::tcflush(serial_fd_, TCIFLUSH) != 0) {
-        disconnect_locked();
-        throw_link_error(tcp_.load(), "cannot clear stale AUX input before recovery");
+    } else if (io_.flush(serial_fd_, TCIFLUSH) != 0) {
+        fail_serial_locked("input flush before recovery", errno);
     }
     receive_buffer_.clear();
     desynchronized_ = false;  // healthy_ stays false until a reply (decision 0009 rule 1)
@@ -841,7 +851,7 @@ void CelestronCgxProtocol::wait_for_locked(short events, std::chrono::steady_clo
         descriptor.fd = serial_fd_;
         descriptor.events = events;
         const int result =
-            ::poll(&descriptor, 1, detail::cgx_poll_timeout_ms(deadline - std::chrono::steady_clock::now()));
+            io_.poll(&descriptor, 1, detail::cgx_poll_timeout_ms(deadline - std::chrono::steady_clock::now()));
         if (result > 0) {
             if (std::chrono::steady_clock::now() >= deadline) {
                 throw_timeout(tcp_.load());
@@ -884,16 +894,11 @@ void CelestronCgxProtocol::write_frame_locked(const std::vector<std::uint8_t>& b
     std::size_t written = 0;
     while (written < bytes.size()) {
         wait_for_locked(POLLOUT, deadline);
-        const ssize_t count = ::write(serial_fd_, bytes.data() + written, bytes.size() - written);
+        const ssize_t count = io_.write(serial_fd_, bytes.data() + written, bytes.size() - written);
         if (count > 0) {
             written += static_cast<std::size_t>(count);
         } else if (count < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
-            const int code = errno;
-            const auto error = util::errno_string(code);
-            // The verdict is the link's (util::SerialLink, #2262), fed from this raw loop.
-            if (link_.note_error(code)) lose_link_locked("write: " + error);
-            disconnect_locked();
-            throw_link_error(tcp_.load(), "serial write failed: " + error);
+            fail_serial_locked("write", errno);
         }
     }
 }
@@ -942,10 +947,10 @@ std::vector<std::uint8_t> CelestronCgxProtocol::read_frame_locked(std::chrono::s
         // The owned fd (or socket) stays O_NONBLOCK; the lock serializes whole AUX exchanges.
         if (tcp) {
             // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): the socket is O_NONBLOCK
-            count = ::recv(serial_fd_, incoming.data(), incoming.size(), 0);
+            count = io_.receive(serial_fd_, incoming.data(), incoming.size(), 0);
         } else {
             // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): the fd is O_NONBLOCK
-            count = ::read(serial_fd_, incoming.data(), incoming.size());
+            count = io_.read(serial_fd_, incoming.data(), incoming.size());
         }
         if (count > 0) {
             receive_buffer_.insert(receive_buffer_.end(), incoming.begin(),
@@ -955,11 +960,7 @@ std::vector<std::uint8_t> CelestronCgxProtocol::read_frame_locked(std::chrono::s
         } else if (tcp && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
             fail_socket_locked("recv", errno);
         } else if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
-            const int code = errno;
-            const auto error = util::errno_string(code);
-            if (link_.note_error(code)) lose_link_locked("read: " + error);  // the link's verdict (#2262)
-            disconnect_locked();
-            throw_link_error(false, "serial read failed: " + error);
+            fail_serial_locked("read", errno);
         }
     }
 }

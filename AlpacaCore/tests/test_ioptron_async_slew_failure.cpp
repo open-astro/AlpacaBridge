@@ -21,7 +21,9 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+#include <errno.h>
 
 #include <algorithm>
 #include <atomic>
@@ -44,6 +46,8 @@
 #include "driver_rig.h"
 #include "fake_ioptron_mount.h"
 #include "fake_task_clock.h"
+#include "send_fault_guard.h"
+#include "telescope_settle_time_stress.h"
 
 namespace {
 
@@ -679,6 +683,24 @@ std::unique_ptr<alpacacore::TelescopeDriver> safety_driver(alpacacore::test::Fak
 
 }  // namespace
 
+TEST_CASE("iOptron clients can read and write SlewSettleTime concurrently and a landed slew waits its interval",
+          "[ioptron][telescope][unit][fake][settle-time]") {
+    alpacacore::test::FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = safety_driver(mount, clock);
+    driver->set_connected(true);
+
+    CHECK(alpacacore::test::concurrent_slew_settle_time_reads_are_valid(*driver));
+    driver->set_slew_settle_time(60);
+    const auto began = clock.now();
+    const auto error = run_stepping_clock(clock, [&] { driver->slew_to_coordinates(5.5, 20.0); });
+    REQUIRE_FALSE(error);
+    CHECK(mount.count(":MS1#") == 1);
+    CHECK(clock.now() - began >= 60s);
+    driver->set_connected(false);
+}
+
 // Issue #2395 (AB-1): a GOTO the firmware refuses on :MS1# is an error from every initiator, and the driver never
 // re-sends it as the counterweight-up :MS2#. In this fake mode :MS2# would be accepted and move the mount, so a
 // regression shows as motion as well as in the command log.
@@ -1025,6 +1047,10 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO whose landing position canno
     // the stopped mount (Slewing ends), and only then do the position reads start to fail, for the wait's own three
     // direct reads alone.
     alpacacore::vendor::ioptron::set_state_poll_paused_for_testing(*driver, true);
+    const bool stop_write_fails = GENERATE(false, true);
+    alpacacore::test::SendFaultGuard<alpacacore::vendor::ioptron::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command == ":Q#"; });
+    if (stop_write_fails) fault.arm();
     bool armed = false;
     const std::exception_ptr error = run_stepping_clock(
         clock, [&] { driver->slew_to_coordinates(5.5, 20.0); },
@@ -1039,8 +1065,11 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO whose landing position canno
     const std::string message = message_of(error, &code);
     CHECK(code == alpacacore::AlpacaError::DriverException);
     CHECK(contains(message, "the mount position could not be read to confirm the landing"));
-    CHECK(contains(message, "the mount was sent a stop"));
-    CHECK(mount.count(":Q#") == stops_before + 1);
+    CHECK(contains(message, stop_write_fails ? "the stop could not be sent, so the mount may still be moving"
+                                             : "the mount was sent a stop"));
+    CHECK(mount.count(":Q#") == stops_before + (stop_write_fails ? 0 : 1));
+    CHECK(fault.failed() == (stop_write_fails ? 1 : 0));
+    fault.disarm();
     driver->set_connected(false);
 }
 
