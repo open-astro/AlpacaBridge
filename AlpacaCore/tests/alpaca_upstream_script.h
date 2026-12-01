@@ -110,7 +110,7 @@ public:
     // finish_calibrator(), so a test sees CoverMoving and CalibratorChanging true on the upstream for as long as it
     // needs.
     explicit AlpacaUpstreamScript(Kind kind = Kind::ObservingConditions, util::TaskClock* wheel_clock = nullptr)
-        : kind_(kind), wheel_clock_(wheel_clock) {
+        : wheel_clock_(wheel_clock), kind_(kind) {
         wheel_completion_.set_clock(wheel_clock_);
         set("connecting", "false");
         if (kind == Kind::Telescope) {
