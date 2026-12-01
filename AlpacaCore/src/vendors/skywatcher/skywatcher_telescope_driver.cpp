@@ -6948,7 +6948,7 @@ private:
 
     struct SlewStart {
         util::MotionClaim axes;
-        std::uint64_t session;
+        std::uint64_t session = 0;
     };
 
     // Caller holds mutex_, immediately before it sets the new operation's flags.
