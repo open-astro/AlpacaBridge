@@ -432,31 +432,9 @@ TEST_CASE("PolledState - a longer loss_bound admits a longer max_age and moves t
     }
 }
 
-namespace {
-
-// Delegates to the fake; `on_now` runs once inside now(), which orders an interleaving
-// FakeTaskClock (final) cannot: the reconnect lands between a getter's read and its latch.
-struct HookClock final : alpacacore::util::TaskClock {
-    FakeTaskClock inner;
-    std::function<void()> on_now;
-    clock::time_point now() const override {
-        const auto hook = on_now;
-        const auto t = inner.now();
-        if (hook) hook();
-        return t;
-    }
-    bool wait_for(std::unique_lock<std::mutex>& l, std::condition_variable& cv, std::chrono::nanoseconds t,
-                  const std::function<bool()>& p) override {
-        return inner.wait_for(l, cv, t, p);
-    }
-    void sleep_for(std::chrono::nanoseconds d) override { inner.sleep_for(d); }
-};
-
-}  // namespace
-
 // Falsified by: polled_state.h:served() latch lost_ without comparing the connection epoch.
 TEST_CASE("PolledState - a stale read from before a reset does not latch the new connection", "[polled_state][unit]") {
-    HookClock clock;
+    alpacacore::test::TaskClockWithReadHook clock;
     OperationGeneration generation;
     std::atomic<int> next{1};
     PolledState<Frame>::Config config;
@@ -492,7 +470,7 @@ TEST_CASE("PolledState - a stale read from before a reset does not latch the new
 // Falsified by: polled_state.h:note_failure() latch lost_ without comparing the connection epoch.
 TEST_CASE("PolledState - a failed poll's verdict from before a reset does not latch the new connection",
           "[polled_state][unit]") {
-    HookClock clock;
+    alpacacore::test::TaskClockWithReadHook clock;
     OperationGeneration generation;
     std::atomic<bool> fail{false};
     std::atomic<int> lost_calls{0};

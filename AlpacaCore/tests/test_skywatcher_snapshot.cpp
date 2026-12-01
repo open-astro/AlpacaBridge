@@ -62,7 +62,7 @@ sw::ConnectionInfo endpoint(const FakeSkyWatcherMount& mount) {
     return info;
 }
 
-std::unique_ptr<alpacacore::TelescopeDriver> connected_driver(const FakeSkyWatcherMount& mount, FakeTaskClock& clock) {
+std::unique_ptr<alpacacore::TelescopeDriver> connected_driver(const FakeSkyWatcherMount& mount, alpacacore::util::TaskClock& clock) {
     auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, {}, clock);
     driver->set_connected(true);
     return driver;
@@ -471,6 +471,43 @@ TEST_CASE("SkyWatcher snapshot - a frame older than the link-loss bound with no 
     CHECK(driver->get_device_state().empty());
     require_alpaca_error([&] { driver->set_tracking(true); }, alpacacore::AlpacaError::NotConnected);
     sw::set_status_poll_paused_for_testing(*driver, false);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher snapshot - a frame that expires during a position read is refused", "[skywatcher][snapshot]") {
+    alpacacore::test::TaskClockWithReadHook clock;
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    sw::set_status_poll_paused_for_testing(*driver, true);
+    constexpr auto last_tick = std::chrono::nanoseconds(1);
+    step(clock.inner, alpacacore::util::kLinkStalenessBound - last_tick);
+    CHECK_NOTHROW(driver->get_right_ascension());
+
+    // Connected and the first guard of a position read ask the same link and frame-age questions.
+    // Let those reads finish at the last valid timestamp, then cross the bound before serving the position.
+    int connected_reads = 0;
+    clock.on_now = [&] { ++connected_reads; };
+    REQUIRE(driver->get_connected());
+    REQUIRE(connected_reads > 0);
+    std::promise<void> checked_connection;
+    auto checked = checked_connection.get_future();
+    auto ticked = std::async(std::launch::async, [&] {
+        if (checked.wait_for(kRendezvous) != std::future_status::ready) return false;
+        clock.inner.advance(last_tick);
+        return true;
+    });
+    clock.on_now = [&] {
+        if (--connected_reads == 0) {
+            checked_connection.set_value();
+            ticked.wait_for(kRendezvous);
+        }
+    };
+    const int error = alpacacore::test::error_code_of([&] { (void)driver->get_right_ascension(); });
+    clock.on_now = nullptr;
+    REQUIRE(ticked.get());
+    CHECK(error == alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
     driver->set_connected(false);
 }
 
