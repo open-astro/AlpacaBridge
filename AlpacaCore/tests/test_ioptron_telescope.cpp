@@ -506,6 +506,41 @@ TEST_CASE("iOptron Telescope Driver - HAE16 EQ (0012) GOTO settle is closed by t
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron Park reads the current parked status before sending a park", "[ioptron][telescope][park][fake]") {
+    alpacacore::test::FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    mount.set_system_status(6);
+    const auto parks = mount.count(":MP1#");
+    CHECK_NOTHROW(driver->park());
+    CHECK(mount.count(":MP1#") == parks);
+    mount.set_system_status(0);
+    CHECK_NOTHROW(driver->park());
+    CHECK(mount.count(":MP1#") == parks + 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron GOTO trims across zero right ascension in both directions", "[ioptron][telescope][goto][fake]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope_with_site(
+        0, loopback_endpoint(mount.port()), std::nullopt, std::nullopt, std::nullopt, false, clock);
+    driver->set_connected(true);
+    const bool west = GENERATE(false, true);
+    const double target = west ? 23.9999 : 0.0001;
+    driver->slew_to_coordinates_async(target, 20.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    // A 10.8 arcsec residual on the opposite side of zero is a small trim on the sky.
+    mount.set_position(west ? 0.0001 : 23.9999, 20.0);
+    advance_polling(clock, std::chrono::seconds(6));
+    CHECK(mount.count(west ? ":ZQ" : ":ZS") == 1);
+    CHECK(mount.count(west ? ":ZS" : ":ZQ") == 0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron Telescope Driver - HEM27 (0025) GOTO settle is left to the firmware (no trim)",
           "[ioptron][telescope][unit][fake]") {
     alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/12.0);
@@ -3477,6 +3512,8 @@ TEST_CASE("iOptron hold window - a pulse keeps its axis while virtual time has n
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
     mount.set_position(10.0, 20.0);
+    // An unavailable :AG# leaves the public rate unknown but the pulse prediction still uses half sidereal.
+    if (GENERATE(false, true)) mount.set_guide_rate_reply("0#");
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     age_past_connect_grace(clock);
@@ -3598,6 +3635,7 @@ TEST_CASE("iOptron hold window - each pulse holds the other axis and ends the ea
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
     mount.set_position(10.0, 20.0);
+    if (GENERATE(false, true)) mount.set_guide_rate_reply("0#");
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     age_past_connect_grace(clock);

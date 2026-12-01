@@ -137,7 +137,7 @@ thread_local const void* tl_state_poll_driver = nullptr;
  * Implements the TelescopeDriver interface for iOptron mounts using
  * the RS-232 command protocol over serial or TCP connection.
  */
-class iOptronTelescopeDriver : public TelescopeDriver, protected alpacacore::AsyncConnectable {
+class iOptronTelescopeDriver final : public TelescopeDriver, protected alpacacore::AsyncConnectable {
     // Decision 0016 (#1829): getters never wait on device I/O. Two driver locks, in this order:
     //   transition_mutex_ -> io_mutex_ (the operation lock) -> mutex_ (the state lock, a leaf)
     // io_mutex_ keeps one command's exchanges and state writes together: every member that reaches the mount
@@ -253,8 +253,8 @@ private:
         void stop_tracking() const {
             call([](auto& p) { p.stop_tracking(); });
         }
-        bool park(bool zero_distance_workaround) const {
-            return call([&](auto& p) { return p.park(zero_distance_workaround); });
+        void park(bool zero_distance_workaround) const {
+            call([&](auto& p) { p.park(zero_distance_workaround); });
         }
         void unpark() const {
             call([](auto& p) { p.unpark(); });
@@ -1675,12 +1675,7 @@ public:
             try {
                 const Wire protocol = wire();
                 // The tick's own position sample; a tick that has none (the seed's read failed) trims nothing.
-                double ra_err_hours = frame.ra_hours - slew_target_ra_hours_;
-                if (ra_err_hours > 12.0) {
-                    ra_err_hours -= 24.0;
-                } else if (ra_err_hours < -12.0) {
-                    ra_err_hours += 24.0;
-                }
+                const double ra_err_hours = util::shortest_ra_delta_hours(frame.ra_hours, slew_target_ra_hours_);
                 const double ra_err_arcsec = ra_err_hours * 15.0 * 3600.0;
                 constexpr double kTrimMinArcsec = 5.0;    // below this: on target
                 constexpr double kTrimMaxArcsec = 120.0;  // above this: not a settle error
@@ -1900,10 +1895,6 @@ public:
             StateLock lock(lock_gate_);
             check_connected();
 
-            if (!get_can_find_home()) {
-                throw AlpacaException("Find home not supported on this mount model");
-            }
-
             ensure_not_parked_locked("FindHome");
             zero_search = zero_search_active();
             // A new FindHome starts over; a zero search's own status 2 would clear the flag anyway, and a :MH# model
@@ -1975,11 +1966,7 @@ public:
 
         const Wire protocol = wire();
         try {
-            send_with_slew_hold_locked(std::chrono::seconds(5), [&] {
-                if (!protocol.park(hae29c_quirks_active())) {
-                    throw AlpacaException("Failed to park mount");
-                }
-            });
+            send_with_slew_hold_locked(std::chrono::seconds(5), [&] { protocol.park(hae29c_quirks_active()); });
         } catch (const std::exception& e) {
             throw_if_link_lost();
             throw AlpacaException(std::string("Failed to park mount: ") + e.what(),
