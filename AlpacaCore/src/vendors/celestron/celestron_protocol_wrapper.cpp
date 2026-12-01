@@ -510,19 +510,25 @@ public:
         return model_id_to_name(id);
     }
 
-    // Aligned is chr(1) on most firmware, ASCII '1' on some. Anything else
-    // (chr(0), ASCII '0', garbage) means NOT aligned; treating ASCII '0'
-    // (0x30) as "non-zero → aligned" would bypass the slew-safety gate.
+    // Aligned is chr(1) on most firmware, ASCII '1' on some; NOT aligned is
+    // chr(0) or ASCII '0'. Treating ASCII '0' (0x30) as "non-zero → aligned"
+    // would bypass the slew-safety gate.
     static bool aligned_reply(unsigned char ch) { return ch == 1 || ch == '1'; }
 
     bool is_aligned() {
         // NexStar "J" command: chr(1) if aligned, chr(0) if not
         std::string response = send_command("J", true, 0, 1);
         if (response.empty()) {
-            ALPACA_LOG_WARN("Celestron", "is_aligned (J): empty response → false");
-            return false;
+            throw AlpacaException("Empty reply to the alignment query (J)", AlpacaError::DriverException);
         }
-        unsigned char ch = static_cast<unsigned char>(response[0]);
+        const unsigned char ch = static_cast<unsigned char>(response[0]);
+        // #3091: any other byte is a failed query, not "unaligned": an unaligned hand controller's first
+        // Sync is not bounded, so a garbled reply must not read as that.
+        if (ch != 0 && ch != 1 && ch != '0' && ch != '1') {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "Unexpected reply byte 0x%02X to the alignment query (J)", ch);
+            throw AlpacaException(buf, AlpacaError::DriverException);
+        }
         bool aligned = aligned_reply(ch);
         {
             char buf[96];
@@ -1462,7 +1468,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         CelestronProtocolWrapper::AlignmentAnswer answer;
         try {
-            // Strict, unlike is_aligned(): only 0/1 (binary or ASCII) is an answer; any other byte is unknown.
+            // Strict, like is_aligned(): only 0/1 (binary or ASCII) is an answer; any other byte is unknown.
             const std::string response = send_command_locked("J", true, 0, 1);
             const unsigned char ch = response.empty() ? 0xFF : static_cast<unsigned char>(response[0]);
             if (response.empty()) {
