@@ -3265,6 +3265,58 @@ bool is_stop_command(const std::string& command) {
 
 }  // namespace
 
+TEST_CASE("SynScan deadline - AbortSlew taking over the timeout stop keeps its completion state",
+          "[synscan][telescope][async][slewfailure]") {
+    const bool during_verification = GENERATE(false, true);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    alpacacore::test::Latch timeout_stop;
+    std::atomic<std::thread::id> body_id{};
+    std::atomic<bool> saw_stop{false};
+    std::atomic<bool> held{false};
+    std::atomic<bool> abort_claimed{false};
+    std::atomic<bool> released_after_claim{false};
+    std::atomic<bool> body_done{false};
+    SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& command) {
+        if (std::this_thread::get_id() != body_id.load()) return false;
+        if (command == "M") saw_stop = true;
+        if (saw_stop && command == (during_verification ? "L" : "M") && !held.exchange(true)) {
+            timeout_stop.block();
+            released_after_claim = abort_claimed.load();
+        }
+        return false;
+    });
+    auto driver = connect_with_hanging_goto(*st, server, clock);
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            body_id = std::this_thread::get_id();
+            body();
+            body_done = true;
+        });
+    });
+    observe.arm();
+    driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    const auto started = clock.now();
+    REQUIRE(advance_virtual_until(clock, [&] { return clock.now() - started >= kSlewDeadline - 2s; }));
+    clock.advance(5s);
+    REQUIRE(timeout_stop.wait_entered());
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        abort_claimed = true;
+        timeout_stop.release();
+    });
+    alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    REQUIRE(released_after_claim.load());
+    REQUIRE(wait_until([&] { return body_done.load(); }, 5s));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    CHECK_FALSE(st->goto_in_progress());
+    CHECK(st->command_count('M') == 2);  // one deadline cancel followed by the explicit abort
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan V3 - unreadable coordinates cannot confirm either a GOTO start or its landing",
           "[synscan][telescope][goto-safety][send-fault]") {
     const bool reports_motion = GENERATE(false, true);
