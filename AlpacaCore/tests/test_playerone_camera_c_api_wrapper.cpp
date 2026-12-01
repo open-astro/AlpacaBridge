@@ -567,3 +567,101 @@ TEST_CASE("Player One camera wrapper reports the gain and offset limits and flag
     CHECK(caps.offset_writable);
     CHECK(caps.has_cooler_power);
 }
+
+// Falsified by: playerone_sdk_wrapper.cpp:271 has_egain assigns false; :280 and :287 the fan and heater writable flags
+// assign true (read-only controls read writable); :280 and :287 `== POA_TRUE` becomes `!=` (writable controls read
+// read-only); :281, :282, :288 the fan limits and the heater minimum assign 42.
+TEST_CASE("Player One camera wrapper reports the fan and heater limits and flags as the camera sets them",
+          "[playerone][camera-c-api]") {
+    fake::reset();
+    auto& camera = add_camera();
+    camera.controls.push_back(int_control(POA_FAN_POWER, 10, 80, 30));
+    camera.controls.back().attributes.isWritable = POA_FALSE;
+    const auto fan = camera.controls.size() - 1;
+    camera.controls.push_back(int_control(POA_HEATER_POWER, 5, 90, 20));
+    camera.controls.back().attributes.isWritable = POA_FALSE;
+    const auto heater = camera.controls.size() - 1;
+    fake::Control egain;
+    egain.attributes.isReadable = POA_TRUE;
+    egain.attributes.configID = POA_EGAIN;
+    egain.attributes.valueType = VAL_FLOAT;
+    camera.controls.push_back(egain);
+    auto& wrapper = PlayerOneSDKWrapper::instance();
+    OpenCamera opened(wrapper);
+    wrapper.init_camera(kCameraId);
+
+    auto caps = wrapper.probe_config_caps(kCameraId);
+    CHECK(caps.has_egain);
+    CHECK_FALSE(caps.fan_power_writable);
+    CHECK(caps.fan_power_min == 10);
+    CHECK(caps.fan_power_max == 80);
+    CHECK_FALSE(caps.heater_power_writable);
+    CHECK(caps.heater_power_min == 5);
+
+    camera.controls[fan].attributes.isWritable = POA_TRUE;
+    camera.controls[heater].attributes.isWritable = POA_TRUE;
+    caps = wrapper.probe_config_caps(kCameraId);
+    CHECK(caps.fan_power_writable);
+    CHECK(caps.heater_power_writable);
+}
+
+// Falsified by: playerone_sdk_wrapper.cpp:311, :321, :331 the int, float and bool reads assign true to the auto flag
+// (a manual control reads automatic); :321 and :331 `== POA_TRUE` becomes `!=` (the same); :347 the float write sends
+// 42 (out of the 0..10 range, so the write fails).
+TEST_CASE("Player One camera wrapper reads back the value and the manual flag a write set",
+          "[playerone][camera-c-api]") {
+    fake::reset();
+    auto& camera = add_camera();
+    fake::Control egain;
+    egain.attributes.isWritable = POA_TRUE;
+    egain.attributes.isReadable = POA_TRUE;
+    egain.attributes.isSupportAuto = POA_TRUE;
+    egain.attributes.configID = POA_EGAIN;
+    egain.attributes.valueType = VAL_FLOAT;
+    egain.attributes.minValue.floatValue = 0.0;
+    egain.attributes.maxValue.floatValue = 10.0;
+    camera.controls.push_back(egain);
+    auto& wrapper = PlayerOneSDKWrapper::instance();
+    OpenCamera opened(wrapper);
+    wrapper.init_camera(kCameraId);
+
+    wrapper.set_config_int(kCameraId, POA_GAIN, 60, false);
+    bool automatic = true;
+    CHECK(wrapper.get_config_int(kCameraId, POA_GAIN, &automatic) == 60);
+    CHECK_FALSE(automatic);
+
+    wrapper.set_config_float(kCameraId, POA_EGAIN, 1.5, false);
+    automatic = true;
+    CHECK(wrapper.get_config_float(kCameraId, POA_EGAIN, &automatic) == 1.5);
+    CHECK_FALSE(automatic);
+
+    wrapper.set_config_bool(kCameraId, POA_COOLER, true, false);
+    automatic = true;
+    CHECK(wrapper.get_config_bool(kCameraId, POA_COOLER, &automatic));
+    CHECK_FALSE(automatic);
+}
+
+// Falsified by: playerone_sdk_wrapper.cpp:380, :381, :392, :393 the width, height, start x and start y a failed
+// readback leaves assign 1 instead of 0.
+TEST_CASE("Player One camera wrapper leaves a zero frame size and start after a failed readback",
+          "[playerone][camera-c-api]") {
+    fake::reset();
+    add_camera();
+    auto& wrapper = PlayerOneSDKWrapper::instance();
+    OpenCamera opened(wrapper);
+    wrapper.init_camera(kCameraId);
+
+    fake::state().fail_next("POAGetImageSize", POA_ERROR_OPERATION_FAILED);
+    int width = 99;
+    int height = 99;
+    CHECK_THROWS_AS(wrapper.get_image_size(kCameraId, width, height), AlpacaException);
+    CHECK(width == 0);
+    CHECK(height == 0);
+
+    fake::state().fail_next("POAGetImageStartPos", POA_ERROR_OPERATION_FAILED);
+    int start_x = 99;
+    int start_y = 99;
+    CHECK_THROWS_AS(wrapper.get_image_start_pos(kCameraId, start_x, start_y), AlpacaException);
+    CHECK(start_x == 0);
+    CHECK(start_y == 0);
+}
