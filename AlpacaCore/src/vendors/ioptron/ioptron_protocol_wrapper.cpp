@@ -1935,8 +1935,8 @@ void iOptronProtocolWrapper::set_custom_tracking_rate(double rate_multiplier) {
 
 // Guiding rate commands
 std::pair<double, double> iOptronProtocolWrapper::get_guide_rates() {
-    std::string response = send_command(":AG");
-    if (response.length() != 4) {
+    const std::string response = send_command(":AG");
+    if (response.size() != 4 || response.find_first_not_of("0123456789") != std::string::npos) {
         throw AlpacaException("Invalid guide rate response");
     }
 

@@ -4470,12 +4470,11 @@ TEST_CASE("iOptron mount wrapper rejects a guide-rate field containing trailing 
     auto& protocol = io::iOptronProtocolWrapper::instance();
     REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
 
-    mount.set_guide_rate_reply("5x70#");
-    CHECK_THROWS_AS((void)protocol.get_guide_rates(), alpacacore::AlpacaException);
-    mount.set_guide_rate_reply("507x#");
-    CHECK_THROWS_AS((void)protocol.get_guide_rates(), alpacacore::AlpacaException);
-    mount.set_guide_rate_reply("5070x#");
-    CHECK_THROWS_AS((void)protocol.get_guide_rates(), alpacacore::AlpacaException);
+    for (const char* reply : {"5x70#", "507x#", "5070x#", "+570#", "50-7#", " 570#"}) {
+        CAPTURE(reply);
+        mount.set_guide_rate_reply(reply);
+        require_alpaca_error([&] { (void)protocol.get_guide_rates(); }, alpacacore::AlpacaError::DriverException);
+    }
     mount.set_guide_rate_reply("5070#");
     const auto rates = protocol.get_guide_rates();
     CHECK(rates.first == Catch::Approx(0.50));
