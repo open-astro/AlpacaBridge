@@ -3214,6 +3214,70 @@ std::vector<std::string> ledger_since(const alpacacore::test::FakeBisqueMount& m
 
 }  // namespace
 
+// Mull #2959: the client's Connected=false on a lost link ends the session: Connected reads false, and no FindHome
+// state is left, so the next connect reads not slewing.
+TEST_CASE("Bisque Telescope Driver - a disconnect of a lost link reads not connected and leaves no home running",
+          "[bisque][telescope][unit][link-lost]") {
+    ClockedBisque rig;
+    lose_link(rig);
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    CHECK_FALSE(rig.driver->get_connected());
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    pause_poll(*rig.driver);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// Mull #2959: a relink (Connected=true on a lost link) reads not connected until the connect completes (#910), and
+// leaves no FindHome state behind.
+TEST_CASE("Bisque Telescope Driver - a relink reads not connected during its seed read and leaves no home running",
+          "[bisque][telescope][unit][link-lost]") {
+    ClockedBisque rig;
+    lose_link(rig);
+    std::atomic<int> reads{0};
+    std::atomic<int> connected_reads{0};
+    rig.mount.on_position_read = [&] {
+        ++reads;
+        if (rig.driver->get_connected()) ++connected_reads;
+    };
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    pause_poll(*rig.driver);
+    rig.mount.on_position_read = nullptr;
+    CHECK(reads.load() > 0);
+    CHECK(connected_reads.load() == 0);
+    CHECK(rig.driver->get_connected());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// Mull #2959: an AbortSlew whose stop spans the end of its session (a disconnect of the lost link and a connect, or
+// a relink) owes the new session no stop check (#2966), so a PulseGuide right after it is accepted.
+TEST_CASE("Bisque Telescope Driver - an AbortSlew whose session a lost link ended owes the new session no stop check",
+          "[bisque][telescope][unit][link-lost][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    auto lose_link_quietly = [&] {  // lose_link() without its REQUIRE: it runs inside abort_slew()
+        rig.mount.mute = true;
+        for (int i = 0; i < 3; ++i) poll_now(*rig.driver);
+        rig.clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
+        poll_now(*rig.driver);
+        rig.mount.mute = false;
+    };
+    for (const bool disconnect_first : {true, false}) {
+        CAPTURE(disconnect_first);
+        alpacacore::vendor::bisque::set_stop_sent_hook_for_testing(*rig.driver, [&] {
+            lose_link_quietly();
+            if (disconnect_first) rig.driver->set_connected(false);
+            rig.driver->set_connected(true);
+            pause_poll(*rig.driver);
+        });
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+        REQUIRE_NOTHROW(rig.driver->abort_slew());
+        alpacacore::vendor::bisque::set_stop_sent_hook_for_testing(*rig.driver, nullptr);
+        REQUIRE(rig.driver->get_connected());
+        CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+        REQUIRE(wait_for_pulse_guide_end(*rig.driver, std::chrono::steady_clock::now() + std::chrono::seconds(5)) == 0);
+    }
+}
+
 TEST_CASE("Bisque link loss - a MoveAxis the lost link left running is stopped first by the reconnect",
           "[bisque][telescope][goto-safety][taskclock][link-lost]") {
     ClockedBisque rig;
@@ -4604,6 +4668,49 @@ TEST_CASE("Bisque PulseGuide South and West move Dec and RA the negative way", "
     const auto [west_ra, west_dec] = guide_arcsec(guides[1]);
     CHECK(west_ra < 0.0);
     CHECK(west_dec == 0.0);
+}
+
+// Mull #2959: a DirectGuide moves only the pulse's axis, by guide rate x duration: (RA, Dec) arc seconds of
+// 0.004 deg/s x 2 s = 28.8 on RA and 0.002 deg/s x 2 s = 14.4 on Dec, North and East the positive way.
+TEST_CASE("Bisque Telescope Driver - a guide pulse moves its own axis by the guide rate times the duration",
+          "[bisque][telescope][unit][pulseguiding]") {
+    ClockedBisque rig;
+    std::mutex guides_mutex;
+    std::vector<std::string> guides;  // under guides_mutex
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (has_text(command, "MoveTelescope(")) {
+            std::lock_guard<std::mutex> lock(guides_mutex);
+            guides.push_back(command);
+        }
+        return reply;
+    });
+    REQUIRE_NOTHROW(rig.driver->set_guide_rate({0.004, 0.002}));
+    for (int direction = 0; direction < 4; ++direction) {
+        REQUIRE_NOTHROW(rig.driver->pulse_guide(direction, 2000));
+        REQUIRE(wait_for_pulse_guide_end(*rig.driver, std::chrono::steady_clock::now() + std::chrono::seconds(5)) == 0);
+    }
+    std::lock_guard<std::mutex> lock(guides_mutex);
+    REQUIRE(guides.size() == 4);
+    const std::pair<double, double> expected[4] = {{0.0, 14.4}, {0.0, -14.4}, {28.8, 0.0}, {-28.8, 0.0}};
+    for (int direction = 0; direction < 4; ++direction) {
+        CAPTURE(direction);
+        CHECK(guide_arcsec(guides[direction]) == expected[direction]);
+    }
+}
+
+// Mull #2959: while connected, an action name the driver does not know is still not supported.
+TEST_CASE("Bisque Telescope Driver - CanAction is false for an unknown action while connected",
+          "[bisque][telescope][unit]") {
+    ClockedBisque rig;
+    CHECK_FALSE(rig.driver->can_action("no-such-action"));
+}
+
+// Mull #2959: 0 s is a valid slew settle time; only a negative one is InvalidValue.
+TEST_CASE("Bisque Telescope Driver - a slew settle time of 0 s is accepted", "[bisque][telescope][unit]") {
+    ClockedBisque rig;
+    rig.driver->set_slew_settle_time(5);
+    REQUIRE_NOTHROW(rig.driver->set_slew_settle_time(0));
+    CHECK(rig.driver->get_slew_settle_time() == 0);
 }
 
 TEST_CASE("Bisque a position read that fails after a Sync leaves the position and Alt/Az unknown until a poll answers",
