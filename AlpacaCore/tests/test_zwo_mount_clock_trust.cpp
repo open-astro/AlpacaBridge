@@ -38,6 +38,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -769,4 +770,45 @@ TEST_CASE("ZWO host clock - SiderealTime and the pier sides follow the mount clo
     const double ra = rig.driver->get_right_ascension();
     CHECK(rig.driver->get_side_of_pier() ==
           alpacacore::util::pier_side_for_hour_angle(alpacacore::util::wrap_hour_angle(mount_lst - ra)));
+}
+
+TEST_CASE("ZWO host clock - a refused re-sync worker warns and the next clock event starts a fresh write",
+          "[zwo][telescope][clock]") {
+    HostClockTrustGuard trusted(true);
+    ZwoLog log;
+    bool first = true;
+    const bool standard = GENERATE(false, true);
+    CAPTURE(standard);
+    Rig rig;
+    alpacacore::vendor::zwo::set_clock_resync_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+        if (first) {
+            first = false;
+            if (standard) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            throw 1;
+        }
+        return std::thread(std::move(body));
+    });
+    rig.connect();
+    const int writes = rig.time_writes();
+    rig.driver->on_host_clock_changed(kStepped);
+    CHECK(log.count("Could not start the mount clock re-sync") == 1);
+    CHECK(log.count("could not start a background thread") == (standard ? 1 : 0));
+    CHECK(rig.time_writes() == writes);
+    rig.driver->on_host_clock_changed(kStepped);
+    REQUIRE(rig.wait_for_stage("done"));
+    CHECK(rig.time_writes() == writes + 1);
+}
+
+TEST_CASE("ZWO host clock - a rejected time write during Connected refresh leaves the mount connected",
+          "[zwo][telescope][clock]") {
+    HostClockTrustGuard trusted(true);
+    ZwoLog log;
+    Rig rig;
+    rig.connect();
+    const int writes = rig.time_writes();
+    rig.mount.override_reply(":SMTI", "e2", 1);
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.time_writes() == writes + 1);
+    CHECK(log.count("Unable to synchronize mount time/site on Connected=true refresh") == 1);
 }

@@ -61,6 +61,10 @@ void set_initiator_hook_for_testing(TelescopeDriver& driver, std::function<void(
 void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
                                          std::function<std::thread(std::function<void()>)> spawn);
 
+/// Set the host clock re-sync thread factory before the first host clock event to exercise a refused start.
+void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
+                                        std::function<std::thread(std::function<void()>)> spawn);
+
 /// Test-only: the host clock re-sync body (open-astro#2419) calls it with no driver state lock held: "started" on
 /// entry, "decided" once it has read the client UTCDate write generation, "exchange" each time it holds the motion
 /// initiators off (initiator_mutex_) and is about to enter its ":SMTI" exchange, "waiting" each time it finds motion

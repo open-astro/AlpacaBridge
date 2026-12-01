@@ -4160,6 +4160,9 @@ private:
     }
 
 public:
+    void set_clock_resync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        clock_resync_slot_.set_spawn_for_testing(std::move(spawn));
+    }
     void set_clock_resync_hook_for_testing(std::function<void(std::string_view)> hook) {
         clock_resync_hook_ = std::move(hook);
     }
@@ -4445,6 +4448,13 @@ void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
 void set_initiator_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook) {
     if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
         zwo->set_initiator_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
+                                        std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
+        zwo->set_clock_resync_spawn_for_testing(std::move(spawn));
     }
 }
 
