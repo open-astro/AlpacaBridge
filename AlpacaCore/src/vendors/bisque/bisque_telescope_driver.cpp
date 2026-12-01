@@ -2206,23 +2206,26 @@ private:
         auto& protocol = BisqueProtocolWrapper::instance();
         bool first_stop_already_sent = true;
         const util::StopVerifyHooks hooks{
-            .send_stop = [&] {
-            if (std::exchange(first_stop_already_sent, false)) return;
-            std::lock_guard<std::mutex> ilock(initiator_mutex_);  // order: initiator_mutex_, the wrapper, mutex_
-            if (!owns()) return;
-            ALPACA_LOG_WARN("Bisque", "AbortSlew: TheSkyX still reports motion; sending Abort() again");
-            protocol.abort();
-            },
+            .send_stop =
+                [&] {
+                    if (std::exchange(first_stop_already_sent, false)) return;
+                    std::lock_guard<std::mutex> ilock(
+                        initiator_mutex_);  // order: initiator_mutex_, the wrapper, mutex_
+                    if (!owns()) return;
+                    ALPACA_LOG_WARN("Bisque", "AbortSlew: TheSkyX still reports motion; sending Abort() again");
+                    protocol.abort();
+                },
             .read_status = [&]() -> std::optional<util::MotionStatusReading> {
-            run_abort_verify_hook("read_status");
-            if (!owns()) return std::nullopt;
-            const bool moving = !protocol.is_slew_complete();
-            return util::MotionStatusReading{moving, clock_.now()};
+                run_abort_verify_hook("read_status");
+                if (!owns()) return std::nullopt;
+                const bool moving = !protocol.is_slew_complete();
+                return util::MotionStatusReading{moving, clock_.now()};
             },
             .read_position = [&]() -> std::optional<util::PositionReading> {
-            if (!owns()) return std::nullopt;
-            const auto position = protocol.get_ra_dec();
-            return util::PositionReading{util::MountPosition{position.ra_hours, position.dec_degrees}, clock_.now()};
+                if (!owns()) return std::nullopt;
+                const auto position = protocol.get_ra_dec();
+                return util::PositionReading{util::MountPosition{position.ra_hours, position.dec_degrees},
+                                             clock_.now()};
             },
         };
         std::string failure;
