@@ -34,6 +34,7 @@
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
 #include "fake_mount_server.h"
+#include "telescope_settle_time_stress.h"
 
 using alpacacore::AlpacaDriver;
 
@@ -187,6 +188,7 @@ TEST_CASE("Celestron telescope - concurrent connect/disconnect/slew/pulse stress
     // returns, the GOTO still "slewing" (the 4 s pulse's body, superseded by the
     // slew, may already have returned).
     require_slew_and_pulse_bodies(*driver, *handset, slews, pulses);
+    CHECK(alpacacore::test::concurrent_slew_settle_time_reads_are_valid(*driver));
     driver->set_connected(false);
     CHECK(slews.running() == 0);
     CHECK(pulses.running() == 0);

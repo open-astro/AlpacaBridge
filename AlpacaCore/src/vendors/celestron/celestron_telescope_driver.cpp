@@ -811,7 +811,7 @@ public:
 
     int get_slew_settle_time() const override {
         check_connected();
-        return slew_settle_time_seconds_;
+        return slew_settle_time_seconds_.load();
     }
 
     void set_slew_settle_time(int seconds) override {
@@ -819,7 +819,7 @@ public:
             throw AlpacaException("Slew settle time must be >= 0 seconds", AlpacaError::InvalidValue);
         }
         check_connected();  // an ASCOM member: InvalidValue first, then NotConnected
-        slew_settle_time_seconds_ = seconds;
+        slew_settle_time_seconds_.store(seconds);
     }
 
     double get_sidereal_time() const override {
@@ -1487,7 +1487,7 @@ public:
                     parked_ = true;
                     parking_ = false;
                 };
-                util::run_park_slew(ctx, lock, clock_, slew_settle_time_seconds_, hooks);
+                util::run_park_slew(ctx, lock, clock_, slew_settle_time_seconds_.load(), hooks);
             },
             displaced,
             [&] {
@@ -2374,10 +2374,10 @@ public:
                         return;
                     }
                 }
-                if (slew_settle_time_seconds_ > 0) {
+                if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
                     // Settle without holding the mutex (a settle of many seconds
                     // must not block GETs); bail out if cancelled meanwhile.
-                    if (!ctx.wait_for(std::chrono::seconds(slew_settle_time_seconds_))) {
+                    if (!ctx.wait_for(std::chrono::seconds(settle_seconds))) {
                         return;
                     }
                 }
@@ -4668,8 +4668,8 @@ private:
         publish_measurement_locked(landed);
         set_slewing_locked(false);
         slew_hold_.clear();
-        if (slew_settle_time_seconds_ > 0) {
-            sleep_unlocked(std::chrono::seconds(slew_settle_time_seconds_));
+        if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
+            sleep_unlocked(std::chrono::seconds(settle_seconds));
         }
         return !lost_locked(mine);
     }
@@ -4746,7 +4746,7 @@ private:
     int mount_model_id_;
     std::string mount_model_name_;
     bool use_precise_commands_;
-    int slew_settle_time_seconds_ = 0;
+    std::atomic<int> slew_settle_time_seconds_{0};
 
     std::optional<double> pending_site_latitude_;
     std::optional<double> pending_site_longitude_;

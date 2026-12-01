@@ -47,6 +47,7 @@
 #include "fake_ioptron_mount.h"
 #include "fake_task_clock.h"
 #include "send_fault_guard.h"
+#include "telescope_settle_time_stress.h"
 
 namespace {
 
@@ -681,6 +682,24 @@ std::unique_ptr<alpacacore::TelescopeDriver> safety_driver(alpacacore::test::Fak
 }
 
 }  // namespace
+
+TEST_CASE("iOptron clients can read and write SlewSettleTime concurrently and a landed slew waits its interval",
+          "[ioptron][telescope][unit][fake][settle-time]") {
+    alpacacore::test::FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = safety_driver(mount, clock);
+    driver->set_connected(true);
+
+    CHECK(alpacacore::test::concurrent_slew_settle_time_reads_are_valid(*driver));
+    driver->set_slew_settle_time(60);
+    const auto began = clock.now();
+    const auto error = run_stepping_clock(clock, [&] { driver->slew_to_coordinates(5.5, 20.0); });
+    REQUIRE_FALSE(error);
+    CHECK(mount.count(":MS1#") == 1);
+    CHECK(clock.now() - began >= 60s);
+    driver->set_connected(false);
+}
 
 // Issue #2395 (AB-1): a GOTO the firmware refuses on :MS1# is an error from every initiator, and the driver never
 // re-sends it as the counterweight-up :MS2#. In this fake mode :MS2# would be accepted and move the mount, so a
