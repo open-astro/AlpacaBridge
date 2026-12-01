@@ -840,10 +840,12 @@ TEST_CASE("iOptron iGuider Camera Driver - two cameras found connect to the firs
         std::string warning;
         alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
                                            [&](alpacacore::logging::LogLevel, std::string_view message) {
-                                               if (message.starts_with("Closing the iGuider failed:")) warning = message;
+                                               if (message.starts_with("Closing the iGuider failed:"))
+                                                   warning = message;
                                            });
         CHECK(alpacacore::test::alpaca_error_message([&] { rig.camera->set_connected(true); },
-                                                     AlpacaError::DriverException) == "iGuider start_stream failed (scripted)");
+                                                     AlpacaError::DriverException) ==
+              "iGuider start_stream failed (scripted)");
         CHECK(warning == "Closing the iGuider failed: iGuider close failed (scripted)");
         CHECK_FALSE(rig.camera->get_connected());
         CHECK(rig.fake.open_handles() == 0);
