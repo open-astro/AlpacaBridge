@@ -2567,7 +2567,7 @@ private:
             StateLock lock(lock_gate_);
             wire().lose_link(reason);
         } catch (const std::exception&) {
-            ALPACA_LOG_WARN("iOptron", "The mount link could not be released after the loss");
+            ALPACA_LOG_WARN("iOptron", "The mount link-loss handler reported an error");
         }
     }
 
