@@ -2515,16 +2515,8 @@ private:
         check_connected_before_lock();
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            if (!connected_) {
-                throw AlpacaException("Not connected to mount", AlpacaError::NotConnected);
-            }
-            throw_if_link_lost();
-            // A latched fault is refused here, under the state lock: under the operation lock it would wait for
-            // the poll's probe, one reply timeout, only to refuse the same way (#2677).
-            if (const std::string fault = polled_.fault(); !fault.empty()) {
-                throw AlpacaException("iOptron mount communications compromised: " + fault,
-                                      AlpacaError::DriverException);
-            }
+            // Refuse the fault under the state lock, before a refill can queue behind an exchange (#2677).
+            check_connected();
             if (fresh()) return body(true);
         }
         StateLock lock(lock_gate_);
