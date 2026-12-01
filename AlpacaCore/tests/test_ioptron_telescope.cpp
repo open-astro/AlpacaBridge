@@ -7064,6 +7064,32 @@ TEST_CASE("iOptron altitude limit - a malformed :GAL# reply is not verified and 
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron stops an RA jog when a fresh status still has no position to check its altitude",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_altitude_limit_reply("+10#");
+    at_north_pole(mount, 15.0);
+    mount.fail_next_position_reads(1);  // The connect seed has status, but no position.
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    MotionBoundThread cap;
+    cap.attach(*driver);
+    const double rate = driver->get_axis_rate_range(0).second;
+
+    jog(*driver, clock, cap, 0, rate);
+    poll_ticks(clock, 6);
+    const auto reads = mount.count(":GLS#");
+    jog(*driver, clock, cap, 0, rate);  // The renewal refreshes the stale status but does not need a pier-side read.
+    REQUIRE(mount.count(":GLS#") > reads);
+    poll_until_sent(clock, mount, ":qR#");
+    REQUIRE(mount.count(":qR#") == 1);
+    poll_ticks(clock, 4);
+    CHECK(contains(slewing_failure(*driver), "altitude of the move can no longer be checked"));
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron MoveAxis - a jog that falls below the :GAL# altitude limit is stopped and Slewing raises",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
