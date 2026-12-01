@@ -5469,6 +5469,29 @@ TEST_CASE("iOptron motion bound - a Park still moving at the 300 s slew budget i
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron Park watchdog leaves a mount that arrived while the status poll was paused alone",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+    driver->park();
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    mount.set_system_status(6);
+    const int status_reads = mount.count(":GLS#");
+    clock.advance(std::chrono::seconds(300));
+    REQUIRE(wait_until([&] { return !io::motion_bound_watchdog_running_for_testing(*driver); }));
+    CHECK(mount.count(":GLS#") > status_reads);
+    CHECK(mount.count(":Q#") == 0);
+    io::poll_state_now_for_testing(*driver);
+    CHECK(driver->get_at_park());
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulled on the stop",
           "[ioptron][telescope][unit][fake][park-deadline-write]") {
     FakeTaskClock clock;
