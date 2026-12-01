@@ -123,7 +123,9 @@ author must do. Read the docstring before changing a gate.
   never raise it. The pre-flight gate skips with `[SKIP] duplication (no java)` and never installs a JRE.
 - **Docs drift** (`scripts/check_docs_drift.py`, a step of the `static-checks` job): its docstring lists all
   checks. The ones authors trip: bump the `zizmor` and the PMD versions and sha256s in `ci.yml` and
-  `ci_preflight.sh` together; keep the cppcheck `--suppress` lists identical; give each new CI job id
+  `ci_preflight.sh` together, with the cache key in the `Restore the ...` step before each install (and
+  likewise OSV-Scanner's in `osv-scan.yml`; a stale key only misses the cache, since the install
+  re-downloads a file that fails the checksum); keep the cppcheck `--suppress` lists identical; give each new CI job id
   a description in parentheses in the roster bullet above; a new `SUPPORTED-DRIVERS.md` vendor
   heading needs its README brand item, the recounted brand word and a
   `SUPPORTED_HEADING_TO_README_BRAND` entry in the same PR; give a new decision record the

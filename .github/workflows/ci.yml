@@ -1545,7 +1545,7 @@ jobs:
           rm -rf "${CPPCHECK_PREFIX}"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake g++
-          curl -fsSL "https://github.com/danmar/cppcheck/archive/refs/tags/${ver}.tar.gz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/danmar/cppcheck/archive/refs/tags/${ver}.tar.gz" \
             -o /tmp/cppcheck.tar.gz
           echo "${sha256}  /tmp/cppcheck.tar.gz" | sha256sum --check --strict -
           mkdir -p /tmp/cppcheck
@@ -1621,6 +1621,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore the zizmor tarball
+        # A failed release download failed the job with nothing audited (PR
+        # #3044). The key holds the next step's ver and sha256: change all three
+        # together. A stale key only misses: the next step re-downloads when the
+        # restored file fails the checksum.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/tool-dl/zizmor
+          key: zizmor-1.33.1-aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install zizmor
         # Prebuilt arm64 release binary — no Rust toolchain / pip build needed.
         # The tarball is checksum-verified before it runs: a security-audit job
@@ -1632,10 +1642,15 @@ jobs:
           set -euo pipefail
           ver=1.33.1
           sha256=aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35
-          curl -fsSL "https://github.com/zizmorcore/zizmor/releases/download/v${ver}/zizmor-aarch64-unknown-linux-gnu.tar.gz" \
-            -o /tmp/zizmor.tgz
-          echo "${sha256}  /tmp/zizmor.tgz" | sha256sum --check --strict -
-          tar -xzf /tmp/zizmor.tgz -C /tmp
+          tgz="${HOME}/tool-dl/zizmor/zizmor.tgz"
+          mkdir -p "${HOME}/tool-dl/zizmor"
+          # The restored file runs only if it matches the pin; otherwise download.
+          if ! echo "${sha256}  ${tgz}" | sha256sum --check --strict --status - 2>/dev/null; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/zizmorcore/zizmor/releases/download/v${ver}/zizmor-aarch64-unknown-linux-gnu.tar.gz" \
+              -o "${tgz}"
+            echo "${sha256}  ${tgz}" | sha256sum --check --strict -
+          fi
+          tar -xzf "${tgz}" -C /tmp
           # Fail explicitly if a future release changes the archive layout,
           # rather than relying on `install` to error on a missing path.
           if [ ! -x /tmp/zizmor ]; then
@@ -1669,6 +1684,14 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Restore the PMD zip
+        # As the zizmor tarball: the key holds the next step's ver and sha256,
+        # and a stale key only misses.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/tool-dl/pmd
+          key: pmd-7.30.0-14fbf34dbcb51e895e27c33898cd6d7e9d028b1cc22ae23a5e8b100f7538446e-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install PMD
         # Checksum-verified before it runs. scripts/ci_preflight.sh mirrors this
         # install (PMD_VER / PMD_SHA256); docs-drift check 2 keeps the pins equal.
@@ -1676,10 +1699,14 @@ jobs:
           set -euo pipefail
           ver=7.30.0
           sha256=14fbf34dbcb51e895e27c33898cd6d7e9d028b1cc22ae23a5e8b100f7538446e
-          curl -fsSL "https://github.com/pmd/pmd/releases/download/pmd_releases%2F${ver}/pmd-dist-${ver}-bin.zip" \
-            -o /tmp/pmd.zip
-          echo "${sha256}  /tmp/pmd.zip" | sha256sum --check --strict -
-          unzip -q /tmp/pmd.zip -d /tmp
+          zip="${HOME}/tool-dl/pmd/pmd.zip"
+          mkdir -p "${HOME}/tool-dl/pmd"
+          if ! echo "${sha256}  ${zip}" | sha256sum --check --strict --status - 2>/dev/null; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/pmd/pmd/releases/download/pmd_releases%2F${ver}/pmd-dist-${ver}-bin.zip" \
+              -o "${zip}"
+            echo "${sha256}  ${zip}" | sha256sum --check --strict -
+          fi
+          unzip -q "${zip}" -d /tmp
           /tmp/pmd-bin-${ver}/bin/pmd --version
 
       - name: Self-test the duplication check
