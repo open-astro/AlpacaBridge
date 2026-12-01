@@ -576,6 +576,25 @@ TEST_CASE("iOptron Telescope Driver - a host clock that becomes trusted with no 
     }
 }
 
+TEST_CASE("iOptron clock resync writes trusted UTC even when the mount cannot report its time",
+          "[ioptron][telescope][unit][utcdate][taskclock]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    IoptronLog log;
+    UntrustedConnect rig;
+    rig.connect();
+    rig.mount.set_utc_reply("bad#");
+    rig.set_host(kRealHost);
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    rig.host_clock_changed(kStepped);
+    REQUIRE(wait_until([&] { return rig.passes.load() == 2; }));
+    CHECK(log.contains("mount UTC unknown -> unknown"));
+    rig.driver->set_connected(false);
+    REQUIRE(rig.mount.count(":SUT") == 1);
+    for (const auto& command : rig.mount.commands()) {
+        if (command.rfind(":SUT", 0) == 0) CHECK(sut_time(command) == kRealHost);
+    }
+}
+
 TEST_CASE("iOptron Telescope Driver - a host clock change leaves a mount clock that already agrees alone",
           "[ioptron][telescope][unit][utcdate][taskclock]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
