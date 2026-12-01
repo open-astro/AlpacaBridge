@@ -1806,6 +1806,67 @@ TEST_CASE("ZWO telescope clock - a GuideRate the mount does not take fails and r
     CHECK(rig.driver->get_guide_rate().dec / kSiderealDegPerSec == Catch::Approx(0.50).margin(0.005));
 }
 
+TEST_CASE("ZWO telescope - configured optics survive connect and SlewSettleTime reads back in seconds",
+          "[zwo][telescope][unit]") {
+    Rig rig;
+    rig.driver->set_aperture_diameter(0.18);
+    rig.driver->set_focal_length(1.26);
+    rig.connect();
+    CHECK(rig.driver->get_aperture_diameter() == Catch::Approx(0.18));
+    CHECK(rig.driver->get_aperture_area() == Catch::Approx(0.025446900494));
+    CHECK(rig.driver->get_focal_length() == Catch::Approx(1.26));
+    rig.driver->set_slew_settle_time(7);
+    CHECK(rig.driver->get_slew_settle_time() == 7);
+}
+
+TEST_CASE("ZWO telescope - AlignmentMode refuses a status frame without either mount mode flag",
+          "[zwo][telescope][unit]") {
+    Rig rig;
+    rig.mount.override_reply(":GU", "nN#", 100);
+    rig.connect();
+    require_alpaca_error([&] { (void)rig.driver->get_alignment_mode(); }, AlpacaError::DriverException);
+}
+
+TEST_CASE("ZWO telescope - a failed position read after Sync drops the old coordinates until a fresh poll",
+          "[zwo][telescope][unit][clock][sync]") {
+    Rig rig;
+    rig.mount.set_sync_applies(true);
+    rig.connect();
+    REQUIRE(rig.driver->get_right_ascension() == Catch::Approx(12.0));
+    rig.mount.hold_reply(":SMMC");
+    auto& sync = rig.call([&] { rig.driver->sync_to_coordinates(11.75, 44.0); });
+    REQUIRE(rig.mount.wait_until_held(kReal));  // the pre-command position read succeeded
+    rig.mount.override_reply(":GR", "bad#", 1);
+    rig.mount.release();
+    REQUIRE(ready(sync, kReal));
+    REQUIRE_NOTHROW(sync.get());
+    require_alpaca_error([&] { (void)rig.driver->get_right_ascension(); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { (void)rig.driver->get_declination(); }, AlpacaError::DriverException);
+    const int reads = rig.mount.count(":GD");
+    rig.advance_until([&] { return rig.mount.count(":GD") > reads + 1; }, 250ms, 5s);
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(11.75));
+    CHECK(rig.driver->get_declination() == Catch::Approx(44.0));
+}
+
+TEST_CASE("ZWO telescope - a refused Unpark consults park status and leaves AtPark consistent",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.mount.set_park_state(2);
+    rig.connect();
+    REQUIRE(rig.driver->get_at_park());
+    rig.mount.override_reply(":Spu", "0#", 1);
+    const std::string park_reply = GENERATE("0#", "x#", "e2#", "1#", "2#", "3#");
+    CAPTURE(park_reply);
+    rig.mount.override_reply(":Gps", park_reply, 1);
+    if (park_reply == "0#" || park_reply == "x#" || park_reply == "e2#") {
+        REQUIRE_NOTHROW(rig.driver->unpark());
+        CHECK_FALSE(rig.driver->get_at_park());
+    } else {
+        require_alpaca_error([&] { rig.driver->unpark(); }, AlpacaError::InvalidOperation);
+        CHECK(rig.driver->get_at_park());
+    }
+}
+
 // open-astro#2492: Sync takes its offset from a position read after the sync command, not from the poll's sample
 // taken before it. On a mount that applies ":SMMC" to its own coordinates, RA/Dec read the sync position after the
 // next poll instead of the sync correction counted twice.

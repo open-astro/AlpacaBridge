@@ -26,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -915,4 +916,37 @@ TEST_CASE("ZWO camera clock - a USB 2.0 bin 2 exposure across the slow-clock thr
         CHECK(error_code_of([&] { CHECK(camera->get_image_ready()); }) == 0);
     }
     camera->set_connected(false);
+}
+
+TEST_CASE("ZWO ASI camera - south and west pulses turn off the requested ST4 directions on Disconnect",
+          "[zwo][camera][clock][unit]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    camera->pulse_guide(1, 1300);
+    REQUIRE(clock.wait_for_wait_count(1, kRendezvous));
+    camera->pulse_guide(3, 200);
+    REQUIRE(clock.wait_for_wait_count(2, kRendezvous));
+    clock.advance(milliseconds(200));
+    REQUIRE(sdk.wait_for_call_count("pulse_guide_off", 1, kRendezvous));
+    camera->set_connected(false);
+    CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::West, Direction::South});
+    CHECK_FALSE(camera->get_is_pulse_guiding());
+}
+
+TEST_CASE("ZWO ASI camera - a refused ST4 timer start turns off the line already activated by the SDK",
+          "[zwo][camera][clock][unit]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    alpacacore::vendor::zwo::ZwoCameraTestHooks hooks;
+    hooks.pulse_spawn = [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    };
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, std::move(hooks));
+    camera->set_connected(true);
+    alpacacore::test::require_alpaca_error([&] { camera->pulse_guide(3, 1000); }, AlpacaError::DriverException);
+    CHECK(sdk.call_count("pulse_guide_on") == 1);
+    CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::West});
+    CHECK_FALSE(camera->get_is_pulse_guiding());
 }

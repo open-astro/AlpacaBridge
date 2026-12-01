@@ -15,6 +15,7 @@
 #include <alpacacore/vendor/zwo/zwo_camera_driver.h>
 #include <alpacacore/version.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -995,4 +996,69 @@ TEST_CASE("ZWO Camera Driver - a link loss during the status poll ends the body 
     const auto lost = lost_warnings(log);
     REQUIRE(lost.size() == 1);
     CHECK(lost.front().find(kSerial) != std::string::npos);
+}
+
+TEST_CASE("ZWO ASI camera - absent sensor metadata keeps the index binding and reports its defaults",
+          "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera_by_index(7, 5, sdk);
+    CHECK(camera->get_device_number() == 7);
+    CHECK_FALSE(camera->get_connected());
+    CHECK(camera->get_max_adu() == 0);
+    CHECK(camera->get_max_bin_x() == 1);
+    CHECK(camera->get_max_bin_y() == 1);
+    CHECK(camera->get_exposure_resolution() == 0.000001);
+    CHECK(camera->get_image_array_variant() == "Int32");
+    require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sdk.call_count("open_camera") == 0);
+}
+
+TEST_CASE("ZWO ASI camera - reads of an absent control and writes to a read-only control keep their errors",
+          "[zwo][camera][unit]") {
+    FakeTaskClock clock;
+    FakeZWOSDK sdk;
+    auto model = FakeZWOSDK::asi120mm_mini();
+    for (auto& caps : model.caps) {
+        if (caps.type == FakeZWOSDK::ControlType::Gain) caps.is_writable = false;
+    }
+    std::erase_if(model.caps, [](const auto& caps) { return caps.type == FakeZWOSDK::ControlType::Offset; });
+    sdk.apply_model(model, clock);
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    const int writes = sdk.call_count("set_control_value");
+    require_alpaca_error([&] { camera->set_gain(20); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { (void)camera->get_offset(); }, alpacacore::AlpacaError::NotImplemented);
+    CHECK(sdk.call_count("set_control_value") == writes);
+    CHECK(camera->get_connected());
+}
+
+TEST_CASE("ZWO ASI camera - a failed cleanup close preserves the original connection error", "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    WarnCapture log;
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    sdk.fail_close = true;
+    sdk.camera.supported_formats.clear();
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { camera->set_connected(true); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("no supported image format") != std::string::npos);
+    CHECK_FALSE(camera->get_connected());
+    CHECK(sdk.call_count("close_camera") == 1);
+    camera.reset();
+    CHECK(std::any_of(log.messages.begin(), log.messages.end(), [](const auto& m) {
+        return m.find("close of the camera after failed connect: scripted close failure") != std::string::npos;
+    }));
+}
+
+TEST_CASE("ZWO ASI camera - destructor reports an SDK close refusal after dropping the camera", "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    WarnCapture log;
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    camera->set_connected(true);
+    sdk.fail_close = true;
+    camera.reset();
+    CHECK(sdk.call_count("close_camera") == 1);
+    CHECK(std::any_of(log.messages.begin(), log.messages.end(), [](const auto& m) {
+        return m.find("Error during destruction: scripted close failure") != std::string::npos;
+    }));
 }

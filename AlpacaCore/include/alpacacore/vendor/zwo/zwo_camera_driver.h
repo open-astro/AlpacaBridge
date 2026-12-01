@@ -25,6 +25,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace alpacacore::vendor::zwo {
@@ -51,6 +52,8 @@ std::unique_ptr<CameraDriver> create_zwo_camera(int device_number, int camera_id
 struct ZwoCameraTestHooks {
     std::function<void()> after_loss_cancel;
     std::function<void(std::optional<util::TaskClock::clock::time_point>)> on_relink{};
+    // Supply a thread factory to exercise a refused ST4 timer start after the SDK activated a guide line.
+    std::function<std::thread(std::function<void()>)> pulse_spawn{};
 };
 std::unique_ptr<CameraDriver> create_zwo_camera(int device_number, int camera_id, ZWOSDK& sdk, util::TaskClock& clock,
                                                 ZwoCameraTestHooks hooks);
