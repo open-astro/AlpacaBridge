@@ -24,7 +24,10 @@
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 
+#include <sys/resource.h>
+
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -35,6 +38,7 @@
 #include <ctime>
 #include <functional>
 #include <future>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -75,6 +79,7 @@ constexpr auto kGetterBudget = milliseconds(20);
 
 struct Handset {
     std::atomic<int> transactions{0};
+    std::function<void()> on_third_request;  // installed before starting Connect
     std::atomic<int> latency_ms{0};
     std::atomic<bool> mute{false};
     std::atomic<bool> garbage{false};  // every command but the echo and `V` gets an unparseable "?#" at once
@@ -103,7 +108,7 @@ std::string position_reply(const Handset& st) {
 }
 
 std::string reply(Handset& st, const std::string& chunk) {
-    st.transactions.fetch_add(1);
+    if (st.transactions.fetch_add(1) == 2 && st.on_third_request) st.on_third_request();
     if (chunk.empty()) return "0#";
     if (st.mute.load() && chunk[0] != 'K' && chunk[0] != 'V') return "";
     if (st.garbage.load() && chunk[0] != 'K' && chunk[0] != 'V') return "?#";
@@ -999,74 +1004,59 @@ TEST_CASE("SynScan snapshot - the status poll keeps ticking after an async and a
     driver->set_connected(false);
 }
 
+namespace {
+// Hold the same real handshake reply for every measured read. A getter waiting on the wire or the connect lock
+// cannot finish until that reply goes out. Even a preempted measurement must finish before its release.
+void check_getters_during_connect(std::initializer_list<std::size_t> selected) {
+    alpacacore::test::Latch handshake;
+    std::atomic<bool> replied{false};
+    TcpRig rig(3000);
+    REQUIRE(rig.fake().server.ok());
+    const auto& st = rig.fake().st;
+    st->on_third_request = [&] {
+        handshake.block();
+        replied = true;
+    };
+    auto& driver = rig.driver();
+    auto connecting = std::async(std::launch::async, [&] { driver.set_connected(true); });
+    REQUIRE(handshake.wait_entered());
+    const std::array<std::function<void()>, 4> reads{
+        [&] { (void)driver.get_tracking(); }, [&] { (void)driver.get_guide_rate(); },
+        [&] { (void)driver.get_at_park(); }, [&] { (void)driver.get_is_pulse_guiding(); }};
+    for (const auto which : selected) {
+        CAPTURE(which);
+        const auto read = [&] {
+            try {
+                reads.at(which)();
+            } catch (const alpacacore::AlpacaException&) {  // NotConnected or an unknown state is an answer too.
+            }
+        };
+        rusage before{}, after{};
+        REQUIRE(::getrusage(RUSAGE_THREAD, &before) == 0);
+        auto elapsed = timed(read);
+        REQUIRE(::getrusage(RUSAGE_THREAD, &after) == 0);
+        // On a loaded board the OS can take the CPU away for the whole 20 ms. Allow one new measurement only if
+        // the kernel recorded an involuntary context switch. The same reply must still be held across both calls.
+        if (elapsed >= kGetterBudget && after.ru_nivcsw > before.ru_nivcsw) elapsed = timed(read);
+        CHECK(elapsed < kGetterBudget);
+        CHECK_FALSE(replied.load());
+        CHECK(st->transactions.load() == 3);
+    }
+    handshake.release();
+    REQUIRE_NOTHROW(connecting.get());
+    driver.set_connected(false);
+}
+}  // namespace
+
 TEST_CASE("SynScan snapshot - Tracking and GuideRate do not wait for a connect that is in flight",
           "[synscan][telescope][snapshot][connect]") {
-    TcpRig rig(1000);
-    const auto& st = rig.fake().st;
-    auto* const driver = &rig.driver();
-    REQUIRE(rig.fake().server.ok());
-    st->latency_ms = 200;  // every handshake exchange pays 200 ms: the connect takes seconds
-    std::thread connecting([&] { driver->set_connected(true); });
-    // The handshake is under way once the handset has seen a few of its commands.
-    const auto deadline = std::chrono::steady_clock::now() + seconds(5);
-    while (st->transactions.load() < 3 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(milliseconds(5));
-    }
-    REQUIRE(st->transactions.load() >= 3);
-
-    const auto swallow = [](const std::function<void()>& read) {
-        try {
-            read();
-        } catch (const alpacacore::AlpacaException&) {  // NotConnected or "not known yet" is an answer too
-        }
-    };
-    CHECK(timed([&] { swallow([&] { (void)driver->get_tracking(); }); }) < kGetterBudget);
-    CHECK(timed([&] { swallow([&] { (void)driver->get_guide_rate(); }); }) < kGetterBudget);
-    CHECK(timed([&] { swallow([&] { (void)driver->get_at_park(); }); }) < kGetterBudget);
-    CHECK(timed([&] { swallow([&] { (void)driver->get_is_pulse_guiding(); }); }) < kGetterBudget);
-    connecting.join();
-    driver->set_connected(false);
+    check_getters_during_connect({0, 1, 2, 3});
 }
 
-// Each getter alone: the case above runs the four in a row, so the first one that waits for the connect hides whether
-// the others would have waited too.
 TEST_CASE("SynScan snapshot - each no-I/O getter alone is in budget while a connect is in flight",
           "[synscan][telescope][snapshot][connect]") {
-    const int which = GENERATE(0, 1, 2, 3);
-    TcpRig rig(1000);
-    const auto& st = rig.fake().st;
-    auto* const driver = &rig.driver();
-    REQUIRE(rig.fake().server.ok());
-    st->latency_ms = 200;
-    std::thread connecting([&] { driver->set_connected(true); });
-    const auto deadline = std::chrono::steady_clock::now() + seconds(5);
-    while (st->transactions.load() < 3 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(milliseconds(5));
-    }
-    REQUIRE(st->transactions.load() >= 3);
-
-    const auto elapsed = timed([&] {
-        try {
-            switch (which) {
-                case 0:
-                    (void)driver->get_tracking();
-                    break;
-                case 1:
-                    (void)driver->get_guide_rate();
-                    break;
-                case 2:
-                    (void)driver->get_at_park();
-                    break;
-                default:
-                    (void)driver->get_is_pulse_guiding();
-                    break;
-            }
-        } catch (const alpacacore::AlpacaException&) {  // NotConnected is an answer too
-        }
-    });
-    CHECK(elapsed < kGetterBudget);
-    connecting.join();
-    driver->set_connected(false);
+    const auto which = GENERATE(0u, 1u, 2u, 3u);
+    check_getters_during_connect({which});
 }
 
 // A full status tick that is mid-exchange on a slow link: the disconnect ends it between exchanges instead of joining
