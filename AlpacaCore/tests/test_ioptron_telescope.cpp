@@ -5734,6 +5734,13 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
     SECTION("the mount is reachable but the stop write fails") {
         FakeIoptronMount mount("0012", 0.0);
         auto driver = hold_driver(mount, clock);
+        HeldSlewBody verifier;
+        io::set_stop_verify_spawn_for_testing(*driver, [gate = verifier.gate](std::function<void()> body) {
+            return std::thread([gate, body = std::move(body)] {
+                gate.wait();
+                body();
+            });
+        });
         watchdog.attach(*driver);
         driver->park();
         mount.set_system_status(2);
@@ -5747,6 +5754,7 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
         CHECK(mount.count(":Q#") == 0);
         CHECK(driver->get_connected());
         fault.disarm();
+        verifier.release();  // the verifier may now retry the stop the watchdog failed to send
         driver->set_connected(false);
     }
     SECTION("a cable pull reports the unconfirmed stop and preserves Park's reconnect policy") {
