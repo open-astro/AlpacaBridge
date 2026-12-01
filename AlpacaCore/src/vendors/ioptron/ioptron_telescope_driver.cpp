@@ -3828,7 +3828,8 @@ private:
     // Issue #2770: the body also checks the jog's altitude every kJogFloorCheckInterval. The firmware's :GAL# limit
     // does not apply to arrow motion (RS-232 v3.10), so a jog whose altitude falls below it gets the same verified stop
     // as the 60 s cap. A jog that raises the altitude from below the limit runs on, so the tube can be brought back up.
-    void run_move_axis_cap(int axis, util::HoldWindow window, util::OperationContext& ctx) {
+    void monitor_move_axis_cap(int axis, util::HoldWindow window, util::OperationContext& ctx,
+                               const util::StopVerifyHooks& hooks) {
         std::string stopped = move_axis_cap_prefix() + "; the mount was stopped";
         std::string failure_prefix = move_axis_cap_prefix();
         try {
@@ -3841,11 +3842,10 @@ private:
                 if (!floor) continue;
                 stopped = *floor;
                 failure_prefix = *floor;
-                if (!util::run_verified_stop(ctx, clock_, move_axis_cap_hooks(axis, ctx))) return;
+                if (!util::run_verified_stop(ctx, clock_, hooks)) return;
                 throw AlpacaException(stopped, AlpacaError::DriverException);
             }
-            static_cast<void>(
-                util::enforce_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(axis, ctx), stopped));
+            static_cast<void>(util::enforce_motion_deadline(ctx, clock_, window, hooks, stopped));
         } catch (const AlpacaException& ex) {
             keep_move_axis_cap_outcome(axis, ctx, stopped, failure_prefix, ex);
         }
@@ -3896,9 +3896,8 @@ private:
     // verification reads that axis alone: the status is the whole mount's and so is read as stopped while the other
     // axis jogs, and the position is the axis's own coordinate (the mount is a German equatorial: RA is axis 0, Dec
     // axis 1) with the other field pinned.
-    util::StopVerifyHooks move_axis_cap_hooks(int axis, util::OperationContext& ctx) {
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, &ctx] {
+    void run_move_axis_cap(int axis, util::HoldWindow window, util::OperationContext& ctx) {
+        const auto send_stop = [this, axis, &ctx] {
             StateLock lock(lock_gate_);
             // A stop that a newer command or a disconnect cancelled sends nothing: the initiator cancels the slot while
             // it holds this lock (decision 0006 rule 6), so the check inside the lock is the order on the wire.
@@ -3908,7 +3907,7 @@ private:
             }
             wire().send_command_blind(axis == 0 ? ":qR#" : ":qD#");
         };
-        hooks.read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
+        const auto read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
             StateLock lock(lock_gate_);
             if (!connected_ || link_lost()) return std::nullopt;
             if (axis_move_active_locked(1 - axis)) {
@@ -3918,7 +3917,7 @@ private:
             const bool moving = read_status_direct_locked().is_slewing;
             return util::MotionStatusReading{moving, clock_.now()};
         };
-        hooks.read_position = [this, axis]() -> std::optional<util::PositionReading> {
+        const auto read_position = [this, axis]() -> std::optional<util::PositionReading> {
             StateLock lock(lock_gate_);
             if (!connected_ || link_lost()) return std::nullopt;
             const Position position = read_position_direct_locked();
@@ -3926,7 +3925,8 @@ private:
                                                     axis == 0 ? 0.0 : position.dec_degrees};
             return util::PositionReading{axis_position, clock_.now()};
         };
-        return hooks;
+        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
+        monitor_move_axis_cap(axis, window, ctx, hooks);
     }
 
     // What the cap kept: the stop verified, so the axis stands still and Slewing raises the text once (until the next
