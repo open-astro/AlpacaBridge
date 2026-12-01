@@ -787,19 +787,7 @@ public:
                 // Warm-up only; the first poll retries.
             }
         } else {
-            // Best effort: never leave an axis moving on disconnect.
-            try {
-                protocol.stop_motion(kAxisRa);
-                protocol.stop_motion(kAxisDec);
-                relink_stop_pending_ = false;  // both stops acked: nothing this driver ran is owed a stop
-            } catch (...) {
-                // Best effort. A driver motion this stop did not reach is stopped by the next connect
-                // (open-astro#2407).
-                if (driver_motion_before_cancel) {
-                    relink_stop_pending_ = true;
-                }
-                note_motion_at_link_loss_locked();
-            }
+            stop_axes_before_close_locked(driver_motion_before_cancel);
             session_open_.store(false);
             // Decision 0016, item 4: connected_ goes false under mutex_ BEFORE the close, which runs through
             // Wire with mutex_ released; a getter during the close reads NotConnected, not a closing link.
@@ -829,13 +817,13 @@ public:
                 // open-astro#3011: the poll is the only silence detector while idle, so the connect fails and
                 // closes the link, as Bisque and Celestron do. Undone as the disconnect branch does: tasks a
                 // client started since the unlock are joined and the axes get a best-effort stop.
+                {
+                    StateLock sample(lock_gate_, StateLock::Mode::State);
+                    driver_motion_before_cancel = driver_motion_active_locked();
+                }
                 cancel_async_tasks();
                 StateLock relock(lock_gate_);
-                try {
-                    protocol.stop_motion(kAxisRa);
-                    protocol.stop_motion(kAxisDec);
-                } catch (...) {  // NOLINT(bugprone-empty-catch): the connect fails either way
-                }
+                stop_axes_before_close_locked(driver_motion_before_cancel);
                 session_open_.store(false);
                 connected_ = false;  // before the close, as in the disconnect branch
                 protocol.disconnect();
@@ -7066,6 +7054,24 @@ private:
     bool driver_motion_active_locked() const {
         return goto_in_progress_ || parking_ || homing_ || slewing_cached_ || manual_axis_slewing_[0] ||
                manual_axis_slewing_[1];
+    }
+
+    // A refusal on one axis still leaves an open link to stop the other before closing.
+    void stop_axes_before_close_locked(bool driver_motion_before_cancel) {
+        bool both_stopped = true;
+        const Wire protocol = wire();
+        for (const int axis : {kAxisRa, kAxisDec}) {
+            try {
+                protocol.stop_motion(axis);
+            } catch (...) {
+                both_stopped = false;
+            }
+        }
+        if (both_stopped) {
+            relink_stop_pending_ = false;
+        } else if (driver_motion_before_cancel || driver_motion_active_locked()) {
+            relink_stop_pending_ = true;
+        }
     }
 
     // Called where a link loss or a failed disconnect stop ends a session: a driver motion still under way
