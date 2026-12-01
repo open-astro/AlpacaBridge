@@ -444,4 +444,25 @@ private:
     std::shared_ptr<const std::function<void()>> before_sleep_;  // guarded by mutex_
 };
 
+// Run a hook on the test thread after sampling time. A hook can remove itself or call the driver
+// again. Other threads delegate directly to the fake so its poll can run while the hook is armed.
+struct TaskClockWithReadHook final : alpacacore::util::TaskClock {
+    const std::thread::id owner{std::this_thread::get_id()};
+    FakeTaskClock inner;
+    std::function<void()> on_now;
+    clock::time_point now() const override {
+        const auto t = inner.now();
+        if (std::this_thread::get_id() == owner) {
+            const auto hook = on_now;
+            if (hook) hook();
+        }
+        return t;
+    }
+    bool wait_for(std::unique_lock<std::mutex>& l, std::condition_variable& cv, std::chrono::nanoseconds t,
+                  const std::function<bool()>& p) override {
+        return inner.wait_for(l, cv, t, p);
+    }
+    void sleep_for(std::chrono::nanoseconds d) override { inner.sleep_for(d); }
+};
+
 }  // namespace alpacacore::test
