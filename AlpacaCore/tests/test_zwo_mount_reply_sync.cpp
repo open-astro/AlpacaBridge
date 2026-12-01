@@ -109,6 +109,27 @@ long ms_since(Clock::time_point t) {
 
 }  // namespace
 
+TEST_CASE("ZWO mount reply sync - unplug while waiting for an owed serial reply marks the transport lost",
+          "[zwo][reply-sync]") {
+    alpacacore::test::PtyResponder device([](const std::string&) { return std::string{}; }, "ZWO mount");
+    ZWOMountProtocolWrapper wrapper;
+    ConnectionInfo info;
+    info.type = ConnectionType::Serial;
+    info.port_path = device.slave_path();
+    REQUIRE(wrapper.connect(info));
+    REQUIRE_THROWS_AS(wrapper.send_command(":GD", true, 50), alpacacore::AlpacaException);
+    REQUIRE_FALSE(wrapper.link_lost());
+    device.unplug();
+    try {
+        (void)wrapper.send_command(":GU", false, 250);
+        FAIL("The lost mount accepted another status query");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == static_cast<int>(alpacacore::AlpacaError::NotConnected));
+        CHECK(std::string(e.what()) == "ZWO mount transport lost");
+    }
+    CHECK(wrapper.link_lost());
+}
+
 TEST_CASE("ZWO mount reply sync - a late Dec reply is not read as the next status", "[zwo][reply-sync][issue1527]") {
     on_both_transports(slow_position_mount(), [](ZWOMountProtocolWrapper& wrapper) {
         CHECK_THROWS(wrapper.send_command(":GD", true, kQueryTimeoutMs));
