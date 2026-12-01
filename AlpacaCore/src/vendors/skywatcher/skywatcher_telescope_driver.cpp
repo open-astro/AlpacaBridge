@@ -392,6 +392,19 @@ private:
         void instant_stop(int axis) const {
             call([&](auto& p) { p.instant_stop(axis); });
         }
+        // One axis may reject its command while the other still answers. Keep the first failure for the caller.
+        using AxisStop = void (Wire::*)(int) const;
+        void stop_both(AxisStop stop) const {
+            std::exception_ptr failure;
+            for (const int axis : {kAxisRa, kAxisDec}) {
+                try {
+                    (this->*stop)(axis);
+                } catch (...) {
+                    if (!failure) failure = std::current_exception();
+                }
+            }
+            if (failure) std::rethrow_exception(failure);
+        }
         uint32_t get_feature(int axis, uint32_t inquiry) const {
             return call([&](auto& p) { return p.get_feature(axis, inquiry); });
         }
@@ -2874,8 +2887,7 @@ public:
             // The park slew may still be moving the axes; stop them.
             try {
                 const Wire protocol = wire();
-                protocol.stop_motion(kAxisRa);
-                protocol.stop_motion(kAxisDec);
+                protocol.stop_both(&Wire::stop_motion);
             } catch (...) {
                 // Best effort; status polling still reports the true state, and the next connect owes the
                 // stop (open-astro#2407), as for every other failed stop of a driver motion.
@@ -6582,8 +6594,7 @@ private:
         }
         try {
             const Wire protocol = wire();
-            protocol.instant_stop(kAxisRa);
-            protocol.instant_stop(kAxisDec);
+            protocol.stop_both(&Wire::instant_stop);
             cmd_axis_rate_deg_s_[0] = 0.0;
             cmd_axis_rate_deg_s_[1] = 0.0;
         } catch (...) {
@@ -7008,13 +7019,12 @@ private:
         // (it would resend :I/:J and restart RA while Tracking reads false).
         cancel_rate_verify_locked();
         try {
-            wire().instant_stop(kAxisRa);
-            wire().instant_stop(kAxisDec);
+            wire().stop_both(&Wire::instant_stop);
             cmd_axis_rate_deg_s_[0] = 0.0;
             cmd_axis_rate_deg_s_[1] = 0.0;
             invalidate_position_cache_locked(false);
-        } catch (...) {  // NOLINT(bugprone-empty-catch): best effort, link health reports
-            // Best effort; a dead link is reported by the link-health path.
+        } catch (...) {
+            relink_stop_pending_ = true;  // the superseded driver motion may still run on the refusing axis
         }
         // Same published state as AbortSlew: the drive is stopped, so neither
         // Tracking nor a pending tracking restore may claim otherwise.
@@ -7127,8 +7137,7 @@ private:
         hooks.send_stop = [&] {
             StateLock stop_lock(lock_gate_);
             if (!owns_locked()) return;
-            wire().instant_stop(kAxisRa);
-            wire().instant_stop(kAxisDec);
+            wire().stop_both(&Wire::instant_stop);
         };
         hooks.read_status = [this]() -> std::optional<util::MotionStatusReading> {
             const bool running = wire().inquire_status(kAxisRa).running || wire().inquire_status(kAxisDec).running;
