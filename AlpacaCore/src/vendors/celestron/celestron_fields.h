@@ -12,7 +12,7 @@
 
 #pragma once
 
-// Celestron telescope and focuser catalog field declarations, shared by celestron_schema.cpp
+// Celestron telescope, focuser and dew heater catalog field declarations, shared by celestron_schema.cpp
 // (no vendor header) and celestron_catalog.cpp (the factory, vendor header
 // allowed). No vendor header here either: the schema file includes this one and
 // compiles in every build (including vendors-OFF).
@@ -97,6 +97,20 @@ inline const Field<std::string> kCelestronFocuserPortPath{
 
 inline const std::vector<FieldRef>& celestron_focuser_fields() {
     static const std::vector<FieldRef> fields{kCelestronFocuserPortPath.ref()};
+    return fields;
+}
+
+// Smart DewHeater Controller on its USB port: "auto" (or unset) scans at connect; "serial" names the port.
+inline const Field<std::string> kCelestronDewHeaterConnectionType{
+    .key = "connectionType", .default_value = "auto", .role = Role::Discriminator};
+inline const Field<std::string> kCelestronDewHeaterPortPath{.key = "portPath",
+                                                            .default_value = "",
+                                                            .role = Role::PortPath,
+                                                            .applies_when = AppliesWhen{"connectionType", "serial"}};
+
+inline const std::vector<FieldRef>& celestron_dew_heater_fields() {
+    static const std::vector<FieldRef> fields{kCelestronDewHeaterConnectionType.ref(),
+                                              kCelestronDewHeaterPortPath.ref()};
     return fields;
 }
 

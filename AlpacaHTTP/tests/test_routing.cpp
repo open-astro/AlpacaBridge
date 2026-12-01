@@ -6196,6 +6196,13 @@ int main() {
         // The focus motor has no auto-detect, so the API refuses it without a port (issue #896).
         reject({{"vendor", "celestron"}, {"deviceType", "focuser"}, {"deviceNumber", 9648}, {"portPath", ""}},
                "Serial port path is required for the Celestron focus motor");
+        // The dew heater controller auto-detects; Manual (serial) names the port, so it needs one.
+        reject({{"vendor", "celestron"},
+                {"deviceType", "switch"},
+                {"deviceNumber", 9649},
+                {"connectionType", "serial"},
+                {"portPath", ""}},
+               "Serial port path is required when Connection is Manual");
 #endif
     }
 
@@ -6639,6 +6646,11 @@ int main() {
         add("celestron", "focuser", "Focuser", "",
             R"({"portPath":"/dev/ttyUSB-focus","baudRate":9600,"connectionType":"serial"})",
             R"({"portPath":"/dev/ttyUSB-focus"})");
+        // Smart DewHeater Controller: auto-detect by default, or a named port; it has no baud rate.
+        add("celestron", "switch", "Switch", "auto", R"({"connectionType":"auto"})", R"({"connectionType":"auto"})");
+        add("celestron", "switch", "Switch", "serial",
+            R"({"connectionType":"serial","portPath":"/dev/ttyACM-dew","baudRate":115200})",
+            R"({"connectionType":"serial","portPath":"/dev/ttyACM-dew"})");
 #endif
 
 #ifdef ALPACACORE_ENABLE_BISQUE
@@ -9824,7 +9836,7 @@ int main() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 56);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 57);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build
