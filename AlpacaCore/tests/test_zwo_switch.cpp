@@ -745,7 +745,7 @@ TEST_CASE("ZWO dew heater meets the loss first - the camera gets NotConnected be
 
 // ---- The dew heater reads the camera's loss (issue #1667, decision 0009 rules 3 and 5) ----
 
-// Falsified by: zwo_switch_driver.cpp get_switch_value() not calling note_loss_locked() on a NotConnected from its
+// Falsified by: zwo_switch_driver.cpp get_switch_value() not calling lose_link_locked() on a NotConnected from its
 // read; set_connected(false) on a lost switch keeping the loss reason.
 // The camera met the removal first: the switch's next read finds its open retired and reads Connected false from
 // then on, with the reason in LinkFault until its own Disconnect; its Connect after the replug opens afresh.
@@ -777,7 +777,7 @@ TEST_CASE("ZWO dew heater - a camera loss reads Connected false on the switch", 
     CHECK(rig.sdk.open_count() == 0);
 }
 
-// Falsified by: zwo_switch_driver.cpp get_switch_value() not calling note_loss_locked(), or shared_open_table.h
+// Falsified by: zwo_switch_driver.cpp get_switch_value() not calling lose_link_locked(), or shared_open_table.h
 // call(id, fn, failed) skipping the failed() check.
 // A bare pull met by the switch first: its heater read is not readable on a camera that no longer enumerates, so the
 // switch and then the camera read the loss, and the camera's call never reaches the SDK.
@@ -798,7 +798,7 @@ TEST_CASE("ZWO dew heater - a bare cable pull met by the switch drops the switch
     CHECK_FALSE(rig.camera->get_connected());
 }
 
-// Falsified by: zwo_switch_driver.cpp set_switch_value() not calling note_loss_locked() on a NotConnected from its
+// Falsified by: zwo_switch_driver.cpp set_switch_value() not calling lose_link_locked() on a NotConnected from its
 // write.
 // A heater write that meets the pull is the same loss as a read.
 TEST_CASE("ZWO dew heater - a heater write that meets a bare cable pull drops the switch",
