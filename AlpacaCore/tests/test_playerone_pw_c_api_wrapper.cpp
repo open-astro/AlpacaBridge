@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -217,4 +218,63 @@ TEST_CASE("Phoenix SDK wrapper bounds full-width wheel identity fields", "[playe
     REQUIRE(wrapper.get_wheel_info_by_index(0, info));
     CHECK(info.name == std::string(sizeof(wheel.properties.Name), 'N'));
     CHECK(info.serial_number == std::string(sizeof(wheel.properties.SN), 'S'));
+}
+
+// ---- #2959: the mutants a Mull run left alive ----
+
+namespace {
+
+int error_code_of(const std::function<void()>& call) {
+    try {
+        call();
+    } catch (const AlpacaException& error) {
+        return error.error_code();
+    }
+    return 0;
+}
+
+}  // namespace
+
+// Falsified by: playerone_pw_wrapper.cpp:150 get_position drops the POAGetPWState result (a refused state read gives
+// position 0); :167 goto_position drops POAGotoPosition's (a refused slot moves silently); :173 is_moving drops
+// POAGetPWState's (false); :180 get_one_way drops POAGetOneWay's (false); :186 set_one_way drops POASetOneWay's; :192
+// get_filter_alias drops POAGetPWFilterAlias's (""); :199 get_focus_offset drops POAGetPWFocusOffset's (0); :205
+// reset_wheel drops POAResetPW's.
+TEST_CASE("Phoenix SDK wrapper raises each wheel call the SDK refuses", "[playerone][pw-c-api]") {
+    fake::reset();
+    add_wheel();
+    auto& wrapper = PlayerOnePWSDKWrapper::instance();
+    OpenWheel opened(wrapper);
+
+    fake::state().fail_next("POAGetPWState", PW_ERROR_NOT_FOUND);
+    CHECK(error_code_of([&] { static_cast<void>(wrapper.get_position(kWheelHandle)); }) == AlpacaError::NotConnected);
+    fake::state().fail_next("POAGetPWState", PW_ERROR_NOT_FOUND);
+    CHECK(error_code_of([&] { static_cast<void>(wrapper.is_moving(kWheelHandle)); }) == AlpacaError::NotConnected);
+    CHECK(error_code_of([&] { wrapper.goto_position(kWheelHandle, 5); }) == AlpacaError::InvalidValue);
+    CHECK(error_code_of([&] { static_cast<void>(wrapper.get_filter_alias(kWheelHandle, 9)); }) ==
+          AlpacaError::InvalidValue);
+    CHECK(error_code_of([&] { static_cast<void>(wrapper.get_focus_offset(kWheelHandle, 9)); }) ==
+          AlpacaError::InvalidValue);
+    fake::state().fail_next("POAGetOneWay", PW_ERROR_NOT_OPENED);
+    CHECK(error_code_of([&] { static_cast<void>(wrapper.get_one_way(kWheelHandle)); }) == AlpacaError::NotConnected);
+    fake::state().fail_next("POASetOneWay", PW_ERROR_NOT_OPENED);
+    CHECK(error_code_of([&] { wrapper.set_one_way(kWheelHandle, true); }) == AlpacaError::NotConnected);
+    fake::state().fail_next("POAResetPW", PW_ERROR_NOT_OPENED);
+    CHECK(error_code_of([&] { wrapper.reset_wheel(kWheelHandle); }) == AlpacaError::NotConnected);
+}
+
+// Falsified by: playerone_pw_wrapper.cpp:143 close_wheel drops the POAClosePW result (a refused last close is silent).
+TEST_CASE("Phoenix SDK wrapper raises a refused last close and forgets the open", "[playerone][pw-c-api]") {
+    fake::reset();
+    add_wheel();
+    auto& wrapper = PlayerOnePWSDKWrapper::instance();
+    wrapper.open_wheel(kWheelHandle);
+
+    fake::state().fail_next("POAClosePW", PW_ERROR_OPERATION_FAILED);
+    CHECK(error_code_of([&] { wrapper.close_wheel(kWheelHandle); }) == AlpacaError::DriverException);
+    // The logical open is gone, so a second close never reaches the SDK.
+    wrapper.close_wheel(kWheelHandle);
+    CHECK(fake::state().count("POAClosePW") == 1);
+    // The scripted refusal left the fake's wheel open; close it so the next case's reset() passes.
+    CHECK(POAClosePW(kWheelHandle) == PW_OK);
 }

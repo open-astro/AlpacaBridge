@@ -574,6 +574,30 @@ TEST_CASE("Builtin catalog - Player One switch serial refuses control bytes and 
     CHECK(ok.config.has("serialNumber"));
 }
 
+// Falsified by: playerone_schema.cpp:41 `byte < 0x20` becomes `<=` (a space is refused); :43 serial.size() becomes 42
+// or 0 (a 65-byte serial is kept); :43 `> 64` becomes `>=` (a 64-byte serial is refused).
+TEST_CASE("Builtin catalog - Player One switch serial takes a space and 64 bytes and refuses 65",
+          "[catalog][playerone][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto with_serial = [](const std::string& serial) {
+        DeviceConfig config;
+        config.set("serialNumber", serial);
+        return config;
+    };
+
+    CHECK_FALSE(catalog.normalize(kPlayerOneSwitchKey, with_serial("POA 01"), Source::Api).rejection.has_value());
+    CHECK_FALSE(
+        catalog.normalize(kPlayerOneSwitchKey, with_serial(std::string(64, 'S')), Source::Api).rejection.has_value());
+
+    const DeviceConfig too_long = with_serial(std::string(65, 'S'));
+    CHECK(catalog.normalize(kPlayerOneSwitchKey, too_long, Source::Api).rejection.value_or("") ==
+          "Invalid value for serialNumber");
+    const auto persisted = catalog.normalize(kPlayerOneSwitchKey, too_long, Source::Persisted);
+    CHECK_FALSE(persisted.rejection.has_value());
+    CHECK_FALSE(persisted.config.has("serialNumber"));
+}
+
 TEST_CASE("Builtin catalog - register_builtin_schemas describes the Player One devices in every build",
           "[catalog][playerone][unit]") {
     DeviceCatalog catalog;
