@@ -4788,6 +4788,31 @@ TEST_CASE("Bisque disconnect retires the status sample still reading the old ses
     CHECK(rig.driver->get_side_of_pier() == 0);
 }
 
+TEST_CASE("Bisque a synchronous slew cannot land on a last position read across disconnect",
+          "[bisque][telescope][slew][taskclock]") {
+    alpacacore::test::Latch held;
+    ClockedBisque rig;
+    int pier_reads = 0;  // the fake's server thread alone updates this
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (has_text(command, "Pier Side") && ++pier_reads == 2) held.block();
+        return reply;
+    });
+    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(6.0, 21.0); });
+    const bool first_sample = rig.clock.wait_for_waiters(1, std::chrono::seconds(5));
+    rig.clock.advance(alpacacore::util::kStillSampleSpacing);
+    const bool final_read = held.wait_entered();
+    auto disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    const bool state_cleared = wait_real([&] { return !rig.driver->get_connected(); }, std::chrono::seconds(2));
+    held.release();
+    disconnect.get();
+    const bool slew_returned = advance_until(rig.clock, [&] { return ready(slewed); });
+    REQUIRE(first_sample);
+    REQUIRE(final_read);
+    REQUIRE(state_cleared);
+    REQUIRE(slew_returned);
+    require_alpaca_error([&] { slewed.get(); }, alpacacore::AlpacaError::NotConnected);
+}
+
 TEST_CASE("Bisque Slewing retains a plain status poll failure until a good completion read",
           "[bisque][telescope][slew][taskclock]") {
     ClockedBisque rig;
