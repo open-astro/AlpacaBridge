@@ -986,16 +986,26 @@ TEST_CASE("SkyWatcher async - a cancelled slew body whose stop the board refused
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
+    auto done = std::make_shared<std::promise<void>>();
+    auto ended = done->get_future();
     auto driver = connected_driver(mount, clock);
+    sw::set_slew_spawn_for_testing(*driver, [done](std::function<void()> run) {
+        return std::thread([run = std::move(run), done]() mutable {
+            run();
+            done->set_value();
+        });
+    });
     driver->set_tracking(true);
     sw::set_status_poll_paused_for_testing(*driver, true);  // no polled Slewing frame to mark the motion instead
     const double lst = driver->get_sidereal_time();
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(std::fmod(lst - 5.0 + 24.0, 24.0), 20.0));
-    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(5000)));
+    // Tracking already runs RA before the first slew command. Wait for the board's actual GOTO.
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.axis_in_goto(1) && mount.axis_running(1); }, std::chrono::milliseconds(5000)));
     mount.reject_instant_stop(1, 2);  // AbortSlew's ":L" and the cancelled body's ":L" on RA
     CHECK_THROWS_AS(driver->abort_slew(), alpacacore::AlpacaException);
-    REQUIRE(run_clock_until(
-        clock, [&] { return read_slewing(*driver) != SlewingRead::True; }, std::chrono::milliseconds(5000)));
+    // Cancellation wakes its slot. Once the body returns, only the paused poll is left on the fake clock.
+    REQUIRE(ended.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
     REQUIRE(mount.axis_running(1));
     reconnect_through_refused_disconnect_stop(*driver, mount);
     CHECK_FALSE(mount.axis_running(1));
