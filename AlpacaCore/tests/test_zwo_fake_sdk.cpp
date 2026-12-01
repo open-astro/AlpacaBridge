@@ -2152,3 +2152,60 @@ TEST_CASE("FakeZWOSDK - the camera models answer as the rig's ASI533MC Pro and A
         sdk.close_camera_link(id, opened.link);
     }
 }
+
+TEST_CASE("ZWO ASI camera - Bayer offsets identify the red pixel for each SDK pattern", "[zwo][camera][unit]") {
+    using alpacacore::vendor::zwo::ZWOBayerPattern;
+    struct Pattern {
+        ZWOBayerPattern sdk_pattern;
+        int x;
+        int y;
+    };
+    for (const Pattern pattern : {Pattern{ZWOBayerPattern::RG, 0, 0}, Pattern{ZWOBayerPattern::BG, 1, 1},
+                                  Pattern{ZWOBayerPattern::GR, 1, 0}, Pattern{ZWOBayerPattern::GB, 0, 1},
+                                  Pattern{ZWOBayerPattern::None, 0, 0}}) {
+        CAPTURE(static_cast<int>(pattern.sdk_pattern));
+        FakeZWOSDK sdk;
+        sdk.camera.is_color = true;
+        sdk.camera.bayer_pattern = pattern.sdk_pattern;
+        auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+        connect_camera(*camera);
+        CHECK(camera->get_bayer_offset_x() == pattern.x);
+        CHECK(camera->get_bayer_offset_y() == pattern.y);
+    }
+}
+
+TEST_CASE("ZWO ASI camera - readout mode and FastReadout share the high-speed register", "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    REQUIRE(camera->get_can_fast_readout());
+    const std::vector<std::string> modes{"Normal", "High Speed"};
+    CHECK(camera->get_readout_modes() == modes);
+
+    camera->set_readout_mode(1);
+    CHECK(camera->get_fast_readout());
+    long value = 0;
+    bool automatic = true;
+    REQUIRE(sdk.raw_get_control_value(sdk.camera.camera_id, FakeZWOSDK::ControlType::HighSpeedMode, value, automatic));
+    CHECK(value == 1);
+    CHECK_FALSE(automatic);
+    CHECK(error_code_of([&] { camera->set_readout_mode(2); }) == AlpacaError::InvalidValue);
+    CHECK(camera->get_readout_mode() == 1);
+    camera->set_fast_readout(false);
+    CHECK(camera->get_readout_mode() == 0);
+}
+
+TEST_CASE("ZWO ASI camera - a camera without high-speed control exposes only normal readout", "[zwo][camera][unit]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeZWOSDK sdk;
+    sdk.apply_model(FakeZWOSDK::asi120mm_mini(), clock);
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    CHECK_FALSE(camera->get_can_fast_readout());
+    CHECK(camera->get_readout_modes() == std::vector<std::string>{"Normal"});
+    CHECK(camera->get_readout_mode() == 0);
+    CHECK_NOTHROW(camera->set_readout_mode(0));
+    CHECK(error_code_of([&] { camera->set_readout_mode(1); }) == AlpacaError::NotImplemented);
+    CHECK(error_code_of([&] { (void)camera->get_fast_readout(); }) == AlpacaError::NotImplemented);
+    CHECK(error_code_of([&] { camera->set_fast_readout(true); }) == AlpacaError::NotImplemented);
+}
