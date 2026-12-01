@@ -3373,16 +3373,18 @@ private:
 
     void refresh_mount_time(bool only_if_unset = false) {
         std::uint64_t session;
+        std::uint64_t client_writes;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (only_if_unset && utc_offset_.valid()) return;
             session = utc_session_;
+            client_writes = utc_client_writes_;
         }
         const auto mount_time = protocol_.get_time_info();
         const auto utc = to_utc_time_point(mount_time);
         if (!only_if_unset && time_sampled_hook_) time_sampled_hook_();
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_.load() || poll_stop_.load() || session != utc_session_ ||
+        if (!connected_.load() || poll_stop_.load() || session != utc_session_ || client_writes != utc_client_writes_ ||
             (only_if_unset && utc_offset_.valid()))
             return;
         utc_offset_.set(utc, clock_.now());
