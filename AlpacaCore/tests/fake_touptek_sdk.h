@@ -146,6 +146,8 @@ public:
     // What get_pixel_size() answers as {x, y} microns; unset = 3.76 square. The driver overwrites the
     // ToupCameraInfo pixel size with it at connect.
     std::optional<std::pair<float, float>> pixel_size_um;
+    // What get_size() answers as {width, height}; unset = the enumerated camera size. get_final_size() ignores it.
+    std::optional<std::pair<int, int>> size;
     std::vector<std::uint8_t> frame_bytes;
     // Thread-safe view of `calls` (the driver's background threads hit the
     // fake concurrently with the test body).
@@ -414,6 +416,10 @@ public:
         hit("get_size");
         require_open(h);
         lookup_size(h, width, height);
+        if (size) {
+            width = size->first;
+            height = size->second;
+        }
     }
     void get_final_size(HToupcam h, int& width, int& height) override {
         hit("get_final_size");
