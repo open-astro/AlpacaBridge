@@ -109,7 +109,7 @@ public:
           pulse_guiding_(false),
           pulse_guiding_end_(util::TaskClock::clock::time_point{}),
           dev_(*this) {
-        preload_camera_info();
+        preload_camera_info_locked();
     }
 
     ~ZWOCameraDriver() override {
@@ -1686,18 +1686,29 @@ private:
         return camera.camera_id;
     }
 
-    // Only the constructor calls this, before the driver or any worker becomes visible.
-    void preload_camera_info() {
-        if (!camera_id_) return;
+    // The SDK read runs with mutex_ released: under LockedZWOSDK the decorator lock is taken before mutex_ on the
+    // connect path, so holding mutex_ across the read would invert the order.
+    void preload_camera_info_locked() {
+        std::optional<int> camera_id;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            // Called only from the constructor, before it publishes any camera metadata.
+            camera_id = camera_id_;
+        }
+
         try {
-            ZWOCameraInfo info;
-            if (sdk_.get_camera_info_by_id(*camera_id_, info)) {
-                const std::string expected = expected_model();
-                if (!expected.empty() && trim_zwo_name(info.name) != expected) {
-                    return;  // a different camera at the saved id is not this entry (#1958)
+            if (camera_id.has_value()) {
+                ZWOCameraInfo info;
+                if (sdk_.get_camera_info_by_id(camera_id.value(), info)) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    // Same rule as the refresh below: another camera at this id is not this entry (#1958).
+                    const std::string expected = expected_model();
+                    if (!expected.empty() && trim_zwo_name(info.name) != expected) {
+                        return;
+                    }
+                    camera_info_ = info;
+                    camera_info_valid_ = true;
                 }
-                camera_info_ = std::move(info);
-                camera_info_valid_ = true;
             }
         } catch (const std::exception& e) {
             ALPACA_LOG_DEBUG("ZWO", "Unable to preload camera info: " + std::string(e.what()));
