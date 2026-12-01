@@ -5492,7 +5492,13 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
         fault.disarm();
         driver->set_connected(false);
     }
-    SECTION("the failed stop is the first command on the replacement link") {
+    SECTION("a cable pull reports the unconfirmed stop and preserves Park's reconnect policy") {
+        std::atomic<bool> unconfirmed{false};
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view text) {
+            if (text.find("the link was lost before the stop could be confirmed") != std::string_view::npos) {
+                unconfirmed.store(true);
+            }
+        });
         MovablePort port;
         PtyIoptronMount mount("0012");
         mount.model().set_system_status(1);
@@ -5508,11 +5514,13 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
         REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
         clock.advance(std::chrono::seconds(301));
         REQUIRE(wait_until([&] { return mount.unplugged() && !driver->get_connected(); }));
+        REQUIRE(wait_until([&] { return unconfirmed.load(); }));
         require_alpaca_error([&] { (void)driver->get_slewing(); }, AlpacaError::NotConnected);
         PtyIoptronMount replacement("0012");
         port.point_at(replacement.slave_path());
         driver->set_connected(true);
-        CHECK(first_command(replacement) == ":Q#");
+        // Park and FindHome are autonomous firmware motions; only client GOTO and MoveAxis replay the stop.
+        CHECK(replacement.model().count(":Q#") == 0);
         driver->set_connected(false);
     }
 }

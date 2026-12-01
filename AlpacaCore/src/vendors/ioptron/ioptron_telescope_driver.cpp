@@ -3646,7 +3646,7 @@ private:
             wire().stop_slewing();
         } catch (const std::exception& e) {
             if (link_lost()) {
-                last_slew_error_ = failure + "; the link was lost before the stop, so the next Connect sends it";
+                last_slew_error_ = failure + "; the link was lost before the stop could be confirmed";
                 ALPACA_LOG_WARN("iOptron", last_slew_error_);
                 return false;
             }
