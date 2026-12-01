@@ -4723,6 +4723,78 @@ TEST_CASE("Bisque Telescope Driver - SlewToCoordinates sets the target to the sl
     CHECK(rig.driver->get_target_declination() == 25.0);
 }
 
+// Mull #2959: the same for SlewToCoordinatesAsync, read while the slew runs.
+TEST_CASE("Bisque Telescope Driver - SlewToCoordinatesAsync sets the target to the slew coordinates",
+          "[bisque][telescope][unit][slew]") {
+    ClockedBisque rig;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 25.0));
+    CHECK(rig.driver->get_target_right_ascension() == 6.0);
+    CHECK(rig.driver->get_target_declination() == 25.0);
+}
+
+// Mull #2959: SlewToTargetAsync slews to the target as written: TheSkyX lands there and the target is unchanged.
+TEST_CASE("Bisque Telescope Driver - SlewToTargetAsync slews to the written target",
+          "[bisque][telescope][unit][slew]") {
+    ClockedBisque rig;
+    rig.mount.land_on_target = true;
+    rig.driver->set_target_right_ascension(6.0);
+    rig.driver->set_target_declination(25.0);
+    REQUIRE_NOTHROW(rig.driver->slew_to_target_async());
+    REQUIRE(poll_now(*rig.driver));  // TheSkyX reports it complete at the first poll
+    CHECK(rig.mount.dec_degrees.load() == 25.0);
+    CHECK(rig.driver->get_target_declination() == 25.0);
+}
+
+// Mull #2959: SyncToCoordinates sets TargetRightAscension and TargetDeclination, with no target written before.
+TEST_CASE("Bisque Telescope Driver - SyncToCoordinates sets the target to the sync coordinates",
+          "[bisque][telescope][unit][sync]") {
+    ClockedBisque rig;  // the fake reports 5.5 h, 20 deg
+    REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(5.6, 21.0));
+    CHECK(rig.driver->get_target_right_ascension() == 5.6);
+    CHECK(rig.driver->get_target_declination() == 21.0);
+}
+
+// Mull #2959: a MoveAxis stop runs no cap, so the cap start seam is not reached.
+TEST_CASE("Bisque Telescope Driver - a MoveAxis stop starts no cap", "[bisque][telescope][unit][moveaxis]") {
+    ClockedBisque rig;
+    std::atomic<int> cap_starts{0};
+    alpacacore::vendor::bisque::set_move_axis_cap_before_start_hook_for_testing(*rig.driver, [&] { ++cap_starts; });
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
+    CHECK(cap_starts.load() == 0);
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.5));
+    CHECK(cap_starts.load() == 1);
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
+    CHECK(cap_starts.load() == 1);
+    alpacacore::vendor::bisque::set_move_axis_cap_before_start_hook_for_testing(*rig.driver, {});
+}
+
+// Mull #2959: a MoveAxis stop disarms its axis's cap, so an older MoveAxis whose cap starts after the stop starts no
+// cap: nothing reads the mount at the older call's 60 s, and only the client's stop goes out.
+TEST_CASE("Bisque Telescope Driver - a MoveAxis stop leaves no cap to an older MoveAxis that starts its cap after it",
+          "[bisque][telescope][unit][moveaxis][taskclock]") {
+    alpacacore::test::Latch older_held;  // declared first: it outlives the driver the hook below is set on
+    ClockedBisque rig;
+    std::atomic<int> calls{0};
+    alpacacore::vendor::bisque::set_move_axis_cap_before_start_hook_for_testing(*rig.driver, [&] {
+        if (calls.fetch_add(1) == 0) older_held.block();
+    });
+    std::thread older([&] { rig.driver->move_axis(0, 0.5); });
+    REQUIRE(older_held.wait_entered());
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
+    std::atomic<int> reads{0};
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (has_text(command, "IsSlewComplete") || has_text(command, "GetRaDec")) ++reads;
+        return reply;
+    });
+    older_held.release();
+    older.join();
+    alpacacore::vendor::bisque::set_move_axis_cap_before_start_hook_for_testing(*rig.driver, {});
+    rig.advance_caps(std::chrono::seconds(70));
+    rig.set_edit(nullptr);
+    CHECK(reads.load() == 0);
+    CHECK(rig.mount.move_stops.load() == 1);
+}
+
 TEST_CASE("Bisque a position read that fails after a Sync leaves the position and Alt/Az unknown until a poll answers",
           "[bisque][telescope][sync]") {
     ClockedBisque rig;
