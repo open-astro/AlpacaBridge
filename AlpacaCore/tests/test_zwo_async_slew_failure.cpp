@@ -2755,3 +2755,39 @@ TEST_CASE("ZWO motionsafety reports no raw motion filter while raw motion comman
     CHECK(rig.mount.commands().size() == sent);
     driver->set_connected(false);
 }
+
+TEST_CASE("ZWO GOTO - a disconnect after the slew claim refuses setup before sending a target",
+          "[zwo][telescope][async]") {
+    Rig rig;
+    rig.connect();
+    bool disconnected = false;
+    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+        if (name == "SlewToTargetAsync") {
+            rig.driver->set_connected(false);
+            disconnected = true;
+        }
+    });
+    alpacacore::test::require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); },
+                                           alpacacore::AlpacaError::NotConnected);
+    CHECK(disconnected);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.mount.count(":Sr") == 0);
+    CHECK(rig.mount.count(":MS") == 0);
+}
+
+TEST_CASE("ZWO SideOfPier - a failed direction fallback clears the last side when the site is unknown",
+          "[zwo][telescope][clock]") {
+    Rig rig;
+    rig.mount.override_reply(":GMGE", "e7");
+    rig.mount.override_reply(":Gm", "E");
+    rig.connect();
+    REQUIRE(rig.driver->get_side_of_pier() == 1);
+    const int direction_reads = rig.mount.count(":Gm");
+    rig.mount.override_reply(":Gm", "e7");
+    rig.tick(4s);
+    REQUIRE(rig.mount.count(":Gm") > direction_reads);
+    alpacacore::test::require_alpaca_error([&] { (void)rig.driver->get_side_of_pier(); },
+                                           alpacacore::AlpacaError::DriverException);
+    CHECK(rig.driver->get_connected());
+    CHECK_NOTHROW(rig.driver->get_right_ascension());
+}

@@ -2641,14 +2641,15 @@ bool contains(const std::string& text, std::string_view part) { return text.find
 struct ReconnectDuringStop {
     ClockedBisque& rig;
     std::promise<void> go;
+    std::shared_future<void> stop_sent = go.get_future().share();
     std::promise<void> reconnected;
     std::future<void> done = reconnected.get_future();
     std::atomic<bool> session_ended{false};  // checked on the test thread: Catch2 assertions are not thread-safe
     std::thread reconnector;
 
     explicit ReconnectDuringStop(ClockedBisque& r) : rig(r) {
-        reconnector = std::thread([this, released = go.get_future()] {
-            released.wait();
+        reconnector = std::thread([this] {
+            stop_sent.wait();
             try {
                 rig.driver->set_connected(false);
                 rig.driver->set_connected(true);
@@ -2666,6 +2667,15 @@ struct ReconnectDuringStop {
             }
             session_ended = wait_real([&] { return !rig.driver->get_connected(); });
         });
+    }
+    void wait_for_reconnect() {
+        // Only stop verification sleeps on the fake clock. After its hook fires, the real thread disconnects,
+        // joins that stop and performs the new TCP handshake without needing another clock tick.
+        REQUIRE(advance_until(
+            rig.clock, [&] { return stop_sent.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+        REQUIRE(done.wait_for(std::chrono::seconds(30)) == std::future_status::ready);
+        REQUIRE_NOTHROW(done.get());
+        CHECK(session_ended.load());
     }
     ~ReconnectDuringStop() {
         alpacacore::vendor::bisque::set_stop_sent_hook_for_testing(*rig.driver, nullptr);
@@ -3513,9 +3523,7 @@ TEST_CASE("Bisque motion safety - a stop whose session ended meanwhile writes no
         require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); },
                              alpacacore::AlpacaError::DriverException);
         rig.mount.drop_slew_reply = false;
-        CHECK(advance_until(rig.clock, [&] { return ready(reconnect.done); }));
-        REQUIRE_NOTHROW(reconnect.done.get());
-        CHECK(reconnect.session_ended.load());
+        reconnect.wait_for_reconnect();
     }
     SECTION("the synchronous deadline") {
         ReconnectDuringStop reconnect(rig);
@@ -3527,9 +3535,7 @@ TEST_CASE("Bisque motion safety - a stop whose session ended meanwhile writes no
         } catch (const alpacacore::AlpacaException& ex) {
             CHECK(std::string(ex.what()) == "Slew timed out after 120 seconds");
         }
-        CHECK(advance_until(rig.clock, [&] { return ready(reconnect.done); }));
-        REQUIRE_NOTHROW(reconnect.done.get());
-        CHECK(reconnect.session_ended.load());
+        reconnect.wait_for_reconnect();
     }
     CHECK(slewing_failure(*rig.driver).empty());
     CHECK_FALSE(rig.driver->get_slewing());
@@ -3548,9 +3554,7 @@ TEST_CASE("Bisque motion safety - a slew bound stop or an AbortSlew whose sessio
         REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
         rig.clock.advance(std::chrono::seconds(301));
         poll_now(*rig.driver);
-        CHECK(advance_until(rig.clock, [&] { return ready(reconnect.done); }));
-        REQUIRE_NOTHROW(reconnect.done.get());
-        CHECK(reconnect.session_ended.load());
+        reconnect.wait_for_reconnect();
     }
     CHECK(slewing_failure(*rig.driver).empty());
     CHECK_FALSE(rig.driver->get_slewing());
@@ -3923,45 +3927,14 @@ TEST_CASE("Bisque park - a park stop whose session ended meanwhile writes nothin
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;
     rig.mount.ignore_aborts = 1000;  // the stop fails, so the old session would store a failure and a retry
-    // The hook runs on the Park body (#2809), which a disconnect joins: the reconnect runs on its own thread, and
-    // the hook returns once the disconnect has ended the session (Connected reads false).
-    std::promise<void> go;  // the hook releases the reconnect
-    std::promise<void> reconnected;
-    auto reconnect = reconnected.get_future();
-    std::thread reconnector([&, released = go.get_future()] {
-        released.wait();
-        try {
-            rig.driver->set_connected(false);
-            rig.driver->set_connected(true);
-            pause_poll(*rig.driver);
-            reconnected.set_value();
-        } catch (...) {
-            reconnected.set_exception(std::current_exception());
-        }
-    });
-    // Joined before `rig` goes, a failed REQUIRE included; a reconnect the hook never released runs at teardown.
-    const struct JoinReconnector {
-        std::promise<void>& go;
-        std::thread& thread;
-        ~JoinReconnector() {
-            try {
-                go.set_value();
-            } catch (const std::future_error&) {  // NOLINT(bugprone-empty-catch): the hook released it already
-            }
-            thread.join();
-        }
-    } join_reconnector{go, reconnector};
-    std::atomic<bool> session_ended{false};  // checked on the test thread: Catch2 assertions are not thread-safe
-    alpacacore::vendor::bisque::set_stop_sent_hook_for_testing(*rig.driver, [&] {
-        go.set_value();
-        session_ended = wait_real([&] { return !rig.driver->get_connected(); });
-    });
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
-    CHECK(advance_until(rig.clock, [&] { return ready(reconnect); }));
-    alpacacore::vendor::bisque::set_stop_sent_hook_for_testing(*rig.driver, nullptr);
-    REQUIRE_NOTHROW(reconnect.get());
-    REQUIRE_NOTHROW(parked.get());
-    CHECK(session_ended.load());
+    {
+        ReconnectDuringStop reconnect(rig);
+        const auto before = rig.clock.wait_count();
+        REQUIRE_NOTHROW(rig.driver->park());
+        REQUIRE(rig.clock.wait_for_wait_count(before + 1, std::chrono::seconds(5)));
+        rig.clock.advance(alpacacore::util::park_time_budget());
+        reconnect.wait_for_reconnect();
+    }
     CHECK(slewing_failure(*rig.driver).empty());
     CHECK_FALSE(rig.driver->get_slewing());
     rig.mount.ignore_aborts = 0;
