@@ -1017,11 +1017,14 @@ TEST_CASE("iOptron AbortSlew sends its stop before asking whether an unseeded mo
     mount.set_fail_reads(true);
     static_cast<void>(rig.connect());
     REQUIRE(rig.driver().get_connected());
-    mount.set_fail_reads(false);
+    const bool parked_read_fails = GENERATE(false, true);
+    mount.set_fail_reads(parked_read_fails);
     mount.set_system_status(6);
     const auto count_before = mount.commands().size();
 
-    CHECK(alpacacore::test::error_code_of([&] { rig.driver().abort_slew(); }) == AlpacaError::InvalidWhileParked);
+    const auto abort_result = alpacacore::test::error_code_of([&] { rig.driver().abort_slew(); });
+    CHECK(abort_result == (parked_read_fails ? 0 : AlpacaError::InvalidWhileParked));
+    CHECK(rig.driver().get_connected());
     const auto commands = mount.commands();
     REQUIRE(commands.size() >= count_before + 2);
     CHECK(commands[count_before] == ":Q#");
