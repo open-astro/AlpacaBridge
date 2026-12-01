@@ -830,10 +830,23 @@ TEST_CASE("iOptron iGuider Camera Driver - two cameras found connect to the firs
     }
     SECTION("a close that fails after a failed connect is logged, not thrown") {
         Rig rig;
-        rig.fake.throw_from = {"start_stream", "close"};
-        CHECK(alpacacore::test::error_code_of([&] { rig.camera->set_connected(true); }) ==
-              static_cast<int>(AlpacaError::DriverException));
+        rig.fake.throw_from = {"close"};
+        const int handle = rig.fake.open(rig.fake.devices.front().path);
+        CHECK_THROWS_WITH(rig.fake.close(handle), Catch::Matchers::ContainsSubstring("close failed (scripted)"));
+        CHECK(rig.fake.open_handles() == 0);
+        CHECK_NOTHROW(rig.fake.close(handle));  // an unknown handle is still ignored
+
+        rig.fake.throw_from.insert("start_stream");
+        std::string warning;
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                           [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                               if (message.starts_with("Closing the iGuider failed:")) warning = message;
+                                           });
+        CHECK(alpacacore::test::alpaca_error_message([&] { rig.camera->set_connected(true); },
+                                                     AlpacaError::DriverException) == "iGuider start_stream failed (scripted)");
+        CHECK(warning == "Closing the iGuider failed: iGuider close failed (scripted)");
         CHECK_FALSE(rig.camera->get_connected());
+        CHECK(rig.fake.open_handles() == 0);
     }
 }
 
