@@ -138,10 +138,10 @@ class ZWOMountProtocolWrapper {
 public:
     // Driver links require identity admission under the I/O lock; raw transport users keep the default mode.
     // @p resolver looks up a host name for the explicit network connect (default getaddrinfo); a test injects a slow
-    // one.
+    // one. The network connect budget covers lookup, ownership and the TCP handshake together (#2711).
     explicit ZWOMountProtocolWrapper(bool require_identity = false,
                                      std::optional<std::vector<ZWODeviceInfo>> discovery_candidates = std::nullopt,
-                                     util::TcpResolver resolver = {});
+                                     util::TcpResolver resolver = {}, int network_connect_timeout_ms = 7000);
     ~ZWOMountProtocolWrapper();
     ZWOMountProtocolWrapper(const ZWOMountProtocolWrapper&) = delete;
     ZWOMountProtocolWrapper& operator=(const ZWOMountProtocolWrapper&) = delete;

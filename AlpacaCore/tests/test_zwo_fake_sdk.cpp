@@ -62,6 +62,74 @@ std::vector<std::uint8_t> make_raw16_frame(int width, int height) {
 
 }  // namespace
 
+TEST_CASE("ZWO camera - a rejected bin change leaves the reported bin and frame consistent with the SDK",
+          "[zwo][camera][unit][roi]") {
+    FakeZWOSDK sdk;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    const int width = camera->get_num_x();
+    const int height = camera->get_num_y();
+    SECTION("the advertised bin leaves less than one aligned width") {
+        alpacacore::test::require_alpaca_error([&] { camera->set_bin_x(4); }, alpacacore::AlpacaError::InvalidValue);
+    }
+    SECTION("the exposure-register write fails before the format write") {
+        sdk.fail_exposure_register_write = true;
+        alpacacore::test::require_alpaca_error([&] { camera->set_bin_y(2); }, alpacacore::AlpacaError::DriverException);
+    }
+    SECTION("the SDK refuses the format write") {
+        sdk.before_call = [](const std::string& call) {
+            if (call == "set_roi_format")
+                throw alpacacore::AlpacaException("format refused", alpacacore::AlpacaError::DriverException);
+        };
+        alpacacore::test::require_alpaca_error([&] { camera->set_bin_x(2); }, alpacacore::AlpacaError::DriverException);
+        sdk.before_call = {};
+    }
+    CHECK(camera->get_bin_x() == sdk.raw_get_roi_format(sdk.camera.camera_id).bin);
+    CHECK(camera->get_bin_y() == 1);
+    CHECK(camera->get_num_x() == width);
+    CHECK(camera->get_num_y() == height);
+}
+
+TEST_CASE("ZWO camera - the first short exposure after a partial frame change uses the last accepted SDK window",
+          "[zwo][camera][unit][roi]") {
+    FakeZWOSDK sdk;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    camera->set_num_x(8);
+    camera->set_num_y(4);
+    camera->set_start_x(8);
+    camera->set_start_y(4);
+    sdk.before_call = [](const std::string& call) {
+        if (call == "set_start_pos")
+            throw alpacacore::AlpacaException("position refused", AlpacaError::DriverException);
+    };
+    SECTION("the new bin format was already written") {
+        alpacacore::test::require_alpaca_error([&] { camera->set_bin_y(2); }, AlpacaError::DriverException);
+        REQUIRE(sdk.raw_get_roi_format(sdk.camera.camera_id).bin == 2);
+    }
+    SECTION("the new frame height was already written") {
+        alpacacore::test::require_alpaca_error([&] { camera->set_num_y(2); }, AlpacaError::DriverException);
+        REQUIRE(sdk.raw_get_roi_format(sdk.camera.camera_id).height == 2);
+    }
+    SECTION("the position change alone was refused") {
+        alpacacore::test::require_alpaca_error([&] { camera->set_start_x(0); }, AlpacaError::DriverException);
+    }
+    sdk.before_call = {};
+    CHECK(camera->get_bin_y() == 1);
+    CHECK(camera->get_num_y() == 4);
+    CHECK(camera->get_start_x() == 8);
+    camera->start_exposure(0.01, true);
+    REQUIRE(alpacacore::test::wait_exposure_end(*camera));
+    REQUIRE(camera->get_image_ready());
+    const auto format = sdk.raw_get_roi_format(sdk.camera.camera_id);
+    CHECK(format.bin == 1);
+    CHECK(format.width == 8);
+    CHECK(format.height == 4);
+    const auto start = sdk.raw_get_start_pos(sdk.camera.camera_id);
+    CHECK(start.start_x == 8);
+    CHECK(start.start_y == 4);
+}
+
 TEST_CASE("ZWO USB Limit defaults clamp and only real connects write", "[zwo][camera][unit][usb-bandwidth]") {
     FakeZWOSDK sdk;
     long expected = 40;
@@ -137,6 +205,37 @@ TEST_CASE("ZWO connect and setter frame-format writes and the USB Limit write ru
     for (const long us : at_bandwidth) {
         CHECK(us < kSlowClockAboveUs);
     }
+}
+
+TEST_CASE("ZWO ASI camera - a saved ID preloads readable geometry before the camera connects", "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    // This fake can answer GetCameraPropertyByID only on an already open device.
+    const int id = sdk.camera.camera_id;
+    const auto held = sdk.open_camera_link(id);
+    auto camera = create_zwo_camera(7, id, sdk);
+    CHECK_FALSE(camera->get_connected());
+    CHECK(camera->get_camera_x_size() == sdk.camera.max_width);
+    CHECK(camera->get_camera_y_size() == sdk.camera.max_height);
+    CHECK(sdk.call_count("open_camera") == 1);
+    sdk.close_camera_link(id, held.link);
+}
+
+TEST_CASE("ZWO ASI camera - removal first reported by SDK close allows Disconnect and reopens on retry",
+          "[zwo][camera][unit][link-loss]") {
+    FakeZWOSDK sdk;
+    auto camera = create_zwo_camera(7, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    const int closes = sdk.call_count("close_camera");
+    sdk.before_call = [&](const std::string& name) {
+        if (name == "close_camera") sdk.removed = true;
+    };
+    REQUIRE_NOTHROW(camera->set_connected(false));
+    CHECK_FALSE(camera->get_connected());
+    CHECK(sdk.call_count("close_camera") == closes + 1);
+    sdk.before_call = {};
+    sdk.removed = false;
+    connect_camera(*camera);
+    CHECK(camera->get_camera_x_size() == sdk.camera.max_width);
 }
 
 // Issue #2850 (ASI120MM Mini, SDK 1.41 debug log, Raspberry Pi 4): a format written at the fast clock (the short
@@ -1269,6 +1368,38 @@ TEST_CASE("ZWO fake SDK - ImageReady is false from StartExposure until the new f
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
     CHECK(camera->get_image_ready());
     CHECK(camera->get_last_exposure_duration() == 0.002);
+}
+
+TEST_CASE("ZWO ASI camera - padding a full-width SDK dimension fits the last aligned pixel", "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    sdk.camera.max_width = std::numeric_limits<int>::max();
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    REQUIRE_NOTHROW(camera->set_bin_x(1));
+    const auto roi = sdk.raw_get_roi_format(sdk.camera.camera_id);
+    CHECK(roi.width == sdk.camera.max_width - sdk.camera.max_width % 8);
+    CHECK(camera->get_num_x() == sdk.camera.max_width);
+}
+
+TEST_CASE("ZWO ASI camera - an RGB frame exceeding the SDK buffer length fails before download",
+          "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    sdk.camera.max_width = std::numeric_limits<int>::max() - 7;
+    sdk.camera.max_height = std::numeric_limits<int>::max() - 1;
+    sdk.camera.is_color = true;
+    sdk.camera.supported_formats = {FakeZWOSDK::ImageType::Rgb24};
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    camera->start_exposure(0.001, true);
+    std::string message;
+    int code = 0;
+    REQUIRE(alpacacore::test::zwo_eventually([&] {
+        code = error_code_of([&] { (void)camera->get_image_ready(); }, &message);
+        return code != 0;
+    }));
+    CHECK(code == AlpacaError::DriverException);
+    CHECK(message.find("frame size exceeds the SDK buffer limit") != std::string::npos);
+    CHECK(sdk.call_count("get_data_after_exposure") == 0);
 }
 
 TEST_CASE("ZWO fake SDK - RGB24 download converts BGR bytes to RGB channels", "[zwo][camera][unit]") {
