@@ -535,6 +535,17 @@ TEST_CASE("iOptron polled state - a stale frame is served, never refused", "[iop
     CHECK_NOTHROW(driver.get_slewing());
     CHECK_FALSE(driver.get_device_state().empty());
     CHECK(sent(mount) == before);
+
+    // Without another poll, the first getter to see a full loss interval latches silence. There is no
+    // transport fault text yet because its release callback runs on the next poll.
+    ioptron::set_state_poll_paused_for_testing(driver, true);
+    step(rig.clock(), alpacacore::util::kLinkStalenessBound);
+    alpacacore::test::require_alpaca_error([&] { static_cast<void>(driver.get_tracking()); }, AlpacaError::NotConnected);
+    const auto message = alpacacore::test::alpaca_error_message([&] { static_cast<void>(driver.get_slew_settle_time()); },
+                                                               AlpacaError::NotConnected);
+    CHECK(message.find("Mount link lost; Connect again") != message.npos);
+    CHECK_FALSE(driver.get_connected());
+    CHECK(sent(mount) == before);
 }
 
 // Issue #2491 test group 4 and rule 6: a fault that stands for util::kLinkStalenessBound is a lost link. Connected
