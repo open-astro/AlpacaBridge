@@ -104,9 +104,8 @@ struct LandingOffsetHandset {
     // The `e` reply with this 1-based ordinal (0: none) is held, still unanswered, until hold_e is cleared or 6 s of
     // real time pass; e_held is set while it waits.
     std::atomic<int> hold_e_at{0};
-    // When set, the GOTO command arms hold_e_at for the second `e` after it: the slew-end measurement is the first,
-    // the landing hunt's first read the second.
-    std::atomic<bool> hold_e_after_goto{false};
+    // Read to hold after GOTO: 1 for the end measurement, 2 for the first hunt sample, 0 for neither.
+    std::atomic<int> hold_e_after_goto{0};
     std::atomic<bool> hold_e{false};
     std::atomic<bool> e_held{false};
     std::atomic<Clock::rep> sawtooth_epoch{0};
@@ -246,7 +245,9 @@ alpacacore::test::FakeMountServer::Responder responder(const std::shared_ptr<Lan
                 const uint32_t ra = static_cast<uint32_t>(std::strtoul(chunk.substr(1, 6).c_str(), nullptr, 16));
                 const uint32_t dec = static_cast<uint32_t>(std::strtoul(chunk.substr(10, 6).c_str(), nullptr, 16));
                 const int ordinal = st->goto_count.fetch_add(1) + 1;
-                if (st->hold_e_after_goto.load()) st->hold_e_at.store(st->position_reads.load() + 2);
+                if (const int after_goto = st->hold_e_after_goto.load()) {
+                    st->hold_e_at.store(st->position_reads.load() + after_goto);
+                }
                 st->set_ra_motor(kSiderealArcsecPerSec, false);  // a GOTO lands tracking
                 uint32_t offset = st->ra_offset_counts.load() * (st->growing.load() ? ordinal : 1U);
                 if (st->reroll.load() && ordinal % 2 == 0) {
@@ -2450,12 +2451,12 @@ struct HuntOnTheLine {
     std::thread probe;
     std::atomic<bool> probe_done{false};
 
-    HuntOnTheLine() {
+    explicit HuntOnTheLine(int read_after_goto = 2) {
         st->attach(clock);
         st->sawtooth_epoch.store(st->now().time_since_epoch().count());
         st->sawtooth.store(true);
         st->hold_e.store(true);
-        st->hold_e_after_goto.store(true);
+        st->hold_e_after_goto.store(read_after_goto);
         REQUIRE(server.ok());
         driver = make_driver(server.port(), clock, 10000);  // longer than the 6 s the handset may hold the reply
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
@@ -2491,6 +2492,26 @@ struct HuntOnTheLine {
         run_virtual(clock, [this] { driver->set_connected(false); });
     }
 };
+
+TEST_CASE("SynScan GOTO landing - MoveAxis takes over while the completed GOTO measures its position",
+          "[synscan][telescope][goto-landing]") {
+    HuntOnTheLine h(1);  // the slew-end position sample, before any landing hunt or correction
+    std::atomic<bool> move_claimed{false};
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*h.driver, [&] {
+        if (h.st->e_held.load()) move_claimed = true;
+        h.st->hold_e = false;
+    });
+    h.driver->move_axis(1, 1.0);
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*h.driver, {});
+    REQUIRE(move_claimed.load());
+    CHECK(h.driver->get_slewing());
+    const auto wire = h.st->wire_log();
+    CHECK(std::count_if(wire.begin(), wire.end(),
+                        [](const auto& command) { return is_dec_rate(command) && !is_dec_rate_stop(command); }) == 1);
+    CHECK(h.st->nudge_starts.load() == 1);  // the newly requested Dec motion only
+    run_virtual_on_own_thread(h.clock, [&] { h.driver->abort_slew(); });
+    CHECK_FALSE(h.driver->get_slewing());
+}
 
 TEST_CASE("SynScan GOTO landing - a status tick waits out the hunt and makes no exchange while it holds the line",
           "[synscan][telescope][goto-landing]") {
