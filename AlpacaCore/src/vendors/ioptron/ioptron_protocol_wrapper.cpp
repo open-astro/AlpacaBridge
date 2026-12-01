@@ -1580,11 +1580,12 @@ private:
 
     // Caller holds mutex_ and the link is connected.
     void latch_link_lost_locked(const std::string& reason) {
-        ALPACA_LOG_ERROR("iOptron", "Mount link lost on " + location_locked() + ": " + reason +
-                                        " (port released; reconnect to resume)");
+        // Record and release before logging: a log sink that throws must not leave the port open (#3088).
         set_fault(reason);
         link_lost_.store(true);
         disconnect_locked();
+        ALPACA_LOG_ERROR("iOptron", "Mount link lost on " + location_locked() + ": " + reason +
+                                        " (port released; reconnect to resume)");
     }
 
     std::string location_locked() const {
