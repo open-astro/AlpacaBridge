@@ -868,6 +868,27 @@ TEST_CASE("iOptron goto-safety - an unanswered GOTO sent while the mount was alr
     }
 }
 
+TEST_CASE("iOptron SlewToTarget returns after the mount lands on the stored coordinates",
+          "[ioptron][telescope][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_position(1.0, 10.0);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = safety_driver(mount, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    wait_for_ioptron_connect_parked(clock);
+    driver->set_target_right_ascension(5.5);
+    driver->set_target_declination(20.0);
+
+    const auto error = run_stepping_clock(clock, [&] { driver->slew_to_target(); });
+    REQUIRE_FALSE(error);
+    CHECK(mount.count(":MS1#") == 1);
+    CHECK(mount.ra_hours() == Catch::Approx(5.5));
+    CHECK(mount.dec_degrees() == Catch::Approx(20.0));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    driver->set_connected(false);
+}
+
 // Issue #2396 (AB-7 landing gate): a synchronous GOTO whose position settles far from the target (over 600 arcsec)
 // is an error, not "position stabilized but target not reached"; a settle inside that is still a landing.
 TEST_CASE("iOptron goto-safety - a synchronous GOTO that settles far from the target fails",
