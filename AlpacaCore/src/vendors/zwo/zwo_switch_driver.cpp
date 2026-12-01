@@ -608,10 +608,8 @@ private:
     int resolve_camera_id(std::vector<ZwoDewHeaterCamera>& listing, std::string& listed_name) {
         if (camera_bound_by_id_only()) {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (camera_id_.has_value()) {
-                return camera_id_.value();
-            }
-            throw AlpacaException("Camera ID not specified", AlpacaError::InvalidValue);
+            // The by-ID factory supplies this value. Only an index-bound entry clears its resolved ID.
+            return camera_id_.value();
         }
 
         std::vector<ZwoUnreadableSlot> unreadable;
