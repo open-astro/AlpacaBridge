@@ -33,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -1204,6 +1205,33 @@ TEST_CASE("iOptron Link - a fault standing past the staleness bound loses the li
     CHECK(driver->get_connected());
     require_alpaca_error([&] { (void)driver->get_tracking(); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// Issue #3088: a log sink that throws on the lost-link ERROR line must not leave the port open. The wrapper records
+// the fault and releases the port before it logs; the sink's exception reaches the caller only after that.
+TEST_CASE("iOptron Link - a lost-link log sink that throws still releases the port",
+          "[ioptron][telescope][unit][fake][link-lost][issue-3088]") {
+    FakeTaskClock clock;
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    auto driver = link_driver(loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    latch_fault(*driver, mount);
+
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
+    } sink_guard;
+    alpacacore::logging::set_log_sink([](alpacacore::logging::LogLevel, std::string_view, std::string_view message) {
+        if (message.rfind("Mount link lost on ", 0) == 0) {
+            throw std::runtime_error("the sink refused the lost-link notification");
+        }
+    });
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    CHECK_THROWS((void)driver->get_tracking());  // the call that finds the stale fault meets the sink's exception
+    require_lost(*driver, "stood for 30 s");
     driver->set_connected(false);
 }
 
@@ -3857,6 +3885,33 @@ TEST_CASE("iOptron Telescope Driver - gps_status reports the GPS fix from :GLS#"
         CHECK(driver->action("gps_status", "") ==
               "{\"fix\":false,\"latitude\":null,\"longitude\":null,\"elevation\":null}");
     }
+    driver->set_connected(false);
+}
+
+// Issue #3087: a site the mount reports out of range at Connect was cached as known. It is refused there as the site
+// refresh refuses it: the site getters and gps_status are DriverException, DestinationSideOfPier has no site, and
+// the connection stays up. Three refused site reads latch the fault (decision 0009 rule 1), so the first good probe
+// reply after a valid site clears it and the getters serve the valid site.
+TEST_CASE("iOptron Telescope Driver - an impossible site at Connect is refused and a valid one restores it",
+          "[ioptron][telescope][unit][fake][issue-3087]") {
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    SECTION("latitude north of the pole") { mount.set_gps(2, 91.0, 30.0); }
+    SECTION("longitude beyond the antimeridian") { mount.set_gps(2, 45.0, 181.0); }
+    FakeTaskClock clock;
+    auto driver = link_driver(loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_site_latitude(); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { (void)driver->get_site_longitude(); }, AlpacaError::DriverException);
+    CHECK_THROWS_AS((void)driver->get_destination_side_of_pier(12.0, 20.0), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)driver->action("gps_status", ""); }, AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    mount.set_gps(2, -33.0, 151.0);  // made-up site
+    clock.advance(std::chrono::seconds(5));
+    (void)driver->get_right_ascension();  // the probe's good reply clears the latch
+    CHECK(driver->get_site_latitude() == Catch::Approx(-33.0).margin(1e-6));
+    CHECK(driver->get_site_longitude() == Catch::Approx(151.0).margin(1e-6));
     driver->set_connected(false);
 }
 
