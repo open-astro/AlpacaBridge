@@ -51,11 +51,7 @@ util::PowerPortProfile asiair_plus_profile(const AsiairPlusSwitchConfig& config,
     return profile;
 }
 
-} // namespace
-
-AsiairPlusSwitchConfig default_asiair_plus_rk3568_config() {
-    AsiairPlusSwitchConfig cfg;
-    cfg.device_path = "/dev/pwm-gpio-misc";
+AsiairPlusSwitchConfig rk3568_ports(AsiairPlusSwitchConfig cfg) {
     // Userspace soft-PWM frequency. Set to 50 Hz to match what ZWO's
     // stock `zwoair_imager` daemon actually drives the kernel module
     // with — confirmed by booting back to stock firmware and reading
@@ -99,6 +95,10 @@ AsiairPlusSwitchConfig default_asiair_plus_rk3568_config() {
     }
     return cfg;
 }
+
+} // namespace
+
+AsiairPlusSwitchConfig default_asiair_plus_rk3568_config() { return rk3568_ports({}); }
 
 std::unique_ptr<SwitchDriver> create_zwo_asiair_plus_switch(int device_number, const AsiairPlusSwitchConfig& config) {
     return create_zwo_asiair_plus_switch(device_number, config, kSysfsDevChar);

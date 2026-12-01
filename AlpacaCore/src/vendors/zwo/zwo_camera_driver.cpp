@@ -985,18 +985,14 @@ private:
                     last_retry = clock_.now();
                     --retries_left;
                     ALPACA_LOG_WARN("ZWO", cause + "; retrying, " + std::to_string(retries_left) + " retries left");
-                    bool retried = false;
                     try {
                         attempt_started = clock_.now();
-                        retried = trigger_exposure(c, request, true);
+                        if (!trigger_exposure(c, request, true)) return;
                     } catch (const AlpacaException& e) {
                         if (e.error_code() == AlpacaError::NotConnected) throw;
                         ALPACA_LOG_WARN("ZWO", "exposure retry re-trigger failed: " + printable(e.what()));
                         throw AlpacaException("exposure retry re-trigger failed: " + std::string(e.what()),
                                               AlpacaError::DriverException);
-                    }
-                    if (!retried) {
-                        return;
                     }
                     continue;
                 }
