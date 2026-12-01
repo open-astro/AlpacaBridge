@@ -215,8 +215,12 @@ entry.
    (beta: `Release X.Y.0-beta.N`). The body is
    `.github/PULL_REQUEST_TEMPLATE.md` filled in (the `pr-template` job refuses any other shape):
    the two-sentence summary from the notes under **What Changed**, plus "Notes for the GitHub
-   Release: `docs/releases/X.Y.Z.md`."; "No issue exists" and the release under **Linked Issues
-   or Issue Description**; the checks this skill ran under **Verification**. Check it with
+   Release: `docs/releases/X.Y.Z.md`."; under **Linked Issues or Issue Description**, the
+   template's feature labels `**Problem**` (the fragments no release carries yet), `**Proposed
+   change**` (cut X.Y.Z by this skill) and `**Alternatives considered**`, each with content, plus
+   `Refs #N` for a release or tracking issue when one exists ("No issue exists" alone fails the
+   check); the checks this skill ran, as commands with their results in a fenced block, under
+   **Verification**. Check it with
    `python3 scripts/check_pr_template.py --body-file <file>`. Do not go through `/submit-pr`'s
    release question; this skill already did that work.
 4. Run the `/pr-checker` loop on the PR until it is merged. A docs-only release PR should be one

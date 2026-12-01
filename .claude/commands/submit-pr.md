@@ -190,7 +190,10 @@ Falsified-by questions (the commits were already reviewed on the branch). The `f
 and pre-flight gate 2b2 skip a merge down through `scripts/merge_down.py`, only when the head name,
 the base it names and the commits all match: a commit that is not already on `stable/X.Y` (other
 than the merge commit) puts the PR back under the gate. The body fills
-`.github/PULL_REQUEST_TEMPLATE.md` (what the tag carried; "No issue exists"). Merge it with
+`.github/PULL_REQUEST_TEMPLATE.md`: what the tag carried; under Linked Issues, `Refs #N` for
+the issues the merged commits fixed, or the `**Problem**` / `**Proposed change**` /
+`**Alternatives considered**` labels with content ("No issue exists" alone fails `pr-template`);
+the merge and conflict checks, with their results, in a fenced block under Verification. Merge it with
 `/pr-checker`, which uses the merge-commit method, **never squash**: squashing would hide the
 branch history and make the next merge down conflict again. The head is deleted on merge, as
 intended; `stable/X.Y` is untouched.
@@ -337,9 +340,8 @@ Confirm the push succeeded before proceeding.
 Build the body from the branch's commits and diffs. The body is
 `.github/PULL_REQUEST_TEMPLATE.md` filled in:
 
-- Every section has real content (Thinking Path, Linked Issues or Issue Description, What Changed, Verification, Risks, Model Used, Checklist).
+- Every section has real content (Thinking Path, Linked Issues or Issue Description, What Changed, Decision records, Verification, Risks, Model Used).
 - Delete the HTML comments.
-- Tick a checklist box only when it is true. Leave "All CI gates are green" and "Claude Review passes with no open P1, P2s, recommendations, or follow-ups" unticked when you open the PR.
 - Driver PRs: the vendor and device model, the unit-test case and assertion counts, the ConformU result and the report path (`AlpacaCore/conformu/<Vendor>/<Model>/<arch>/`) go under **Verification**.
 - Web UI Before / After tables go under **Verification**.
 - The body ends with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
