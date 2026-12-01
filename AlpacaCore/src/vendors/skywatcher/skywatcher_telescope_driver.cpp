@@ -43,6 +43,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <exception>
+#include <functional>
 #include <mutex>
 #include <numbers>
 #include <optional>
@@ -6640,16 +6641,6 @@ private:
                std::to_string(util::kMaxMoveAxisDuration.count()) + " s with no new MoveAxis call";
     }
 
-    void run_move_axis_cap(int axis, std::uint64_t owner, util::HoldWindow window, util::OperationContext& ctx) {
-        const std::string expired = move_axis_cap_text(axis);
-        try {
-            util::run_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(axis, owner, ctx), expired);
-        } catch (const AlpacaException& ex) {
-            run_move_axis_cap_stop_hook(true);
-            keep_move_axis_cap_outcome(axis, owner, ctx, expired, ex);
-        }
-    }
-
     // True while the cap body of `axis` still owns its move: connected, not cancelled or superseded, the axis still
     // jogging and no newer MoveAxis call on it. Caller holds mutex_.
     bool move_axis_cap_owns_locked(int axis, std::uint64_t owner, const util::OperationContext& ctx) const {
@@ -6661,10 +6652,9 @@ private:
     // them (decision 0016). The verification reads that axis alone: its motor controller's running bit, and its own
     // axis angle with the other field pinned (the board's axis frame), so the other axis jogging on never reads as
     // this axis moving.
-    util::StopVerifyHooks move_axis_cap_hooks(int axis, std::uint64_t owner, util::OperationContext& ctx) {
+    void run_move_axis_cap(int axis, std::uint64_t owner, util::HoldWindow window, util::OperationContext& ctx) {
         const int channel = axis == 0 ? kAxisRa : kAxisDec;
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, channel, owner, &ctx] {
+        const auto send_stop = [this, axis, channel, owner, &ctx] {
             run_move_axis_cap_stop_hook(false);
             StateLock lock(lock_gate_);
             if (!move_axis_cap_owns_locked(axis, owner, ctx)) {
@@ -6672,7 +6662,7 @@ private:
             }
             wire().instant_stop(channel);
         };
-        hooks.read_status = [this, channel]() -> std::optional<util::MotionStatusReading> {
+        const auto read_status = [this, channel]() -> std::optional<util::MotionStatusReading> {
             {
                 StateLock lock(lock_gate_, StateLock::Mode::State);
                 if (!connected_) return std::nullopt;
@@ -6680,7 +6670,7 @@ private:
             const bool running = wire().inquire_status(channel).running;
             return util::MotionStatusReading{running, clock_.now()};
         };
-        hooks.read_position = [this, axis, channel]() -> std::optional<util::PositionReading> {
+        const auto read_position = [this, axis, channel]() -> std::optional<util::PositionReading> {
             uint32_t cpr = 0;
             {
                 StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -6692,7 +6682,15 @@ private:
             const util::MountPosition position{axis == 0 ? degrees / 15.0 : 0.0, axis == 0 ? 0.0 : degrees};
             return util::PositionReading{position, clock_.now()};
         };
-        return hooks;
+        // The runner uses these callbacks synchronously. References keep the captures on this body's stack.
+        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
+        const std::string expired = move_axis_cap_text(axis);
+        try {
+            util::run_motion_deadline(ctx, clock_, window, hooks, expired);
+        } catch (const AlpacaException& ex) {
+            run_move_axis_cap_stop_hook(true);
+            keep_move_axis_cap_outcome(axis, owner, ctx, expired, ex);
+        }
     }
 
     // What the cap kept, only while the body still owns its move. The stop verified: the axis is at rest, with no
@@ -6778,8 +6776,7 @@ private:
             return abort_axes_at_rest_locked();
         };
         bool first_stop_already_sent = true;
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [&] {
+        const auto send_stop = [&] {
             if (std::exchange(first_stop_already_sent, false)) return;
             StateLock lock(lock_gate_);
             if (!owns_locked()) return;
@@ -6794,14 +6791,14 @@ private:
                 }
             }
         };
-        hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
+        const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
             const auto rest = axes_at_rest();
             if (!rest) return std::nullopt;
             const bool moving = (rest->ra && wire().inquire_status(kAxisRa).running) ||
                                 (rest->dec && wire().inquire_status(kAxisDec).running);
             return util::MotionStatusReading{moving, clock_.now()};
         };
-        hooks.read_position = [&]() -> std::optional<util::PositionReading> {
+        const auto read_position = [&]() -> std::optional<util::PositionReading> {
             uint32_t ra_cpr = 0;
             uint32_t dec_cpr = 0;
             AbortAxes rest;
@@ -6817,6 +6814,8 @@ private:
             const double dec_degrees = rest.dec ? counts_to_degrees(wire().inquire_position(kAxisDec), dec_cpr) : 0.0;
             return util::PositionReading{{ra_hours, dec_degrees}, clock_.now()};
         };
+        // The runner uses these callbacks synchronously. References keep the captures on this body's stack.
+        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
         std::string failure;
         try {
             static_cast<void>(util::run_verified_stop(ctx, clock_, hooks));
@@ -7140,17 +7139,16 @@ private:
         const auto owns_locked = [&] {
             return connected_ && phase_flag && ctx.stop_reason() == util::StopReason::None;
         };
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [&] {
+        const auto send_stop = [&] {
             StateLock stop_lock(lock_gate_);
             if (!owns_locked()) return;
             wire().stop_both(&Wire::instant_stop);
         };
-        hooks.read_status = [this]() -> std::optional<util::MotionStatusReading> {
+        const auto read_status = [this]() -> std::optional<util::MotionStatusReading> {
             const bool running = wire().inquire_status(kAxisRa).running || wire().inquire_status(kAxisDec).running;
             return util::MotionStatusReading{running, clock_.now()};
         };
-        hooks.read_position = [this]() -> std::optional<util::PositionReading> {
+        const auto read_position = [this]() -> std::optional<util::PositionReading> {
             uint32_t ra_cpr = 0;
             uint32_t dec_cpr = 0;
             {
@@ -7164,6 +7162,8 @@ private:
             const double dec_degrees = counts_to_degrees(wire().inquire_position(kAxisDec), dec_cpr);
             return util::PositionReading{{ra_degrees / 15.0, dec_degrees}, clock_.now()};
         };
+        // The runner uses these callbacks synchronously. References keep the captures on this body's stack.
+        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
         std::string stop_failure;
         bool owned = true;
         lock.unlock();
