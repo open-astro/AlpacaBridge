@@ -3654,3 +3654,100 @@ TEST_CASE("SynScan - lost transport during an unstarted or timed-out GOTO stop s
     CHECK(handset->command_count('M') == 1);
     driver->set_connected(false);
 }
+
+namespace {
+// The driver stamps a completed position or status read on its TaskClock after releasing the wrapper lock.
+// The fake handset uses the underlying clock so only the driver's receipt of a reply can hold that boundary.
+class ReplyStampClock final : public alpacacore::util::TaskClock {
+public:
+    alpacacore::test::FakeTaskClock inner;
+    std::function<void()> on_stamp;
+
+    clock::time_point now() const override {
+        const auto stamp = inner.now();
+        if (on_stamp) on_stamp();
+        return stamp;
+    }
+    bool wait_for(std::unique_lock<std::mutex>& lock, std::condition_variable& cv, std::chrono::nanoseconds timeout,
+                  const std::function<bool()>& ready) override {
+        return inner.wait_for(lock, cv, timeout, ready);
+    }
+    void sleep_for(std::chrono::nanoseconds duration) override { inner.sleep_for(duration); }
+};
+}  // namespace
+
+TEST_CASE("SynScan disconnect - stop verification and the Park sample leave the next exchange unsent",
+          "[synscan][telescope][goto-safety]") {
+    const bool parking = GENERATE(false, true);
+    ReplyStampClock clock;
+    auto handset = make_handset(clock.inner);
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    alpacacore::test::Latch stamp;
+    std::atomic<std::thread::id> operation{};
+    std::atomic<bool> sent_stop{false};
+    std::atomic<bool> stamp_next{false};
+    std::atomic<bool> held{false};
+    std::atomic<bool> closing{false};
+    std::atomic<int> extra_sends{0};
+    clock.on_stamp = [&] {
+        if (operation.load() == std::this_thread::get_id() && stamp_next.exchange(false)) {
+            held = true;
+            stamp.block();
+        }
+    };
+    SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& cmd) {
+        if (operation.load() != std::this_thread::get_id()) return false;
+        if (cmd == (parking ? std::string("T\0", 2) : std::string("M"))) sent_stop = true;
+        if (sent_stop && !held && cmd == (parking ? "e" : "L")) stamp_next = true;
+        if (closing && cmd == (parking ? "z" : "e")) ++extra_sends;
+        return false;
+    });
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [&] {
+        closing = true;
+        stamp.release();
+    });
+    std::jthread abort;
+    if (parking) {
+        driver->set_park();
+        alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+            return std::thread([&, body = std::move(body)] {
+                operation = std::this_thread::get_id();
+                body();
+            });
+        });
+        observe.arm();
+        driver->park();
+    } else {
+        driver->move_axis(1, 1.0);
+        observe.arm();
+        abort = std::jthread([&] {
+            operation = std::this_thread::get_id();
+            (void)alpacacore::test::worker_code_of([&] { driver->abort_slew(); });
+        });
+    }
+    const bool saw_read = wait_until(
+        [&] {
+            if (held.load()) return true;
+            if (clock.inner.wait_for_waiter_thread(operation.load(), 5ms)) clock.inner.advance(250ms);
+            return held.load();
+        },
+        10s);
+    std::atomic<bool> disconnected{false};
+    std::jthread disconnect([&] {
+        driver->set_connected(false);
+        disconnected = true;
+    });
+    const bool closed = clock.inner.drain_until([&] { return disconnected.load(); }, 250ms, 10s);
+    if (abort.joinable()) abort.join();
+    disconnect.join();
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, {});
+    REQUIRE(saw_read);
+    CHECK(closed);
+    CHECK(closing.load());
+    CHECK(extra_sends.load() == 0);
+    CHECK_FALSE(driver->get_connected());
+}
