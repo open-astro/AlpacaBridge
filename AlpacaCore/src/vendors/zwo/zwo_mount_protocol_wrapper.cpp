@@ -642,19 +642,10 @@ public:
         connection_info_ = info;
         last_connect_error_.clear();
         identity_verified_ = false;
-        if (closing_.load()) {
-            last_connect_error_ = "ZWO mount connection cancelled";
-            return false;
+        if (!closing_.load()) {
+            connected_ = info.type == ConnectionType::Serial ? connect_serial(info.port_path, info.baud_rate)
+                                                              : connect_network(info.host, info.tcp_port, automatic);
         }
-
-        bool ok = false;
-        if (info.type == ConnectionType::Serial) {
-            ok = connect_serial(info.port_path, info.baud_rate);
-        } else {
-            ok = connect_network(info.host, info.tcp_port, automatic);
-        }
-
-        connected_ = ok;
         if (closing_.load()) {
             disconnect_locked();
             last_connect_error_ = "ZWO mount connection cancelled";
@@ -664,7 +655,7 @@ public:
         link_lost_.store(false);
         // A connect, failed or done, starts with a clear verdict; a loss in the handshake that follows latches.
         link_.clear_loss();
-        return ok;
+        return connected_;
     }
 
     void disconnect() {
@@ -865,10 +856,8 @@ private:
             const auto now = Clock::now();
             if (now >= deadline || (terminated && now >= quiet_until)) break;
             const auto end = terminated ? std::min(quiet_until, deadline) : deadline;
-            const int slice_ms = static_cast<int>(std::max<std::chrono::milliseconds::rep>(
-                1,
-                std::min<std::chrono::milliseconds::rep>(
-                    kReadPollDelay.count(), std::chrono::duration_cast<std::chrono::milliseconds>(end - now).count())));
+            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(end - now);
+            const int slice_ms = static_cast<int>(std::min(kReadPollDelay, remaining).count());
             char buf[128];
             ssize_t count = 0;
             if (connection_type_ == ConnectionType::Serial) {
@@ -877,10 +866,8 @@ private:
                 pollfd pfd = {fd, POLLIN, 0};
                 const int ready = ::poll(&pfd, 1, slice_ms);
                 if (ready < 0 && errno == EINTR) continue;
-                if (ready < 0)
-                    count = -1;
-                else if (ready > 0)
-                    count = ::recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+                count = ready;
+                if (ready > 0) count = ::recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
                 if (ready > 0 && count == 0) link_lost_.store(true);
                 if (count < 0 && (errno == EAGAIN || errno == EINTR)) count = 0;
             }
