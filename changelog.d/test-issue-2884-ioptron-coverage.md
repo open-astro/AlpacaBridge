@@ -6,8 +6,6 @@
 
 ### Fixed
 
-- Preserve the original iFR serial error when a cable pull also prevents restoring Reverse after a failed Sync.
-
 - Reject iOptron guide-rate replies with trailing garbage in either numeric field or extra bytes after both axes.
 
 ### Changed
