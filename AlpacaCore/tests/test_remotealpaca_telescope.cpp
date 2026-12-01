@@ -303,6 +303,120 @@ TEST_CASE("Remote Alpaca Telescope Driver - a UTCDate write reads back advanced 
     remote::set_poll_paused_for_testing(t, false);
 }
 
+// Falsified by: remotealpaca_telescope_driver.cpp:186 `day < 1` becomes `<=` (also `hour < 0` becomes `<=`,
+// `hour > 23`, `minute > 59` and `second > 60` become `>=`): the first day, hour 00, hour 23, minute 59 or the leap
+// second is refused; also :201 `text[at] == 'z'` becomes `!=` (a lowercase z is refused and a trailing x is taken).
+TEST_CASE("Remote Alpaca Telescope Driver - an upstream UTCDate at the edges of the day parses",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    const auto upstream_utc = [&](const std::string& text) {
+        rig.upstream.set("utcdate", "\"" + text + "\"");
+        rig.poll();
+        return t.get_utc_date();
+    };
+    CHECK(upstream_utc("2026-12-01T00:00:00Z") == alpacacore::test::parse_timestamp("2026-12-01T00:00:00.000Z"));
+    // The leap second is the first second of the next minute.
+    CHECK(upstream_utc("2026-12-31T23:59:60Z") == alpacacore::test::parse_timestamp("2027-01-01T00:00:00.000Z"));
+    CHECK(upstream_utc("2026-11-26T12:00:00z") == alpacacore::test::parse_timestamp("2026-11-26T12:00:00.000Z"));
+    rig.upstream.set("utcdate", "\"2026-11-26T12:00:00x\"");
+    rig.poll();
+    require_alpaca_error([&] { (void)t.get_utc_date(); }, AlpacaError::DriverException);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:197 `digit * scale` becomes `/` (also :195 the first scale
+// initialised to 100000001, :198 `scale /= 10` becomes `*=`, and the text.size() calls at :194, :196 and :201 replaced
+// with 42): a fraction reads wrong, or a long text with a fraction is refused.
+TEST_CASE("Remote Alpaca Telescope Driver - an upstream UTCDate keeps its fraction of a second",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    const auto upstream_utc = [&](const std::string& text) {
+        rig.upstream.set("utcdate", "\"" + text + "\"");
+        rig.poll();
+        return t.get_utc_date();
+    };
+    const auto base = alpacacore::test::parse_timestamp("2026-11-26T12:00:00.000Z");
+    CHECK(upstream_utc("2026-11-26T12:00:00.5Z") == base + std::chrono::milliseconds(500));
+    CHECK(upstream_utc("2026-11-26T12:00:00.25Z") == base + std::chrono::milliseconds(250));
+    // sscanf skips leading blanks, so the fraction starts past index 42.
+    CHECK(upstream_utc(std::string(25, ' ') + "2026-11-26T12:00:00.5Z") == base + std::chrono::milliseconds(500));
+    // Digits past the nanosecond add nothing; the Z sits at index 45.
+    CHECK(upstream_utc("2026-11-26T12:00:00.1234567890123456789012345Z") ==
+          base + std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::nanoseconds(123456789)));
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:248 `proxy_.link_lost()` in get_connected() reads false (a loss a
+// getter latched while the poll is paused reads Connected true until on_lost() runs).
+TEST_CASE("Remote Alpaca Telescope Driver - a loss a getter latches reads Connected false at once",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    remote::set_poll_paused_for_testing(t, true);  // no cycle(), so no on_lost() clears the connected flag
+    rig.poll(std::chrono::seconds(31));
+    require_alpaca_error([&] { (void)t.get_right_ascension(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(t.get_connected());
+    remote::set_poll_paused_for_testing(t, false);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:263 `consume_pending_disconnect(...)` replaced with true (the queued
+// Connect forwards a Connect upstream, and the deferred Disconnect then forwards a second Disconnect).
+TEST_CASE("Remote Alpaca Telescope Driver - a Connect cancelled while it waits for a Disconnect sends nothing upstream",
+          "[remotealpaca][telescope][unit]") {
+    alpacacore::test::Latch disconnect_put;
+    std::atomic<bool> hold{true};
+    Rig rig;
+    rig.connect();
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        if (request.method == "PUT" && request.url.find("/disconnect") != std::string::npos && hold.exchange(false)) {
+            disconnect_put.block();
+        }
+        return rig.upstream.answer(request);
+    });
+    const int connects = rig.upstream.calls("connect");
+    const int disconnects = rig.upstream.calls("disconnect");
+    // The sync Disconnect holds the transition lock while its PUT waits; the Connect task queues behind it, and a
+    // Disconnect is recorded against that Connect.
+    std::thread sync_disconnect([&] { rig.driver->set_connected(false); });
+    const bool entered = disconnect_put.wait_entered();
+    if (entered) {
+        rig.driver->connect();
+        rig.driver->disconnect();
+    }
+    disconnect_put.release();
+    sync_disconnect.join();
+    REQUIRE(entered);
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connecting(); }, kRendezvous));
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.upstream.calls("connect") == connects);
+    CHECK(rig.upstream.calls("disconnect") == disconnects + 1);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:294 `can(&Settings::can_find_home)` replaced with true or false
+// (also :296 can_pulse_guide replaced with false, :297 can_set_declination_rate replaced with true or false).
+TEST_CASE(
+    "Remote Alpaca Telescope Driver - CanFindHome and CanPulseGuide and CanSetDeclinationRate follow the upstream",
+    "[remotealpaca][telescope][unit]") {
+    {
+        Rig rig;
+        CHECK_FALSE(rig.driver->get_can_find_home());
+        CHECK_FALSE(rig.driver->get_can_set_declination_rate());
+        rig.connect();
+        CHECK(rig.driver->get_can_find_home());
+        CHECK(rig.driver->get_can_pulse_guide());
+        CHECK(rig.driver->get_can_set_declination_rate());
+    }
+    Rig rig;
+    for (const char* can : {"canfindhome", "canpulseguide", "cansetdeclinationrate"}) rig.upstream.set(can, "false");
+    rig.connect();
+    CHECK_FALSE(rig.driver->get_can_find_home());
+    CHECK_FALSE(rig.driver->get_can_pulse_guide());
+    CHECK_FALSE(rig.driver->get_can_set_declination_rate());
+}
+
 // #2923: a mount that moves at the rate offsets it took. The scripted RightAscension and Declination follow the fake
 // task clock: they are set before each upstream call is answered, from the position at `since` plus the rates times
 // the task-clock seconds since then. Declared before the Rig, so it outlives the hook the Rig's script holds.
