@@ -1833,8 +1833,13 @@ TEST_CASE("ZWO telescope - a failed position read after Sync drops the old coord
     rig.mount.set_sync_applies(true);
     rig.connect();
     REQUIRE(rig.driver->get_right_ascension() == Catch::Approx(12.0));
+    rig.mount.hold_reply(":SMMC");
+    auto& sync = rig.call([&] { rig.driver->sync_to_coordinates(11.75, 44.0); });
+    REQUIRE(rig.mount.wait_until_held(kReal));  // the pre-command position read succeeded
     rig.mount.override_reply(":GR", "bad#", 1);
-    REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(11.75, 44.0));
+    rig.mount.release();
+    REQUIRE(ready(sync, kReal));
+    REQUIRE_NOTHROW(sync.get());
     require_alpaca_error([&] { (void)rig.driver->get_right_ascension(); }, AlpacaError::DriverException);
     require_alpaca_error([&] { (void)rig.driver->get_declination(); }, AlpacaError::DriverException);
     const int reads = rig.mount.count(":GD");
