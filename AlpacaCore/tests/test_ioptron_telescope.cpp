@@ -6377,7 +6377,10 @@ TEST_CASE("iOptron altitude limit - a malformed :GAL# reply is not verified and 
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
-    mount.set_altitude_limit_reply("0#");  // what a firmware that does not know the command answers
+    // Unsupported command, or a correctly framed angle outside the signed -89 to +89 degree range.
+    const std::string reply = GENERATE(std::string("0#"), std::string("+90#"), std::string("-90#"));
+    CAPTURE(reply);
+    mount.set_altitude_limit_reply(reply);
     mount.set_position(2.0, 10.0);
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
