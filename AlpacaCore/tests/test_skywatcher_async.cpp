@@ -19,6 +19,7 @@
 // end-to-end exactly as they do against the Wave 100i.
 
 #include <alpacacore/telescope_driver.h>
+#include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/host_clock.h>
 #include <alpacacore/util/link_health.h>
@@ -7890,6 +7891,118 @@ void refused_slot_start_stops_axes(const std::function<void(alpacacore::Telescop
 }
 
 }  // namespace
+
+namespace {
+// The fifth slew waits for room in AsyncOperation while its slot mutex is free. Hold just the
+// initiating thread at that wait until a disconnect has drained the old slot, exactly as an
+// OS scheduler can do. All motor and driver timers still share the normal fake clock.
+class SlewReapClock final : public alpacacore::util::TaskClock {
+public:
+    clock::time_point now() const override { return base_.now(); }
+    void sleep_for(std::chrono::nanoseconds duration) override { base_.sleep_for(duration); }
+
+    bool wait_for(std::unique_lock<std::mutex>& lock, std::condition_variable& cv, std::chrono::nanoseconds timeout,
+                  const std::function<bool()>& pred) override {
+        if (std::this_thread::get_id() == initiator_ && at_reap_wait && !pred() &&
+            timeout == alpacacore::util::AsyncOperation::kStaleReapTimeout) {
+            auto run = std::move(at_reap_wait);
+            lock.unlock();
+            run();
+            lock.lock();
+        }
+        return base_.wait_for(lock, cv, timeout, pred);
+    }
+    std::function<void()> at_reap_wait;
+
+private:
+    const std::thread::id initiator_ = std::this_thread::get_id();
+    FakeTaskClock base_;
+};
+
+// Keep four bodies from entering the slot until a fifth command is in the bounded reap wait.
+// Releasing them there lets a complete disconnect retire them before the new thread can start.
+void fill_slew_slot(alpacacore::TelescopeDriver& driver, SlotGate& gate, double target_ra) {
+    gate.close();
+    sw::set_slew_spawn_for_testing(driver, gate.spawn());
+    for (std::size_t i = 0; i <= alpacacore::util::AsyncOperation::kMaxStaleBodies; ++i) {
+        driver.slew_to_coordinates_async(target_ra, 30.0);
+    }
+}
+}  // namespace
+
+TEST_CASE("SkyWatcher slot - a refused Park after a disconnect leaves the next connection alone",
+          "[skywatcher][async][slot]") {
+    SlewReapClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, {}, clock);
+    driver->set_connected(true);
+    driver->set_tracking(true);
+    SlotGate gate;
+    const double ra = std::fmod(driver->get_sidereal_time() + 21.0, 24.0);
+    fill_slew_slot(*driver, gate, ra);
+
+    sw::set_slew_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    bool reconnect = false;
+    SECTION("the session stays disconnected") {}
+    SECTION("the new session has already started tracking") { reconnect = true; }
+    bool drained = false;
+    clock.at_reap_wait = [&] {
+        gate.release();
+        driver->set_connected(false);
+        if (reconnect) {
+            driver->set_connected(true);
+            driver->set_tracking(true);
+        }
+        drained = true;
+    };
+    require_alpaca_error([&] { driver->park(); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE(drained);
+    CHECK(driver->get_connected() == reconnect);
+    if (reconnect) {
+        CHECK(driver->get_tracking());
+        CHECK(mount.axis_running(1));
+        driver->set_connected(false);
+    }
+}
+
+TEST_CASE("SkyWatcher slot - a motion accepted after reconnect cannot drive the new session",
+          "[skywatcher][async][slot]") {
+    SlewReapClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    std::atomic<bool> returned{false};
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, {}, clock);
+    driver->set_connected(true);
+    driver->set_tracking(true);
+    SlotGate gate;
+    const double ra = std::fmod(driver->get_sidereal_time() + 22.0, 24.0);
+    fill_slew_slot(*driver, gate, ra);
+
+    sw::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)]() mutable {
+            body();
+            returned = true;
+        });
+    });
+    clock.at_reap_wait = [&] {
+        gate.release();
+        driver->set_connected(false);
+        driver->set_connected(true);
+        driver->set_tracking(true);
+        mount.clear_motion_log();
+    };
+    SECTION("Park") { driver->park(); }
+    SECTION("FindHome") { driver->find_home(); }
+    SECTION("SlewToCoordinatesAsync") { driver->slew_to_coordinates_async(ra, 40.0); }
+    REQUIRE(wait_until([&] { return returned.load() || !mount.motion_log().empty(); }));
+    CHECK(mount.motion_log().empty());
+    CHECK(driver->get_tracking());
+    CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
 
 TEST_CASE("SkyWatcher slot - a refused goto start leaves the axes stopped when it replaced a goto",
           "[skywatcher][async][slot]") {

@@ -1688,6 +1688,9 @@ public:
                 // must store last_slew_error_ and take its locks through the gate (decision 0016 rule 6, #2467).
                 StateLock lock(lock_gate_);
                 SlewClaimScope claim_scope(*this, lock, claim);
+                if (motion_owner_.stop_reason(claim) == util::StopReason::Superseded) {
+                    return;  // the slot could start after a disconnect and reconnect retired its claim
+                }
                 if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
                     if (owns_slew_state_locked(ctx)) {
                         homing_ = false;
@@ -1811,6 +1814,9 @@ public:
                 // must store last_slew_error_ and take its locks through the gate (decision 0016 rule 6, #2467).
                 StateLock lock(lock_gate_);
                 SlewClaimScope claim_scope(*this, lock, claim);
+                if (motion_owner_.stop_reason(claim) == util::StopReason::Superseded) {
+                    return;  // the slot could start after a disconnect and reconnect retired its claim
+                }
                 if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
                     if (owns_slew_state_locked(ctx)) {
                         parking_ = false;
@@ -2682,6 +2688,9 @@ public:
                 // must store last_slew_error_ and take its locks through the gate (decision 0016 rule 6, #2467).
                 StateLock lock(lock_gate_);
                 SlewClaimScope claim_scope(*this, lock, claim);
+                if (motion_owner_.stop_reason(claim) == util::StopReason::Superseded) {
+                    return;  // the slot could start after a disconnect and reconnect retired its claim
+                }
                 if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
                     // Stopped before it dispatched (a newer Park/FindHome/slew,
                     // AbortSlew, disconnect): drop the initiator's window with it,
@@ -6980,6 +6989,9 @@ private:
         } catch (...) {
             StateLock lock(lock_gate_);
             motion_owner_.finished(claim);  // no body will end it
+            if (motion_owner_.stop_reason(claim) == util::StopReason::Superseded) {
+                throw;  // the refusal belongs to a retired claim; preserve the replacement's state and drive
+            }
             rollback_locked();
             if (displaced) {
                 stop_axes_after_refused_start_locked();
@@ -6992,9 +7004,6 @@ private:
     // Superseded, so it skips its own stop and nothing else will halt the axes
     // it was driving. Best effort, like stop_axes_if_cancelled_locked().
     void stop_axes_after_refused_start_locked() {
-        if (!connected_) {
-            return;
-        }
         // The RA axis is taken here, so a pending rate-applied check ends first
         // (it would resend :I/:J and restart RA while Tracking reads false).
         cancel_rate_verify_locked();
