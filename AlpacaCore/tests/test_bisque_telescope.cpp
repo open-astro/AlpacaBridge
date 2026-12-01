@@ -3096,14 +3096,19 @@ TEST_CASE("Bisque AbortSlew - a stop check the slot refuses to start reports the
     ClockedBisque rig;
     rig.mount.slew_polls_needed = 100000;
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
-    alpacacore::vendor::bisque::set_abort_verify_hook_for_testing(*rig.driver, [](const char* where) {
-        if (std::string(where) == "before_start") throw std::runtime_error("slot refused (test)");
+    bool standard = true;
+    SECTION("the operation reports a system error") {}
+    SECTION("the operation reports an unknown error") { standard = false; }
+    alpacacore::vendor::bisque::set_abort_verify_hook_for_testing(*rig.driver, [standard](const char* where) {
+        if (std::string(where) != "before_start") return;
+        if (standard) throw std::runtime_error("slot refused (test)");
+        throw 7;
     });
     REQUIRE_NOTHROW(rig.driver->abort_slew());  // its Abort() stops the fake; only the check does not start
     alpacacore::vendor::bisque::set_abort_verify_hook_for_testing(*rig.driver, {});
     const std::string failure = slewing_failure(*rig.driver);
     CHECK(contains(failure, "the stop check did not start"));
-    CHECK(contains(failure, "slot refused (test)"));
+    CHECK(contains(failure, standard ? "slot refused (test)" : "unknown exception"));
     poll_now(*rig.driver);  // the slew reads complete: the stored failure ends it where the stop left it
     CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
 }
@@ -4749,6 +4754,29 @@ TEST_CASE("Bisque PulseGuide reports a non-standard throw from its DirectGuide e
                       Catch::Matchers::ContainsSubstring("PulseGuide failed with an unknown TheSkyX error"));
     CHECK(stale.thrown.load() == 1);
     CHECK(rig.mount.guide_commands.load() == 0);
+}
+
+TEST_CASE("Bisque disconnect retires the status sample still reading the old session",
+          "[bisque][telescope][snapshot]") {
+    alpacacore::test::Latch held;
+    ClockedBisque rig;
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (has_text(command, "Pier Side")) held.block();  // the final exchange in the sample
+        return reply;
+    });
+    auto tick = std::async(std::launch::async, [&] { return poll_now(*rig.driver); });
+    const bool reading_pier = held.wait_entered();
+    auto disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    const bool state_cleared = wait_real([&] { return !rig.driver->get_connected(); }, std::chrono::seconds(2));
+    held.release();
+    tick.get();
+    disconnect.get();
+    REQUIRE(reading_pier);
+    REQUIRE(state_cleared);
+    require_alpaca_error([&] { (void)rig.driver->get_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
+    rig.set_edit(nullptr);
+    rig.connect();
+    CHECK_NOTHROW(rig.driver->get_right_ascension());
 }
 
 TEST_CASE("Bisque Slewing retains a plain status poll failure until a good completion read",
