@@ -64,7 +64,7 @@ constexpr int kPositionLinkFailureThreshold = 3;
 // synchronous wait's 120 s deadline, an unconfirmed slew) run on their own slot (slew_stop_, run_slew_stop()) through
 // util::enforce_motion_deadline()'s verified stop, and Slewing raises the outcome. A stop that does not verify is
 // tried again kFailedStopRetry later. AbortSlew's own stop is checked by util::run_verified_stop() on its own slot
-// (abort_verify_, #2966). The MoveAxis cap (util::kMaxMoveAxisDuration) is not here: each axis has its own slot
+// (abort_verify_, #2966). The MoveAxis cap (move_axis_time_limit()) is not here: each axis has its own slot
 // (move_axis_cap_, #2651).
 constexpr auto kFailedStopRetry = std::chrono::seconds(10);
 constexpr auto kSyncSlewDeadline = std::chrono::seconds(120);
@@ -1095,7 +1095,7 @@ public:
             // #2410: TheSkyX keeps its pointing model at power-up, so every Sync is bounded (a handset mount).
             const auto [current_ra, current_dec] = served_equatorial_locked();
             util::check_sync_bound("SyncToCoordinates", {current_ra, current_dec}, {ra, dec},
-                                   util::kMaxSyncOffsetDegrees);
+                                   max_sync_offset_degrees());
         }
 
         auto& protocol = BisqueProtocolWrapper::instance();
@@ -1231,7 +1231,7 @@ public:
         // threw never gets here, and leaves the cap that was running.
         move_axis_cap_[axis].cancel();
         util::HoldWindow& cap = move_axis_cap_window_[axis];
-        cap.arm(clock_.now(), util::kMaxMoveAxisDuration);
+        cap.arm(clock_.now(), move_axis_time_limit());
         leave_home_locked();  // see note_slew_started_locked()
         drop_poll_in_flight_locked();
         return cap;
@@ -2669,8 +2669,8 @@ private:
         }
     }
 
-    static std::string move_axis_cap_ran_text(int axis) {
-        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(util::kMaxMoveAxisDuration).count();
+    std::string move_axis_cap_ran_text(int axis) {
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count();
         return "MoveAxis on axis " + std::to_string(axis) + " ran " + std::to_string(seconds) +
                " s, the longest allowed";
     }

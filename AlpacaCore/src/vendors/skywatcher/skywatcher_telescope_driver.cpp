@@ -2787,7 +2787,7 @@ public:
                 serve_position_locked();
                 const auto [current_ra, current_dec] = compute_ra_dec_locked();
                 util::check_sync_bound("SyncToCoordinates", {current_ra, current_dec}, {ra, dec},
-                                       util::kMaxSyncOffsetDegrees);
+                                       max_sync_offset_degrees());
             }
         }
         stop_pulse_ops();
@@ -2998,10 +2998,10 @@ public:
                 start_speed_motion_locked(lock, channel, sky_move_axis_rate_locked(axis, rate), /*anchor_model=*/true);
                 manual_axis_slewing_[axis] = true;
                 started = true;
-                // open-astro#2407, #2651: the dead-man. This call owns the axis until util::kMaxMoveAxisDuration
+                // open-astro#2407, #2651: the dead-man. This call owns the axis until move_axis_time_limit()
                 // passes; its cap body starts below, once the locks are released.
                 cap_owner = stop_generation_[axis].current();
-                cap_window.arm(clock_.now(), util::kMaxMoveAxisDuration);
+                cap_window.arm(clock_.now(), move_axis_time_limit());
             } else if (manual_axis_slewing_[axis]) {
                 // MoveAxis(axis, 0) on a moving axis is an asynchronous
                 // initiator: issue the stop and return inside the STANDARD
@@ -6644,9 +6644,10 @@ private:
         }
     }
 
-    static std::string move_axis_cap_text(int axis) {
+    std::string move_axis_cap_text(int axis) {
         return "Axis " + std::to_string(axis) + " stopped: MoveAxis ran for " +
-               std::to_string(util::kMaxMoveAxisDuration.count()) + " s with no new MoveAxis call";
+               std::to_string(std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count()) +
+               " s with no new MoveAxis call";
     }
 
     // True while the cap body of `axis` still owns its move: connected, not cancelled or superseded, the axis still

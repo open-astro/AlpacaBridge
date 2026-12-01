@@ -4998,6 +4998,37 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis past its cap is stopped and Slew
     driver->set_connected(false);
 }
 
+// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
+TEST_CASE("OnStep Telescope Driver - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s",
+          "[onstep][telescope][unit][goto-safety][motion-limits]") {
+    MoveAxisFake fake(true);
+    REQUIRE(fake.server.ok());
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    driver->set_move_axis_time_limit(std::chrono::seconds(20));
+
+    fake.guide_active->store(true);
+    fake.start_move(*driver, 0, 1.0);
+    fake.advance(std::chrono::seconds(7));
+    fake.advance(std::chrono::seconds(7));
+    fake.advance(std::chrono::seconds(4));  // 18 s
+    CHECK(fake.count(":Qe#") == 0);
+    fake.advance(std::chrono::seconds(4));  // past 20 s from the start
+    CHECK(fake.count(":Qe#") == 1);
+    fake.guide_active->store(false);
+    for (int i = 0; i < 6; ++i) {
+        fake.advance(std::chrono::milliseconds(500));
+    }
+    std::string message;
+    try {
+        (void)driver->get_slewing();
+    } catch (const alpacacore::AlpacaException& e) {
+        message = e.what();
+    }
+    CHECK(message.find("MoveAxis on axis 0 ran 20 s, the longest allowed") != std::string::npos);
+    driver->set_connected(false);
+}
+
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("OnStep Telescope Driver - a MoveAxis cap stop ends that MoveAxis in the lease book",
@@ -5474,6 +5505,20 @@ TEST_CASE("OnStep Telescope Driver - a sync after the first one of a session is 
     REQUIRE(alpacacore::test::settle_connected(*rig.driver, true, std::chrono::seconds(5)));
     REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(2.0, 20.0));  // a new session: the first sync again
     CHECK(rig.mount->count(":CM#") == 3);
+}
+
+// #2642: a configured sync bound refuses a Sync just past it and takes one just inside it.
+TEST_CASE("OnStep Telescope Driver - a configured 2 degree sync bound refuses 2.1 degrees and takes 1.9",
+          "[onstep][telescope][unit][goto-safety][motion-limits]") {
+    BoundedOnStep rig;
+    rig.driver->set_max_sync_offset_degrees(2.0);
+    REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(2.0, 20.0));  // the first sync: any distance
+    CHECK(rig.mount->count(":CM#") == 1);
+    require_alpaca_error([&] { rig.driver->sync_to_coordinates(2.0, 22.1); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(rig.mount->count(":CM#") == 1);
+    REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(2.0, 21.9));
+    CHECK(rig.mount->count(":CM#") == 2);
+    rig.driver->set_connected(false);
 }
 
 // #2406: AbortSlew during a home search (:GU# 'h', a guide move with home sensors) is checked like any other stop.

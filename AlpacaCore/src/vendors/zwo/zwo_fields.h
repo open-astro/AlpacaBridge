@@ -21,6 +21,7 @@
 // in every build (including vendors-OFF).
 
 #include <alpacacore/catalog/device_catalog.h>
+#include <alpacacore/catalog/motion_limit_fields.h>
 #include <alpacacore/util/hardware_config_refusal.h>
 #include <alpacacore/util/power_port_state_store.h>
 
@@ -184,7 +185,9 @@ inline const std::vector<FieldRef>& zwo_telescope_fields() {
                                               kZwoSyncTimeOnConnect.ref(),
                                               kZwoApertureDiameter.ref(),
                                               kZwoFocalLength.ref(),
-                                              kZwoAllowRawMotionCommands.ref()};
+                                              kZwoAllowRawMotionCommands.ref(),
+                                              kMoveAxisTimeLimitField.ref(),
+                                              kSyncOffsetLimitField.ref()};
     return fields;
 }
 

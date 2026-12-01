@@ -1558,6 +1558,26 @@ TEST_CASE("SkyWatcher sync - a Sync more than 5 degrees off after the first is r
     driver->set_connected(false);
 }
 
+// #2642: a configured sync bound refuses a Sync just past it and takes one just inside it.
+TEST_CASE("SkyWatcher sync - a configured 2 degree bound refuses 2.1 degrees and takes 1.9",
+          "[skywatcher][sync][goto-safety][motion-limits]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_max_sync_offset_degrees(2.0);
+    const double first_ra = std::fmod(driver->get_right_ascension() + 3.0, 24.0);
+    REQUIRE_NOTHROW(driver->sync_to_coordinates(first_ra, 20.0));  // the first Sync of the session is taken
+    const double ra = driver->get_right_ascension();
+    const double dec = driver->get_declination();
+    const int writes_before = mount.frames_seen('E');
+    CHECK(sync_refused_invalid_value(*driver, ra, dec + 2.1));
+    CHECK(mount.frames_seen('E') == writes_before);
+    REQUIRE_NOTHROW(driver->sync_to_coordinates(ra, dec + 1.9));
+    CHECK(mount.frames_seen('E') > writes_before);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher sync - each Connect exempts its first Sync again", "[skywatcher][sync][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);

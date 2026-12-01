@@ -20,6 +20,7 @@
 // file, not its includes.
 
 #include <alpacacore/catalog/device_catalog.h>
+#include <alpacacore/catalog/motion_limit_fields.h>
 
 #include <cstdint>
 #include <string>
@@ -119,7 +120,9 @@ inline const std::vector<FieldRef>& skywatcher_telescope_fields() {
                                               kSkyWatcherBacklashEnabledRa.ref(),
                                               kSkyWatcherBacklashStepsDec.ref(),
                                               kSkyWatcherBacklashEnabledDec.ref(),
-                                              kSkyWatcherAllowRawMotionCommands.ref()};
+                                              kSkyWatcherAllowRawMotionCommands.ref(),
+                                              kMoveAxisTimeLimitField.ref(),
+                                              kSyncOffsetLimitField.ref()};
     return fields;
 }
 

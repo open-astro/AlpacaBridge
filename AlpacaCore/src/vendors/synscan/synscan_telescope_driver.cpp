@@ -1958,7 +1958,7 @@ public:
         refuse_while_moving_locked("SyncToCoordinates");
         // A handset mount keeps its alignment from power-up, so every Sync is bounded (#2412).
         const auto [current_ra, current_dec] = served_equatorial_or_measure(lock);
-        util::check_sync_bound("SyncToCoordinates", {current_ra, current_dec}, {ra, dec}, util::kMaxSyncOffsetDegrees);
+        util::check_sync_bound("SyncToCoordinates", {current_ra, current_dec}, {ra, dec}, max_sync_offset_degrees());
         auto& protocol = SynScanProtocolWrapper::instance();
         int bits = use_precise_commands_ ? 24 : 16;
         uint32_t ra_raw = encode_ra_raw(ra, bits);
@@ -2104,10 +2104,10 @@ public:
         // the wire finds itself cancelled. A rate command that throws leaves the axis capped again below.
         move_axis_cap_[axis].cancel();
         manual_axis_slewing_[axis] = moving;
-        // A non-zero MoveAxis arms the window its cap waits for (util::kMaxMoveAxisDuration); a stop arms none.
+        // A non-zero MoveAxis arms the window its cap waits for (move_axis_time_limit()); a stop arms none.
         util::HoldWindow cap_window;
         if (moving) {
-            cap_window.arm(clock_.now(), util::kMaxMoveAxisDuration);
+            cap_window.arm(clock_.now(), move_axis_time_limit());
         }
         const std::uint64_t move_id = ++manual_axis_move_id_[axis];
         if (axis == 0) {
@@ -2810,7 +2810,7 @@ private:
         }
         manual_axis_slewing_[axis] = true;
         util::HoldWindow window;
-        window.arm(clock_.now(), util::kMaxMoveAxisDuration);
+        window.arm(clock_.now(), move_axis_time_limit());
         const std::uint64_t move_id = ++manual_axis_move_id_[axis];
         try {
             start_move_axis_cap(lock, axis, window, move_id);
@@ -2820,8 +2820,8 @@ private:
         }
     }
 
-    static std::string move_axis_cap_ran_text(int axis) {
-        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(util::kMaxMoveAxisDuration).count();
+    std::string move_axis_cap_ran_text(int axis) {
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count();
         return "MoveAxis on axis " + std::to_string(axis) + " ran " + std::to_string(seconds) +
                " s, the longest allowed";
     }

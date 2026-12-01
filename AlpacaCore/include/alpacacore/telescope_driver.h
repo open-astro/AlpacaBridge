@@ -476,6 +476,26 @@ public:
     bool allow_raw_motion_commands() const noexcept { return allow_raw_motion_commands_.load(); }
 
     /**
+     * @brief The device's MoveAxis cap and sync bound (config keys moveAxisTimeLimitSeconds and maxSyncOffsetDegrees,
+     * #2642).
+     *
+     * Not ASCOM members and never reachable through Alpaca: the catalog factory injects the saved settings after
+     * construction (catalog/motion_limit_fields.h), checked by util::validate_move_axis_time_limit() and
+     * util::validate_max_sync_offset_degrees(). A device with no setting keeps util::kMaxMoveAxisDuration and
+     * util::kMaxSyncOffsetDegrees. Atomic, so a driver reads them with no lock.
+     */
+    void set_move_axis_time_limit(std::chrono::nanoseconds limit) noexcept { move_axis_time_limit_.store(limit); }
+
+    /// See set_move_axis_time_limit().
+    std::chrono::nanoseconds move_axis_time_limit() const noexcept { return move_axis_time_limit_.load(); }
+
+    /// See set_move_axis_time_limit().
+    void set_max_sync_offset_degrees(double degrees) noexcept { max_sync_offset_degrees_.store(degrees); }
+
+    /// See set_move_axis_time_limit().
+    double max_sync_offset_degrees() const noexcept { return max_sync_offset_degrees_.load(); }
+
+    /**
      * @brief Get the telescope's aperture area in square meters.
      */
     virtual double get_aperture_area() const = 0;
@@ -953,6 +973,9 @@ private:
     std::mutex guide_rate_axis_mutex_;
     // #2818: see set_allow_raw_motion_commands(). Off until the catalog factory injects the saved setting.
     std::atomic<bool> allow_raw_motion_commands_{false};
+    // #2642: see set_move_axis_time_limit(). The policy defaults until the catalog factory injects the saved settings.
+    std::atomic<std::chrono::nanoseconds> move_axis_time_limit_{util::kMaxMoveAxisDuration};
+    std::atomic<double> max_sync_offset_degrees_{util::kMaxSyncOffsetDegrees};
 };
 
 } // namespace alpacacore

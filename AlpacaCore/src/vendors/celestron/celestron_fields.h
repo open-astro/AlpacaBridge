@@ -18,6 +18,7 @@
 // compiles in every build (including vendors-OFF).
 
 #include <alpacacore/catalog/device_catalog.h>
+#include <alpacacore/catalog/motion_limit_fields.h>
 
 #include <cstdint>
 #include <string>
@@ -77,16 +78,23 @@ inline const Field<double> kCelestronFocalLength{.key = "focalLength", .default_
 inline const Field<bool> kCelestronAllowRawMotionCommands{
     .key = "allowRawMotionCommands", .default_value = false, .applies_when = AppliesWhen{"protocol", "nexstar"}};
 
+// #2642: the CGX has no MoveAxis cap of its own to set (it keeps its own stop rounds, #2411); the sync bound is both.
+inline const Field<std::int64_t> kCelestronMoveAxisTimeLimit = [] {
+    Field<std::int64_t> field = kMoveAxisTimeLimitField;
+    field.applies_when = AppliesWhen{"protocol", "nexstar"};
+    return field;
+}();
+
 inline const std::vector<FieldRef>& celestron_telescope_fields() {
-    static const std::vector<FieldRef> fields{
-        kCelestronProtocol.ref(),          kCelestronConnectionType.ref(),
-        kCelestronMountIndex.ref(),        kCelestronPortPath.ref(),
-        kCelestronBaudRate.ref(),          kCelestronHost.ref(),
-        kCelestronTcpPort.ref(),           kCelestronResponseTimeoutMs.ref(),
-        kCelestronAlignmentMode.ref(),     kCelestronSiteLatitude.ref(),
-        kCelestronSiteLongitude.ref(),     kCelestronSiteElevation.ref(),
-        kCelestronSyncTimeOnConnect.ref(), kCelestronApertureDiameter.ref(),
-        kCelestronFocalLength.ref(),       kCelestronAllowRawMotionCommands.ref()};
+    static const std::vector<FieldRef> fields{kCelestronProtocol.ref(),          kCelestronConnectionType.ref(),
+                                              kCelestronMountIndex.ref(),        kCelestronPortPath.ref(),
+                                              kCelestronBaudRate.ref(),          kCelestronHost.ref(),
+                                              kCelestronTcpPort.ref(),           kCelestronResponseTimeoutMs.ref(),
+                                              kCelestronAlignmentMode.ref(),     kCelestronSiteLatitude.ref(),
+                                              kCelestronSiteLongitude.ref(),     kCelestronSiteElevation.ref(),
+                                              kCelestronSyncTimeOnConnect.ref(), kCelestronApertureDiameter.ref(),
+                                              kCelestronFocalLength.ref(),       kCelestronAllowRawMotionCommands.ref(),
+                                              kCelestronMoveAxisTimeLimit.ref(), kSyncOffsetLimitField.ref()};
     return fields;
 }
 
