@@ -1004,9 +1004,16 @@ TEST_CASE("iOptron Link - a hangup in the wedged-park finalizer loses the link i
     wait_for_ioptron_connect_parked(clock);  // a tick taken before the poll parks is lost to it
     REQUIRE_NOTHROW(driver->park());
 
+    mount.model().set_system_status(2);
+    mount.model().set_alt_az(4.0, 0.0);
+    const int stops_before = mount.model().count(":ST0#");
+    poll_ticks(clock, 1);
+    CHECK(mount.model().count(":ST0#") == stops_before);
+    CHECK(driver->get_slewing());
+
     // The park slew is over but the firmware still says slewing; the poll's next tick runs the finalizer, whose
     // tracking-off meets the pull. The status the tick read just before it must not be served as AtPark false.
-    mount.model().set_system_status(2);
+    mount.model().set_alt_az(0.0, 0.0);
     mount.unplug_on(on_command(":ST0#"));
     poll_ticks(clock, 1);
     REQUIRE(mount.unplugged());
