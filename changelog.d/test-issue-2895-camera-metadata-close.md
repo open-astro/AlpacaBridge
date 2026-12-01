@@ -1,0 +1,1 @@
+- Cover ZWO ASI camera geometry before Connect and a cable removal first reported when closing the SDK handle.

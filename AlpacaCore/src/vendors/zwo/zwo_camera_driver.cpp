@@ -1696,9 +1696,7 @@ private:
         std::optional<int> camera_id;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (camera_info_valid_) {
-                return;
-            }
+            // Called only from the constructor, before it publishes any camera metadata.
             camera_id = camera_id_;
         }
 
