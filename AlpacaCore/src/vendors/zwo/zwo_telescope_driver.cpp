@@ -4367,7 +4367,7 @@ private:
     // open-astro#2419: a host clock change on_host_clock_changed() saw while transition_mutex_ was held (owed), and
     // the connect's untrusted-clock warning (#2480).
     util::HostClockWriteGate host_clock_gate_{"ZWO"};
-    std::function<void()> time_sampled_hook_;  // after the periodic clock read, without the I/O lock
+    std::function<void()> time_sampled_hook_;                  // after the periodic clock read, without the I/O lock
     std::function<void(std::string_view)> clock_resync_hook_;  // test seam; set before connecting
     std::function<void(std::string_view)> stop_verify_hook_;   // test seam (#2966); set before connecting
     // start_pending_stop_verify() holds it from its epoch check across stop_verify_slot_.start(), so a start with an

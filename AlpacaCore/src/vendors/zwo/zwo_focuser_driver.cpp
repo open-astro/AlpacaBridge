@@ -711,7 +711,8 @@ private:
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
-        // NOLINTNEXTLINE(bugprone-unchecked-optional-access): the by-ID factory supplied it; only index entries clear it.
+        // Only an index-bound entry can clear its resolved ID.
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access): the by-ID factory supplies this ID.
         return focuser_id_.value();
     }
 

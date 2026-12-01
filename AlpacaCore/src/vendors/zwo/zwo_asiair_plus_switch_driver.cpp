@@ -96,7 +96,7 @@ AsiairPlusSwitchConfig rk3568_ports(AsiairPlusSwitchConfig cfg) {
     return cfg;
 }
 
-} // namespace
+}  // namespace
 
 AsiairPlusSwitchConfig default_asiair_plus_rk3568_config() { return rk3568_ports({}); }
 

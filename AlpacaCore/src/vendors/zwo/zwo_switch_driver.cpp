@@ -520,8 +520,8 @@ private:
                 lost_reason_ = label + ": the camera was removed from USB; Connect again when it is back";
             } else {
                 lost_reason_ = label + ": the heater did not answer for " +
-                               std::to_string(util::kLinkStalenessBound.count()) + " s (" + printable(std::string(detail)) +
-                               "); Connect again when it answers";
+                               std::to_string(util::kLinkStalenessBound.count()) + " s (" +
+                               printable(std::string(detail)) + "); Connect again when it answers";
             }
             connected_.store(false);
         }
