@@ -2733,6 +2733,37 @@ TEST_CASE("Celestron Link - a cable pulled during the status poll ends the poll 
     CHECK(driver.get_link_fault().find("serial link lost (hangup)") != std::string::npos);
 }
 
+TEST_CASE("Celestron NexStar - a recovered site read provides the hemisphere or the meridian flip decision",
+          "[celestron][telescope][snapshot]") {
+    const bool enable_tracking = GENERATE(false, true);
+    SerialLinkRig rig(std::nullopt, std::nullopt);
+    rig.st->w_fail = true;
+    rig.connect();
+    auto& driver = *rig.driver;
+    require_alpaca_error([&] { (void)driver.get_site_latitude(); }, alpacacore::AlpacaError::ValueNotSet);
+    const int w_before = rig.st->w_count.load();
+    rig.st->w_fail = false;
+    rig.advance(std::chrono::seconds(3));
+
+    if (enable_tracking) {
+        const int writes_before = rig.st->t_count.load();
+        driver.set_tracking(true);
+        CHECK(rig.st->t_count.load() == writes_before + 1);
+        CHECK(driver.get_tracking());
+    } else {
+        // At longitude zero, a target six hours east of the meridian needs the opposite side from the handset's W.
+        const double target = std::fmod(driver.get_sidereal_time() + 6.0, 24.0);
+        std::string message;
+        REQUIRE(alpacacore::test::error_code_of([&] { driver.slew_to_coordinates_async(target, 20.0); }, &message) ==
+                alpacacore::AlpacaError::InvalidOperation);
+        CHECK(message.find("forced meridian flip") != std::string::npos);
+        CHECK(rig.st->goto_last.load() == 0);
+    }
+    CHECK(driver.get_site_latitude() == 0.0);
+    CHECK(driver.get_site_longitude() == 0.0);
+    CHECK(rig.st->w_count.load() == w_before + 1);
+}
+
 TEST_CASE("Celestron Link - a cable pulled during the poll's site read ends the poll in that tick",
           "[celestron][telescope][unit][fake][link-lost]") {
     SerialLinkRig rig(std::nullopt, std::nullopt);  // no configured site: the connect reads the mount's
