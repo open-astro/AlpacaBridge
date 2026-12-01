@@ -6230,10 +6230,12 @@ TEST_CASE("iOptron altitude limit - with Accept a low altitude limit on, the sam
     CHECK(contains(driver->get_description(), "the mount's altitude limit is -89"));  // still warned
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
-    REQUIRE(wait_for_goto_dispatch(mount));
+    // The fake records :MS1# before applying the target coordinates.
+    REQUIRE(wait_until([&] {
+        return mount.ra_hours() == Catch::Approx(5.5).margin(1e-4) &&
+               mount.dec_degrees() == Catch::Approx(20.0).margin(1e-4);
+    }));
     CHECK(mount.count(":MS1#") == 1);
-    CHECK(mount.ra_hours() == Catch::Approx(5.5).margin(1e-4));
-    CHECK(mount.dec_degrees() == Catch::Approx(20.0).margin(1e-4));
     REQUIRE_NOTHROW(driver->abort_slew());
     driver->set_connected(false);
     CHECK(mount.count(":SAL") == 0);
