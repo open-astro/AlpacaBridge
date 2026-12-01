@@ -4759,7 +4759,13 @@ TEST_CASE("Bisque PulseGuide reports a non-standard throw from its DirectGuide e
 TEST_CASE("Bisque disconnect retires the status sample still reading the old session",
           "[bisque][telescope][snapshot]") {
     alpacacore::test::Latch held;
-    ClockedBisque rig;
+    ClockedBisque rig(false);
+    const auto refuse_pier = [](const std::string& command, const std::string& reply) {
+        return has_text(command, "Pier Side") ? std::string("|No error. Error = 1.x#") : reply;
+    };
+    rig.set_edit(refuse_pier);
+    rig.connect();
+    require_alpaca_error([&] { (void)rig.driver->get_side_of_pier(); }, alpacacore::AlpacaError::DriverException);
     rig.set_edit([&](const std::string& command, const std::string& reply) {
         if (has_text(command, "Pier Side")) held.block();  // the final exchange in the sample
         return reply;
@@ -4774,9 +4780,12 @@ TEST_CASE("Bisque disconnect retires the status sample still reading the old ses
     REQUIRE(reading_pier);
     REQUIRE(state_cleared);
     require_alpaca_error([&] { (void)rig.driver->get_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
-    rig.set_edit(nullptr);
+    rig.set_edit(refuse_pier);  // the held sample is the only session ever to receive a valid pier side
     rig.connect();
-    CHECK_NOTHROW(rig.driver->get_right_ascension());
+    require_alpaca_error([&] { (void)rig.driver->get_side_of_pier(); }, alpacacore::AlpacaError::DriverException);
+    rig.set_edit(nullptr);
+    REQUIRE(poll_now(*rig.driver));
+    CHECK(rig.driver->get_side_of_pier() == 0);
 }
 
 TEST_CASE("Bisque Slewing retains a plain status poll failure until a good completion read",

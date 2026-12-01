@@ -1788,9 +1788,7 @@ private:
         }
         const util::MountPosition landing_at{frame.ra_hours, frame.dec_degrees};  // before the frame moves
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_ && !seeding_.load()) {
-            return std::nullopt;
-        }
+        // A disconnect resets the snapshot under mutex_, so its token rejects this session's in-flight sample.
         // The slew outcome applies only with its frame: a write since the sample (a new slew, an abort) makes
         // the publish fail, and then the answer is about a slew that is no longer the current one.
         if (polled_.publish(token, std::move(frame)) && ask_slew && slewing_cached_) {
