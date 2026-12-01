@@ -391,14 +391,14 @@ public:
         return bin_x_;
     }
 
-    void set_bin_x(int bin_x) override { set_bin_locked(bin_x, bin_x); }
+    void set_bin_x(int bin_x) override { set_bin_locked(bin_x); }
 
     int get_bin_y() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         return bin_y_;
     }
 
-    void set_bin_y(int bin_y) override { set_bin_locked(bin_y, bin_y); }
+    void set_bin_y(int bin_y) override { set_bin_locked(bin_y); }
 
     // Decision 0020 rule 3: the state is the session's; a failed exposure reads Idle, and ImageReady and ImageArray
     // raise its failure (a sticky Error state once cascaded one transient ASI_EXP_FAILED into 18 ConformU issues).
@@ -1582,10 +1582,9 @@ private:
     // pad the SDK ROI so it fully COVERS the request, and stride-crop the
     // delivered frame back to the requested size (ToupTek reference
     // approach) — never align down and fabricate black edge columns.
-    int align_roi_dimension(int value, int multiple) const {
-        if (multiple <= 1) {
-            return value;
-        }
+    static int align_roi_dimension(int value, int multiple, int limit) {
+        const int last_aligned = limit - (limit % multiple);
+        if (value >= last_aligned) return last_aligned;
         const int rem = value % multiple;
         return rem == 0 ? value : value + (multiple - rem);
     }
@@ -1605,17 +1604,8 @@ private:
             return false;
         }
 
-        int candidate_width = align_roi_dimension(requested_width, 8);
-        int candidate_height = align_roi_dimension(requested_height, 2);
-        // Defensive: ZWO sensors have %8/%2 binned dimensions, so the padded
-        // ROI normally still fits. If a pathological sensor size makes the
-        // pad overflow, fall back to the largest aligned size that fits.
-        if (candidate_width > max_width) {
-            candidate_width = max_width - (max_width % 8);
-        }
-        if (candidate_height > max_height) {
-            candidate_height = max_height - (max_height % 2);
-        }
+        const int candidate_width = align_roi_dimension(requested_width, 8, max_width);
+        const int candidate_height = align_roi_dimension(requested_height, 2, max_height);
         if (candidate_width <= 0 || candidate_height <= 0) {
             return false;
         }
@@ -1924,12 +1914,8 @@ private:
 
     // #2259 canonical order for the geometry setters: the static value check, the connection, the camera's
     // supported values, then the exposing check.
-    void set_bin_locked(int bin_x, int bin_y) {
-        util::check_bin(bin_x);
-        util::check_bin(bin_y);
-        if (bin_x != bin_y) {
-            throw AlpacaException("Asymmetric binning not supported", AlpacaError::InvalidValue);
-        }
+    void set_bin_locked(int bin) {
+        util::check_bin(bin);
         ensure_connected();
         (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1937,23 +1923,23 @@ private:
             throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
         }
         util::check_bin_supported(
-            bin_x, camera_info_valid_ ? std::span<const int>(camera_info_.supported_bins) : std::span<const int>());
+            bin, camera_info_valid_ ? std::span<const int>(camera_info_.supported_bins) : std::span<const int>());
         ensure_frame_geometry_mutable_locked();
         const int active_camera_id = camera_id_.value();
-        const int max_width = camera_info_.max_width / bin_x;
-        const int max_height = camera_info_.max_height / bin_y;
+        const int max_width = camera_info_.max_width / bin;
+        const int max_height = camera_info_.max_height / bin;
         int width = 0;
         int height = 0;
-        if (!adjust_roi_size_locked(max_width, max_height, bin_x, width, height)) {
+        if (!adjust_roi_size_locked(max_width, max_height, bin, width, height)) {
             throw AlpacaException("ROI size invalid for binning", AlpacaError::InvalidValue);
         }
         shorten_exposure_register(active_camera_id, control_caps_);
         format_needs_restore_ = true;
-        dev_.set_roi_format(active_camera_id, width, height, bin_x, image_type_);
+        dev_.set_roi_format(active_camera_id, width, height, bin, image_type_);
         dev_.set_start_pos(active_camera_id, 0, 0);
         format_needs_restore_ = false;
-        bin_x_ = bin_x;
-        bin_y_ = bin_y;
+        bin_x_ = bin;
+        bin_y_ = bin;
         num_x_ = max_width;
         num_y_ = max_height;
         roi_width_effective_ = width;
