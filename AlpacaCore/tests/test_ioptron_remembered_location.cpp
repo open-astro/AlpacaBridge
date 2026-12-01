@@ -421,5 +421,10 @@ TEST_CASE("iOptron network probe - a reply that is not four digits or arrives sh
     REQUIRE(short_reply.ok());
     CHECK(ioptron::probe_ioptron_network_host("127.0.0.1", letters.port()).empty());
     CHECK(ioptron::probe_ioptron_network_host("127.0.0.1", short_reply.port()).empty());  // waits out the 2.5 s probe
+    alpacacore::test::FakeMountServer interrupted([](const std::string&) { return std::string("0036"); });
+    REQUIRE(interrupted.ok());
+    interrupted.hang_up_on(":MountInfo#");
+    CHECK(ioptron::probe_ioptron_network_host("127.0.0.1", interrupted.port()).empty());
+    CHECK(ioptron::probe_ioptron_network_host("127.0.0.1", interrupted.port()) == "0036");
     CHECK(ioptron::probe_ioptron_network_host("127.0.0.1", closed_loopback_port()).empty());
 }
