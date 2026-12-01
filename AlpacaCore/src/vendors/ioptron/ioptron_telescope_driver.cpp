@@ -880,6 +880,7 @@ public:
         const SiteInfo site = wire().get_site_location();
         const bool fix = (site.gps_status == 2);
         if (!fix) return util::format_gps_status(false, std::nullopt, std::nullopt);
+        require_valid_site_coordinates(site);
         return util::format_gps_status(true, site.latitude_degrees, site.longitude_degrees);
     }
 
@@ -2764,6 +2765,25 @@ private:
         }
     }
 
+    static void require_valid_site_coordinates(const SiteInfo& site) {
+        if (std::abs(site.latitude_degrees) > 90.0 || std::abs(site.longitude_degrees) > 180.0) {
+            throw AlpacaException("Invalid site information reported by mount", AlpacaError::DriverException);
+        }
+    }
+
+    void cache_site_locked(const SiteInfo& site, std::chrono::steady_clock::time_point now) const {
+        require_valid_site_coordinates(site);
+        site_longitude_cached_ = site.longitude_degrees;
+        site_latitude_cached_ = site.latitude_degrees;
+        hemisphere_north_ = site.is_northern_hemisphere;
+        timezone_offset_minutes_ = site.timezone_offset_minutes;
+        timezone_offset_valid_ = true;
+        dst_observed_ = site.dst_observed;
+        site_latitude_known_ = site_longitude_known_ = true;
+        site_info_valid_ = true;
+        last_site_info_fetch_ = now;
+    }
+
     // `gut_reply`: the connect's :GUT# reply, for the site's timezone and DST; null when that read failed, and
     // the site read then sends its own :GUT# as before (#1784). Position, Alt/Az and status are the poll's seed.
     void prefetch_site_locked(const std::string* gut_reply) {
@@ -2771,15 +2791,7 @@ private:
         auto now = clock_.now();
         try {
             SiteInfo site = gut_reply ? protocol.get_site_info(*gut_reply) : protocol.get_site_info();
-            site_longitude_cached_ = site.longitude_degrees;
-            site_latitude_cached_ = site.latitude_degrees;
-            hemisphere_north_ = site.is_northern_hemisphere;
-            timezone_offset_minutes_ = site.timezone_offset_minutes;
-            timezone_offset_valid_ = true;
-            dst_observed_ = site.dst_observed;
-            site_latitude_known_ = site_longitude_known_ = true;
-            site_info_valid_ = true;
-            last_site_info_fetch_ = now;
+            cache_site_locked(site, now);
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("iOptron", "Failed to prefetch site info cache: " + std::string(e.what()));
         }
@@ -4011,25 +4023,7 @@ private:
         const Wire protocol = wire();
         try {
             SiteInfo site = protocol.get_site_info();
-            if ((std::abs(site.latitude_degrees) > 90.0) ||
-                (std::abs(site.longitude_degrees) > 180.0)) {
-                if (site_info_valid_) {
-                    ALPACA_LOG_WARN("iOptron", "Invalid site info reported by mount; using cached values");
-                    last_site_info_fetch_ = now;
-                    return;
-                }
-                throw AlpacaException("Invalid site information reported by mount",
-                                      AlpacaError::DriverException);
-            }
-            site_latitude_cached_ = site.latitude_degrees;
-            site_longitude_cached_ = site.longitude_degrees;
-            hemisphere_north_ = site.is_northern_hemisphere;
-            timezone_offset_minutes_ = site.timezone_offset_minutes;
-            timezone_offset_valid_ = true;
-            dst_observed_ = site.dst_observed;
-            site_latitude_known_ = site_longitude_known_ = true;
-            site_info_valid_ = true;
-            last_site_info_fetch_ = now;
+            cache_site_locked(site, now);
         } catch (const std::exception& e) {
             throw_if_link_lost();
             if (site_info_valid_) {
