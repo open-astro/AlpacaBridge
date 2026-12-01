@@ -9441,7 +9441,11 @@ TEST_CASE("SkyWatcher slot - a FindHome held across a jog on the same connection
     driver->find_home();
     driver->move_axis(0, 1.0);  // a jog claims RA without replacing the homing slot
     gate.release();
-    CHECK(pump_until(clock, mount, [&] { return driver->get_at_home(); }, std::chrono::seconds(60)));
+    const bool dispatched = pump_until(clock, mount, [&] { return mount.axis_in_goto(2); }, kRendezvous);
+    CHECK(dispatched);
+    if (dispatched) {
+        CHECK(pump_until(clock, mount, [&] { return driver->get_at_home(); }, std::chrono::seconds(30)));
+    }
     driver->abort_slew();
     driver->set_connected(false);
 }
