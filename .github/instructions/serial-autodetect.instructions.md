@@ -64,7 +64,7 @@ Rules ([decision 0017](../../docs/decisions/0017-serial-port-ownership.md)):
   is noticed. OnStep keeps its decision 0009 loss on the tty (`lose_link_locked("read failed: <errno text>")`,
   `NotConnected`; a read that ends on silence checks the node, as each empty read slice did) and throws a
   `DriverException` "OnStep network link lost (hangup): <errno text>" over its TCP test seam, which is never lost; its
-  drain waits at least one read slice and ends after a quiet one, or at its 2 s cap on a line that never goes
+  drain waits one read slice (over TCP a run of stops drains once, after its last stop, #3062) and ends after a quiet one, or at its 2 s cap on a line that never goes
   quiet (#1449), and over TCP a hangup just ends it. Each probe judges the bytes it got, as its old loop did, and a hangup means "not this device", except
   the Wanderer cover and filter wheel probes, which back off 50 ms and keep listening until their deadline as before.
   The Gemini focuser, iEAF, iEFW, Sky-Watcher and ZWO mount probes parse a partial or overflowed reply as it stands;

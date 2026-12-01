@@ -82,9 +82,10 @@ constexpr std::size_t kMaxReplyLen = 65536;
 // The longest drain_stale() runs, its first-byte wait included. A drain holds
 // the wrapper lock, and the driver's io_mutex_ above it, so every command
 // waits behind it (#1449). Its callers end well inside this: the drain after
-// a blind command (drain_stale(50)) and the TCP flush_input() (drain_stale(0))
-// wait one read slice (100 ms serial, 200 ms TCP) for a first byte and end
-// after a quiet one, so a stray ack or a stale reply in flight costs well
+// a serial blind command and the TCP flush_input() wait one read slice
+// (100 ms serial, 200 ms TCP) for a first byte, the drain before a TCP
+// exchange that follows a blind command waits what is left of that blind
+// command's read slice (#3062), and each ends after a quiet slice, so a stray ack or a stale reply in flight costs well
 // under a second. Only a line that never goes quiet for one slice reaches the
 // cap; before it the bound was max_len idle gaps (about 6,554 s on serial).
 constexpr std::chrono::milliseconds kDrainCap{2000};
@@ -598,6 +599,7 @@ public:
         } else {
             disconnect_network();
         }
+        blind_ack_until_.reset();
     }
 
     // ── Link loss (decision 0009, #1241) ──
@@ -716,6 +718,15 @@ public:
             if (serial_fd_ >= 0) {
                 tcflush(serial_fd_, TCIFLUSH);
             }
+        } else {
+            // #3062: what is left of a blind command's ack window, then (as tcflush() does on serial)
+            // whatever is already buffered, a late ack included. With neither, this costs one poll().
+            auto left = std::chrono::milliseconds::zero();
+            if (blind_ack_until_) {
+                left = std::max(left, std::chrono::ceil<std::chrono::milliseconds>(*blind_ack_until_ -
+                                                                                   std::chrono::steady_clock::now()));
+            }
+            drain_stale(left);
         }
 
         if (!write_data(full_command)) {
@@ -734,7 +745,7 @@ public:
         return response;
     }
 
-    void send_command_blind(const std::string& command) {
+    void send_command_blind(const std::string& command, bool drain_ack = true) {
         std::lock_guard<std::mutex> lock(mutex_);
         require_live_link_locked();
 
@@ -743,6 +754,16 @@ public:
 
         if (!write_data(full_command)) {
             fail_write_locked();
+        }
+
+        if (!drain_ack && connection_type_ != ConnectionType::Serial) {
+            // #3062: over TCP each drain waits a whole 200 ms read slice, so
+            // AbortSlew's five stops took 1 s. A stop that is not the last of
+            // its run leaves its ack window open: the next blind command's
+            // drain (a full slice after a later write) or the next exchange
+            // (send_command() above) takes it.
+            blind_ack_until_ = std::chrono::steady_clock::now() + read_slice();
+            return;
         }
 
         // Many OnStep "blind" commands still ack with a stray byte on some
@@ -756,20 +777,21 @@ public:
         // 1.0s STANDARD response target instead of stacking multiple cycles
         // each (confirmed against real hardware: 120ms here cost ~1.04s
         // total; 50ms costs one read cycle per command, ~0.5s total).
-        drain_stale(50);
+        drain_stale(read_slice());
     }
 
-    // Discard whatever the mount sends now: wait up to wait_ms (at least one
-    // read slice) for a first byte, then read on until a read slice passes
+    // Discard whatever the mount sends now: wait up to first_byte_wait for a
+    // first byte (zero takes only what is already buffered), then read on until a read slice passes
     // with none, as the byte-at-a-time loop did, for at most kDrainCap. A line
     // still busy at the cap ends the drain without an error, like a quiet one;
     // its rest stays in the line. A hangup on the tty loses the link; over TCP
     // it ends the drain (the seam is never lost).
-    void drain_stale(int wait_ms) {
+    void drain_stale(std::chrono::milliseconds first_byte_wait) {
+        blind_ack_until_.reset();  // a drain takes whatever a blind command's ack window holds
         util::ReadSpec spec;
         spec.stop = util::ReadSpec::Stop::IdleGap;
         spec.idle_gap = read_slice();
-        spec.first_byte_timeout = std::max(std::chrono::milliseconds(wait_ms), read_slice());
+        spec.first_byte_timeout = first_byte_wait;
         spec.skip.clear();  // every byte is stale, CR/LF included
         spec.max_len = kMaxReplyLen;
         // The deadline only ends a line that never goes idle.
@@ -791,7 +813,7 @@ public:
                 tcflush(serial_fd_, TCIFLUSH);
             }
         } else {
-            drain_stale(0);
+            drain_stale(read_slice());
         }
     }
 
@@ -895,7 +917,7 @@ public:
         return send_command(":CM#", true, 0);
     }
 
-    void abort_slew() { send_command_blind(":Q#"); }
+    void abort_slew(bool drain_ack) { send_command_blind(":Q#", drain_ack); }
 
     // :To#/:Tn# (originally guessed from the INDI driver's tracking-
     // compensation switches) do NOT toggle sidereal tracking — verified
@@ -983,12 +1005,12 @@ public:
         send_command_blind(kCommands[direction]);
     }
 
-    void move_axis_stop(int direction) {
+    void move_axis_stop(int direction, bool drain_ack) {
         static constexpr const char* kCommands[] = {":Qn#", ":Qs#", ":Qe#", ":Qw#"};
         if (direction < 0 || direction > 3) {
             throw AlpacaException("Invalid OnStep move-axis direction");
         }
-        send_command_blind(kCommands[direction]);
+        send_command_blind(kCommands[direction], drain_ack);
     }
 
     void pulse_guide(int direction, int duration_ms) {
@@ -1483,6 +1505,8 @@ private:
     util::SerialLink link_;  // the connected serial port (#1202); closed while disconnected
     int serial_fd_;          // link_.fd() while the serial link is open, else -1
     int socket_fd_;
+    // Under mutex_, TCP only: the end of the last blind command's ack window, drained before the next exchange.
+    std::optional<std::chrono::steady_clock::time_point> blind_ack_until_;
     std::string last_connect_error_;  // operator-facing reason the last connect() failed
 };
 
@@ -1540,7 +1564,7 @@ std::string OnStepProtocolWrapper::slew_to_target() { return pimpl_->slew_to_tar
 
 std::string OnStepProtocolWrapper::sync_to_target() { return pimpl_->sync_to_target(); }
 
-void OnStepProtocolWrapper::abort_slew() { pimpl_->abort_slew(); }
+void OnStepProtocolWrapper::abort_slew(bool drain_ack) { pimpl_->abort_slew(drain_ack); }
 
 void OnStepProtocolWrapper::start_tracking() { pimpl_->start_tracking(); }
 
@@ -1564,7 +1588,9 @@ void OnStepProtocolWrapper::move_axis_start(int direction, double rate_deg_per_s
     pimpl_->move_axis_start(direction, rate_deg_per_sec);
 }
 
-void OnStepProtocolWrapper::move_axis_stop(int direction) { pimpl_->move_axis_stop(direction); }
+void OnStepProtocolWrapper::move_axis_stop(int direction, bool drain_ack) {
+    pimpl_->move_axis_stop(direction, drain_ack);
+}
 
 void OnStepProtocolWrapper::pulse_guide(int direction, int duration_ms) { pimpl_->pulse_guide(direction, duration_ms); }
 
