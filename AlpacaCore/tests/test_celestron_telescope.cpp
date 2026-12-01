@@ -899,6 +899,7 @@ struct SnapshotMount {
     std::atomic<int> w_count{0};      // location queries received
     std::atomic<bool> l_fail{false};  // the slewing query goes unanswered
     std::atomic<bool> z_fail{false};  // the alt-az query goes unanswered
+    std::atomic<bool> tracking_read_fails{false};
     std::atomic<int> slow_count{0};   // pier-side and tracking-mode queries received
     std::atomic<bool> level_mute{false};  // the FindHome level-done query goes unanswered
     std::atomic<int> level_count{0};      // level-done queries received
@@ -964,6 +965,7 @@ std::string snapshot_reply(SnapshotMount& st, const std::string& chunk) {
             return std::string(1, st.pier.load()) + "#";
         case 't':
             st.slow_count.fetch_add(1);
+            if (st.tracking_read_fails) return "";
             return st.tracking.load() ? std::string("\x02#") : std::string("\x00#", 2);
         case 'T':
             st.t_count.fetch_add(1);
@@ -1334,6 +1336,42 @@ TEST_CASE("Celestron snapshot - Slewing is unknown, not false, until a query has
     st->l_fail = false;
     CHECK(cel::poll_status_now_for_testing(*driver));
     CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron snapshot - a failed tracking read retains the last measured mode",
+          "[celestron][telescope][snapshot]") {
+    FakeTaskClock clock;
+    auto st = std::make_shared<SnapshotMount>();
+    alpacacore::test::FakeMountServer server([st](const std::string& c) { return snapshot_reply(*st, c); });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+    cel::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE(driver->get_tracking());
+    st->tracking = false;
+    st->tracking_read_fails = true;
+    REQUIRE(cel::poll_status_now_for_testing(*driver));
+    CHECK(driver->get_tracking());
+    st->tracking_read_fails = false;
+    REQUIRE(cel::poll_status_now_for_testing(*driver));
+    CHECK_FALSE(driver->get_tracking());
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar - SyncToTarget writes both saved coordinates", "[celestron][telescope][snapshot]") {
+    FakeTaskClock clock;
+    auto st = std::make_shared<SnapshotMount>();
+    alpacacore::test::FakeMountServer server([st](const std::string& c) { return snapshot_reply(*st, c); });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+    cel::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_target_right_ascension(1.85);
+    driver->set_target_declination(43.5);
+    const auto writes = st->s_count.load();
+    driver->sync_to_target();
+    CHECK(st->s_count.load() == writes + 1);
+    CHECK(std::abs(driver->get_right_ascension() - 1.85) < 1e-3);
+    CHECK(std::abs(driver->get_declination() - 43.5) < 1e-3);
     driver->set_connected(false);
 }
 
