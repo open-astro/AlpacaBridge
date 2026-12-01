@@ -5668,11 +5668,11 @@ TEST_CASE("iOptron replays the relink stop after the RA deadline verifier loses 
     MovablePort port;
     PtyIoptronMount first("0025");
     port.point_at(first.slave_path());
+    std::atomic<bool> finished{};
+    std::thread::id cap_thread;
     auto driver = link_driver(serial_endpoint(port.path()), clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    std::atomic<bool> finished{};
-    std::thread::id cap_thread;
     io::set_move_axis_cap_spawn_for_testing(*driver, [&](std::function<void()> body) {
         std::thread worker([&finished, body = std::move(body)] {
             body();
