@@ -1355,8 +1355,7 @@ TEST_CASE("Celestron snapshot - a failed tracking read retains the last measured
     driver->set_connected(false);
 }
 
-TEST_CASE("Celestron NexStar - SyncToTarget writes both saved coordinates",
-          "[celestron][telescope][snapshot]") {
+TEST_CASE("Celestron NexStar - SyncToTarget writes both saved coordinates", "[celestron][telescope][snapshot]") {
     FakeTaskClock clock;
     auto st = std::make_shared<SnapshotMount>();
     alpacacore::test::FakeMountServer server([st](const std::string& c) { return snapshot_reply(*st, c); });

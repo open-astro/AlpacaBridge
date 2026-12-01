@@ -3085,8 +3085,7 @@ TEST_CASE("Celestron NexStar - a disconnect at the session gate cancels a queued
     CHECK(st->requests.load() == 0);
 }
 
-TEST_CASE("Celestron NexStar - SlewToTargetAsync dispatches the saved target",
-          "[celestron][telescope][async]") {
+TEST_CASE("Celestron NexStar - SlewToTargetAsync dispatches the saved target", "[celestron][telescope][async]") {
     auto st = make_handset();
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
