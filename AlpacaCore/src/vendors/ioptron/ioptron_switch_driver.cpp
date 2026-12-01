@@ -27,8 +27,8 @@ namespace {
 constexpr const char* kLogCategory = "IOPTRON_POWERBOX";
 constexpr const char* kGpioConsumer = "alpacabridge-imate-powerbox";
 
-util::PowerPortProfile imate_profile(const IoptronSwitchConfig& config) {
-    util::PowerPortProfile profile;
+// Fills the caller's profile, so no local of this function is left for an exception to clean up.
+void fill_imate_profile(util::PowerPortProfile& profile, const IoptronSwitchConfig& config) {
     profile.name = "iOptron " + config.model_name;
     profile.description = "iOptron " + config.model_name + " DC power switch (" + config.gpio_chip_path + ")";
     profile.driver_info = "AlpacaCore iOptron " + config.model_name + " Switch";
@@ -51,7 +51,6 @@ util::PowerPortProfile imate_profile(const IoptronSwitchConfig& config) {
         port.pwm_enabled = p.pwm_enabled;
         profile.ports.push_back(std::move(port));
     }
-    return profile;
 }
 
 // The GPIO chip is a libgpiod character-device node; it must be an absolute /dev/ path. Reject anything else up
@@ -96,14 +95,18 @@ IoptronSwitchConfig default_imate_powerbox_config() {
 
 std::unique_ptr<SwitchDriver> create_ioptron_switch(int device_number, const IoptronSwitchConfig& config) {
     auto ports = imate_ports(config);
+    util::PowerPortProfile profile;
+    fill_imate_profile(profile, config);
     return std::make_unique<util::PowerPortSwitchDriver<util::OwnedSoftPwmPorts<util::GpiodLineBackend>>>(
-        device_number, imate_profile(config), std::move(ports), kGpioConsumer);
+        device_number, std::move(profile), std::move(ports), kGpioConsumer);
 }
 
 std::unique_ptr<SwitchDriver> create_ioptron_switch(int device_number, const IoptronSwitchConfig& config,
                                                     util::GpioLineBackend& backend, util::TaskClock& clock) {
     auto ports = imate_ports(config);
-    return std::make_unique<util::PowerPortSwitchDriver<util::SoftPwmPorts>>(device_number, imate_profile(config),
+    util::PowerPortProfile profile;
+    fill_imate_profile(profile, config);
+    return std::make_unique<util::PowerPortSwitchDriver<util::SoftPwmPorts>>(device_number, std::move(profile),
                                                                              std::move(ports), backend, clock);
 }
 
