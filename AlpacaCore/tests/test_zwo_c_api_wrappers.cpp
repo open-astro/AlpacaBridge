@@ -1171,6 +1171,9 @@ TEST_CASE("ZWO C API - the camera index factory binds the requested SDK slot ind
     CHECK(error_code_of([&] { (void)driver->get_gain(); }, &reason) == AlpacaError::DriverException);
     CHECK(reason == "Failed to get control value");
     driver->set_connected(false);
+    fz::asi().script("ASIGetCameraProperty", {fz::kPass, ASI_ERROR_TIMEOUT});
+    CHECK(error_code_of([&] { driver->set_connected(true); }, &reason) == AlpacaError::NotConnected);
+    CHECK(reason.find("slot 1 (ASI_ERROR_TIMEOUT)") != std::string::npos);
     CHECK_NOTHROW(fz::reset());
 }
 

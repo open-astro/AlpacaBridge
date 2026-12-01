@@ -2144,3 +2144,36 @@ TEST_CASE("ZWO telescope - a synchronous slew whose dispatch stays pending obser
     CHECK(alpacacore::test::error_code_of([&] { slew.get(); }, &reason) == AlpacaError::DriverException);
     CHECK(reason == "Slew operation timed out");
 }
+
+TEST_CASE("ZWO telescope - a westward Sync on a mount that keeps raw coordinates carries across zero RA",
+          "[zwo][telescope][unit][clock][sync]") {
+    Rig rig;
+    rig.mount.set_sync_applies(false);
+    rig.mount.set_position(0.05, 45.0);
+    rig.connect();
+    rig.driver->sync_to_coordinates(23.95, 45.0);
+    CHECK(rig.mount.ra_hours() == Catch::Approx(0.05).margin(1e-3));
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(23.95).margin(1e-3));
+}
+
+TEST_CASE("ZWO telescope - a failed tracking restore after a manual stop warns and leaves the axis stopped",
+          "[zwo][telescope][unit][clock]") {
+    using alpacacore::logging::LogLevel;
+    std::string warning;
+    alpacacore::test::CaseLogSink sink(LogLevel::Warn, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Warn && message.starts_with("Unable to restore tracking state after MoveAxis stop")) {
+            warning = message;
+        }
+    });
+    Rig rig;
+    rig.mount.set_tracking(true);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    rig.mount.set_tracking(false);
+    rig.advance(2500ms);  // a mandatory sample now shows tracking off
+    rig.mount.override_reply(":Te", "e2#", 1);
+    rig.driver->move_axis(0, 0.0);
+    CHECK_FALSE(rig.mount.jogging());
+    CHECK_FALSE(rig.mount.tracking());
+    CHECK(warning.find("e2") != std::string::npos);
+}
