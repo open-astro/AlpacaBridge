@@ -2495,9 +2495,8 @@ struct ReconnectDuringStop {
     void wait_for_reconnect() {
         // Only stop verification sleeps on the fake clock. After its hook fires, the real thread disconnects,
         // joins that stop and performs the new TCP handshake without needing another clock tick.
-        REQUIRE(advance_until(rig.clock, [&] {
-            return stop_sent.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-        }));
+        REQUIRE(advance_until(
+            rig.clock, [&] { return stop_sent.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
         REQUIRE(done.wait_for(std::chrono::seconds(30)) == std::future_status::ready);
         REQUIRE_NOTHROW(done.get());
         CHECK(session_ended.load());
