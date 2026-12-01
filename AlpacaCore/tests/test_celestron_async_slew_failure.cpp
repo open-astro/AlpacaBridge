@@ -744,7 +744,7 @@ void refuse_slot_threads(alpacacore::TelescopeDriver& driver) {
 // thread factory refuses (EAGAIN). The initiator has by then cancelled the
 // goto body in flight, so nobody else will stop the mount: the refusal path
 // has to cancel the GOTO itself and publish the AbortSlew state.
-void refused_slot_start_stops_mount(const std::function<void(alpacacore::TelescopeDriver&)>& second, bool park = false,
+void refused_slot_start_stops_mount(const std::function<void(alpacacore::TelescopeDriver&)>& second,
                                     bool reject_stop = false) {
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);
@@ -761,7 +761,8 @@ void refused_slot_start_stops_mount(const std::function<void(alpacacore::Telesco
     REQUIRE(driver->get_slewing());
     const int cancels_before = st->command_count('M');
 
-    if (park) select_current_park_side(*driver, *st);
+    // Park samples the position on the wire. This handset now reports the GOTO target above, on its original
+    // (non-flipping) side; the paused driver's coordinate getters can still serve the initial snapshot.
     st->reject_stop.store(reject_stop);
     refuse_slot_threads(*driver);
     require_alpaca_error([&] { second(*driver); }, alpacacore::AlpacaError::DriverException);
@@ -848,12 +849,12 @@ TEST_CASE("Celestron slot - a refused goto start stops the mount when it replace
 TEST_CASE("Celestron slot - a refused worker whose stop went unanswered keeps reporting the previous GOTO",
           "[celestron][telescope][async][slot]") {
     refused_slot_start_stops_mount(
-        [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(no_flip_ra_hours(), 25.0); }, false, true);
+        [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(no_flip_ra_hours(), 25.0); }, true);
 }
 
 TEST_CASE("Celestron slot - a refused park start stops the mount when it replaced a goto",
           "[celestron][telescope][async][slot]") {
-    refused_slot_start_stops_mount([](alpacacore::TelescopeDriver& d) { d.park(); }, true);
+    refused_slot_start_stops_mount([](alpacacore::TelescopeDriver& d) { d.park(); });
 }
 
 TEST_CASE("Celestron slot - a refused goto start on an idle mount cancels nothing",
@@ -2917,6 +2918,7 @@ void stop_sibling_after_held_goto(alpacacore::test::FakeTaskClock& clock, FakeCe
                                   alpacacore::TelescopeDriver& driver, bool park, int ignored) {
     st.goto_never_ends.store(true);
     if (park) {
+        select_current_park_side(driver, st);
         REQUIRE_NOTHROW(driver.park());
     } else {
         REQUIRE_NOTHROW(driver.slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
@@ -3046,6 +3048,7 @@ TEST_CASE("Celestron Unpark - after a refused park GOTO, an Unpark during its fa
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    select_current_park_side(*driver, *st);
     CHECK(after_failed_goto_then([](auto& d) { d.park(); }, [](auto& d) { d.unpark(); }, *st, *driver) ==
           SlewingRead::False);
     driver->set_connected(false);

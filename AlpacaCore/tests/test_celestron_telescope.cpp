@@ -3086,6 +3086,9 @@ TEST_CASE("Celestron Link - a cable pulled mid-park loses the link and the park 
     rig.connect();
     const auto idle = rig.clock.waiter_count();
     rig.mount->unplug_on(after_goto());
+    const int side = driver.get_destination_side_of_pier(driver.get_right_ascension(), driver.get_declination());
+    REQUIRE((side == 0 || side == 1));
+    rig.st->pier = side == 0 ? 'W' : 'E';
     driver.park();
     REQUIRE(rig.clock.wait_for_waiters(idle + 1, std::chrono::seconds(5)));
     rig.advance(std::chrono::milliseconds(8250));  // past the park's forced-Slewing window: it reads the mount
