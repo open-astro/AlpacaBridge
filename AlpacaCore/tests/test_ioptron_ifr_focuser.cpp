@@ -25,6 +25,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <memory>
 #include <string>
 
@@ -56,6 +57,32 @@ std::unique_ptr<alpacacore::FocuserDriver> connected_focuser(FakeIoptronIfr& fak
 void next_poll(FakeTaskClock& clock) { clock.advance(kPastTtl); }
 
 }  // namespace
+
+TEST_CASE("iOptron iFR session - a cable pull while reading a frame or acknowledgement loses the link",
+          "[ioptron][ifr][unit][link-lost]") {
+    bool status = true;
+    SECTION("reading the focuser status frame") {}
+    SECTION("reading the halt acknowledgement") { status = false; }
+
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    fake.set_silent(true);
+    const std::string command = status ? ":FI#" : ":FQ#";
+    const int before = fake.count(command);
+    auto exchange = std::async(std::launch::async, [&] {
+        if (status) {
+            (void)link->focuser_status();
+        } else {
+            (void)link->focuser_halt();
+        }
+    });
+    const bool command_received = alpacacore::test::wait_until([&] { return fake.count(command) > before; });
+    fake.unplug();
+    REQUIRE(command_received);
+    require_alpaca_error([&] { exchange.get(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(link->link_alive());
+    CHECK(link->link_fault().find("iFR serial link lost") != std::string::npos);
+}
 
 TEST_CASE("iOptron iFR Focuser Driver - Defaults", "[ioptron][ifr][focuser][unit]") {
     auto driver = ifr::create_ifr_focuser(0, "/dev/ttyUSB0");
