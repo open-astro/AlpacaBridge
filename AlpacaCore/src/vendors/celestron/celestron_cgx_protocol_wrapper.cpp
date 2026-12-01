@@ -189,9 +189,9 @@ bool decode_guide_active(bool tcp, const AuxFrame& response) {
     return response.payload[0] == 1;
 }
 
-// The poll() timeout until @p deadline: 0 once it has passed, else at least 1 ms.
 }  // namespace
 
+// poll() takes whole milliseconds. A positive wait shorter than 1 ms still gets one millisecond.
 int detail::cgx_poll_timeout_ms(std::chrono::steady_clock::duration remaining) {
     const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(remaining).count();
     return remaining > std::chrono::steady_clock::duration::zero()
