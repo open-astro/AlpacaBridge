@@ -108,7 +108,7 @@ jobs:
           path: |
             osv-all.sarif
             osv-all.json
-          retention-days: 14
+          retention-days: 7  # stored artifacts are billed
 
       - name: Keep the findings in the .deb's own dependencies
         # Base-system packages and the C/C++ runtime (glibc, gcc) are dropped,
