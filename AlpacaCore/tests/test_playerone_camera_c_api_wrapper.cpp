@@ -477,3 +477,93 @@ TEST_CASE("Player One camera wrapper - the camera lister reports name and SN and
     CHECK(fake::state().count("POAOpenCamera") == opens);
     wrapper.stop_exposure(kCameraId);
 }
+
+// ---- #2959: the mutants a Mull run left alive ----
+
+// Falsified by: playerone_sdk_wrapper.cpp:123, :124, :127, :128 the colour / USB3 / ST4 / cooler flags assign true (a
+// camera without them reports them); :129 `i < 8` becomes `<=` for the bins (a ninth bin read past bins[8]); :132 the
+// same for the formats (a ninth format); :172 the camera count becomes 42 (no POAGetCameraCount, 42 property reads);
+// :175 `i < count` becomes `<=` (a second property read).
+TEST_CASE("Player One camera wrapper enumerates with one count read and keeps all eight bins and formats",
+          "[playerone][camera-c-api]") {
+    fake::reset();
+    auto& properties = add_camera().properties;
+    properties.isColorCamera = POA_FALSE;
+    properties.isUSB3Speed = POA_FALSE;
+    properties.isHasST4Port = POA_FALSE;
+    properties.isHasCooler = POA_FALSE;
+    const std::array formats{POA_RAW16, POA_RAW8, POA_RGB24, POA_MONO8, POA_RAW16, POA_RAW8, POA_RGB24, POA_MONO8};
+    for (int i = 0; i < 8; ++i) {
+        properties.bins[i] = i + 1;
+        properties.imgFormats[i] = formats[static_cast<std::size_t>(i)];
+    }
+    properties.isSupportHardBin = POA_FALSE;  // the word after imgFormats[7], a Raw8 format if read as one
+
+    const auto devices = PlayerOneSDKWrapper::instance().enumerate_cameras();
+    CHECK(fake::state().count("POAGetCameraCount") == 1);
+    CHECK(fake::state().count("POAGetCameraProperties") == 1);
+    REQUIRE(devices.size() == 1);
+    const auto& info = devices.front();
+    CHECK_FALSE(info.is_color);
+    CHECK_FALSE(info.is_usb3);
+    CHECK_FALSE(info.has_st4_port);
+    CHECK_FALSE(info.has_cooler);
+    CHECK(info.supported_bins == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8});
+    using Format = PlayerOneImageFormat;
+    CHECK(info.supported_formats == std::vector{Format::Raw16, Format::Raw8, Format::Rgb24, Format::Mono8,
+                                                Format::Raw16, Format::Raw8, Format::Rgb24, Format::Mono8});
+}
+
+// Falsified by: playerone_sdk_wrapper.cpp:207 `open_count <= 0` becomes `<` (the close after a failed open takes the
+// count to -1 and the next open skips POAOpenCamera).
+TEST_CASE("Player One camera wrapper opens a camera again after a failed open and a close",
+          "[playerone][camera-c-api]") {
+    fake::reset();
+    auto& camera = add_camera();
+    auto& wrapper = PlayerOneSDKWrapper::instance();
+    fake::state().fail_next("POAOpenCamera", POA_ERROR_ACCESS_DENIED);
+    CHECK_THROWS_AS(wrapper.open_camera(kCameraId), AlpacaException);
+    wrapper.close_camera(kCameraId);
+    CHECK(fake::state().count("POACloseCamera") == 0);
+    OpenCamera opened(wrapper);
+    CHECK(camera.open);
+    CHECK(fake::state().count("POAOpenCamera") == 2);
+}
+
+// Falsified by: playerone_sdk_wrapper.cpp:230 `i < count` becomes `<=` (one more attribute read than controls);
+// :243 and :251 the gain and offset writable flags assign true (read-only controls read writable); :244, :245, :252,
+// :253 the gain and offset limits assign 42; :247 the gain auto flag assigns true; :251 `== POA_TRUE` becomes `!=`
+// (a writable offset reads read-only); :268 has_cooler_power assigns false.
+TEST_CASE("Player One camera wrapper reports the gain and offset limits and flags as the camera sets them",
+          "[playerone][camera-c-api]") {
+    fake::reset();
+    auto& camera = add_camera();
+    auto& gain = camera.controls.front().attributes;
+    REQUIRE(gain.configID == POA_GAIN);
+    gain.isWritable = POA_FALSE;
+    gain.isSupportAuto = POA_FALSE;
+    camera.controls.push_back(int_control(POA_OFFSET, 0, 100, 10));
+    camera.controls.back().attributes.isWritable = POA_FALSE;
+    auto& wrapper = PlayerOneSDKWrapper::instance();
+    OpenCamera opened(wrapper);
+    wrapper.init_camera(kCameraId);
+
+    auto caps = wrapper.probe_config_caps(kCameraId);
+    CHECK(fake::state().count("POAGetConfigAttributes") == camera.controls.size());
+    CHECK(caps.has_gain);
+    CHECK_FALSE(caps.gain_writable);
+    CHECK(caps.gain_min == 0);
+    CHECK(caps.gain_max == 250);
+    CHECK_FALSE(caps.gain_supports_auto);
+    CHECK(caps.has_offset);
+    CHECK_FALSE(caps.offset_writable);
+    CHECK(caps.offset_min == 0);
+    CHECK(caps.offset_max == 100);
+    CHECK_FALSE(caps.has_cooler_power);
+
+    camera.controls.back().attributes.isWritable = POA_TRUE;
+    camera.controls.push_back(int_control(POA_COOLER_POWER, 0, 100, 35));
+    caps = wrapper.probe_config_caps(kCameraId);
+    CHECK(caps.offset_writable);
+    CHECK(caps.has_cooler_power);
+}
