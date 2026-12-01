@@ -2007,6 +2007,27 @@ std::string first_command(PtyIoptronMount& mount) {
 
 }  // namespace
 
+TEST_CASE("iOptron teardown releases the mount and warns when its disconnect notification throws",
+          "[ioptron][telescope][unit][fake][disconnect]") {
+    FakeTaskClock clock;
+    PtyIoptronMount mount;
+    auto driver = link_driver(serial_endpoint(mount.slave_path()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    int warnings = 0;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto level, std::string_view message) {
+        if (message == "Disconnected from mount") {
+            throw std::runtime_error("the sink refused the disconnect notification");
+        }
+        if (level == alpacacore::logging::LogLevel::Warn && message == "Error disconnecting mount during destruction") {
+            ++warnings;
+        }
+    });
+    driver.reset();
+    CHECK(warnings == 1);
+    CHECK_FALSE(io::iOptronProtocolWrapper::instance().is_connected());
+}
+
 TEST_CASE("iOptron reconnect stops a GOTO that may have been accepted before the cable was pulled",
           "[ioptron][telescope][unit][fake][goto-reply-relink]") {
     enum class Pull { Target, Goto, Confirmation };
