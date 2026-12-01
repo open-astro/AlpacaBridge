@@ -36,6 +36,7 @@
 
 #include "catch2_compat.h"
 #include "device_location_test_dir.h"
+#include "driver_rig.h"
 #include "fake_ioptron_mount.h"
 
 namespace {
@@ -220,6 +221,40 @@ struct SweepEnvironment {
 };
 
 }  // namespace
+
+TEST_CASE("iOptron auto-detection distinguishes an empty scan from an invalid mount index",
+          "[ioptron][telescope][location]") {
+    std::vector<ioptron::iOptronPortInfo> ports;
+    std::vector<ioptron::iOptronNetworkHostInfo> hosts;
+    ioptron::iOptronScanHooks hooks;
+    hooks.enumerate_ports = [&] { return ports; };
+    hooks.enumerate_hosts = [&] { return hosts; };
+    SweepEnvironment env(std::move(hooks));
+
+    alpacacore::test::require_alpaca_error([] { (void)ioptron::create_ioptron_telescope_deferred(0, {}); },
+                                           alpacacore::AlpacaError::InvalidValue);
+    std::string message;
+    const int failure = alpacacore::AlpacaError::DriverException;
+    CHECK(alpacacore::test::error_code_of([] { (void)ioptron::resolve_ioptron_serial_auto(0); }, &message) == failure);
+    CHECK(message == "No iOptron mount found on any serial port.");
+    CHECK(alpacacore::test::error_code_of([] { (void)ioptron::resolve_ioptron_network_auto(0); }, &message) == failure);
+    CHECK(message.starts_with("No iOptron mount found on the local network."));
+
+    ports.push_back({"/dev/fake-ioptron", "mount", "0012"});
+    hosts.push_back({"127.0.0.1", 8899, "0012"});
+    for (const int index : {-1, 1}) {
+        CAPTURE(index);
+        const std::string prefix = "Mount index " + std::to_string(index) + " out of range (found 1 mount(s)";
+        CHECK(alpacacore::test::error_code_of([&] { (void)ioptron::resolve_ioptron_serial_auto(index); }, &message) ==
+              failure);
+        CHECK(message == prefix + ")");
+        CHECK(alpacacore::test::error_code_of([&] { (void)ioptron::resolve_ioptron_network_auto(index); }, &message) ==
+              failure);
+        CHECK(message == prefix + " on network)");
+    }
+    CHECK(ioptron::resolve_ioptron_serial_auto(0).port_path == ports.front().port_path);
+    CHECK(ioptron::resolve_ioptron_network_auto(0).tcp_port == hosts.front().tcp_port);
+}
 
 TEST_CASE("iOptron network sweep - known addresses then gateway then subnet find a loopback mount once",
           "[ioptron][telescope][unit]") {
