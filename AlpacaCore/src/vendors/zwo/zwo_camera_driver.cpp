@@ -310,6 +310,7 @@ public:
                 start_y_ = 0;
                 num_x_ = max_width;
                 num_y_ = max_height;
+                format_needs_restore_ = false;
                 roi_width_effective_ = roi_width;
                 roi_height_effective_ = roi_height;
                 roi_crop_x_ = 0;
@@ -852,7 +853,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
-            if (!is_roi_valid_locked(num_x_, num_y_, start_x_, start_y_)) {
+            if (!valid_roi_size_locked(num_x_, num_y_, start_x_, start_y_)) {
                 throw AlpacaException("ROI is not valid for exposure", AlpacaError::InvalidValue);
             }
             if (!camera_id_.has_value()) {
@@ -1108,8 +1109,9 @@ private:
             write_format();
         }
         dev_.set_control_value(request.camera_id, ZWOControlType::Exposure, request.exposure_us, false);
-        if (slow_clock || format_clock_slow_.load()) {
+        if (slow_clock || format_clock_slow_.load() || format_needs_restore_.load()) {
             write_format();
+            format_needs_restore_ = false;
         }
         format_clock_slow_ = slow_clock;
         c.exposure_started();
@@ -1296,6 +1298,8 @@ private:
     // Whether the last frame-format write ran at the slow clock (#2850): the setters' writes are fast (#2417), the
     // exposure body's rewrite follows its exposure.
     std::atomic<bool> format_clock_slow_{false};
+    // A rejected SDK geometry write can leave a partial window. Reapply the committed frame before the next trigger.
+    std::atomic<bool> format_needs_restore_{false};
     bool sdk_running_{false};  // the body triggered an SDK exposure nothing has stopped yet
 
     // Cleared by the timer after the last pending turn-off, so a fire-and-forget client that never polls
@@ -1561,15 +1565,16 @@ private:
     // Whether the frame fits (#2261): the shared sensor check, then the ZWO alignment (width%8, height%2 after
     // binning) must leave a frame. StartExposure refuses a frame that does not with one ZWO text; a setter only
     // leaves the SDK window as it was.
-    bool is_roi_valid_locked(int width, int height, int start_x, int start_y) const {
+    std::optional<std::pair<int, int>> valid_roi_size_locked(int width, int height, int start_x, int start_y) const {
         if (!camera_info_valid_ ||
             util::frame_sensor_misfit(util::CameraFrame{bin_x_, bin_y_, width, height, start_x, start_y},
                                       camera_info_.max_width / bin_x_, camera_info_.max_height / bin_y_) != nullptr) {
-            return false;
+            return std::nullopt;
         }
         int adjusted_width = 0;
         int adjusted_height = 0;
-        return adjust_roi_size_locked(width, height, adjusted_width, adjusted_height);
+        if (!adjust_roi_size_locked(width, height, bin_x_, adjusted_width, adjusted_height)) return std::nullopt;
+        return std::pair{adjusted_width, adjusted_height};
     }
 
     // Align UP to the SDK divisor (pad), per the ascom-contract.instructions.md "Camera ROI
@@ -1585,7 +1590,7 @@ private:
         return rem == 0 ? value : value + (multiple - rem);
     }
 
-    bool adjust_roi_size_locked(int requested_width, int requested_height, int& adjusted_width,
+    bool adjust_roi_size_locked(int requested_width, int requested_height, int bin, int& adjusted_width,
                                 int& adjusted_height) const {
         if (!camera_info_valid_) {
             return false;
@@ -1594,8 +1599,8 @@ private:
             return false;
         }
 
-        int max_width = camera_info_.max_width / bin_x_;
-        int max_height = camera_info_.max_height / bin_y_;
+        int max_width = camera_info_.max_width / bin;
+        int max_height = camera_info_.max_height / bin;
         if (requested_width > max_width || requested_height > max_height) {
             return false;
         }
@@ -1625,16 +1630,14 @@ private:
     // the SDK window stays on-sensor while still covering the requested
     // region, and record the crop offset so frame_image reads
     // the requested pixels out of the padded buffer (ToupTek approach).
-    void apply_start_pos_locked(int active_camera_id) {
-        int max_width = camera_info_.max_width / bin_x_;
-        int max_height = camera_info_.max_height / bin_y_;
-        int applied_x = std::min(start_x_, std::max(0, max_width - roi_width_effective_));
-        int applied_y = std::min(start_y_, std::max(0, max_height - roi_height_effective_));
-        applied_x = std::max(0, applied_x);
-        applied_y = std::max(0, applied_y);
-        roi_crop_x_ = start_x_ - applied_x;
-        roi_crop_y_ = start_y_ - applied_y;
-        dev_.set_start_pos(active_camera_id, applied_x, applied_y);
+    void apply_start_pos_locked(int camera_id, int start_x, int start_y, int width, int height) {
+        const int max_width = camera_info_.max_width / bin_x_;
+        const int max_height = camera_info_.max_height / bin_y_;
+        const int applied_x = std::clamp(start_x, 0, std::max(0, max_width - width));
+        const int applied_y = std::clamp(start_y, 0, std::max(0, max_height - height));
+        dev_.set_start_pos(camera_id, applied_x, applied_y);
+        roi_crop_x_ = start_x - applied_x;
+        roi_crop_y_ = start_y - applied_y;
     }
 
     // Runs with mutex_ released: the sink writes the stored entry. A failed save never fails the connect.
@@ -1939,18 +1942,20 @@ private:
             bin_x, camera_info_valid_ ? std::span<const int>(camera_info_.supported_bins) : std::span<const int>());
         ensure_frame_geometry_mutable_locked();
         const int active_camera_id = camera_id_.value();
-        bin_x_ = bin_x;
-        bin_y_ = bin_y;
-        int max_width = camera_info_.max_width / bin_x_;
-        int max_height = camera_info_.max_height / bin_y_;
+        const int max_width = camera_info_.max_width / bin_x;
+        const int max_height = camera_info_.max_height / bin_y;
         int width = 0;
         int height = 0;
-        if (!adjust_roi_size_locked(max_width, max_height, width, height)) {
+        if (!adjust_roi_size_locked(max_width, max_height, bin_x, width, height)) {
             throw AlpacaException("ROI size invalid for binning", AlpacaError::InvalidValue);
         }
         shorten_exposure_register(active_camera_id, control_caps_);
-        dev_.set_roi_format(active_camera_id, width, height, bin_x_, image_type_);
+        format_needs_restore_ = true;
+        dev_.set_roi_format(active_camera_id, width, height, bin_x, image_type_);
         dev_.set_start_pos(active_camera_id, 0, 0);
+        format_needs_restore_ = false;
+        bin_x_ = bin_x;
+        bin_y_ = bin_y;
         num_x_ = max_width;
         num_y_ = max_height;
         roi_width_effective_ = width;
@@ -1981,21 +1986,9 @@ private:
         const int height = height_opt.value_or(num_y_);
         util::check_frame_size(width);
         util::check_frame_size(height);
-        int adjusted_width = 0;
-        int adjusted_height = 0;
-        bool valid = adjust_roi_size_locked(width, height, adjusted_width, adjusted_height);
+        apply_roi_if_valid_locked(active_camera_id, width, height, start_x_, start_y_, true);
         num_x_ = width;
         num_y_ = height;
-        if (valid && is_roi_valid_locked(width, height, start_x_, start_y_)) {
-            roi_width_effective_ = adjusted_width;
-            roi_height_effective_ = adjusted_height;
-            shorten_exposure_register(active_camera_id, control_caps_);
-            dev_.set_roi_format(active_camera_id, adjusted_width, adjusted_height, bin_x_, image_type_);
-            // The padded size may change how far the applied start must be
-            // shifted to keep the SDK window on-sensor — re-apply it so the
-            // crop offset stays consistent with the new effective size.
-            apply_start_pos_locked(active_camera_id);
-        }
         session_.discard_image();
     }
 
@@ -2014,13 +2007,27 @@ private:
         const int start_y = start_y_opt.value_or(start_y_);
         util::check_frame_start(start_x);
         util::check_frame_start(start_y);
-        bool valid = is_roi_valid_locked(num_x_, num_y_, start_x, start_y);
+        apply_roi_if_valid_locked(active_camera_id, num_x_, num_y_, start_x, start_y, false);
         start_x_ = start_x;
         start_y_ = start_y;
-        if (valid) {
-            apply_start_pos_locked(active_camera_id);
-        }
         session_.discard_image();
+    }
+
+    void apply_roi_if_valid_locked(int camera_id, int width, int height, int start_x, int start_y, bool size_changed) {
+        const auto size = valid_roi_size_locked(width, height, start_x, start_y);
+        if (!size) return;
+        const auto [effective_width, effective_height] = *size;
+        const bool write_size = size_changed || format_needs_restore_ || effective_width != roi_width_effective_ ||
+                                effective_height != roi_height_effective_;
+        format_needs_restore_ = true;
+        if (write_size) {
+            shorten_exposure_register(camera_id, control_caps_);
+            dev_.set_roi_format(camera_id, effective_width, effective_height, bin_x_, image_type_);
+        }
+        apply_start_pos_locked(camera_id, start_x, start_y, effective_width, effective_height);
+        roi_width_effective_ = effective_width;
+        roi_height_effective_ = effective_height;
+        format_needs_restore_ = false;
     }
 
     std::size_t image_buffer_size(const ExposureFrame& frame) const {

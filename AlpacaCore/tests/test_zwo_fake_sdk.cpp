@@ -62,6 +62,74 @@ std::vector<std::uint8_t> make_raw16_frame(int width, int height) {
 
 }  // namespace
 
+TEST_CASE("ZWO camera - a rejected bin change leaves the reported bin and frame consistent with the SDK",
+          "[zwo][camera][unit][roi]") {
+    FakeZWOSDK sdk;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    const int width = camera->get_num_x();
+    const int height = camera->get_num_y();
+    SECTION("the advertised bin leaves less than one aligned width") {
+        alpacacore::test::require_alpaca_error([&] { camera->set_bin_x(4); }, alpacacore::AlpacaError::InvalidValue);
+    }
+    SECTION("the exposure-register write fails before the format write") {
+        sdk.fail_exposure_register_write = true;
+        alpacacore::test::require_alpaca_error([&] { camera->set_bin_y(2); }, alpacacore::AlpacaError::DriverException);
+    }
+    SECTION("the SDK refuses the format write") {
+        sdk.before_call = [](const std::string& call) {
+            if (call == "set_roi_format")
+                throw alpacacore::AlpacaException("format refused", alpacacore::AlpacaError::DriverException);
+        };
+        alpacacore::test::require_alpaca_error([&] { camera->set_bin_x(2); }, alpacacore::AlpacaError::DriverException);
+        sdk.before_call = {};
+    }
+    CHECK(camera->get_bin_x() == sdk.raw_get_roi_format(sdk.camera.camera_id).bin);
+    CHECK(camera->get_bin_y() == 1);
+    CHECK(camera->get_num_x() == width);
+    CHECK(camera->get_num_y() == height);
+}
+
+TEST_CASE("ZWO camera - the first short exposure after a partial frame change uses the last accepted SDK window",
+          "[zwo][camera][unit][roi]") {
+    FakeZWOSDK sdk;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    camera->set_num_x(8);
+    camera->set_num_y(4);
+    camera->set_start_x(8);
+    camera->set_start_y(4);
+    sdk.before_call = [](const std::string& call) {
+        if (call == "set_start_pos")
+            throw alpacacore::AlpacaException("position refused", AlpacaError::DriverException);
+    };
+    SECTION("the new bin format was already written") {
+        alpacacore::test::require_alpaca_error([&] { camera->set_bin_y(2); }, AlpacaError::DriverException);
+        REQUIRE(sdk.raw_get_roi_format(sdk.camera.camera_id).bin == 2);
+    }
+    SECTION("the new frame height was already written") {
+        alpacacore::test::require_alpaca_error([&] { camera->set_num_y(2); }, AlpacaError::DriverException);
+        REQUIRE(sdk.raw_get_roi_format(sdk.camera.camera_id).height == 2);
+    }
+    SECTION("the position change alone was refused") {
+        alpacacore::test::require_alpaca_error([&] { camera->set_start_x(0); }, AlpacaError::DriverException);
+    }
+    sdk.before_call = {};
+    CHECK(camera->get_bin_y() == 1);
+    CHECK(camera->get_num_y() == 4);
+    CHECK(camera->get_start_x() == 8);
+    camera->start_exposure(0.01, true);
+    REQUIRE(alpacacore::test::wait_exposure_end(*camera));
+    REQUIRE(camera->get_image_ready());
+    const auto format = sdk.raw_get_roi_format(sdk.camera.camera_id);
+    CHECK(format.bin == 1);
+    CHECK(format.width == 8);
+    CHECK(format.height == 4);
+    const auto start = sdk.raw_get_start_pos(sdk.camera.camera_id);
+    CHECK(start.start_x == 8);
+    CHECK(start.start_y == 4);
+}
+
 TEST_CASE("ZWO USB Limit defaults clamp and only real connects write", "[zwo][camera][unit][usb-bandwidth]") {
     FakeZWOSDK sdk;
     long expected = 40;
