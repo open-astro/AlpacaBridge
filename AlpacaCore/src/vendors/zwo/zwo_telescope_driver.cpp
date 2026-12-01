@@ -236,12 +236,19 @@ public:
           pending_site_elevation_(site_elevation_m),
           sync_time_on_connect_(sync_time_on_connect.value_or(true)) {}
 
+    enum class CloseTarget { Driver, Transport };
+
     // Both the driver's destructor and the deferred transport close are best effort, with the original cause logged.
-    template <typename Close>
-    static void close_and_warn(const char* context, Close&& close) {
+    void close_and_warn(CloseTarget target) {
         try {
-            close();
+            if (target == CloseTarget::Driver) {
+                set_connected(false);
+            } else {
+                protocol_.disconnect();
+            }
         } catch (const std::exception& e) {
+            const char* context =
+                target == CloseTarget::Driver ? "Error while disconnecting ZWO mount driver: " : "Disconnect failed: ";
             ALPACA_LOG_WARN("ZWO", std::string(context) + e.what());
         }
     }
@@ -251,7 +258,7 @@ public:
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
         if (connected_.load()) {
-            close_and_warn("Error while disconnecting ZWO mount driver: ", [this] { set_connected(false); });
+            close_and_warn(CloseTarget::Driver);
         }
         // Join EVERY background body before members are destroyed, under
         // transition_mutex_ like the other reapers (failure 0011): the GOTO
@@ -416,7 +423,7 @@ public:
                 stop_poll_thread();
                 stop_verify_slot_.cancel_all_and_join();  // after the poll, whose bounds may start it (#2966)
                 stop_pulse_drain();
-                close_and_warn("Disconnect failed: ", [this] { protocol_.disconnect(); });
+                close_and_warn(CloseTarget::Transport);
             });
             return;
         }
