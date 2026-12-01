@@ -157,6 +157,7 @@ TEST_CASE("iOptron Telescope Driver - Target Range Validation", "[ioptron][teles
     require_alpaca_error([&]() { driver->pulse_guide(0, -1); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->pulse_guide(0, 100000); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("iOptron Telescope Driver - Axis Rate Ranges", "[ioptron][telescope][unit]") {
@@ -4636,6 +4637,40 @@ std::string slewing_failure(alpacacore::TelescopeDriver& driver) {
 }
 
 }  // namespace
+
+TEST_CASE("iOptron reports a failed Unpark or post-abort tracking write while keeping a healthy link",
+          "[ioptron][telescope][unit][fake][command-write-error]") {
+    FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = io::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    std::string message;
+    SECTION("an Unpark write reaches no mount") {
+        alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& cmd) { return cmd == ":MP0#"; });
+        fault.arm();
+        CHECK(alpacacore::test::error_code_of([&] { driver->unpark(); }, &message) == AlpacaError::DriverException);
+        CHECK(message.find("Failed to unpark mount") != std::string::npos);
+        CHECK(fault.failed() == 1);
+        CHECK(mount.count(":MP0#") == 0);
+    }
+    SECTION("AbortSlew stops a jog then fails to restore the tracking state written during it") {
+        driver->move_axis(0, driver->get_axis_rate_range(0).first);
+        driver->set_tracking(false);
+        const int writes = mount.count(":ST0#");
+        alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& cmd) { return cmd == ":ST0#"; });
+        fault.arm();
+        CHECK(alpacacore::test::error_code_of([&] { driver->abort_slew(); }, &message) == AlpacaError::DriverException);
+        CHECK(message.find("stopped the mount but could not restore Tracking") != std::string::npos);
+        CHECK(fault.failed() == 1);
+        CHECK(mount.count(":Q#") == 1);
+        CHECK(mount.count(":ST0#") == writes);
+    }
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
 
 TEST_CASE("iOptron AbortSlew keeps a refused stop verifier visible to Slewing until reconnect",
           "[ioptron][telescope][unit][fake][stop-verify-spawn]") {
