@@ -380,6 +380,10 @@ const std::vector<ConformuHost> kHosts = {
      "ALPACACORE_ENABLE_REMOTEALPACA",
      "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca ObservingConditions device, in process)",
      [] { return true; }, driver_of(cu::make_remotealpaca_observingconditions)},
+    {"remotealpaca", "safetymonitor", "fake_http_client.h", alpacacore::DeviceType::SafetyMonitor, "remotealpaca-fake",
+     "Remote Alpaca SafetyMonitor (fake upstream, test only)", "ALPACACORE_ENABLE_REMOTEALPACA",
+     "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca SafetyMonitor device, in process)",
+     [] { return true; }, driver_of(cu::make_remotealpaca_safetymonitor)},
 #endif
 #ifdef FAKE_CONFORMU_WEEWX
     {"weewx", "observingconditions", "fake_http_client.h", alpacacore::DeviceType::ObservingConditions, "weewx-fake",
