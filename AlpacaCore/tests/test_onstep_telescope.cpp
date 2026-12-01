@@ -5190,13 +5190,22 @@ TEST_CASE("OnStep Telescope Driver - site and time writes are refused while a GO
     CHECK_NOTHROW(rig.driver->set_site_latitude(40.0));
 }
 
-TEST_CASE("OnStep Telescope Driver - MoveAxis at rate 0 is allowed while parked",
+TEST_CASE("OnStep Telescope Driver - MoveAxis sends both stops for the requested axis before reporting parked",
           "[onstep][telescope][unit][goto-safety]") {
     BoundedOnStep rig;
     rig.mount->set_status("nNPEW180#");  // parked
     rig.poll_after(std::chrono::seconds(1));
-    CHECK_NOTHROW(rig.driver->move_axis(0, 0.0));
-    CHECK_NOTHROW(rig.driver->move_axis(1, 0.0));
+    rig.mount->clear_log();
+    require_alpaca_error([&] { rig.driver->move_axis(0, 0.0); }, alpacacore::AlpacaError::InvalidWhileParked);
+    CHECK(rig.mount->count(":Qe#") == 1);
+    CHECK(rig.mount->count(":Qw#") == 1);
+    CHECK(rig.mount->count(":Qn#") == 0);
+    CHECK(rig.mount->count(":Qs#") == 0);
+    require_alpaca_error([&] { rig.driver->move_axis(1, 0.0); }, alpacacore::AlpacaError::InvalidWhileParked);
+    CHECK(rig.mount->count(":Qe#") == 1);
+    CHECK(rig.mount->count(":Qw#") == 1);
+    CHECK(rig.mount->count(":Qn#") == 1);
+    CHECK(rig.mount->count(":Qs#") == 1);
     require_alpaca_error([&] { rig.driver->move_axis(0, 1.0); }, alpacacore::AlpacaError::InvalidWhileParked);
     CHECK(rig.driver->get_at_park());
 }
