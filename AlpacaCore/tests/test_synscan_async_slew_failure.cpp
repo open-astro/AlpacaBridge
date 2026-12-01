@@ -3751,3 +3751,63 @@ TEST_CASE("SynScan disconnect - stop verification and the Park sample leave the 
     CHECK(extra_sends.load() == 0);
     CHECK_FALSE(driver->get_connected());
 }
+
+TEST_CASE("SynScan MoveAxis - renewing after the old cap's final sample keeps the replacement jog",
+          "[synscan][telescope][goto-safety]") {
+    ReplyStampClock clock;
+    auto handset = make_handset(clock.inner);
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    alpacacore::test::Latch verdict;
+    std::atomic<std::thread::id> original{};
+    std::atomic<bool> sent_stop{false};
+    std::atomic<int> positions{0};
+    std::atomic<int> stamps_to_verdict{0};
+    std::atomic<bool> at_verdict{false};
+    std::atomic<bool> old_done{false};
+    clock.on_stamp = [&] {
+        if (std::this_thread::get_id() == original.load() && stamps_to_verdict.load() > 0 && --stamps_to_verdict == 0) {
+            at_verdict = true;
+            verdict.block();
+        }
+    };
+    SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& cmd) {
+        if (std::this_thread::get_id() != original.load()) return false;
+        if (is_variable_rate_command(cmd, kDecMotor) && is_zero_rate_command(cmd)) sent_stop = true;
+        if (sent_stop && cmd == "e" && ++positions == 2) {
+            // The second still position gets its timestamp. The verifier then stamps its verdict, after its
+            // cancellation check and before the old cap can take the driver mutex to publish the result.
+            stamps_to_verdict = 2;
+        }
+        return false;
+    });
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        const bool old = original.load() == std::thread::id{};
+        return std::thread([&, old, body = std::move(body)] {
+            if (old) original = std::this_thread::get_id();
+            body();
+            if (old) old_done = true;
+        });
+    });
+    observe.arm();
+    driver->move_axis(1, 1.0);
+    REQUIRE(wait_until(
+        [&] {
+            if (at_verdict.load()) return true;
+            if (clock.inner.wait_for_waiter_thread(original.load(), 10ms)) {
+                clock.inner.advance(500ms);
+                clock.inner.wait_for_woken_settled(10ms);
+            }
+            return at_verdict.load();
+        },
+        10s));
+    driver->move_axis(1, 2.0);
+    verdict.release();
+    REQUIRE(wait_until([&] { return old_done.load(); }, 5s));
+    CHECK(read_slewing(*driver) == SlewingRead::True);
+    alpacacore::test::call_stepping(clock.inner, [&] { driver->abort_slew(); });
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    driver->set_connected(false);
+}
