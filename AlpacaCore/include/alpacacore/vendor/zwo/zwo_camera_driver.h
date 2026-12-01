@@ -113,7 +113,7 @@ struct ZwoCameraBinding {
     std::optional<std::int64_t> usb_bandwidth;
 };
 
-/// Every connected camera with its serial (opens each one briefly).
+/// List every camera. Only the named model is opened to read its serial, or every model when the filter is empty.
 std::vector<ZwoEnumeratedCamera> enumerate_zwo_cameras(const std::string& only_model_name = {});
 
 /// Create a camera driver for a config entry. See ZwoCameraBinding.
