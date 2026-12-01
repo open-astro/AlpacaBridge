@@ -240,11 +240,17 @@ alpacacore::test::FakeMountServer::Responder responder(const std::shared_ptr<Lan
                 }
                 return hex24(ra) + "," + hex24(st->dec_raw.load()) + "#";
             }
+            case 's':
             case 'r': {
-                // "r" + 6 hex + "00" + "," + 6 hex + "00"
+                // Coordinate commands carry two 24-bit encoder values with a trailing 00 byte each.
                 if (chunk.size() < 18) return "";
                 const uint32_t ra = static_cast<uint32_t>(std::strtoul(chunk.substr(1, 6).c_str(), nullptr, 16));
                 const uint32_t dec = static_cast<uint32_t>(std::strtoul(chunk.substr(10, 6).c_str(), nullptr, 16));
+                if (chunk[0] == 's') {
+                    st->ra_raw.store(ra);
+                    st->dec_raw.store(dec);
+                    return "#";
+                }
                 const int ordinal = st->goto_count.fetch_add(1) + 1;
                 if (st->hold_e_after_goto.load()) st->hold_e_at.store(st->position_reads.load() + 2);
                 st->set_ra_motor(kSiderealArcsecPerSec, false);  // a GOTO lands tracking
@@ -862,6 +868,45 @@ double ra_error_at_phase_09(alpacacore::test::FakeTaskClock& clock, alpacacore::
     advance_idle(clock, std::chrono::milliseconds(2100));
     advance_to_sawtooth_phase(clock, st, 0.9);
     return ra_error_arcsec(driver, kTargetRa);
+}
+
+TEST_CASE("Fake SynScan landing handset - Sync assigns both coordinates without starting a GOTO",
+          "[synscan][telescope][fake][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    const auto send = responder(st);
+    CHECK(send("s12345600,65432100") == "#");
+    CHECK(send("e") == "12345600,65432100#");
+    CHECK(st->goto_count.load() == 0);
+}
+
+TEST_CASE("SynScan GOTO landing - Sync moves the RA reference used on either side of a handset tick",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->sawtooth_epoch.store(st->now().time_since_epoch().count());
+    st->sawtooth.store(true);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); });
+
+    constexpr double synced_ra = kTargetRa + 1.0 / 60.0;
+    driver->sync_to_coordinates(synced_ra, kTargetDec);
+    // The sync write-through lasts ten seconds. After it expires, a fresh sample uses the new top of the RA ramp.
+    advance_idle(clock, std::chrono::milliseconds(10500));
+    const auto epoch = st->sawtooth_epoch.load();
+    for (const auto& [shift_ms, phase] : {std::pair{150, 0.96}, std::pair{-150, 0.04}}) {
+        st->sawtooth_epoch.store(epoch + Clock::duration(std::chrono::milliseconds(shift_ms)).count());
+        advance_to_sawtooth_phase(clock, *st, phase);
+        CHECK(ra_error_arcsec(*driver, synced_ra) < 5.0);
+    }
+    CHECK(st->goto_count.load() == 1);
+    driver->set_connected(false);
 }
 
 TEST_CASE("SynScan GOTO landing - a tracking write, a time write and a reconnect drop the sawtooth anchor (#1030)",
