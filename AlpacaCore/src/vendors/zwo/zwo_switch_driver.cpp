@@ -385,7 +385,7 @@ public:
                     throw;
                 }
                 // The camera is gone: a lost link, not a failed read for the link-health count.
-                note_loss_locked(e);
+                lose_link_locked(HeaterLoss::Removed, e.what());
                 fresh.closed = true;
                 return fresh;
             }
@@ -428,7 +428,7 @@ public:
                 if (!util::is_link_loss(e)) {
                     throw;
                 }
-                note_loss_locked(e);
+                lose_link_locked(HeaterLoss::Removed, e.what());
                 throw_not_connected();
             }
         }
@@ -506,50 +506,38 @@ private:
     // reopens on its own; the camera binding is forgotten by the Disconnect or Connect that follows. Caller holds
     // io_mutex_, so a Connect or Disconnect cannot interleave; one that already published disconnected wins. No loss
     // stamp: a heater times no motion (#521).
-    void note_loss_locked(const std::exception& e) const {
+    enum class HeaterLoss { Removed, Stale };
+
+    // Both loss paths hold io_mutex_. Commit the verdict under the same state lock that Disconnect uses to
+    // clear it. A loss from before an explicit disconnect must never become the reason for a later connection.
+    void lose_link_locked(HeaterLoss loss, std::string_view detail) const {
         std::string label;
         {
-            // Checked under mutex_, where a Disconnect publishes false and clears the reason: a loss that lost that
-            // race must not write a reason after the Disconnect cleared it (rule 5).
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!connected_.load()) {
-                return;
-            }
+            if (!connected_.load()) return;
             label = unit_label_locked();
-            lost_reason_ = label + ": the camera was removed from USB; Connect again when it is back";
+            if (loss == HeaterLoss::Removed) {
+                lost_reason_ = label + ": the camera was removed from USB; Connect again when it is back";
+            } else {
+                lost_reason_ = label + ": the heater did not answer for " +
+                               std::to_string(util::kLinkStalenessBound.count()) + " s (" + printable(std::string(detail)) +
+                               "); Connect again when it answers";
+            }
             connected_.store(false);
         }
-        open_link_ = 0;  // retired by the table: nothing left to close
-        ALPACA_LOG_WARN("ZWO", label + " lost (" + printable(e.what()) + ")");
+        if (loss == HeaterLoss::Removed) {
+            open_link_ = 0;  // the shared open table already retired this camera
+            ALPACA_LOG_WARN("ZWO", label + " lost (" + printable(std::string(detail)) + ")");
+        } else {
+            ALPACA_LOG_WARN("ZWO", label + " lost: heater read fault stood for " +
+                                       std::to_string(util::kLinkStalenessBound.count()) + " s");
+            release_open_locked(true);  // the camera may still answer; close just the heater's open
+        }
     }
 
-    // Decision 0009 rule 2(b): a heater read fault that has stood past util::kLinkStalenessBound on the task clock,
-    // with no good read since it latched, is a lost link (rule 3): Connected false, members NotConnected, DeviceState
-    // empty, this switch's open closed, the reason kept for get_link_fault() until the next Connect or Disconnect,
-    // one WARN. Caller holds io_mutex_ (no device call is in flight), so a Connect cannot interleave; a Connect
-    // since the failed read reset the cache, so its fault is not stale. The camera driver's open is not touched:
-    // the camera may still answer.
+    // A Connect that won io_mutex_ reset the cache, so its fault cannot be stale.
     void lose_link_if_fault_stale_locked() const {
-        const std::string fault = status_cache_.fault();
-        if (!status_cache_.fault_stale()) {
-            return;
-        }
-        std::string label;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (!connected_.load()) {
-                return;
-            }
-            label = unit_label_locked();
-            lost_reason_ = label + ": the heater did not answer for " +
-                           std::to_string(util::kLinkStalenessBound.count()) + " s (" + printable(fault) +
-                           "); Connect again when it answers";
-            connected_.store(false);
-        }
-        ALPACA_LOG_WARN("ZWO", label + " lost: heater read fault stood for " +
-                                   std::to_string(util::kLinkStalenessBound.count()) + " s");
-        // Best effort: the loss stands whatever the close does.
-        release_open_locked(true);
+        if (status_cache_.fault_stale()) lose_link_locked(HeaterLoss::Stale, status_cache_.fault());
     }
 
     // Caller holds mutex_.
