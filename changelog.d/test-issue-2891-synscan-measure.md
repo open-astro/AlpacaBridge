@@ -4,6 +4,8 @@
 
 - Check both position getters after a successful Park if its final measurement fails.
 
+- Verify landing corrections on both pier sides and the motor directions reported by the fake handset.
+
 ### Changed
 
 - Reuse the probe log buffer when SynScan serial discovery finds a handset.
