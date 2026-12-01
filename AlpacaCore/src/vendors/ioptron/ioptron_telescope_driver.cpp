@@ -1286,8 +1286,8 @@ public:
     int get_destination_side_of_pier(double ra, double dec) const override {
         util::check_destination_side_of_pier_arguments(ra, dec);
         return serve_cached_or_refill([&] { return site_info_valid_; },
-                                      [&] {
-                                          if (!site_info_valid_) {
+                                      [&](bool cached) {
+                                          if (!cached) {
                                               // A failed site read is "the site is not known", as for MoveAxis
                                               // (#2770): refused, never guessed from the pier digit (#2764).
                                               try {
@@ -1353,12 +1353,10 @@ public:
     }
     
     double get_sidereal_time() const override {
-        return serve_cached_or_refill([&] { return site_info_fresh_locked(); },
-                                      [&] {
-                                          ensure_site_info_cached_locked();
-                                          auto utc_now = current_utc_time_locked();
-                                          return util::local_sidereal_hours(utc_now, site_longitude_cached_);
-                                      });
+        return read_site_member([&] {
+            auto utc_now = current_utc_time_locked();
+            return util::local_sidereal_hours(utc_now, site_longitude_cached_);
+        });
     }
     
     double get_site_elevation() const override {
@@ -1381,11 +1379,7 @@ public:
     }
     
     double get_site_latitude() const override {
-        return serve_cached_or_refill([&] { return site_info_fresh_locked(); },
-                                      [&] {
-                                          ensure_site_info_cached_locked();
-                                          return site_latitude_cached_;
-                                      });
+        return read_site_member([&] { return site_latitude_cached_; });
     }
 
     void set_site_latitude(double latitude) override {
@@ -1419,11 +1413,7 @@ public:
     }
 
     double get_site_longitude() const override {
-        return serve_cached_or_refill([&] { return site_info_fresh_locked(); },
-                                      [&] {
-                                          ensure_site_info_cached_locked();
-                                          return site_longitude_cached_;
-                                      });
+        return read_site_member([&] { return site_longitude_cached_; });
     }
 
     void set_site_longitude(double longitude) override {
@@ -2516,25 +2506,11 @@ private:
         throw_if_link_lost();
     }
 
-    // Signalled by a refill helper that, under the state lock alone, finds the cache it would serve was never
-    // primed or was invalidated: serve_cached_or_refill() runs the body again under the operation lock. Not an
-    // std::exception on purpose, so no catch on the way back mistakes it for a failed exchange.
-    struct RefillNeedsOperationLock {};
-
-    // Decision 0016 rule 1 (#1829), for the site members (SiderealTime, SiteLatitude, SiteLongitude and
-    // DestinationSideOfPier, #2491 rule 9: the site is not part of the polled frame): a getter served from the site
-    // cache takes the state lock alone and answers when its cache is fresh (primed at connect, 30 s grace, then its 60
-    // s TTL), so it never waits behind a command, the clock-sync body or another getter's refill on the wire. Only when
-    // the cache has lapsed does it take the operation lock and run `body` under both locks,
-    // where the refill reaches the mount. `fresh` and `body` run under mutex_; `fresh` true must mean `body` reaches no
-    // wire: the refill helpers return early on the same predicates. A latched fault is refused under the state lock,
-    // before any wait on the operation lock (#2677). The check and the refill read the clock
-    // separately, so the TTL can lapse between the two. A refill reached that way serves a primed cache as it stands,
-    // and when the cache it would serve was never primed or was invalidated it signals RefillNeedsOperationLock instead
-    // of reaching the wire: the body is then run again under both locks (serve_as_is_locked()). A body signals before
-    // it writes any state, because the second run repeats everything before the signal.
+    // Decide under the state lock whether the site is ready for this read. A cache hit
+    // remains usable throughout the critical section, even if the TTL expires meanwhile.
+    // A miss must acquire the operation lock before it may reach the wire (decision 0016).
     template <typename Fresh, typename Body>
-    std::invoke_result_t<Body&> serve_cached_or_refill(Fresh&& fresh, Body&& body) const {
+    std::invoke_result_t<Body&, bool> serve_cached_or_refill(Fresh&& fresh, Body&& body) const {
         check_connected_before_lock();
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -2548,38 +2524,22 @@ private:
                 throw AlpacaException("iOptron mount communications compromised: " + fault,
                                       AlpacaError::DriverException);
             }
-            if (fresh()) {
-                try {
-                    return body();
-                } catch (const RefillNeedsOperationLock&) {  // NOLINT(bugprone-empty-catch): the body reruns below
-                    // Lapsed between `fresh` and the body's own check, on a read that needs the exchange: the
-                    // body runs again below, under the operation lock.
-                }
-            }
+            if (fresh()) return body(true);
         }
         StateLock lock(lock_gate_);
         check_connected();
-        return body();
+        return body(fresh());
     }
 
-    // Whether a cache can be served without a refill: primed and within the post-connect grace or its TTL. The
-    // refill helpers below return early on the same predicate.
-    //
-    // A refill under the state lock alone comes from serve_cached_or_refill(), whose freshness check passed a
-    // moment earlier on its own clock read; the TTL, hold window or override lapsed in between. A primed cache
-    // is served as it stands (true) and the next read refills it under the operation lock. A cache that was
-    // never primed or was invalidated (a slew, Park, FindHome or SetPark drops it, and a hold window can close on
-    // it) needs the exchange, so the refill signals the template to run the body again under both locks. Under
-    // the operation lock the refill goes ahead (false).
-    bool serve_as_is_locked(bool cache_valid) const {
-        if (lock_gate_.holds_io()) {
-            return false;
-        }
-        if (cache_valid) {
-            return true;
-        }
-        throw RefillNeedsOperationLock{};
+    template <typename Read>
+    std::invoke_result_t<Read&> read_site_member(Read&& read) const {
+        return serve_cached_or_refill([&] { return site_info_fresh_locked(); },
+                                      [&](bool cached) {
+                                          if (!cached) ensure_site_info_cached_locked();
+                                          return read();
+                                      });
     }
+
     bool site_info_fresh_locked() const {
         const auto now = clock_.now();
         return site_info_valid_ && (now < fast_cache_until_ || (now - last_site_info_fetch_) < kSiteInfoCacheTtl);
@@ -4037,9 +3997,9 @@ private:
         }
     }
 
-    void ensure_site_info_cached_locked(bool force_refresh = false) const {
+    void ensure_site_info_cached_locked() const {
         auto now = clock_.now();
-        if (!force_refresh && (site_info_fresh_locked() || serve_as_is_locked(site_info_valid_))) {
+        if (site_info_fresh_locked()) {
             return;
         }
         const Wire protocol = wire();
@@ -4075,7 +4035,7 @@ private:
                                   AlpacaError::DriverException);
         }
     }
-    
+
     struct LocalTimeInfo {
         int offset_minutes = 0;
         bool dst_active = false;
