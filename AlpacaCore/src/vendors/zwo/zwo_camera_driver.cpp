@@ -1402,7 +1402,7 @@ private:
             } else {
                 std::optional<Result> result;
                 sdk_.with_link(camera_id, open_link_.load(), [&] { result.emplace(fn()); });
-                // Every with_link implementation runs its callback synchronously or throws before returning.
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access) -- with_link runs its callback or throws.
                 return std::move(result).value();
             }
         } catch (const std::exception& e) {
