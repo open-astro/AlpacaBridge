@@ -4814,6 +4814,7 @@ TEST_CASE("Bisque a synchronous slew cannot land on a last position read across 
           "[bisque][telescope][slew][taskclock]") {
     alpacacore::test::Latch held;
     ClockedBisque rig;
+    rig.mount.land_on_target = true;
     int pier_reads = 0;  // the fake's server thread alone updates this
     rig.set_edit([&](const std::string& command, const std::string& reply) {
         if (has_text(command, "Pier Side") && ++pier_reads == 2) held.block();
