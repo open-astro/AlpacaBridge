@@ -1980,6 +1980,21 @@ TEST_CASE("ZWO telescope clock - a slew after Unpark is allowed at once and refu
         require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(6.0, 30.0); },
                              AlpacaError::InvalidWhileParked);
     }
+    SECTION("parked while the next status poll is late") {
+        Rig rig;
+        rig.mount.set_park_state(2);
+        rig.connect();
+        rig.advance(250ms);
+        REQUIRE(rig.driver->get_at_park());
+        rig.mount.hold_reply(":GU");
+        rig.clock.advance(250ms);
+        REQUIRE(rig.mount.wait_until_held(kReal));
+        rig.clock.advance(2100ms);
+        require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(6.0, 30.0); },
+                             AlpacaError::InvalidWhileParked);
+        CHECK(rig.mount.count(":MS") == 0);
+        rig.mount.release();
+    }
 }
 
 // ---- #2895: reply, refusal and argument paths of the driver ----------------------------------------------------
