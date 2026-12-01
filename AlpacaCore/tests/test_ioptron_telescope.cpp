@@ -43,6 +43,7 @@
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
 #include "connect_hold_gate.h"
+#include "device_location_test_dir.h"
 #include "driver_rig.h"
 #include "fake_ioptron_mount.h"
 #include "fake_mount_server.h"
@@ -1969,6 +1970,38 @@ std::string first_command(PtyIoptronMount& mount) {
 
 }  // namespace
 
+TEST_CASE("iOptron keeps its resolved serial port after the present node refuses terminal configuration",
+          "[ioptron][telescope][unit][fake][serial]") {
+    alpacacore::test::TempLocationDir store;
+    FakeTaskClock clock;
+    PtyIoptronMount mount;
+    MovablePort port;
+    port.point_at(mount.slave_path());
+    int scans = 0;
+    auto driver = io::create_ioptron_telescope_deferred(
+        0,
+        [&] {
+            ++scans;
+            return serial_endpoint(port.path());
+        },
+        std::nullopt, std::nullopt, std::nullopt, false, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->set_connected(false);
+    port.point_at("/dev/null");
+    std::string failure;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &failure) ==
+          AlpacaError::DriverException);
+    CHECK(contains(failure, port.path()));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(scans == 1);
+    port.point_at(mount.slave_path());
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(scans == 1);
+    driver->set_connected(false);
+}
+
 // Issue #2396 (AB-9): the relink stop survives a Connect that failed on the :Q# itself. The cable is pulled on the
 // first reconnect's :Q#; once the mount is back, the next Connect still sends :Q# first.
 TEST_CASE("iOptron Link - a relink stop that could not be sent is sent by the next Connect",
@@ -1995,6 +2028,38 @@ TEST_CASE("iOptron Link - a relink stop that could not be sent is sent by the ne
     REQUIRE(driver->get_connected());
     CHECK(first_command(second) == ":Q#");
     CHECK(second.model().count(":Q#") == 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron keeps its resolved serial port after the present node refuses terminal configuration",
+          "[ioptron][telescope][unit][fake][serial]") {
+    alpacacore::test::TempLocationDir store;
+    FakeTaskClock clock;
+    PtyIoptronMount mount;
+    MovablePort port;
+    port.point_at(mount.slave_path());
+    int scans = 0;
+    auto driver = io::create_ioptron_telescope_deferred(
+        0,
+        [&] {
+            ++scans;
+            return serial_endpoint(port.path());
+        },
+        std::nullopt, std::nullopt, std::nullopt, false, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->set_connected(false);
+    port.point_at("/dev/null");
+    std::string failure;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &failure) ==
+          AlpacaError::DriverException);
+    CHECK(contains(failure, port.path()));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(scans == 1);
+    port.point_at(mount.slave_path());
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(scans == 1);
     driver->set_connected(false);
 }
 
