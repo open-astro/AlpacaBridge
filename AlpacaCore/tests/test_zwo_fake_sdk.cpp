@@ -62,38 +62,6 @@ std::vector<std::uint8_t> make_raw16_frame(int width, int height) {
 
 }  // namespace
 
-TEST_CASE("ZWO ASI camera - a saved ID preloads readable geometry before the camera connects",
-          "[zwo][camera][unit]") {
-    FakeZWOSDK sdk;
-    // This fake can answer GetCameraPropertyByID only on an already open device.
-    const int id = sdk.camera.camera_id;
-    const auto held = sdk.open_camera_link(id);
-    auto camera = create_zwo_camera(7, id, sdk);
-    CHECK_FALSE(camera->get_connected());
-    CHECK(camera->get_camera_x_size() == sdk.camera.max_width);
-    CHECK(camera->get_camera_y_size() == sdk.camera.max_height);
-    CHECK(sdk.call_count("open_camera") == 1);
-    sdk.close_camera_link(id, held.link);
-}
-
-TEST_CASE("ZWO ASI camera - removal first reported by SDK close allows Disconnect and reopens on retry",
-          "[zwo][camera][unit][link-loss]") {
-    FakeZWOSDK sdk;
-    auto camera = create_zwo_camera(7, sdk.camera.camera_id, sdk);
-    connect_camera(*camera);
-    const int closes = sdk.call_count("close_camera");
-    sdk.before_call = [&](const std::string& name) {
-        if (name == "close_camera") sdk.removed = true;
-    };
-    REQUIRE_NOTHROW(camera->set_connected(false));
-    CHECK_FALSE(camera->get_connected());
-    CHECK(sdk.call_count("close_camera") == closes + 1);
-    sdk.before_call = {};
-    sdk.removed = false;
-    connect_camera(*camera);
-    CHECK(camera->get_camera_x_size() == sdk.camera.max_width);
-}
-
 TEST_CASE("ZWO USB Limit defaults clamp and only real connects write", "[zwo][camera][unit][usb-bandwidth]") {
     FakeZWOSDK sdk;
     long expected = 40;
@@ -169,6 +137,38 @@ TEST_CASE("ZWO connect and setter frame-format writes and the USB Limit write ru
     for (const long us : at_bandwidth) {
         CHECK(us < kSlowClockAboveUs);
     }
+}
+
+TEST_CASE("ZWO ASI camera - a saved ID preloads readable geometry before the camera connects",
+          "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    // This fake can answer GetCameraPropertyByID only on an already open device.
+    const int id = sdk.camera.camera_id;
+    const auto held = sdk.open_camera_link(id);
+    auto camera = create_zwo_camera(7, id, sdk);
+    CHECK_FALSE(camera->get_connected());
+    CHECK(camera->get_camera_x_size() == sdk.camera.max_width);
+    CHECK(camera->get_camera_y_size() == sdk.camera.max_height);
+    CHECK(sdk.call_count("open_camera") == 1);
+    sdk.close_camera_link(id, held.link);
+}
+
+TEST_CASE("ZWO ASI camera - removal first reported by SDK close allows Disconnect and reopens on retry",
+          "[zwo][camera][unit][link-loss]") {
+    FakeZWOSDK sdk;
+    auto camera = create_zwo_camera(7, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    const int closes = sdk.call_count("close_camera");
+    sdk.before_call = [&](const std::string& name) {
+        if (name == "close_camera") sdk.removed = true;
+    };
+    REQUIRE_NOTHROW(camera->set_connected(false));
+    CHECK_FALSE(camera->get_connected());
+    CHECK(sdk.call_count("close_camera") == closes + 1);
+    sdk.before_call = {};
+    sdk.removed = false;
+    connect_camera(*camera);
+    CHECK(camera->get_camera_x_size() == sdk.camera.max_width);
 }
 
 // Issue #2850 (ASI120MM Mini, SDK 1.41 debug log, Raspberry Pi 4): a format written at the fast clock (the short
