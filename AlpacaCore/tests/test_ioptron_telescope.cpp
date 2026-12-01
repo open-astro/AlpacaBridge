@@ -5982,7 +5982,7 @@ TEST_CASE("iOptron unconfirmed GOTO reports a failed status read and whether its
     CHECK(contains(failure, fail_stop ? "the stop could not be sent" : "the mount was sent a stop"));
     CHECK(mount.count(":MS1#") == 1);
     CHECK(mount.count(":MS2#") == 0);
-    CHECK(mount.count(":Q#") == (fail_stop ? 0 : 1));
+    REQUIRE(wait_until([&] { return mount.count(":Q#") == (fail_stop ? 0 : 1); }));
     CHECK(fault.failed() == (fail_stop ? 2 : 1));
     CHECK(driver->get_connected());
     fault.disarm();
