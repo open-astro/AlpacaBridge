@@ -12,6 +12,8 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
+
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -29,6 +31,13 @@ struct SynScanPortInfo {
 };
 
 std::vector<SynScanPortInfo> enumerate_synscan_ports();
+
+/// Test seam for enumerate_synscan_ports(): @p roots is where the scan looks. A default-constructed
+/// value restores the real paths.
+struct SynScanScanHooks {
+    catalog::AttachedDeviceRoots roots;
+};
+void set_synscan_scan_hooks_for_testing(SynScanScanHooks hooks);
 
 /// The USB descriptor tokens of a SynScan mount adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

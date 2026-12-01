@@ -244,6 +244,19 @@ mull-runner-18 --workers 10 --reporters IDE --reporters Elements --report-dir mu
 - Check each survivor by hand before you write a test. In the trial, 21 of 55 were equivalent
   mutants, and 5 `cxx_remove_void_call` survivors were killed by existing cases when the same edit
   was applied by hand (a Mull reporting artifact).
+- A vendor with a library that is not installed (the second trial, Astroasis, needs hidapi): unpack the
+  Debian packages without installing them, point pkg-config at them, and give the runner the library path.
+
+  ```sh
+  mkdir deps && (cd deps && apt-get download libhidapi-dev libhidapi-hidraw0 libhidapi-libusb0)
+  for f in deps/*.deb; do dpkg -x "$f" deps/root; done
+  D=$PWD/deps/root
+  export PKG_CONFIG_PATH=$D/usr/lib/x86_64-linux-gnu/pkgconfig PKG_CONFIG_SYSROOT_DIR=$D
+  # cmake as above with -DALPACACORE_ENABLE_ASTROASIS=ON and "-isystem $D/usr/include" added to CMAKE_CXX_FLAGS
+  LD_LIBRARY_PATH=$D/usr/lib/x86_64-linux-gnu mull-runner-18 --workers 10 \
+      --ld-search-path $D/usr/lib/x86_64-linux-gnu --reporters IDE --reporters Elements \
+      --report-dir mull-report ./alpacacore_tests
+  ```
 
 ## Writing tests
 

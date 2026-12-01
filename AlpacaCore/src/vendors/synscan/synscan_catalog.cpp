@@ -100,8 +100,9 @@ void register_synscan_factory(DeviceCatalog& catalog) {
 
     // The attacheddevices listing (#2312): each serial device's USB identity is the
     // token list its raw-node scan filter matches, read from the wrapper.
-    catalog.add_usb_serial_identity(
-        {DeviceKey{"synscan", DeviceType::Telescope}, vendor::synscan::synscan_usb_tokens(), {}});
+    // One line, after a named key: a two-line aggregate left a line that held only exception cleanup.
+    const DeviceKey key{"synscan", DeviceType::Telescope};
+    catalog.add_usb_serial_identity({key, vendor::synscan::synscan_usb_tokens(), {}});
 }
 
 }  // namespace alpacacore::catalog
