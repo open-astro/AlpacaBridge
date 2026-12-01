@@ -29,6 +29,25 @@ Usage:
 
 --new-baseline prints every survivor of the report as a baseline entry
 with an empty classification and reason, for a new driver's first triage.
+
+Changed lines on all drivers (the workflow's second job):
+    git diff --name-only BASE HEAD | mutation_survivors.py --changed-vendors
+    mutation_survivors.py --changed-lines --report R.json --build-log BUILD.log [--baseline B.json]
+
+--changed-vendors reads changed paths on stdin and prints the matrix rows
+(JSON) for each driver with a changed .cpp or .h under AlpacaCore/src/vendors/,
+from VENDORS below: the one table of each driver's CMake options and the
+Catch2 test spec its mutants run against. A changed driver missing from
+VENDORS exits 2, so a new driver cannot drop out of the run unnoticed.
+
+--changed-lines checks a Mull run that was built with gitDiffRef, so Mull
+mutated only the lines changed since BASE. There is no baseline for this
+mode: every survivor is on a line changed this week and exits 1, unless the
+driver's baseline (optional, the same file and keys as above) accepts it.
+The build log must show that the plugin ran in incremental mode and could
+read the diff, or the run exits 2: without that line a full run, or an
+empty run, would read as a result. A report with no mutants and a good build
+log means no changed line held a mutable expression: exit 0.
 """
 import argparse
 import collections
@@ -41,6 +60,37 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # NoCoverage: no test reaches the mutant, so it survives too.
 SURVIVED = ("Survived", "NoCoverage")
 CLASSIFICATIONS = ("equivalent", "misreport", "skipped-gap")
+# Printed by the Mull 0.39.1 IR frontend for each translation unit it compiles with gitDiffRef set.
+INCREMENTAL = "Incremental testing using Git Diff is enabled"
+# Its messages when it cannot use the diff: the ref did not resolve, the root is not a repository.
+DIFF_ERRORS = ("GitDiffFilter: cannot", "GitDiffReader: cannot", "the incremental testing will be disabled")
+VENDORS_DIR = "AlpacaCore/src/vendors/"
+# Each driver: `options`, the ALPACACORE_ENABLE_ suffixes its build needs; `tests`, the Catch2
+# test spec each mutant runs against. "~[stress]" keeps the catalog and other drivers' cases,
+# which kill mutants too (the WeeWX trial lost 31 kills with "[weewx]" alone), and drops the
+# long timing cases. A driver whose whole binary is slow gets its own tag instead.
+# shortcut: tags were picked from the per-driver case counts, not timed on the runner;
+# move a driver to its tag when its job nears the timeout.
+VENDORS = {
+    "altair": {"options": "TOUPTEK ALTAIR", "tests": "~[stress]"},
+    "astroasis": {"options": "ASTROASIS", "tests": "~[stress]"},
+    "bisque": {"options": "BISQUE", "tests": "~[stress]"},
+    "celestron": {"options": "CELESTRON", "tests": "[celestron]~[stress]"},
+    "gemini": {"options": "GEMINI", "tests": "[gemini]~[stress]"},
+    "gphoto": {"options": "GPHOTO", "tests": "~[stress]"},
+    "ioptron": {"options": "IOPTRON", "tests": "[ioptron]~[stress]"},
+    "onstep": {"options": "ONSTEP", "tests": "[onstep]~[stress]"},
+    "playerone": {"options": "PLAYERONE", "tests": "~[stress]"},
+    "qhy": {"options": "QHY", "tests": "[qhy]~[stress]"},
+    "remotealpaca": {"options": "REMOTEALPACA", "tests": "[remotealpaca]~[stress]"},
+    "skywatcher": {"options": "SKYWATCHER", "tests": "[skywatcher]~[stress]"},
+    "svbony": {"options": "SVBONY", "tests": "~[stress]"},
+    "synscan": {"options": "SYNSCAN", "tests": "[synscan]~[stress]"},
+    "touptek": {"options": "TOUPTEK", "tests": "[touptek]~[stress]"},
+    "wandererastro": {"options": "WANDERERASTRO", "tests": "~[stress]"},
+    "weewx": {"options": "WEEWX", "tests": "~[stress]"},
+    "zwo": {"options": "ZWO", "tests": "[zwo]~[stress]"},
+}
 
 
 def relative(path, root):
@@ -127,6 +177,57 @@ def run(doc, baseline, baseline_label, root=ROOT, out=sys.stdout):
     return 0
 
 
+def changed_vendors(paths):
+    """Matrix rows for the drivers with a changed source file; raises KeyError for one not in VENDORS."""
+    names = set()
+    for path in paths:
+        path = path.strip()
+        if path.startswith(VENDORS_DIR) and path.endswith((".cpp", ".h")) and path.count("/") > 3:
+            names.add(path[len(VENDORS_DIR):].split("/")[0])
+    missing = sorted(names - set(VENDORS))
+    if missing:
+        raise KeyError("drivers missing from VENDORS in scripts/mutation_survivors.py: " + ", ".join(missing))
+    return [dict(VENDORS[n], vendor=n) for n in sorted(names)]
+
+
+def run_changed(doc, log, baseline, baseline_label, root=ROOT, out=sys.stdout):
+    if INCREMENTAL not in log:
+        out.write("ERROR: the build log does not say \"%s\": the Mull plugin did not run, or ran without "
+                  "gitDiffRef/gitProjectRoot, so this would be a full or an empty run\n" % INCREMENTAL)
+        return 2
+    errors = sorted({line.strip() for line in log.splitlines() if any(e in line for e in DIFF_ERRORS)})
+    if errors:
+        out.write("ERROR: the Mull plugin could not use the git diff:\n")
+        for line in errors[:10]:
+            out.write("  " + line + "\n")
+        return 2
+    for e in baseline:
+        if e.get("classification") not in CLASSIFICATIONS or not e.get("reason"):
+            out.write("ERROR: baseline entry %s:%s %s needs a classification (%s) and a reason\n"
+                      % (e.get("file"), e.get("at"), e.get("mutator"), ", ".join(CLASSIFICATIONS)))
+            return 2
+    found = mutants(doc, root) if doc is not None else []
+    if not found:
+        out.write("No mutants: no changed line holds an expression Mull mutates.\n")
+        return 0
+    survived = sum(1 for m in found if m[4] in SURVIVED)
+    killed = len(found) - survived
+    out.write("Changed lines: %d killed of %d (%.1f%%), %d survived\n"
+              % (killed, len(found), 100.0 * killed / len(found), survived))
+    new, _ = compare(found, baseline)
+    accepted = survived - len(new)
+    if accepted:
+        out.write("%d accepted in %s\n" % (accepted, baseline_label))
+    if new:
+        out.write("\n%d survivors on changed lines: write a test that kills each, or triage it into %s:\n"
+                  % (len(new), baseline_label))
+        for file, number, mutator, text in new:
+            out.write("  - %s:%d %s `%s`\n" % (file, number, mutator, text))
+        return 1
+    out.write("\nNo survivors on changed lines.\n")
+    return 0
+
+
 def self_test():
     failures = []
 
@@ -198,6 +299,53 @@ def self_test():
     except ValueError:
         pass
 
+    ok_log = "[1/2] cc\n%s.\n" % INCREMENTAL
+
+    def changed(doc, log, baseline):
+        out = io.StringIO()
+        return run_changed(doc, log, baseline, "b.json", root, out), out.getvalue()
+
+    rc, text = changed(report(("cxx_remove_void_call", 3, "Survived"), ("cxx_assign_const", 2, "Killed")), ok_log, [])
+    check("changed lines: a survivor fails and is named",
+          rc == 1 and "1 survivors on changed lines" in text and "A/d.cpp:3 cxx_remove_void_call `f();`" in text)
+    check("changed lines: the score counts the changed-line mutants", "1 killed of 2" in text)
+    rc, text = changed(report(("cxx_remove_void_call", 3, "Survived")), ok_log, base)
+    check("changed lines: a baseline entry accepts a survivor", rc == 0 and "1 accepted in b.json" in text)
+    check("changed lines: all killed passes", changed(report(("cxx_assign_const", 2, "Killed")), ok_log, [])[0] == 0)
+    rc, text = changed({"files": {}}, ok_log, [])
+    check("changed lines: no mutants with incremental mode on is no mutable change",
+          rc == 0 and "No mutants" in text)
+    check("changed lines: no report with incremental mode on is no mutable change", changed(None, ok_log, [])[0] == 0)
+    rc, text = changed(report(("cxx_assign_const", 2, "Killed")), "[1/2] cc\n", [])
+    check("changed lines: a log without the incremental line exits 2", rc == 2 and INCREMENTAL in text)
+    check("changed lines: an empty report without the incremental line exits 2",
+          changed({"files": {}}, "", [])[0] == 2)
+    bad_log = ok_log + "GitDiffFilter: cannot find ref 'abc'\n"
+    rc, text = changed({"files": {}}, bad_log, [])
+    check("changed lines: an unresolved gitDiffRef exits 2", rc == 2 and "cannot find ref" in text)
+    check("changed lines: a missing gitProjectRoot exits 2", changed(
+        {"files": {}}, ok_log + "directory provided by gitProjectRoot does not exist, the incremental testing "
+        "will be disabled: /x\n", [])[0] == 2)
+    check("changed lines: an untriaged baseline entry exits 2",
+          changed(report(("cxx_remove_void_call", 3, "Survived")), ok_log, [dict(base[0], reason="")])[0] == 2)
+
+    rows = changed_vendors(["AlpacaCore/src/vendors/zwo/zwo_camera.cpp\n", "AlpacaCore/src/vendors/zwo/x.h",
+                            "AlpacaCore/src/vendors/weewx/CMakeLists.txt", "AlpacaCore/tests/test_weewx.cpp",
+                            "AlpacaCore/src/vendors/altair/altair_camera.cpp", "docs/x.cpp"])
+    check("changed vendors: one row per driver with a changed .cpp or .h, sorted",
+          [r["vendor"] for r in rows] == ["altair", "zwo"])
+    check("changed vendors: a row carries the options and the test spec",
+          rows[0] == {"vendor": "altair", "options": "TOUPTEK ALTAIR", "tests": "~[stress]"})
+    check("changed vendors: nothing changed is no rows", changed_vendors([]) == [])
+    try:
+        changed_vendors(["AlpacaCore/src/vendors/newcam/newcam.cpp"])
+        check("changed vendors: a driver missing from VENDORS is refused", False)
+    except KeyError:
+        pass
+    vendors_on_disk = sorted(d for d in os.listdir(os.path.join(ROOT, VENDORS_DIR))
+                             if os.path.isdir(os.path.join(ROOT, VENDORS_DIR, d)))
+    check("VENDORS lists every driver directory", vendors_on_disk == sorted(VENDORS))
+
     print("mutation_survivors self-test %s (%d failures)" % ("FAILED" if failures else "OK", len(failures)))
     for name in failures:
         print("  FAIL: " + name)
@@ -211,14 +359,42 @@ def main(argv):
     p.add_argument("--baseline", help="the driver's accepted survivors (scripts/mutation_baselines/<vendor>.json)")
     p.add_argument("--new-baseline", action="store_true", help="print the report's survivors as untriaged entries")
     p.add_argument("--root", default=ROOT, help="the repository root the report's paths are made relative to")
+    p.add_argument("--changed-vendors", action="store_true",
+                   help="read changed paths on stdin, print the changed drivers' matrix rows as JSON")
+    p.add_argument("--changed-lines", action="store_true",
+                   help="check a gitDiffRef run: every survivor fails unless --baseline accepts it")
+    p.add_argument("--build-log", help="with --changed-lines: the log of the build with the Mull plugin")
     args = p.parse_args(argv)
     if args.self_test:
         return self_test()
+    if args.changed_vendors:
+        try:
+            rows = changed_vendors(sys.stdin)
+        except KeyError as e:
+            sys.stderr.write("ERROR: %s\n" % e.args[0])
+            return 2
+        json.dump(rows, sys.stdout)
+        sys.stdout.write("\n")
+        return 0
+    root = os.path.abspath(args.root)
+    if args.changed_lines:
+        if not args.report or not args.build_log or args.new_baseline:
+            p.error("--changed-lines needs --report and --build-log, and takes --baseline only")
+        with open(args.build_log, errors="replace") as fh:
+            log = fh.read()
+        doc = None
+        if os.path.exists(args.report):
+            with open(args.report) as fh:
+                doc = json.load(fh)
+        baseline = []
+        if args.baseline:
+            with open(args.baseline) as fh:
+                baseline = json.load(fh)
+        return run_changed(doc, log, baseline, args.baseline or "scripts/mutation_baselines/<vendor>.json", root)
     if not args.report or bool(args.baseline) == args.new_baseline:
         p.error("give --report and exactly one of --baseline or --new-baseline")
     with open(args.report) as fh:
         doc = json.load(fh)
-    root = os.path.abspath(args.root)
     if args.new_baseline:
         json.dump(new_baseline(mutants(doc, root)), sys.stdout, indent=2)
         sys.stdout.write("\n")

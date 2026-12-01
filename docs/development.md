@@ -250,6 +250,50 @@ For each new survivor:
 Add a misreport or an equivalent mutant to the baseline with its reason. A failed build or a failed Mull
 run is not a survivor: read the step log.
 
+#### Changed lines on all drivers
+
+The same workflow has a second part, the `changed-setup` and `changed` jobs. It covers every driver, but
+mutates only the lines changed since the last run:
+
+1. `changed-setup` picks the diff base: the commit of the last successful run of this workflow on `main`,
+   or the last `main` commit more than 8 days old when there is none. A run started from the Actions tab
+   can name another commit in the `base` input. The job uses the merge base of that commit and `HEAD`, and
+   writes both to the run summary.
+2. It lists the drivers with a changed `.cpp` or `.h` file under `AlpacaCore/src/vendors/` since the
+   base. Each one becomes a row of the `changed` job. With none, one placeholder row writes "nothing
+   changed" and passes.
+3. Each row builds the test binary with only that driver on (for Altair, ToupTek too), with
+   `gitDiffRef: <base>` and `gitProjectRoot` in `mull.yml`, so the Mull plugin mutates only the lines
+   changed since the base. The row stages the vendor SDKs and builds libgpiod v2 and libgphoto2 the
+   way the nightly build does. It runs the binary for each mutant with the driver's Catch2 test spec.
+   The `VENDORS` table in `scripts/mutation_survivors.py` holds each driver's CMake options and test
+   spec. Most specs are `~[stress]`: every case except the long timing cases, because cases outside
+   the driver's tag kill its mutants too. A driver with a slow binary uses its own tag
+   (`[zwo]~[stress]`). A new driver directory that is missing from the table fails the setup job, so
+   add the driver to the table when you add the directory.
+4. `scripts/mutation_survivors.py --changed-lines` checks the result. There is no baseline for this
+   mode: each survivor is on a line changed since the base, and each one fails the run. The script
+   also needs the build log. When the log does not say `Incremental testing using Git Diff is enabled`,
+   or says that the plugin could not read the diff (`GitDiffFilter: cannot find ref ...`), the run
+   exits 2: it would be a full run or an empty one, not a result. With no mutants and a good log, no
+   changed line held an expression Mull mutates, and the run passes.
+
+A failed `changed` row fails the workflow, so it opens or updates the same
+`Scheduled run failing: Mutation testing (weekly)` issue. The run summary has a section for each driver.
+It lists each survivor with its file and line, its Mull mutator and the source line. The
+`mull-changed-<vendor>` artifact holds the full report. Act on each survivor the way
+[When the job fails](#when-the-job-fails) describes: write a test that kills it, or triage it. To accept
+a triaged survivor, add an entry for it to `scripts/mutation_baselines/<vendor>.json`, with the same keys
+and a `classification` and `reason`. Create the file if the driver has none. `--new-baseline` on the
+`mull-changed-<vendor>` report prints the entries for you to fill in. The entry accepts that key from then
+on, until the line's text changes. A file for a driver that has no row in the whole-driver job does not
+add the driver to that job.
+
+The next run's base is the commit of the last successful run. A failed run does not move it, so a
+survivor reports again each week until it is killed or accepted. Mull diffs the base's tree with the checkout, so
+every change merged to `main` since the base counts, whichever commit brought it; a renamed file can
+count as changed on every line.
+
 #### Pruning a baseline
 
 The summary lists a baseline entry that no longer survives (a new test kills it, or its line changed or
@@ -309,6 +353,11 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
 - `mull-runner-18 --dry-run` printed nothing useful in the trial; run the real thing.
 - Run the whole test binary, not one tag: catalog and stress cases outside `[weewx]` kill WeeWX
   mutants too. With `[weewx]` alone the trial scored lower (205 killed of 268).
+- For the changed lines only, add `gitDiffRef: <commit>`, `gitProjectRoot: <repository root>` and
+  `quiet: false` to `mull.yml` and check that the build prints `Incremental testing using Git Diff is
+  enabled`. Then pass the build log to the script:
+  `python3 scripts/mutation_survivors.py --changed-lines --report <report> --build-log <log>`.
+  With no mutant on the changed lines, `mull-runner-18` writes no report and exits 0.
 - Cost on a 12-core x86_64 VM: build about 2 minutes; run about 14 minutes for WeeWX's 268 mutants
   and about 9 minutes for Astroasis's 212 (one baseline run of the binary is about 25 s).
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the

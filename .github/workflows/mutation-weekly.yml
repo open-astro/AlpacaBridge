@@ -10,6 +10,12 @@
 # Not a pull_request check: one driver takes about half an hour on the arm64
 # runner, and an equivalent mutant needs a person to triage it.
 #
+# The `changed-*` jobs cover every driver, but only the lines changed since the
+# last successful run of this workflow on main (8 days back when there is none):
+# Mull's gitDiffRef mutates only those lines, one matrix row per driver with a
+# changed source file. Every survivor there fails the run, unless the driver's
+# baseline accepts it.
+#
 # A matrix row is one driver: `vendor` is the source directory under
 # AlpacaCore/src/vendors/ and the baseline's file name, `option` the CMake
 # ALPACACORE_ENABLE_ suffix, `packages` its extra build libraries.
@@ -20,6 +26,11 @@ on:
   schedule:
     - cron: "17 3 * * 6"   # Saturday, clear of the Monday scheduled workflows
   workflow_dispatch:
+    inputs:
+      base:
+        description: "Changed-lines job: the commit to diff against (default: the last successful run's commit)"
+        required: false
+        default: ""
 
 permissions: {}
 
@@ -124,3 +135,213 @@ jobs:
           set -o pipefail
           python3 -I scripts/mutation_survivors.py --report "mull-report/${VENDOR}.json" \
             --baseline "scripts/mutation_baselines/${VENDOR}.json" | tee -a "${GITHUB_STEP_SUMMARY}"
+
+  changed-setup:
+    name: Drivers changed since the last run
+    if: github.repository == 'open-astro/AlpacaBridge'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read   # the last successful run of this workflow
+    outputs:
+      base: ${{ steps.base.outputs.base }}
+      matrix: ${{ steps.vendors.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Pick the diff base
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_BASE: ${{ inputs.base }}
+        # The merge base with HEAD: Mull diffs the base's tree with the checkout,
+        # so a base off this history would add its own changes as reverted lines.
+        run: |
+          set -euo pipefail
+          from="${INPUT_BASE:-}"
+          how="the dispatch input"
+          if [ -z "${from}" ]; then
+            how="the last successful run"
+            from=$(gh api "repos/${GH_REPO}/actions/workflows/mutation-weekly.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty' || true)
+            if [ -z "${from}" ] || ! git cat-file -e "${from}^{commit}" 2>/dev/null; then
+              how="8 days before HEAD"
+              from=$(git rev-list -1 --before='8 days ago' HEAD)
+            fi
+          fi
+          commit=$(git rev-parse --verify --end-of-options "${from}^{commit}")
+          base=$(git merge-base "${commit}" HEAD)
+          echo "base=${base}" >> "${GITHUB_OUTPUT}"
+          # shellcheck disable=SC2016 # the backticks are Markdown
+          printf '### Changed lines\n\nDiff base `%s` (from %s, `%s`), head `%s`.\n\n' \
+            "${base}" "${how}" "${commit}" "$(git rev-parse HEAD)" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: List the changed drivers
+        id: vendors
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        # No driver changed: one placeholder row, not a skipped job. A green run
+        # with a skipped job does not close the failure issue
+        # (scripts/scheduled_run_issue.py), and an empty matrix is an error.
+        run: |
+          set -euo pipefail
+          rows=$(git diff --name-only "${BASE}" HEAD -- AlpacaCore/src/vendors/ \
+            | python3 -I scripts/mutation_survivors.py --changed-vendors)
+          if [ "${rows}" = "[]" ]; then
+            echo "No driver source changed since the base: nothing to mutate." >> "${GITHUB_STEP_SUMMARY}"
+            rows='[{"vendor": "none", "options": "", "tests": ""}]'
+          else
+            python3 -I -c 'import json, sys; print("Drivers: " + ", ".join(r["vendor"] for r in json.load(sys.stdin)))' \
+              <<< "${rows}" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          echo "matrix={\"include\":${rows}}" >> "${GITHUB_OUTPUT}"
+
+  changed:
+    name: Mull on changed lines (${{ matrix.vendor }})
+    needs: changed-setup
+    runs-on: ubuntu-24.04-arm
+    # Changed lines are tens of mutants, each run against the driver's test spec
+    # in scripts/mutation_survivors.py (VENDORS); the build is most of the time.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changed-setup.outputs.matrix) }}
+    env:
+      MULL_VERSION: "0.39.1"
+      MULL_KEY_FPR: 6975C1E8A078A727081F4B7541DB35380DE6BD6F
+      BASE: ${{ needs.changed-setup.outputs.base }}
+      VENDOR: ${{ matrix.vendor }}
+    steps:
+      - name: Nothing changed
+        if: matrix.vendor == 'none'
+        run: echo "No driver source changed since ${BASE}."
+
+      - name: Checkout
+        if: matrix.vendor != 'none'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # the Mull plugin reads the base commit's tree
+
+      - name: Install clang 18, Mull and the build dependencies
+        if: matrix.vendor != 'none'
+        # The all-vendors list of ci.yml (libgpiod v2 is built below).
+        run: |
+          set -euo pipefail
+          curl -1sSfL https://dl.cloudsmith.io/public/mull-project/mull-stable/gpg.key -o mull.key
+          fpr=$(gpg --show-keys --with-colons mull.key | awk -F: '$1 == "fpr" {print $10; exit}')
+          if [ "${fpr}" != "${MULL_KEY_FPR}" ]; then
+            echo "::error::Mull repository key fingerprint is ${fpr}, expected ${MULL_KEY_FPR}"
+            exit 1
+          fi
+          sudo gpg --dearmor -o /usr/share/keyrings/mull-stable.gpg mull.key
+          echo 'deb [signed-by=/usr/share/keyrings/mull-stable.gpg] https://dl.cloudsmith.io/public/mull-project/mull-stable/deb/ubuntu noble main' \
+            | sudo tee /etc/apt/sources.list.d/mull.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "mull=${MULL_VERSION}" "mull-18=${MULL_VERSION}" clang-18 \
+            build-essential cmake ninja-build meson pkg-config catch2 \
+            libusb-1.0-0-dev libudev-dev libsystemd-dev libhidapi-dev \
+            libltdl-dev libexif-dev libjpeg-dev libraw-dev \
+            nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
+
+      - name: Build libgpiod v2, the bundled libgphoto2, and stage the vendor SDKs
+        if: matrix.vendor != 'none'
+        # As in nightly-build.yml; the libgpiod pin is read from ci.yml, where it lives.
+        run: |
+          set -euo pipefail
+          gpiod_ver="$(sed -n 's/^  LIBGPIOD_VER: "\(.*\)"$/\1/p' .github/workflows/ci.yml)"
+          sha="$(sed -n 's/^  LIBGPIOD_SHA256: "\(.*\)"$/\1/p' .github/workflows/ci.yml)"
+          if [ -z "${gpiod_ver}" ] || [ -z "${sha}" ]; then
+            echo "::error::libgpiod pin not found in ci.yml"
+            exit 1
+          fi
+          cp "AlpacaCore/external/libgpiod/libgpiod-${gpiod_ver}.tar.xz" /tmp/libgpiod.tar.xz
+          echo "${sha}  /tmp/libgpiod.tar.xz" | sha256sum -c -
+          mkdir -p /tmp/libgpiod
+          tar -xf /tmp/libgpiod.tar.xz -C /tmp/libgpiod --strip-components=1
+          (cd /tmp/libgpiod && meson setup build --prefix=/usr/local --libdir=lib -Dauto_features=disabled \
+            && meson compile -C build && sudo meson install -C build --no-rebuild)
+          sudo scripts/build_bundled_gphoto.sh --build-dir "${RUNNER_TEMP}/gphoto-src" --jobs "$(nproc)"
+          core="AlpacaCore/external"
+          for lib in \
+            "$core/ZWO/ASI_Camera_SDK/lib/linux/armv8/libASICamera2.so" \
+            "$core/SVBONY/lib/armv8/libSVBCameraSDK.so" \
+            "$core/ToupTek/toupcamsdk/linux/arm64/glibc/libtoupcam.so" \
+            "$core/PlayerOne/PlayerOne_Camera_SDK_Linux/lib/arm64/libPlayerOneCamera.so" \
+            "$core/PlayerOne/PlayerOne_FilterWheel_SDK_Linux/lib/arm64/libPlayerOnePW.so" \
+            "$core/QHY/sdk_linux_arm64/usr/local/lib/libqhyccd.so"; do
+            sudo cp -a "${lib}"* /usr/local/lib/
+          done
+          sudo ldconfig
+
+      - name: Build the test binary with the Mull plugin on the changed lines
+        if: matrix.vendor != 'none'
+        env:
+          OPTIONS: ${{ matrix.options }}
+        # gitDiffRef: the plugin mutates only the lines changed since BASE.
+        # quiet: false makes it print that it is in incremental mode; without
+        # that line the run would be a full or an empty one, so the step fails.
+        # -w: clang 18 warns where CI's gcc does not, under -Werror.
+        run: |
+          set -euo pipefail
+          printf 'mutators: [cxx_all]\nincludePaths: ["vendors/%s/"]\ngitDiffRef: %s\ngitProjectRoot: %s\nquiet: false\ntimeout: 30000\n' \
+            "${VENDOR}" "${BASE}" "${GITHUB_WORKSPACE}" > "${RUNNER_TEMP}/mull.yml"
+          cat "${RUNNER_TEMP}/mull.yml"
+          export MULL_CONFIG="${RUNNER_TEMP}/mull.yml"
+          enable=()
+          for o in ${OPTIONS}; do enable+=("-DALPACACORE_ENABLE_${o}=ON"); done
+          CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "${enable[@]}" -DALPACACORE_BUILD_TESTS=ON \
+            "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -w"
+          # To a file: with quiet off the plugin prints progress bars, megabytes per driver.
+          if ! ninja -C AlpacaCore/build-mull alpacacore_tests > "${RUNNER_TEMP}/build.log" 2>&1; then
+            grep -v '^ *\[[#-]' "${RUNNER_TEMP}/build.log" | tail -n 200
+            exit 1
+          fi
+          grep -v '^ *\[[#-]' "${RUNNER_TEMP}/build.log" | grep -E 'Incremental testing|Git ref|warning\]' | sort | uniq -c
+          if ! grep -q "Incremental testing using Git Diff is enabled" "${RUNNER_TEMP}/build.log"; then
+            echo "::error::the Mull plugin did not report incremental mode; this would be a full or an empty run"
+            exit 1
+          fi
+
+      - name: Run Mull
+        if: matrix.vendor != 'none'
+        env:
+          TESTS: ${{ matrix.tests }}
+        working-directory: AlpacaCore/build-mull/tests
+        run: |
+          mull-runner-18 --workers "$(nproc)" --allow-surviving \
+            --reporters IDE --reporters Elements \
+            --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${VENDOR}" \
+            ./alpacacore_tests "${TESTS}"
+
+      - name: Upload the Mull report
+        if: ${{ !cancelled() && matrix.vendor != 'none' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: mull-changed-${{ matrix.vendor }}
+          path: mull-report/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: List the survivors on changed lines
+        if: matrix.vendor != 'none'
+        # The driver's baseline is optional here: an entry in it accepts a
+        # triaged survivor. pipefail: tee would hide the script's exit code.
+        run: |
+          set -o pipefail
+          args=(--changed-lines --report "mull-report/${VENDOR}.json" --build-log "${RUNNER_TEMP}/build.log")
+          if [ -f "scripts/mutation_baselines/${VENDOR}.json" ]; then
+            args+=(--baseline "scripts/mutation_baselines/${VENDOR}.json")
+          fi
+          { echo "### ${VENDOR}, changed since \`${BASE}\`"; echo; } >> "${GITHUB_STEP_SUMMARY}"
+          python3 -I scripts/mutation_survivors.py "${args[@]}" | tee -a "${GITHUB_STEP_SUMMARY}"
