@@ -1304,6 +1304,11 @@ TEST_CASE("ToupTek Camera Driver - an AbortExposure during a StartExposure still
     std::this_thread::sleep_for(200ms);  // room for an exposure the abort missed to publish its frame
     CHECK_FALSE(frame_ready(*driver));
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    // The start that never ran left the stream stopped and unclean, so a later AbortExposure stops it again (#2959,
+    // Falsified by: touptek_camera_driver.cpp:1288 the saved stream_clean_ assigned true).
+    const int stops = fake.call_count("stop");
+    CHECK(error_code_of([&] { driver->abort_exposure(); }) == 0);
+    CHECK(fake.call_count("stop") == stops + 1);
     driver->set_connected(false);
 }
 
@@ -2073,7 +2078,9 @@ TEST_CASE("ToupTek Camera Driver - an 8-bit camera's frame is read one byte per 
 
 // Falsified by: touptek_camera_driver.cpp:1197 or :1198 the StartX or StartY snapshot assigned 42, or :1232 the ROI x
 // origin initialised to 42 (the ROI write misses the sub-frame origin); :1202 the ROI dirty snapshot assigned true
-// (an unchanged sub-frame is written again).
+// (an unchanged sub-frame is written again); :1233 the ROI y origin initialised to 42, :1273 or :1274 the edge check
+// `>` becomes `<=` (the ROI is pushed to the far edge), :1275 or :1276 `< 0` becomes `>= 0` (the origin is zeroed),
+// :1277 or :1278 the ROI origin assigned 42; :1283 `roi_dirty_ = false` assigned 1 (every exposure writes the ROI).
 TEST_CASE("ToupTek Camera Driver - a sub-frame ROI is written once at its StartX and StartY",
           "[touptek][camera][unit]") {
     auto fake = make_fake_camera();
@@ -2096,5 +2103,50 @@ TEST_CASE("ToupTek Camera Driver - a sub-frame ROI is written once at its StartX
     driver->start_exposure(0.01, true);
     REQUIRE(wait_until([&] { return frame_ready(*driver); }));
     CHECK(fake.call_count("put_roi") == 1);
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp:1232 or :1233 `start * bin` becomes `start / bin` (the binned origin lands at
+// StartX / 2); :1248 `num_x & 1` becomes `num_x | 1` (an even NumX grows too); :1252 `bin >= 2` becomes `>` or `<`, or
+// :1254 the grown span assigned 42 (an odd NumY at bin 2 is not grown to the next even output size).
+TEST_CASE("ToupTek Camera Driver - a binned sub-frame ROI starts at StartX and StartY times the bin",
+          "[touptek][camera][unit]") {
+    auto fake = make_fake_camera();
+    fake.deliver_frame = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->set_bin_x(2);
+    driver->set_num_x(4);
+    driver->set_num_y(3);
+    driver->set_start_x(10);
+    driver->set_start_y(15);
+    driver->start_exposure(0.01, true);
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+    const auto roi = fake.last_roi();
+    CHECK(roi.start_x == 20U);
+    CHECK(roi.start_y == 30U);
+    CHECK(roi.width == 8U);
+    CHECK(roi.height == 8U);
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp:1250 or :1254 `roi + grown <= even_max` becomes `<` (a grown span that ends
+// exactly at the sensor edge is not used).
+TEST_CASE("ToupTek Camera Driver - an odd binned NumX and NumY grow the span up to the sensor edge",
+          "[touptek][camera][unit]") {
+    auto fake = make_fake_camera();
+    fake.deliver_frame = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->set_bin_x(2);
+    driver->set_num_x(959);
+    driver->set_num_y(539);
+    driver->start_exposure(0.01, true);
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+    const auto roi = fake.last_roi();
+    CHECK(roi.start_x == 0U);
+    CHECK(roi.start_y == 0U);
+    CHECK(roi.width == 1920U);
+    CHECK(roi.height == 1080U);
     driver->set_connected(false);
 }
