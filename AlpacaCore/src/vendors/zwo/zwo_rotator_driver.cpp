@@ -653,11 +653,8 @@ private:
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
-        if (rotator_id_.has_value()) {
-            return rotator_id_.value();
-        }
-
-        throw AlpacaException("Rotator ID not specified", AlpacaError::InvalidValue);
+        // The by-ID factory supplies this value. Only an index-bound entry clears its resolved ID.
+        return rotator_id_.value();
     }
 
     // Reads the connect-time state from the device, then publishes it: the id an index binding resolved to, the info,

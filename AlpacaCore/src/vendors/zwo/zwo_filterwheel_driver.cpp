@@ -555,11 +555,8 @@ private:
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
-        if (wheel_id_.has_value()) {
-            return wheel_id_.value();
-        }
-
-        throw AlpacaException("Filter wheel ID not specified", AlpacaError::InvalidValue);
+        // The by-ID factory supplies this value. Only an index-bound entry clears its resolved ID.
+        return wheel_id_.value();
     }
 
     ZWOEFWSDK& sdk_;
