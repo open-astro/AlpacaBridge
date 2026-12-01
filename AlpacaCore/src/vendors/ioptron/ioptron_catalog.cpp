@@ -224,14 +224,14 @@ void register_ioptron_factory(DeviceCatalog& catalog) {
 
     // The attacheddevices listing (#2312): each serial device's USB identity is the
     // token list its raw-node scan filter matches, read from the wrapper.
-    catalog.add_usb_serial_identity(
-        {DeviceKey{"ioptron", DeviceType::Telescope}, vendor::ioptron::ioptron_mount_usb_tokens(), {}});
-    catalog.add_usb_serial_identity(
-        {DeviceKey{"ioptron", DeviceType::Focuser}, vendor::ioptron::ieaf_usb_tokens(), {}});
-    catalog.add_usb_serial_identity(
-        {DeviceKey{"ioptron", DeviceType::FilterWheel}, vendor::ioptron::iefw_usb_tokens(), {}});
-    catalog.add_usb_serial_identity({DeviceKey{"ifr", DeviceType::Focuser}, vendor::ioptron::ifr_usb_tokens(), {}});
-    catalog.add_usb_serial_identity({DeviceKey{"ifr", DeviceType::Rotator}, vendor::ioptron::ifr_usb_tokens(), {}});
+    const auto add_identity = [&](DeviceKey key, const std::vector<std::string>& tokens) {
+        catalog.add_usb_serial_identity({std::move(key), tokens, {}});
+    };
+    add_identity({"ioptron", DeviceType::Telescope}, vendor::ioptron::ioptron_mount_usb_tokens());
+    add_identity({"ioptron", DeviceType::Focuser}, vendor::ioptron::ieaf_usb_tokens());
+    add_identity({"ioptron", DeviceType::FilterWheel}, vendor::ioptron::iefw_usb_tokens());
+    add_identity({"ifr", DeviceType::Focuser}, vendor::ioptron::ifr_usb_tokens());
+    add_identity({"ifr", DeviceType::Rotator}, vendor::ioptron::ifr_usb_tokens());
 }
 
 }  // namespace alpacacore::catalog

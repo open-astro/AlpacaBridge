@@ -84,12 +84,10 @@ IoptronSwitchConfig default_imate_powerbox_config() {
     // OpenAstro runs the iMate on Armbian's mainline kernel, where the H6 main
     // GPIO bank is /dev/gpiochip1 (the dead stock BSP exposed it as gpiochip0).
     cfg.gpio_chip_path = "/dev/gpiochip1";
-    cfg.ports = {
-        // name,                has_line, gpio_line, writable
-        {"DC3 (always on)", false, 0u, false},
-        {"DC1", true, 118u, true},
-        {"DC2", true, 114u, true},
-    };
+    cfg.ports.reserve(3);
+    cfg.ports.emplace_back("DC3 (always on)", false, 0u, false);
+    cfg.ports.emplace_back("DC1", true, 118u, true);
+    cfg.ports.emplace_back("DC2", true, 114u, true);
     return cfg;
 }
 

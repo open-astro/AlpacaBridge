@@ -3746,8 +3746,7 @@ private:
             return false;
         };
         bool first_stop_already_sent = true;
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [&] {
+        const auto send_stop = [&] {
             if (std::exchange(first_stop_already_sent, false)) return;
             StateLock lock(lock_gate_);
             if (!owns_locked()) return;
@@ -3756,18 +3755,19 @@ private:
             protocol.send_command_blind(":qR#");
             protocol.send_command_blind(":qD#");
         };
-        hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
+        const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
             StateLock lock(lock_gate_);
             if (!owns_locked()) return std::nullopt;
             const bool moving = wire().get_status().is_slewing;
             return util::MotionStatusReading{moving, clock_.now()};
         };
-        hooks.read_position = [&]() -> std::optional<util::PositionReading> {
+        const auto read_position = [&]() -> std::optional<util::PositionReading> {
             StateLock lock(lock_gate_);
             if (!owns_locked()) return std::nullopt;
             const Position position = wire().get_position();
             return util::PositionReading{{position.ra_hours, position.dec_degrees}, clock_.now()};
         };
+        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) {
                 ALPACA_LOG_DEBUG("iOptron", "The stop is verified");
