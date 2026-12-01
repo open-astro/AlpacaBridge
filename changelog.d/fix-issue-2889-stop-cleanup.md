@@ -1,8 +1,3 @@
 ### Fixed
 
-- Sky-Watcher attempts the stop on each axis independently during Disconnect, AbortSlew, Unpark, cancelled or failed slew startup, and Park or FindHome timeout. A stop the mount refused remains owed to the next connection. (#2889, #3052)
-- A Sky-Watcher Park, FindHome or GOTO dispatched on an old connection can no longer start movement or clear tracking after reconnect. (#3071)
-
-### Added (tests)
-
-- Cover expired Sky-Watcher position telemetry, an interrupted duty cycle, guide pulses during a hemisphere change, and the reported Dec rate after a newer jog takes over. (#2889)
+- Sky-Watcher now attempts to stop both mount axes before closing the link when a disconnect is requested or the status poll cannot start. A refusal from the RA axis previously left Dec running. (#2889)
