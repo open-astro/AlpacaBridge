@@ -265,6 +265,33 @@ TEST_CASE("iOptron iFR Focuser Driver - a unit that is not an iFR is refused", "
     CHECK(driver->get_connected() == false);
 }
 
+TEST_CASE("iOptron iFR destruction releases only the last serial session holder",
+          "[ioptron][ifr][focuser][rotator][unit][ifr-destruction]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto focuser = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
+    auto rotator = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
+    focuser->set_connected(true);
+    rotator->set_connected(true);
+    REQUIRE(fake.handshakes() == 1);
+    SECTION("the rotator outlives the focuser") {
+        focuser.reset();
+        REQUIRE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+        CHECK(rotator->get_position() == Catch::Approx(35.0));
+        rotator.reset();
+    }
+    SECTION("the focuser outlives the rotator") {
+        rotator.reset();
+        REQUIRE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+        CHECK(focuser->get_position() >= 0);
+        focuser.reset();
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+    auto replacement = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
+    replacement->set_connected(true);
+    CHECK(fake.handshakes() == 2);
+}
+
 TEST_CASE("iOptron iFR - the focuser and the rotator share one session", "[ioptron][ifr][focuser][unit]") {
     FakeIoptronIfr fake;
     FakeTaskClock clock;
