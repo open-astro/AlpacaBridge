@@ -232,7 +232,9 @@ SensorSnapshot parse_snapshot(std::string_view payload) {
     // Stamp with the OBSERVATION time reported by WeeWX, not the fetch time:
     // stamping at fetch would make a dead station (serving a stale payload)
     // report TimeSinceLastUpdate ≈ 0 forever. Fall back to fetch time only if
-    // the payload carries no usable epoch.
+    // the payload carries no usable epoch, or one ahead of the bridge clock (issue #3025: a skewed station clock or
+    // a broken feed). The comparison runs on the double, before any conversion: an epoch past about 9.2e9 s does not
+    // fit system_clock's 64-bit nanosecond count.
     std::optional<double> epoch = parse_epoch_seconds(*current_block, "dateTime");
     if (!epoch.has_value()) {
         epoch = parse_epoch_seconds(*lcd_block, "dateTime");
@@ -240,11 +242,12 @@ SensorSnapshot parse_snapshot(std::string_view payload) {
     if (!epoch.has_value()) {
         epoch = parse_epoch_seconds(payload, "generation_time");
     }
-    if (epoch.has_value()) {
+    const auto fetched = std::chrono::system_clock::now();
+    if (epoch.has_value() && epoch.value() <= std::chrono::duration<double>(fetched.time_since_epoch()).count()) {
         snapshot.timestamp =
             std::chrono::system_clock::time_point(std::chrono::seconds(static_cast<long long>(epoch.value())));
     } else {
-        snapshot.timestamp = std::chrono::system_clock::now();
+        snapshot.timestamp = fetched;
     }
     return snapshot;
 }

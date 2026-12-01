@@ -35,3 +35,11 @@ behind `LockedHttpClient`.
 The fake ConformU row (`scripts/conformu_fake_runs.tsv`, #2697) runs the driver over `FakeHttpClient` with a scripted
 feed of all seven sensors (`conformu_observingconditions_factories.h`), with the poll on the real task clock; it is
 fake evidence only.
+
+#### Observation time (issue #3025)
+
+`TimeSinceLastUpdate` counts from the observation time the feed reports: `current.dateTime`, then the datasheet's
+`dateTime`, then `generation_time` (a value above 1e12 is read as milliseconds). The fetch time stands in when the feed
+carries none of them, or when the one it carries is ahead of the bridge clock: a skewed station clock or a broken feed,
+including an epoch too large for `system_clock` (about 9.2e9 s on libstdc++). The check runs on the parsed number,
+before any `time_point` conversion, so no epoch can overflow and the age is never negative from a feed timestamp.
