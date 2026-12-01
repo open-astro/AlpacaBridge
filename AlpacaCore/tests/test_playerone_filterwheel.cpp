@@ -760,3 +760,46 @@ TEST_CASE("Player One PW Filter Wheel Driver - a Position refill after a Disconn
     CHECK(first.get() == alpacacore::AlpacaError::DriverException);
     CHECK(second.get() == "Filter wheel not connected");
 }
+
+// Falsified by: playerone_filterwheel_driver.cpp:266 `wheel_index_ >= count` becomes `>` (index 1 of one wheel reads
+// past the enumerated list and opens whatever it finds).
+TEST_CASE("Player One PW Filter Wheel Driver - a wheel index equal to the wheel count is InvalidValue",
+          "[playerone][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 1, fake);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) ==
+          alpacacore::AlpacaError::InvalidValue);
+    CHECK(message == "Filter wheel index not found");
+    CHECK(fake.call_count("open_wheel") == 0);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: playerone_filterwheel_driver.cpp:296 the slot count assigned 42 (42 alias and offset reads); also
+// :305 and :317 `i < slots` becomes `<=` (a sixth alias or offset read).
+TEST_CASE("Player One PW Filter Wheel Driver - a connect reads each slot's alias and offset once",
+          "[playerone][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(fake.call_count("get_filter_alias") == 5);
+    CHECK(fake.call_count("get_focus_offset") == 5);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_filterwheel_driver.cpp:297 want_names assigned true or names().empty() reads true (the
+// aliases are read although names are configured); also :298 the same for want_offsets and the focus offsets.
+TEST_CASE("Player One PW Filter Wheel Driver - configured names and offsets are not read from the wheel",
+          "[playerone][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake);
+    driver->set_names({"L", "R", "G", "B", "Ha"});
+    driver->set_focus_offsets({1, 2, 3, 4, 5});
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(fake.call_count("get_filter_alias") == 0);
+    CHECK(fake.call_count("get_focus_offset") == 0);
+    CHECK(driver->get_focus_offsets() == std::vector<int>{1, 2, 3, 4, 5});
+    driver->set_connected(false);
+}
