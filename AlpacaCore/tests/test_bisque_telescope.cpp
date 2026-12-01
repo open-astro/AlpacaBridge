@@ -4788,6 +4788,28 @@ TEST_CASE("Bisque disconnect retires the status sample still reading the old ses
     CHECK(rig.driver->get_side_of_pier() == 0);
 }
 
+TEST_CASE("Bisque disconnect cancels a slew deadline stop while it is waiting to verify the first Abort",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    rig.mount.ignore_aborts = 100;
+    rig.driver->slew_to_coordinates_async(6.0, 21.0);
+    rig.clock.advance(std::chrono::seconds(301));
+    poll_now(*rig.driver);
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));
+    REQUIRE(rig.mount.abort_commands.load() == 1);
+
+    rig.driver->set_connected(false);  // wakes and joins the verifier without advancing its clock
+    rig.clock.advance(std::chrono::seconds(10));
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.mount.abort_commands.load() == 1);
+    rig.mount.ignore_aborts = 0;
+    rig.mount.slew_polls_needed = 0;
+    rig.connect();
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 TEST_CASE("Bisque a synchronous slew cannot land on a last position read across disconnect",
           "[bisque][telescope][slew][taskclock]") {
     alpacacore::test::Latch held;
