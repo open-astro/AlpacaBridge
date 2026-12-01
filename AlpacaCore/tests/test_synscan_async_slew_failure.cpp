@@ -497,8 +497,8 @@ TEST_CASE("SynScan PulseGuide - short Dec pulse keeps the position override of a
 
     // The fake mount never moves, so any difference from this reading is the private estimate.
     const double live_ra = driver->get_right_ascension();
-    driver->pulse_guide(2, 1500);  // East, RA: the estimate is held until about 5.5 s
-    driver->pulse_guide(0, 100);   // North, Dec: its own hold would end at about 4.1 s
+    driver->pulse_guide(2, 1500);                        // East, RA: the estimate is held until about 5.5 s
+    driver->pulse_guide(0, 100);                         // North, Dec: its own hold would end at about 4.1 s
     clock.wait_for_waiters(2, std::chrono::seconds(5));  // both pulse timers are parked
     clock.advance(std::chrono::milliseconds(4500));
     clock.wait_for_woken_settled(std::chrono::seconds(2));
@@ -3266,6 +3266,43 @@ bool is_stop_command(const std::string& command) {
 }  // namespace
 
 // #2263: a MoveAxis whose rate command fails on a live link still keeps the slew error a refused GOTO stored.
+TEST_CASE("SynScan - lost transport during an unstarted or timed-out GOTO stop stays NotConnected",
+          "[synscan][telescope][goto-safety][send-fault]") {
+    const bool never_started = GENERATE(false, true);
+    alpacacore::test::FakeTaskClock clock;
+    auto handset = make_handset(clock);
+    handset->no_motion = never_started;
+    handset->goto_never_ends = !never_started;
+    handset->land_on_goto = !never_started;
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    std::atomic<std::thread::id> calling_thread{};
+    SynScanSendFault lost(EPIPE, [&](const std::string& command) {
+        return std::this_thread::get_id() == calling_thread.load() && command == "L" && handset->command_count('M') > 0;
+    });
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    lost.arm();
+    std::string message;
+    const int code = alpacacore::test::error_code_of(
+        [&] {
+            alpacacore::test::call_stepping(
+                clock,
+                [&] {
+                    calling_thread = std::this_thread::get_id();
+                    driver->slew_to_coordinates(5.5, 20.0);
+                },
+                1s);
+        },
+        &message);
+    CAPTURE(never_started, message);
+    CHECK(lost.failed() == 1);
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(handset->command_count('M') == 1);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan MoveAxis - a dispatch whose send fails on a live link preserves a stored slew error",
           "[synscan][telescope][async][slewfailure][send-fault]") {
     auto st = make_handset();
