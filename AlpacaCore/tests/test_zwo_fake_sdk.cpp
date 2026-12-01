@@ -2152,3 +2152,31 @@ TEST_CASE("FakeZWOSDK - the camera models answer as the rig's ASI533MC Pro and A
         sdk.close_camera_link(id, opened.link);
     }
 }
+
+TEST_CASE("ZWO camera - a rejected bin change leaves the reported bin and frame consistent with the SDK",
+          "[zwo][camera][unit][roi]") {
+    FakeZWOSDK sdk;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    const int width = camera->get_num_x();
+    const int height = camera->get_num_y();
+    SECTION("the advertised bin leaves less than one aligned width") {
+        alpacacore::test::require_alpaca_error([&] { camera->set_bin_x(4); }, alpacacore::AlpacaError::InvalidValue);
+    }
+    SECTION("the exposure-register write fails before the format write") {
+        sdk.fail_exposure_register_write = true;
+        alpacacore::test::require_alpaca_error([&] { camera->set_bin_y(2); }, alpacacore::AlpacaError::DriverException);
+    }
+    SECTION("the SDK refuses the format write") {
+        sdk.before_call = [](const std::string& call) {
+            if (call == "set_roi_format")
+                throw alpacacore::AlpacaException("format refused", alpacacore::AlpacaError::DriverException);
+        };
+        alpacacore::test::require_alpaca_error([&] { camera->set_bin_x(2); }, alpacacore::AlpacaError::DriverException);
+        sdk.before_call = {};
+    }
+    CHECK(camera->get_bin_x() == sdk.raw_get_roi_format(sdk.camera.camera_id).bin);
+    CHECK(camera->get_bin_y() == 1);
+    CHECK(camera->get_num_x() == width);
+    CHECK(camera->get_num_y() == height);
+}
