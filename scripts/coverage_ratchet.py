@@ -375,6 +375,19 @@ def self_test():
             json.dump(base, fh)
         check("an available per-line artifact takes precedence", read_base_artifact(directory) == base)
 
+    # The workflow asks for a successful push at the base SHA. A main-only query would exclude stable pushes.
+    from unittest import mock
+    from urllib.parse import parse_qs, urlsplit
+    with mock.patch(__name__ + ".gh_json", side_effect=[
+        {"workflow_runs": [{"id": 4}, {"id": 7}]},
+        {"artifacts": [{"expired": True}]},
+        {"artifacts": [{"expired": False}]},
+    ]) as api:
+        check("the first unexpired push artifact wins", coverage_run("owner/repo", "abc") == 7)
+        query = parse_qs(urlsplit(api.call_args_list[0].args[0][0]).query)
+        check("lookup accepts stable pushes but excludes pull request and incomplete runs",
+              query == {"head_sha": ["abc"], "event": ["push"], "status": ["success"]})
+
     # Base lookup: the first commit with a run wins, and none found is reported.
     check("the walk skips a commit with no run", pick_base(["s0", "s1", "s2"], {"s1": 7, "s2": 9}.get) == ("s1", 7))
     check("the walk returns None when no commit has a run", pick_base(["s0"], {}.get) is None)
