@@ -585,6 +585,25 @@ TEST_CASE("iOptron mount serial scan - finds mounts by by-id name and raw node a
     CHECK(ports[2].model_code.empty());  // counted without a probe
 }
 
+TEST_CASE("iOptron mount wrapper rejects an unterminated 64 KiB reply without losing its TCP link",
+          "[ioptron][telescope][unit][fake][reply-limit]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    ioptron::ConnectionInfo info;
+    info.type = ioptron::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = mount.port();
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(info));
+    mount.set_position_reply(std::string(65536, '0'));
+    CHECK(thrown_message([&] { (void)wrapper.send_command(":GEP", true, 15000); }) ==
+          "iOptron mount response too long");
+    CHECK(wrapper.is_connected());
+    mount.set_position_reply("");
+    CHECK_FALSE(wrapper.send_command(":GEP").empty());
+    wrapper.disconnect();
+}
+
 TEST_CASE("iOptron mount wrapper - out-of-range arguments are refused before the wire and in-range ones are sent",
           "[ioptron][telescope][unit]") {
     alpacacore::test::FakeIoptronMount mount("0012", 0.0);

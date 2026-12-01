@@ -28,9 +28,12 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -519,6 +522,43 @@ TEST_CASE("iOptron Telescope Driver - an untrusted host clock leaves the mount c
     const auto utc = rig.driver->get_utc_date();
     CHECK(utc >= kMountPowerUp);
     CHECK(utc - kMountPowerUp < std::chrono::seconds(2));
+    rig.driver->set_connected(false);
+}
+
+TEST_CASE("iOptron clock sync clamps a host UTC offset to the range accepted by the mount",
+          "[ioptron][telescope][unit][utcdate][taskclock][timezone-limit]") {
+    struct RestoreTimezone {
+        std::optional<std::string> previous;
+        RestoreTimezone() {
+            if (const auto* tz = std::getenv("TZ")) previous = tz;
+        }
+        ~RestoreTimezone() {
+            if (previous) {
+                ::setenv("TZ", previous->c_str(), 1);
+            } else {
+                ::unsetenv("TZ");
+            }
+            ::tzset();
+        }
+    } restore_timezone;
+    std::string command;
+    SECTION("west of UTC minus twelve") {
+        REQUIRE(::setenv("TZ", "UTC+14", 1) == 0);
+        command = ":SG-720#";
+    }
+    SECTION("east of UTC plus thirteen") {
+        REQUIRE(::setenv("TZ", "UTC-14", 1) == 0);
+        command = ":SG+780#";
+    }
+    ::tzset();
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    UntrustedConnect rig;
+    rig.connect();
+    rig.set_host(kRealHost);
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    rig.host_clock_changed(kStepped);
+    REQUIRE(wait_until([&] { return rig.passes.load() == 2; }));
+    CHECK(rig.mount.count(command) == 1);
     rig.driver->set_connected(false);
 }
 
