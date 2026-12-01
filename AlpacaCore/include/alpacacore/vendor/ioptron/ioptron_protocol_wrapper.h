@@ -503,15 +503,6 @@ public:
     void set_tracking_rate(int rate);
     
     /**
-     * @brief Get custom tracking rate.
-     *
-     * Sends :GTR# command.
-     *
-     * @return Custom tracking rate multiplier (e.g., 1.0 = sidereal)
-     */
-    double get_custom_tracking_rate();
-    
-    /**
      * @brief Set custom tracking rate.
      *
      * Sends :RRnnnnn# command.

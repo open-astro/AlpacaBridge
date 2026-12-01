@@ -4001,6 +4001,13 @@ TEST_CASE("iOptron Telescope Driver - connected site and pointing getters read t
     // ":RTn#" is sent blind (its ack is drained for at most 50 ms), so the count is read only after the ":GLS"
     // refill above: the fake answers in wire order, so the write was recorded before that reply went out.
     CHECK(mount.count(":RT1#") == 1);
+    CHECK(mount.count(":RR") == 0);  // the lunar rate sends no custom multiplier
+    driver->set_tracking_rate(4);
+    CHECK(driver->get_tracking_rate() == 4);
+    advance_polling(clock, std::chrono::seconds(3));
+    CHECK(driver->get_tracking_rate() == 4);
+    CHECK(mount.count(":RT4#") == 1);
+    CHECK(mount.count(":RR10000#") == 1);  // 1.0000 times sidereal for the custom rate
     driver->set_connected(false);
 }
 
@@ -6062,6 +6069,8 @@ TEST_CASE("iOptron CommandString still answers a read", "[ioptron][telescope][un
     CHECK(mount.count(":GLS#") == reads_before + 1);
     // :GLS# is sign, 8 + 8 digits of longitude and latitude, then the status digits and '#'.
     CHECK(reply.size() >= 20);
+    CHECK(driver->command_string(":GLS#", false) == reply);
+    CHECK(mount.count(":GLS#") == reads_before + 2);
     driver->set_connected(false);
 }
 

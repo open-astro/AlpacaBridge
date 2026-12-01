@@ -1921,18 +1921,6 @@ void iOptronProtocolWrapper::set_tracking_rate(int rate) {
     send_command_blind(cmd.str());
 }
 
-double iOptronProtocolWrapper::get_custom_tracking_rate() {
-    std::string response = send_command(":GTR");
-    if (response.length() < 5) {
-        throw AlpacaException("Invalid custom tracking rate response");
-    }
-    
-    // Response is nnnnn# representing n.nnnn × sidereal
-    // e.g., "10000" = 1.0000, "12000" = 1.2000
-    int value = static_cast<int>(parse_int64_field(response, ":GTR rate"));
-    return value / 10000.0;
-}
-
 void iOptronProtocolWrapper::set_custom_tracking_rate(double rate_multiplier) {
     if (rate_multiplier < 0.1000 || rate_multiplier > 1.9000) {
         throw AlpacaException("Custom tracking rate must be 0.1000 to 1.9000");
