@@ -4425,6 +4425,24 @@ TEST_CASE("iOptron mount wrapper - a position reply of the wrong shape is refuse
     protocol.disconnect();
 }
 
+TEST_CASE("iOptron mount wrapper rejects a guide-rate field containing trailing junk",
+          "[ioptron][telescope][unit][fake]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    auto& protocol = io::iOptronProtocolWrapper::instance();
+    REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
+
+    mount.set_guide_rate_reply("5x70#");
+    CHECK_THROWS_AS((void)protocol.get_guide_rates(), alpacacore::AlpacaException);
+    mount.set_guide_rate_reply("507x#");
+    CHECK_THROWS_AS((void)protocol.get_guide_rates(), alpacacore::AlpacaException);
+    mount.set_guide_rate_reply("5070#");
+    const auto rates = protocol.get_guide_rates();
+    CHECK(rates.first == Catch::Approx(0.50));
+    CHECK(rates.second == Catch::Approx(0.70));
+    protocol.disconnect();
+}
+
 // Rig night 2026-11-22: a plate-solve Sync left a +0.71 degree Dec offset, and at home (Dec 90) the driver then
 // reported Dec 90.71. The reported Declination is clamped to -90..90 (the :Sd write already was).
 TEST_CASE("iOptron Telescope Driver - a Sync offset never reports a Dec past the pole",
