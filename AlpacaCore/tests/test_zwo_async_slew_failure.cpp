@@ -3003,6 +3003,34 @@ TEST_CASE("ZWO telescope - SiteLatitude and SiteLongitude are ValueNotSet when t
     CHECK(longitude_code == alpacacore::AlpacaError::ValueNotSet);
 }
 
+TEST_CASE("ZWO GOTO - cancelling before an unknown site is read leaves the mount untouched",
+          "[zwo][telescope][async][goto-safety]") {
+    Latch worker;
+    std::promise<void> returned;
+    auto done = returned.get_future();
+    Rig rig;
+    rig.mount.override_reply(":GMGE", "e7");
+    alpacacore::vendor::zwo::set_goto_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            worker.block();
+            body();
+            returned.set_value();
+        });
+    });
+    rig.connect();
+    const int site_reads = rig.mount.count(":GMGE");
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    const bool held = worker.wait_entered();
+    rig.driver->abort_slew();
+    worker.release();
+    REQUIRE(held);
+    REQUIRE(done.wait_for(5s) == std::future_status::ready);
+    CHECK(rig.mount.count(":GMGE") == site_reads);
+    CHECK(rig.mount.count(":Sr") == 0);
+    CHECK(rig.mount.count(":MS") == 0);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 TEST_CASE("ZWO GOTO - a disconnect after the slew claim refuses setup before sending a target",
           "[zwo][telescope][async]") {
     Rig rig;
