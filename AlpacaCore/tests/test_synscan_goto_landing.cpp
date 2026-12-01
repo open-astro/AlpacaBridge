@@ -539,7 +539,7 @@ constexpr double kConformUToleranceArcsec = 10.0;
 // 10" off at random; a GOTO asked to move Dec by 16" or less lands worse (7.3" mean, 19.4" max on 2026-10-13),
 // so a Dec residual is never chased with another GOTO.
 void script_rig_dec_scatter(LandingOffsetHandset& st) {
-    st.ra_offset_counts.store(135);  // 10.4"
+    st.ra_offset_counts.store(135);                              // 10.4"
     const std::array<int32_t, 4> dec_counts{124, 1, -139, -10};  // the first GOTO lands Dec 9.6" off
     st.dec_short_move_scatter.store(150);
     for (std::size_t i = 0; i < dec_counts.size(); ++i) {
@@ -2576,6 +2576,23 @@ struct HuntOnTheLine {
         run_virtual(clock, [this] { driver->set_connected(false); });
     }
 };
+
+TEST_CASE("SynScan GOTO landing - an AbortSlew overtaking the tick hunt discards its held read",
+          "[synscan][telescope][goto-landing]") {
+    HuntOnTheLine h;
+    std::atomic<bool> overtaken{false};
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*h.driver, [&] {
+        if (h.st->e_held.load()) overtaken = true;
+        h.st->hold_e = false;
+    });
+    run_virtual(h.clock, [&] { h.driver->abort_slew(); });
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*h.driver, {});
+    REQUIRE(overtaken.load());
+    CHECK_FALSE(h.driver->get_slewing());
+    CHECK(h.st->nudge_starts.load() == 0);
+    const auto wire = h.st->wire_log();
+    CHECK(std::count(wire.begin(), wire.end(), "M") == 1);
+}
 
 TEST_CASE("SynScan GOTO landing - a status tick waits out the hunt and makes no exchange while it holds the line",
           "[synscan][telescope][goto-landing]") {
