@@ -1459,6 +1459,46 @@ TEST_CASE("SynScan - a park that misses by 49 arcmin twice fails", "[park][synsc
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan Park - overtaking an alt-az GOTO before its wire turn or during its reply",
+          "[park][synscan][telescope]") {
+    const bool before_send = GENERATE(false, true);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::Latch dispatch;
+    std::atomic<bool> park_queued{false};
+    std::atomic<bool> response_held{false};
+    auto handset = make_handset(clock);
+    handset->model_id = 128;  // AZ GOTO
+    handset->before_reply = [&](const std::string& command) {
+        if (!before_send && !command.empty() && (command[0] == 'b' || command[0] == 'B')) {
+            response_held = true;
+            dispatch.block();
+        }
+    };
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_park();
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (!park_queued.exchange(true)) {
+            if (before_send) dispatch.block();
+        } else {
+            dispatch.release();  // AbortSlew has claimed the operation
+        }
+    });
+    driver->park();
+    REQUIRE(dispatch.wait_entered());
+    alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    CHECK_FALSE(driver->get_at_park());
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(response_held.load() == !before_send);
+    driver->set_connected(false);  // join the replaced worker before counting all its writes
+    CHECK(handset->goto_count.load() == (before_send ? 0 : 1));
+    CHECK(handset->command_count('M') == 1);
+}
+
 // An AZ GOTO mount parks in alt/az: the check compares the alt/az reply with the saved azimuth and altitude.
 TEST_CASE("SynScan - an alt-az park the mount does not reach fails and one it reaches parks", "[park][synscan]") {
     for (const bool moves : {false, true}) {
