@@ -219,6 +219,19 @@ TEST_CASE("ZWO mount Auto - failed discovery probes release endpoint reservation
     CHECK(enumerate_zwo_mounts(candidates(server), 150).size() == 1);
 }
 
+TEST_CASE("ZWO mount Auto - a failed identity query write releases the endpoint for fresh discovery",
+          "[zwo][network][auto]") {
+    FakeMountServer server([](const std::string& chunk) { return mount_reply(chunk, "AM5"); });
+    REQUIRE(server.ok());
+    {
+        alpacacore::test::FailedZwoSend fail(":GVP#");
+        CHECK(enumerate_zwo_mounts(candidates(server), 500).empty());
+    }
+    const auto devices = enumerate_zwo_mounts(candidates(server), 500);
+    REQUIRE(devices.size() == 1);
+    CHECK(devices.front().model_name == "AM5");
+}
+
 TEST_CASE("ZWO mount Auto - repeated empty and held-only refusals log at DEBUG", "[zwo][network][auto][issue1619]") {
     using namespace alpacacore::logging;
     std::atomic<int> summaries{0}, warnings{0};

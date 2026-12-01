@@ -41,10 +41,12 @@
 // leaves the tracking state as it was (no rig evidence of what an AM does at its end), and ":Gps" 3 (park error) and
 // the alt-az mode are not modelled.
 
+#include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -56,6 +58,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -64,6 +67,30 @@
 #include "fake_mount_server.h"
 
 namespace alpacacore::test {
+
+// Fail just the named outgoing mount command at send(2); all other traffic still reaches the real loopback socket.
+class FailedZwoSend {
+public:
+    explicit FailedZwoSend(const char* command) : previous_(util::send_syscall_for_testing().load()) {
+        command_.store(command);
+        util::send_syscall_for_testing().store(send);
+    }
+    ~FailedZwoSend() { util::send_syscall_for_testing().store(previous_); }
+    FailedZwoSend(const FailedZwoSend&) = delete;
+    FailedZwoSend& operator=(const FailedZwoSend&) = delete;
+
+private:
+    static ssize_t send(int fd, const void* data, std::size_t size, int flags) {
+        if (std::string_view(static_cast<const char*>(data), size) == command_.load()) {
+            errno = ENOBUFS;
+            return -1;
+        }
+        return ::send(fd, data, size, flags);
+    }
+    inline static std::atomic<const char*> command_{""};
+    util::SendFn previous_;
+};
+
 
 class FakeZwoMount {
 public:

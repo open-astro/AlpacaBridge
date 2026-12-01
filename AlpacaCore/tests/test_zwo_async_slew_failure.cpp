@@ -1906,6 +1906,32 @@ TEST_CASE("ZWO goto-safety - a FindHome still running at the 300 s home-search b
     CHECK(count_exact(rig.mount, ":Q") == 1);  // verified: no resend
 }
 
+TEST_CASE("ZWO goto-safety - a failed home deadline stop is reported and retried on the next poll",
+          "[zwo][telescope][async][goto-safety]") {
+    std::atomic<int> failures{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Error, [&](auto, std::string_view message) {
+        if (message.starts_with("Could not stop the mount for a motion bound:")) ++failures;
+    });
+    Rig rig;
+    rig.connect();
+    rig.mount.hold_running(true);
+    rig.driver->find_home();
+    REQUIRE(rig.mount.wait_for_count(":hC", 1, 5s));
+    run_polls(rig, 296s);
+    {
+        alpacacore::test::FailedZwoSend fail(":Q#");
+        rig.tick(4s);
+        CHECK(failures.load() == 1);
+        CHECK(count_exact(rig.mount, ":Q") == 0);
+        CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    }
+    rig.tick();
+    REQUIRE(wait_until([&] { return count_exact(rig.mount, ":Q") == 1; }, 5s));
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("FindHome did not end within 300 s") != std::string::npos);
+}
+
 TEST_CASE("ZWO goto-safety - a GOTO that comes to rest far from its target fails",
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
