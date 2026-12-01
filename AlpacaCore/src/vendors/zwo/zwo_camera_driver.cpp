@@ -78,6 +78,11 @@ std::string printable(std::string text) {
 }  // namespace
 
 class ZWOCameraDriver : public CameraDriver, protected alpacacore::AsyncConnectable {
+    struct CaptureFormat {
+        ZWOImageType sdk = ZWOImageType::Raw8;
+        util::FrameFormat pixels = util::FrameFormat::Mono8;
+    };
+
 public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
@@ -95,7 +100,6 @@ public:
           camera_info_(),
           camera_info_valid_(false),
           control_caps_(),
-          image_type_(ZWOImageType::Raw8),
           bin_x_(1),
           bin_y_(1),
           num_x_(0),
@@ -266,7 +270,7 @@ public:
             // Guard the ENTIRE remaining init: an open left unreleased on a throw is held for ever
             // (driver-lifecycle.instructions.md connect rule, same shape as the EAF/EFW/CAA siblings).
             std::unordered_map<ZWOControlType, ZWOControlCaps> caps;
-            ZWOImageType image_type{};
+            CaptureFormat image_format;
             int max_width = 0;
             int max_height = 0;
             int roi_width = 0;
@@ -283,7 +287,7 @@ public:
                     }
                     shorten_exposure_register(resolved_id, caps);
                     apply_usb_bandwidth(resolved_id, caps, info.name);
-                    image_type = select_default_image_type(info, info_valid);
+                    image_format = select_default_format(info, info_valid);
 
                     max_width = info_valid ? info.max_width : 0;
                     max_height = info_valid ? info.max_height : 0;
@@ -291,7 +295,7 @@ public:
                     roi_height = max_height - (max_height % 2);
 
                     if (roi_width > 0 && roi_height > 0) {
-                        dev_.set_roi_format(resolved_id, roi_width, roi_height, 1, image_type);
+                        dev_.set_roi_format(resolved_id, roi_width, roi_height, 1, image_format.sdk);
                         dev_.set_start_pos(resolved_id, 0, 0);
                     }
                 });
@@ -303,7 +307,7 @@ public:
                 camera_info_ = info;
                 camera_info_valid_ = info_valid;
                 control_caps_ = std::move(caps);
-                image_type_ = image_type;
+                image_format_ = image_format;
                 bin_x_ = 1;
                 bin_y_ = 1;
                 start_x_ = 0;
@@ -856,9 +860,6 @@ public:
             if (!valid_roi_size_locked(num_x_, num_y_, start_x_, start_y_)) {
                 throw AlpacaException("ROI is not valid for exposure", AlpacaError::InvalidValue);
             }
-            if (!camera_id_.has_value()) {
-                throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-            }
             reservation = session_.reserve();
             request.camera_id = camera_id_.value();
             request.frame = ExposureFrame{num_x_,
@@ -870,7 +871,7 @@ public:
                                           start_y_ - roi_crop_y_,
                                           roi_crop_x_,
                                           roi_crop_y_,
-                                          image_type_};
+                                          image_format_};
             request.formats = camera_info_.supported_formats;
             request.usb3 = camera_info_valid_ && camera_info_.is_usb3;
         }
@@ -902,7 +903,7 @@ private:
         int start_y;
         int crop_x;
         int crop_y;
-        ZWOImageType image_type;
+        CaptureFormat format;
     };
 
     // What one exposure body needs, snapshotted by start_exposure under mutex_: the body reads no driver geometry.
@@ -1101,7 +1102,7 @@ private:
         const bool slow_clock = request.exposure_us > kSlowClockAboveUs;
         const auto& f = request.frame;
         const auto write_format = [&] {
-            dev_.set_roi_format(request.camera_id, f.effective_width, f.effective_height, f.bin, f.image_type);
+            dev_.set_roi_format(request.camera_id, f.effective_width, f.effective_height, f.bin, f.format.sdk);
             dev_.set_start_pos(request.camera_id, f.start_x, f.start_y);
         };
         if (slow_clock) {
@@ -1162,13 +1163,9 @@ private:
     // logged by the body. The next StartExposure, and a BinX/BinY, NumX/NumY or StartX/StartY write, waits for that
     // body (kStopWait, 5 s) and is refused only if the stop outlasts it (#2831).
     void stop_exposure_impl(bool abort) {
-        ensure_connected();
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
-            if (!camera_id_.has_value()) {
-                throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-            }
         }
         // An AbortExposure inside a StartExposure's start window is recorded; the session applies it as that start
         // publishes the exposure (decision 0020 rule 9). It used to return and the exposure ran. Recorded before the
@@ -1236,7 +1233,7 @@ private:
     std::mutex transition_mutex_;
     mutable std::mutex mutex_;
 
-    ZWOImageType image_type_;
+    CaptureFormat image_format_;
     int bin_x_;
     int bin_y_;
     int num_x_;
@@ -1545,12 +1542,9 @@ private:
         const ZWOStartPos actual_start = dev_.get_start_pos(camera_id);
         if (actual.width <= 0 || actual.height <= 0 || actual.bin <= 0 || actual.image_type == ZWOImageType::Unknown ||
             actual.width != frame.effective_width || actual.height != frame.effective_height ||
-            actual.bin != frame.bin || actual.image_type != frame.image_type || actual_start.start_x != frame.start_x ||
+            actual.bin != frame.bin || actual.image_type != frame.format.sdk || actual_start.start_x != frame.start_x ||
             actual_start.start_y != frame.start_y || !supports_format(formats, actual.image_type)) {
             util::throw_invalid_camera_image("ZWO ROI readback does not match the exposure frame");
-        }
-        if (frame.width <= 0 || frame.height <= 0 || frame.crop_x < 0 || frame.crop_y < 0) {
-            util::throw_invalid_camera_image("ZWO ROI has invalid requested geometry");
         }
     }
 
@@ -1827,21 +1821,21 @@ private:
                        ".." + std::to_string(caps.max_value) + ", SDK default " + std::to_string(caps.default_value));
     }
 
-    static ZWOImageType select_default_image_type(const ZWOCameraInfo& camera_info, bool camera_info_valid) {
+    static CaptureFormat select_default_format(const ZWOCameraInfo& camera_info, bool camera_info_valid) {
         if (!camera_info_valid) {
-            return ZWOImageType::Raw8;
+            return {ZWOImageType::Raw8, util::FrameFormat::Mono8};
         }
         if (supports_format(camera_info.supported_formats, ZWOImageType::Raw16)) {
-            return ZWOImageType::Raw16;
+            return {ZWOImageType::Raw16, util::FrameFormat::Mono16};
         }
         if (supports_format(camera_info.supported_formats, ZWOImageType::Raw8)) {
-            return ZWOImageType::Raw8;
+            return {ZWOImageType::Raw8, util::FrameFormat::Mono8};
         }
         if (supports_format(camera_info.supported_formats, ZWOImageType::Y8)) {
-            return ZWOImageType::Y8;
+            return {ZWOImageType::Y8, util::FrameFormat::Mono8};
         }
         if (supports_format(camera_info.supported_formats, ZWOImageType::Rgb24)) {
-            return ZWOImageType::Rgb24;
+            return {ZWOImageType::Rgb24, util::FrameFormat::Bgr24};
         }
         util::throw_invalid_camera_image("camera reports no supported image format");
     }
@@ -1935,7 +1929,7 @@ private:
         }
         shorten_exposure_register(active_camera_id, control_caps_);
         format_needs_restore_ = true;
-        dev_.set_roi_format(active_camera_id, width, height, bin, image_type_);
+        dev_.set_roi_format(active_camera_id, width, height, bin, image_format_.sdk);
         dev_.set_start_pos(active_camera_id, 0, 0);
         format_needs_restore_ = false;
         bin_x_ = bin;
@@ -2006,7 +2000,7 @@ private:
         format_needs_restore_ = true;
         if (write_size) {
             shorten_exposure_register(camera_id, control_caps_);
-            dev_.set_roi_format(camera_id, effective_width, effective_height, bin_x_, image_type_);
+            dev_.set_roi_format(camera_id, effective_width, effective_height, bin_x_, image_format_.sdk);
         }
         apply_start_pos_locked(camera_id, start_x, start_y, effective_width, effective_height);
         roi_width_effective_ = effective_width;
@@ -2014,56 +2008,22 @@ private:
         format_needs_restore_ = false;
     }
 
-    std::size_t image_buffer_size(const ExposureFrame& frame) const {
-        if (frame.effective_width <= 0 || frame.effective_height <= 0) {
-            util::throw_invalid_camera_image("ZWO frame dimensions are not positive");
-        }
-        std::size_t bytes_per_pixel = 0;
-        switch (frame.image_type) {
-            case ZWOImageType::Raw8:
-            case ZWOImageType::Y8:
-                bytes_per_pixel = 1;
-                break;
-            case ZWOImageType::Raw16:
-                bytes_per_pixel = 2;
-                break;
-            case ZWOImageType::Rgb24:
-                bytes_per_pixel = 3;
-                break;
-            case ZWOImageType::Unknown:
-                util::throw_invalid_camera_image("ZWO frame format is unsupported");
-        }
+    static std::size_t image_buffer_size(const ExposureFrame& frame) {
+        // validate_frame_format has matched these positive dimensions to the SDK readback.
         const auto width = static_cast<std::size_t>(frame.effective_width);
         const auto height = static_cast<std::size_t>(frame.effective_height);
-        constexpr std::size_t kMaxSize = std::numeric_limits<std::size_t>::max();
-        if (width > kMaxSize / height || width * height > kMaxSize / bytes_per_pixel) {
-            util::throw_invalid_camera_image("ZWO frame size overflows addressable storage");
-        }
-        const std::size_t bytes = width * height * bytes_per_pixel;
-        if (bytes > static_cast<std::size_t>(std::numeric_limits<long>::max())) {
+        const auto bpp = util::frame_format_bytes_per_pixel(frame.format.pixels);
+        constexpr auto limit = static_cast<std::size_t>(std::numeric_limits<long>::max());
+        if (width > limit / height / bpp) {
             util::throw_invalid_camera_image("ZWO frame size exceeds the SDK buffer limit");
         }
-        return bytes;
+        return width * height * bpp;
     }
 
     // The ImageArray of one downloaded frame: the SDK buffer is effective_width x effective_height, the window starts
     // crop_x, crop_y into it, and an uncovered edge reads 0.
     static ImageArray frame_image(const std::vector<std::uint8_t>& buffer, const ExposureFrame& frame) {
-        util::FrameFormat format = util::FrameFormat::Mono8;
-        switch (frame.image_type) {
-            case ZWOImageType::Raw8:
-            case ZWOImageType::Y8:
-                break;
-            case ZWOImageType::Raw16:
-                format = util::FrameFormat::Mono16;
-                break;
-            case ZWOImageType::Rgb24:
-                format = util::FrameFormat::Bgr24;  // ASI RGB24 frames are BGR; Alpaca channels are RGB.
-                break;
-            case ZWOImageType::Unknown:
-                util::throw_invalid_camera_image("ZWO frame format is unsupported");
-        }
-        const util::FrameLayout layout{format, static_cast<std::size_t>(frame.effective_width), frame.effective_width,
+        const util::FrameLayout layout{frame.format.pixels, static_cast<std::size_t>(frame.effective_width), frame.effective_width,
                                        frame.effective_height};
         const util::FrameWindow window{frame.crop_x, frame.crop_y, frame.width, frame.height};
         return util::build_frame_image(buffer, layout, window, util::FrameEdgeRule::ZeroFill, "ZWO");
