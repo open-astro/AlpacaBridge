@@ -2075,3 +2075,23 @@ TEST_CASE("ZWO telescope - the single axis rate range is the MoveAxis maximum on
     CHECK(primary == rig.driver->get_axis_rate_ranges(0).front());
     CHECK(tertiary == std::pair<double, double>{0.0, 0.0});
 }
+
+TEST_CASE("ZWO telescope - a west guide pulse crossing zero reports right ascension on the previous hour",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.mount.set_position(0.0, 45.0);
+    rig.connect();
+    rig.advance(250ms);
+    REQUIRE(rig.driver->get_right_ascension() == 0.0);
+    const double expected = 24.0 - rig.driver->get_guide_rate().ra / 15.0;
+    REQUIRE(expected < 24.0);
+    rig.driver->pulse_guide(3, 1000);
+    REQUIRE(rig.mount.wait_for_count(":Mgw", 1, kReal));
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(expected).margin(1e-8));
+    rig.wait_for_blocked_caller();
+    const int pairs = rig.mount.count(":GR");
+    rig.advance(1000ms);
+    REQUIRE(rig.mount.wait_for_count(":GR", pairs + 1, kReal));
+    rig.advance(500ms);
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(expected).margin(1e-8));
+}
