@@ -1751,7 +1751,8 @@ TEST_CASE("SkyWatcher async - a limit guard startup failure reports a refused st
     std::atomic<int> stop_failures{0};
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
-                                           if (message.starts_with("Motion limit guard: stop failed: ")) ++stop_failures;
+                                           if (message.starts_with("Motion limit guard: stop failed: "))
+                                               ++stop_failures;
                                        });
     std::string error;
     CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, 1.0); }, &error) ==
