@@ -874,6 +874,12 @@ TEST_CASE("iOptron host clock re-sync - a change stored just before set_connecte
     rig.connect();
     rig.set_host(kRealHost);
     alpacacore::util::HostClockTrust::mark_set("test step");
+    const bool callback_fails = GENERATE(false, true);
+    std::atomic<bool> busy{false};
+    ioptron::set_host_clock_busy_hook_for_testing(*rig.driver, [&] {
+        busy = true;
+        if (callback_fails) throw std::runtime_error("clock notifier interrupted");
+    });
     std::atomic<bool> delivered{false};
     ioptron::set_connected_exit_hook_for_testing(*rig.driver, [&] {
         if (delivered.exchange(true)) return;
@@ -884,6 +890,8 @@ TEST_CASE("iOptron host clock re-sync - a change stored just before set_connecte
     });
     rig.driver->set_connected(true);  // a redundant Connected=true, as ConformU sends
     REQUIRE(delivered.load());
+    CHECK(busy.load());
+    ioptron::set_host_clock_busy_hook_for_testing(*rig.driver, {});
     ioptron::set_connected_exit_hook_for_testing(*rig.driver, {});
 
     REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the re-sync, parked in its start delay
