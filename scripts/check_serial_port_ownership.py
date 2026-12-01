@@ -67,9 +67,6 @@ ALLOWLIST: dict[str, dict[str, str]] = {
     "AlpacaCore/src/vendors/skywatcher/skywatcher_protocol_wrapper.cpp": {
         RAW_IO: "poll()-bounded loops on the non-blocking fd, behind serial_read_/serial_write_ test seams (decision 0017 rule 9)",
     },
-    "AlpacaCore/src/vendors/celestron/celestron_cgx_protocol_wrapper.cpp": {
-        RAW_IO: "poll()-bounded loops on the non-blocking fd, exercised through the pty fake (decision 0017 rule 9)",
-    },
 }
 
 # (rule id, pattern, reason)
