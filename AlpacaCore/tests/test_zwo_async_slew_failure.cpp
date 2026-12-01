@@ -2905,6 +2905,31 @@ TEST_CASE("ZWO telescope - Park fails without a park command when the mode read 
     CHECK(rig.mount.count(":Td") == 0);
 }
 
+TEST_CASE("ZWO telescope - Park keeps legacy mode-less replies but a failed mode read sends no motion",
+          "[zwo][telescope][async]") {
+    Rig rig;
+    rig.connect();
+    SECTION("older firmware reports no mode flag") {
+        rig.mount.override_reply(":GU", "N#");
+        rig.driver->park();
+        CHECK(rig.mount.wait_for_count(":hP", 1, 5s));
+    }
+    SECTION("a local failure while receiving the mode prevents the park command") {
+        const auto caller = std::this_thread::get_id();
+        bool failed_read = false;
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view message) {
+            if (std::this_thread::get_id() == caller && !failed_read && message.starts_with("CMD :GU# RESP ")) {
+                failed_read = true;
+                throw std::bad_alloc{};
+            }
+        });
+        CHECK_THROWS_AS(rig.driver->park(), std::bad_alloc);
+        CHECK(failed_read);
+        CHECK(rig.mount.count(":Td") == 0);
+        CHECK(rig.mount.count(":hP") == 0);
+    }
+}
+
 TEST_CASE("ZWO telescope - SlewToTargetAsync with no target set is ValueNotSet and sends no GOTO",
           "[zwo][telescope][async]") {
     Rig rig;
