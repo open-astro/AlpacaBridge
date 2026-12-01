@@ -1340,7 +1340,7 @@ public:
 
     int get_slew_settle_time() const override {
         check_connected_lock_free();
-        return slew_settle_time_seconds_;
+        return slew_settle_time_seconds_.load();
     }
 
     void set_slew_settle_time(int seconds) override {
@@ -1351,7 +1351,7 @@ public:
             );
         }
         check_connected_lock_free();  // an ASCOM member: InvalidValue first, then NotConnected
-        slew_settle_time_seconds_ = seconds;
+        slew_settle_time_seconds_.store(seconds);
     }
     
     void set_side_of_pier(int side) override {
@@ -3401,8 +3401,8 @@ private:
             }
         }
 
-        if (slew_settle_time_seconds_ > 0) {
-            clock_.sleep_for(std::chrono::seconds(slew_settle_time_seconds_));
+        if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
+            clock_.sleep_for(std::chrono::seconds(settle_seconds));
         }
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (owns_locked(claim)) {
@@ -4943,7 +4943,7 @@ private:
     double target_dec_degrees_;
     std::atomic<double> aperture_diameter_m_ = 0.0;
     std::atomic<double> focal_length_m_ = 0.0;
-    int slew_settle_time_seconds_ = 0;
+    std::atomic<int> slew_settle_time_seconds_{0};
     double custom_tracking_rate_ = 1.0;
     // open-astro#346 (the shape #304 fixed on the Sky-Watcher driver): ASCOM
     // treats the two target properties as independent, so each must throw

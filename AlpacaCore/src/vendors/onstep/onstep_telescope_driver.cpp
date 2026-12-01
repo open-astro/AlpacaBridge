@@ -1668,7 +1668,7 @@ public:
 
     int get_slew_settle_time() const override {
         check_connected_lock_free();
-        return slew_settle_time_seconds_;
+        return slew_settle_time_seconds_.load();
     }
 
     void set_slew_settle_time(int seconds) override {
@@ -1676,7 +1676,7 @@ public:
             throw AlpacaException("Slew settle time must be >= 0 seconds", AlpacaError::InvalidValue);
         }
         check_connected_lock_free();  // an ASCOM member: InvalidValue first, then NotConnected
-        slew_settle_time_seconds_ = seconds;
+        slew_settle_time_seconds_.store(seconds);
     }
 
     double get_sidereal_time() const override {
@@ -4538,9 +4538,9 @@ private:
         // Decide the restore here; the status was just read (#1230). A slew the mount stopped owes none (#2296), and
         // one the driver stopped for a far miss gave it up (#2406).
         finish_slew_tracking_from_frame_locked();
-        if (slew_settle_time_seconds_ > 0) {
+        if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
             lock.unlock();
-            clock_.sleep_for(std::chrono::seconds(slew_settle_time_seconds_));
+            clock_.sleep_for(std::chrono::seconds(settle_seconds));
             lock.lock();
             check_connected();
         }
@@ -5754,7 +5754,7 @@ private:
     std::optional<double> guide_rate_multiple_;
     int guide_rate_digit_read_ = -1;
     std::optional<RateWatch> rate_watch_;
-    int slew_settle_time_seconds_ = 0;
+    std::atomic<int> slew_settle_time_seconds_{0};
 
     std::optional<double> pending_site_latitude_;
     std::optional<double> pending_site_longitude_;
