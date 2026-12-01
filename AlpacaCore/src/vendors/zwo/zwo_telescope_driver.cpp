@@ -93,8 +93,6 @@ constexpr double kHoursToDegrees = 15.0;
 constexpr double kMinSiteElevationMeters = -300.0;
 constexpr double kMaxSiteElevationMeters = 10000.0;
 constexpr auto kDefaultSlewTimeout = std::chrono::minutes(15);
-// #2408 (#2396 AB-7): a GOTO that comes to rest farther than this from its target failed; it did not land.
-constexpr double kSlewFarMissArcsec = 600.0;
 constexpr auto kParkMotionSettle = std::chrono::seconds(2);
 constexpr auto kPulseGuideHold = std::chrono::milliseconds(500);
 
@@ -3755,14 +3753,14 @@ private:
         return std::acos(c) / kDegToRad * 3600.0;
     }
 
-    // #2408 (#2396 AB-7): the GOTO this driver started came to rest. Farther than kSlewFarMissArcsec from its target
-    // it failed, and Slewing raises it until the next motion command or a reconnect. The mount is at rest, so nothing
-    // is sent. Under mutex_.
+    // #2408 (#2396 AB-7): the GOTO this driver started came to rest. Farther than util::kLandingFarMissArcsec from its
+    // target it failed, and Slewing raises it until the next motion command or a reconnect. The mount is at rest, so
+    // nothing is sent. Under mutex_.
     void note_goto_landed_locked(const EquatorialCoordinates& at) const {
         if (!goto_accepted_at_ || goto_bound_claim_ != goto_claim_) return;
         goto_accepted_at_.reset();
         const double miss = separation_arcsec(at.ra_hours, at.dec_degrees, goto_bound_ra_, goto_bound_dec_);
-        if (miss <= kSlewFarMissArcsec || !last_slew_error_.empty()) return;
+        if (miss <= util::kLandingFarMissArcsec || !last_slew_error_.empty()) return;
         last_slew_error_ =
             "The slew failed: the mount stopped " + std::to_string(std::lround(miss)) + " arcsec from the target";
         ALPACA_LOG_WARN("ZWO", last_slew_error_);

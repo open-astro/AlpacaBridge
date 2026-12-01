@@ -1715,8 +1715,9 @@ public:
     // early, #2396 RC51 trace), so Slewing stays true until two position samples at least kLandingSampleGap apart agree
     // within kLandingStableArcsec, unless a sample finds it within kLandingOnTargetArcsec of the target, which lands it
     // at once (a GOTO that arrived reads as before). A tick with no position sample is no sample: Slewing stays true.
-    // A mount that came to rest more than kSlewFarMissArcsec from the target did not land: the failure is stored and
-    // raised (the mount is at rest, so no stop is sent). The gate keeps one sample and its time and never sleeps.
+    // A mount that came to rest more than util::kLandingFarMissArcsec from the target did not land: the failure is
+    // stored and raised (the mount is at rest, so no stop is sent). The gate keeps one sample and its time and never
+    // sleeps.
     bool async_goto_landed_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point now) const {
         const double ra = frame.ra_hours;
         const double dec = frame.dec_degrees;
@@ -1762,7 +1763,7 @@ public:
         }
         landing_gate_claim_.reset();
         const auto [ra_sky_arcsec, dec_arcsec] = target_miss_arcsec(ra, dec);
-        if (ra_sky_arcsec > kSlewFarMissArcsec || dec_arcsec > kSlewFarMissArcsec) {
+        if (ra_sky_arcsec > util::kLandingFarMissArcsec || dec_arcsec > util::kLandingFarMissArcsec) {
             slew_in_progress_ = false;
             last_slew_error_ = "Async GoTo failed: the mount stopped " +
                                std::to_string(static_cast<long>(std::lround(ra_sky_arcsec))) + " arcsec (RA) and " +
@@ -2440,8 +2441,6 @@ private:
     static constexpr std::chrono::milliseconds kPulseGuideHoldGrace{2000};
     static constexpr std::chrono::milliseconds kPulseGuideCorrectionGrace{5000};
     static constexpr double kSlewCompletionToleranceArcsec = 60.0;
-    // Issue #2396: a synchronous GOTO whose position settles farther than this from the target failed.
-    static constexpr double kSlewFarMissArcsec = 600.0;
     static constexpr double kSiderealSeconds = 86164.0905;
     static constexpr double kSiderealRateDegPerSec = 360.0 / kSiderealSeconds;
     static constexpr double kDefaultGuideRateFraction = 0.5;
@@ -3310,7 +3309,7 @@ private:
                     const double ra_sky_arcsec = std::abs(util::shortest_ra_delta_hours(cur_ra, target_ra)) * 15.0 *
                                                  3600.0 * std::cos(target_dec * std::numbers::pi / 180.0);
                     const double dec_arcsec = std::abs(cur_dec - target_dec) * 3600.0;
-                    if (ra_sky_arcsec > kSlewFarMissArcsec || dec_arcsec > kSlewFarMissArcsec) {
+                    if (ra_sky_arcsec > util::kLandingFarMissArcsec || dec_arcsec > util::kLandingFarMissArcsec) {
                         fail_synchronous_slew(std::string(label) + " failed: the mount stopped " +
                                                   std::to_string(static_cast<long>(std::lround(ra_sky_arcsec))) +
                                                   " arcsec (RA) and " +

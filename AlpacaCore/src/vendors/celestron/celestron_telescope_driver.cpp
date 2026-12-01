@@ -65,10 +65,6 @@ namespace alpacacore::vendor::celestron {
 namespace {
 
 constexpr double kHoursToDegrees = 15.0;
-// A Park that ends farther than this from the saved park position did not arrive (a GOTO the handset acked and never
-// ran). An arrival test, not a pointing-accuracy test: it also covers sidereal drift over the settle time. The same
-// 600 arcsec as the SynScan landing limit.
-constexpr double kParkArrivalToleranceArcsec = 600.0;
 // Decision 0010, Celestron adoption. util::PolledState polls the mount every kStatusPollPeriod (start to start; ticks
 // missed behind a slow link are skipped, never made up): the slewing flag and the equatorial pair on every tick, the
 // slower-moving fields (alt/az, pier side, tracking mode) on every kSlowPollEvery-th. A full frame is up to five
@@ -1458,12 +1454,12 @@ public:
                     }
                     const double miss_arcsec = util::angular_separation_arcsec(ra_hours * kHoursToDegrees, dec_degrees,
                                                                                park_ra * kHoursToDegrees, park_dec);
-                    if (miss_arcsec <= kParkArrivalToleranceArcsec) {
+                    if (miss_arcsec <= util::kLandingFarMissArcsec) {
                         return {};
                     }
                     return "Park ended " + std::to_string(static_cast<long>(miss_arcsec)) +
                            " arcsec from the park position (limit " +
-                           std::to_string(static_cast<long>(kParkArrivalToleranceArcsec)) +
+                           std::to_string(static_cast<long>(util::kLandingFarMissArcsec)) +
                            " arcsec): the mount did not reach it";
                 };
                 // These hooks live through the synchronous park flow. A reference fits std::function in place.
