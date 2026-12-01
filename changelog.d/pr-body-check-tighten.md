@@ -1,0 +1,3 @@
+### Changed (tooling)
+
+- **The `pr-template` PR-body check now needs every Checklist item, an issue link and a Verification command** (`scripts/check_pr_template.py`, `.github/workflows/pr-body.yml`): a body must keep every `- [ ]` item of the template's Checklist (checked or not; text added after an item is allowed), link an issue under Linked Issues with `Fixes`, `Closes`, `Resolves` or `Refs #N` (or a github.com/open-astro/AlpacaBridge issue or pull URL), or fill every bold label of the bug or feature description, and give at least one fenced code block or inline command under Verification. "Part of #N" no longer counts as a link. The keywords and labels are read from the template, which now also lists `Resolves #123`.

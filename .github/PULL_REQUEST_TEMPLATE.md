@@ -21,7 +21,8 @@
 <!--
   Required. Pick ONE of the two paths below.
 
-  (A) Issue exists: link it with `Fixes #123`, `Closes #123` or `Refs #123`.
+  (A) Issue exists: link it with `Fixes #123`, `Closes #123`, `Resolves #123`
+      or `Refs #123` ("Part of #123" is not a link).
       Link duplicates and closely related issues and pull requests too, with
       a short note on why each is related.
 
