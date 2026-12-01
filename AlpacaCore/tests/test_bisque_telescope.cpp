@@ -4993,6 +4993,115 @@ TEST_CASE("Bisque Telescope Driver - a retarget drops the poll error of the slew
     CHECK(rig.driver->get_slewing());
 }
 
+TEST_CASE("Bisque Telescope Driver - a refused retarget puts back the poll error with its error code",
+          "[bisque][telescope][unit][slew][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 25.0));
+    rig.mount.fail_slew_polls = 1;
+    poll_now(*rig.driver);  // the slew keeps "IsSlewComplete unavailable"
+    rig.mount.fail_slew_commands = 1;
+    CHECK_THROWS(rig.driver->slew_to_coordinates_async(4.0, 10.0));
+    rig.clock.advance(std::chrono::seconds(9));  // past the first slew's hold, with no poll since
+    std::string message;
+    CHECK(error_code_of([&] { (void)rig.driver->get_slewing(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(contains(message, "IsSlewComplete unavailable"));
+}
+
+// Mull #2959 (#2410): a position read that fails after TheSkyX reports the slew complete feeds the landing gate
+// nothing; the gate waits 500 ms and reads again. Three failed reads, then two good ones: 2 s in 500 ms steps.
+TEST_CASE("Bisque Telescope Driver - a failed position read after the slew end lands the slew only on good reads",
+          "[bisque][telescope][unit][slew][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.land_on_target = true;
+    std::atomic<bool> complete{false};
+    std::atomic<int> failed_reads{0};
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (has_text(command, "IsSlewComplete") && has_text(reply, "Error = 0.1#")) complete = true;
+        if (has_text(command, "GetRaDec") && complete.load() && failed_reads.load() < 3) {
+            ++failed_reads;
+            return std::string("|No error. Error = 1.GetRaDec unavailable#");
+        }
+        return reply;
+    });
+    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(6.0, 25.0); });
+    REQUIRE(advance_until(rig.clock, [&] { return ready(slewed); }, 400, 1, std::chrono::milliseconds(500)));
+    REQUIRE_NOTHROW(slewed.get());
+    rig.set_edit(nullptr);
+    CHECK(failed_reads.load() == 3);
+    CHECK(rig.virtual_elapsed() == std::chrono::milliseconds(2000));
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+TEST_CASE("Bisque Telescope Driver - a Sync whose Tracking read fails keeps the last known Tracking",
+          "[bisque][telescope][unit][sync]") {
+    ClockedBisque rig;  // the seed read Tracking true
+    rig.mount.fail_tracking_reads = 1;
+    REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(5.6, 20.1));
+    REQUIRE(rig.mount.fail_tracking_reads.load() == 0);  // the Sync's position read used it
+    CHECK_NOTHROW(rig.driver->get_tracking());
+    CHECK(rig.driver->get_tracking());
+}
+
+// Mull #2959: a SlewToCoordinates polls its own slew, so the status poll leaves it alone while it waits; once it
+// returned, the poll completes the next slew again.
+TEST_CASE("Bisque Telescope Driver - the status poll completes an async slew that follows a SlewToCoordinates",
+          "[bisque][telescope][unit][slew][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.land_on_target = true;
+    slew_to_coordinates_landing(rig, 6.0, 25.0);
+    REQUIRE_FALSE(rig.driver->get_slewing());
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    for (int i = 0; i < 3; ++i) {  // complete and on target, then still: landed within the 8 s hold
+        rig.clock.advance(std::chrono::seconds(1));
+        poll_now(*rig.driver);
+    }
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+TEST_CASE("Bisque Telescope Driver - a slew poll error within the 8 s hold still reads Slewing true",
+          "[bisque][telescope][unit][slew][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 25.0));
+    rig.mount.fail_slew_polls = 1;
+    poll_now(*rig.driver);  // "IsSlewComplete unavailable", inside the hold
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK(rig.driver->get_slewing());
+}
+
+// Mull #2959: SlewToCoordinates fails only on three failed polls in a row; a good poll between them starts the count
+// again.
+TEST_CASE("Bisque Telescope Driver - a good SlewToCoordinates poll restarts the failed-poll count",
+          "[bisque][telescope][unit][slew][taskclock]") {
+    ClockedBisque rig;
+    std::atomic<int> polls{0};
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (!has_text(command, "IsSlewComplete")) return reply;
+        const int poll = polls++;
+        if (poll == 1) return std::string("|No error. Error = 0.0#");  // answered: not complete yet
+        if (poll < 4) return std::string("|No error. Error = 1.IsSlewComplete unavailable#");  // polls 0, 2 and 3
+        return reply;
+    });
+    slew_to_coordinates_landing(rig, 5.5, 20.0);
+    rig.set_edit(nullptr);
+    CHECK(polls.load() >= 5);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+TEST_CASE("Bisque Telescope Driver - a SlewToCoordinates whose polls keep failing reports DriverException",
+          "[bisque][telescope][unit][slew][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.fail_slew_polls = 3;
+    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(6.0, 25.0); });
+    REQUIRE(advance_until(rig.clock, [&] { return ready(slewed); }));
+    std::string message;
+    CHECK(error_code_of([&] { slewed.get(); }, &message) == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(message, "failed 3 times in a row"));
+}
+
 TEST_CASE("Bisque a position read that fails after a Sync leaves the position and Alt/Az unknown until a poll answers",
           "[bisque][telescope][sync]") {
     ClockedBisque rig;
