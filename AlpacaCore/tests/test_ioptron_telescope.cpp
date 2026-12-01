@@ -4463,6 +4463,24 @@ TEST_CASE("iOptron mount wrapper refuses missing endpoints and preserves the fir
     protocol.disconnect();
 }
 
+TEST_CASE("iOptron mount wrapper rejects a partial numeric field in either park coordinate",
+          "[ioptron][telescope][unit][fake]") {
+    FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    auto& protocol = io::iOptronProtocolWrapper::instance();
+    REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
+
+    mount.set_park_position_reply("0360000x072000000#");
+    require_alpaca_error([&] { (void)protocol.get_park_position(); }, alpacacore::AlpacaError::DriverException);
+    mount.set_park_position_reply("0360000007200000x#");
+    require_alpaca_error([&] { (void)protocol.get_park_position(); }, alpacacore::AlpacaError::DriverException);
+    mount.set_park_position_reply("03600000072000000#");
+    const auto park = protocol.get_park_position();
+    CHECK(park.altitude_degrees == Catch::Approx(10.0));
+    CHECK(park.azimuth_degrees == Catch::Approx(200.0));
+    protocol.disconnect();
+}
+
 TEST_CASE("iOptron mount wrapper rejects a guide-rate field containing trailing junk",
           "[ioptron][telescope][unit][fake]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
