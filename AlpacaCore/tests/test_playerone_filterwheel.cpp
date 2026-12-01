@@ -18,6 +18,7 @@
 #include <functional>
 #include <future>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -619,4 +620,143 @@ TEST_CASE("Player One PW Filter Wheel Driver - destruction survives a close that
 
     REQUIRE_NOTHROW(driver.reset());
     CHECK(fake.call_count("close_wheel") == 1);
+}
+
+// --- #2959 ------------------------------------------------------------------
+
+namespace {
+
+// Holds the wheel's connect task at its entry log line until release(), so a Disconnect can be sent while it is in
+// flight.
+struct HeldConnectEntry {
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink{alpacacore::logging::LogLevel::Trace,
+                                       [this](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       }};
+};
+
+}  // namespace
+
+// Falsified by: playerone_filterwheel_driver.cpp:69 the empty-name check reads false (a wheel with no name is named
+// "Player One "); also :79 the empty-serial check reads false (its UniqueID is "PlayerOne_PW_SN_").
+TEST_CASE("Player One PW Filter Wheel Driver - a wheel with no name or serial keeps the generic name and ID",
+          "[playerone][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    fake.set_identity(41, "", "");
+    auto driver = create_playerone_filterwheel(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_name() == "Player One Phoenix Wheel");
+    CHECK(driver->get_unique_id() == "PlayerOne_PW_0");
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_filterwheel_driver.cpp:105 record_disconnect_if_connect_in_flight() is passed false (a sync
+// Disconnect of a connected wheel is only recorded, and the wheel stays open until the connect task ends).
+TEST_CASE("Player One PW Filter Wheel Driver - a sync Disconnect while a connect task is held tears down at once",
+          "[playerone][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake);
+    driver->set_connected(true);
+    HeldConnectEntry entry;
+    driver->connect();
+    REQUIRE(entry.held.wait_entered());
+    driver->set_connected(false);
+    const bool connected_on_return = driver->get_connected();
+    const int closes_on_return = fake.call_count("close_wheel");
+    entry.held.release();
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(connected_on_return);
+    CHECK(closes_on_return == 1);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.open_count() == 0);
+}
+
+// Falsified by: playerone_filterwheel_driver.cpp:108 consume_pending_disconnect() is passed true (a held connect of a
+// disconnected wheel opens it before the recorded Disconnect runs); also passed false (a no-op connect of a connected
+// wheel eats the recorded Disconnect and the wheel stays connected).
+TEST_CASE("Player One PW Filter Wheel Driver - a Disconnect recorded against a held connect wins",
+          "[playerone][filterwheel][unit][fake-sdk]") {
+    for (const bool connected_before : {false, true}) {
+        CAPTURE(connected_before);
+        alpacacore::test::FakePlayerOnePWSDK fake;
+        auto driver = create_playerone_filterwheel(0, 0, fake);
+        if (connected_before) driver->set_connected(true);
+        const int opens_before = fake.call_count("open_wheel");
+        {
+            HeldConnectEntry entry;
+            driver->connect();
+            REQUIRE(entry.held.wait_entered());
+            driver->disconnect();
+            entry.held.release();
+            CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+        }
+        CHECK_FALSE(driver->get_connected());
+        CHECK(fake.call_count("open_wheel") == opens_before);
+        CHECK(fake.open_count() == 0);
+    }
+}
+
+// Falsified by: playerone_filterwheel_driver.cpp:153 `close_handle >= 0` becomes `>` (a wheel with handle 0 is never
+// closed); also :208 `handle_ < 0` becomes `<=` (set_position refuses handle 0 as not connected).
+TEST_CASE("Player One PW Filter Wheel Driver - a wheel with handle 0 moves and is closed on Disconnect",
+          "[playerone][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    fake.set_identity(0, "FakePhoenixWheel", "fake-pw-0");
+    auto driver = create_playerone_filterwheel(0, 0, fake);
+    driver->set_connected(true);
+    driver->set_position(2);
+    CHECK(driver->get_position() == 2);
+    driver->set_connected(false);
+    CHECK(fake.call_count("close_wheel") == 1);
+    CHECK(fake.open_count() == 0);
+}
+
+// Falsified by: playerone_filterwheel_driver.cpp:161 dropping ensure_connected() in get_position(); also :202 dropping
+// it in set_position() (either disconnected call says "Filter wheel handle not set").
+TEST_CASE("Player One PW Filter Wheel Driver - a disconnected Position read or move says Filter wheel not connected",
+          "[playerone][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake);
+    std::string read_message;
+    std::string move_message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_position(); }, &read_message) ==
+          alpacacore::AlpacaError::NotConnected);
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_position(0); }, &move_message) ==
+          alpacacore::AlpacaError::NotConnected);
+    CHECK(read_message == "Filter wheel not connected");
+    CHECK(move_message == "Filter wheel not connected");
+}
+
+// A Position read that waits on the cache behind a refill while a Disconnect lands refills against a wheel that is
+// no longer connected: it must say NotConnected, not read the SDK or serve a made-up 0.
+// Falsified by: playerone_filterwheel_driver.cpp:168 the refill's connected check reads true (the waiting read gets
+// position 0 from the SDK, or the SDK's "wheel not opened"); also :171 `fresh.closed` assigned 0 (it returns 0).
+TEST_CASE("Player One PW Filter Wheel Driver - a Position refill after a Disconnect landed says not connected",
+          "[playerone][filterwheel][unit][fake-sdk][position-cache][timing]") {
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake);
+    driver->set_connected(true);
+    const int before = fake.call_count("get_position");
+    // The first read holds the cache and the I/O lock for the delay, then fails, so the waiting read refills.
+    fake.set_position_delay(300ms);
+    fake.fail_next("get_position");
+    auto first = std::async(std::launch::async,
+                            [&] { return alpacacore::test::worker_code_of([&] { (void)driver->get_position(); }); });
+    for (int i = 0; i < 500 && fake.call_count("get_position") == before; ++i) {
+        std::this_thread::sleep_for(2ms);
+    }
+    REQUIRE(fake.call_count("get_position") == before + 1);
+    auto second = std::async(std::launch::async, [&]() -> std::string {
+        try {
+            return "position " + std::to_string(driver->get_position());
+        } catch (const std::exception& e) {
+            return e.what();
+        }
+    });
+    std::this_thread::sleep_for(50ms);  // the second read is past its connected check and waits on the cache
+    driver->set_connected(false);
+    CHECK(first.get() == alpacacore::AlpacaError::DriverException);
+    CHECK(second.get() == "Filter wheel not connected");
 }
