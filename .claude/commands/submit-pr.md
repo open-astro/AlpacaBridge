@@ -193,6 +193,7 @@ than the merge commit) puts the PR back under the gate. The body fills
 `.github/PULL_REQUEST_TEMPLATE.md`: what the tag carried; under Linked Issues, `Refs #N` for
 the issues the merged commits fixed, or the `**Problem**` / `**Proposed change**` /
 `**Alternatives considered**` labels with content ("No issue exists" alone fails `pr-template`);
+under Falsified by, `- None: merge down, the fix PRs listed the cases` (`pr-template` still needs the section);
 the merge and conflict checks, with their results, in a fenced block under Verification. Merge it with
 `/pr-checker`, which uses the merge-commit method, **never squash**: squashing would hide the
 branch history and make the next merge down conflict again. The head is deleted on merge, as
@@ -340,7 +341,7 @@ Confirm the push succeeded before proceeding.
 Build the body from the branch's commits and diffs. The body is
 `.github/PULL_REQUEST_TEMPLATE.md` filled in:
 
-- Every section has real content (Thinking Path, Linked Issues or Issue Description, What Changed, Decision records, Verification, Risks, Model Used).
+- Every section has real content (Thinking Path, Linked Issues or Issue Description, What Changed, Falsified by, Decision records, Verification, Risks, Model Used).
 - Delete the HTML comments.
 - Driver PRs: the vendor and device model, the unit-test case and assertion counts, the ConformU result and the report path (`AlpacaCore/conformu/<Vendor>/<Model>/<arch>/`) go under **Verification**.
 - Web UI Before / After tables go under **Verification**.
@@ -349,7 +350,7 @@ Build the body from the branch's commits and diffs. The body is
 
 ### Falsified by (new test cases)
 
-Run `python3 scripts/check_falsified_by.py --base <merge-base>` first; it lists each new or renamed test case in the diff. For every one, draft a line under a `## Falsified by` heading placed after `## What Changed` in the body: `- "<case name>": <production path>:<line> <the one edit that makes the case fail>`. Read the code the case exercises to propose the mutation, then ask the user to confirm or correct each one. Never invent a mutation you have not read in the code. No new cases: omit the section. Before submitting, save the body to a file and run `PR_BODY_FILE=<file> ./scripts/ci_preflight.sh` (or `python3 scripts/check_falsified_by.py --body-file <file>`); the `falsified-by` job in `.github/workflows/pr-body.yml` runs the same check on the PR.
+Run `python3 scripts/check_falsified_by.py --base <merge-base>` first; it lists each new or renamed test case in the diff. For every one, draft a line under a `## Falsified by` heading placed after `## What Changed` in the body: `- "<case name>": <production path>:<line> <the one edit that makes the case fail>`. Read the code the case exercises to propose the mutation, then ask the user to confirm or correct each one. Never invent a mutation you have not read in the code. No new cases: keep the section with one line that gives the reason, such as `- None: docs-only change` (`pr-template` refuses a missing section or a bare `None`). Before submitting, save the body to a file and run `PR_BODY_FILE=<file> ./scripts/ci_preflight.sh` (or `python3 scripts/check_falsified_by.py --body-file <file>`); the `falsified-by` job in `.github/workflows/pr-body.yml` runs the same check on the PR.
 
 ### Present for approval
 

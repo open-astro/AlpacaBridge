@@ -65,7 +65,8 @@ author must do. Read the docstring before changing a gate.
   every test case the PR adds or renames (see the [testing rules](testing.instructions.md#new-test-cases-name-their-falsifying-mutation));
   `pr-template` (`scripts/check_pr_template.py`, gate 2b3) needs every `## ` section of
   `.github/PULL_REQUEST_TEMPLATE.md` with real content, a `Fixes`/`Closes`/`Resolves`/`Refs #N` link or the template's bold issue labels under Linked Issues
-  ("Part of #N" is not a link), and a fenced block or inline command under Verification. Both read the
+  ("Part of #N" is not a link), a fenced block or inline command under Verification, and a reason
+  after a `None` under `## Falsified by` (`- None: docs-only change`; a bare `None` fails). Both read the
   body only through `env: PR_BODY` (never in a `run:` line) and run locally with `PR_BODY_FILE`.
   A merge-down PR skips `falsified-by`; `scripts/merge_down.py` decides it (`docs/beta-channel.md`).
   `decision-records` (`scripts/check_adr_scope.py`) needs the `## Decision records` section to name

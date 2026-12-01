@@ -46,6 +46,21 @@
 
 -
 
+## Falsified by
+
+<!--
+  Required. One line for each test case this pull request adds or renames,
+  with the one production-code change that makes the case fail:
+    - "<case name>": <path>:<line> <change>
+  <path> is production code (AlpacaCore/src|include, AlpacaHTTP/src|include|web).
+  <change> has at least 3 words. scripts/check_falsified_by.py checks each line.
+  When the pull request adds or renames no test case, write one line with the
+  reason, for example "- None: docs-only change" or "- None: refactor, the
+  existing cases cover it". A bare "None" is not enough.
+-->
+
+-
+
 ## Decision records
 
 <!--
