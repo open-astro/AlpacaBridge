@@ -335,6 +335,9 @@ jobs:
           # The action also requires the TRIGGERING ACTOR to have write access,
           # so a fork contributor's own push needs their login here (never '*').
           allowed_non_write_users: "htly9981,Knetus56,zeroastroboy,diegopereiran,kern2011,pauleyj"
+          # The action skips fork PRs unless this is "true" (default flipped in 4411a9e, #3108);
+          # the safe-to-review label (job `if`) and allowed_non_write_users above stay the gates.
+          allow_fork_prs: "true"
           prompt: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
