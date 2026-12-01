@@ -2754,11 +2754,11 @@ private:
         Parked
     };
 
-    ParkEvaluation evaluate_park_state_locked(const std::optional<ParkStatus>& park_status,
-                                              const std::optional<StatusInfo>& mount_status,
+    ParkEvaluation evaluate_park_state_locked(ParkStatus park_status,
+                                              const StatusInfo& mount_status,
                                               std::chrono::steady_clock::time_point now) const {
         // AM5 can omit GU's N even after Gps explicitly reports Park completed.
-        if (park_command_active_ && mount_status && !mount_status->stop_or_tracking &&
+        if (park_command_active_ && !mount_status.stop_or_tracking &&
             park_status != ParkStatus::Completed) {
             park_motion_seen_ = true;
             return ParkEvaluation::InProgress;
@@ -2767,30 +2767,9 @@ private:
         if (park_command_active_ && slew_hold_.active(now) && park_status != ParkStatus::Error) {
             return ParkEvaluation::InProgress;
         }
-        auto infer_with_unavailable_park_status = [&]() -> ParkEvaluation {
-            if (!park_command_active_) {
-                return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::Unknown;
-            }
-
-            // Some firmware revisions do not implement :Gps; infer completion from motion state after :hP.
-            if (!mount_status.has_value()) {
-                return ParkEvaluation::InProgress;
-            }
-            if (!mount_status->stop_or_tracking) {
-                park_motion_seen_ = true;
-                return ParkEvaluation::InProgress;
-            }
-            if (park_motion_seen_ || now - park_command_started_ >= kParkMotionSettle) {
-                ALPACA_LOG_WARN(
-                    "ZWO",
-                    ":Gps unavailable after park command; mount is stationary, inferring park complete");
-                park_command_active_ = false;
-                park_motion_seen_ = false;
-                parked_cached_ = true;
-                return ParkEvaluation::Parked;
-            }
-            return ParkEvaluation::InProgress;
-        };
+        // Every active park reaching the switch below has a stationary mandatory
+        // status, except Completed, which the mount may report before GU shows N.
+        const bool settled = park_motion_seen_ || now - park_command_started_ >= kParkMotionSettle;
 
         // A stopped mount after a park command whose ":Gps#" answers not-parked or in-progress. Motion seen since
         // ":hP#" and then a stop is a finished park. Stillness alone proves one only on the AM5N, whose ":hP#" does
@@ -2811,13 +2790,16 @@ private:
             return ParkEvaluation::NotParked;
         };
 
-        if (!park_status.has_value()) {
-            return infer_with_unavailable_park_status();
-        }
-
-        switch (park_status.value()) {
+        switch (park_status) {
         case ParkStatus::Unknown:
-            return infer_with_unavailable_park_status();
+            // Some firmware does not implement :Gps. Infer completion from the mandatory motion sample after :hP.
+            if (!park_command_active_) return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::Unknown;
+            if (!settled) return ParkEvaluation::InProgress;
+            ALPACA_LOG_WARN("ZWO", ":Gps unavailable after park command; mount is stationary, inferring park complete");
+            park_command_active_ = false;
+            park_motion_seen_ = false;
+            parked_cached_ = true;
+            return ParkEvaluation::Parked;
         case ParkStatus::Completed:
             park_command_active_ = false;
             park_motion_seen_ = false;
@@ -2826,27 +2808,11 @@ private:
         case ParkStatus::NotParked:
             if (!park_command_active_) {
                 park_motion_seen_ = false;
-                if (parked_cached_) {
-                    return ParkEvaluation::Parked;
-                }
-                parked_cached_ = false;
-                return ParkEvaluation::NotParked;
+                return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::NotParked;
             }
-
-            if (mount_status.has_value()) {
-                if (!mount_status->stop_or_tracking) {
-                    park_motion_seen_ = true;
-                    return ParkEvaluation::InProgress;
-                }
-
-                if (park_motion_seen_ || now - park_command_started_ >= kParkMotionSettle) {
-                    return stationary_after_park_command(
-                        ":Gps reported not-parked after park command, but mount is stationary; inferring park "
-                        "complete");
-                }
-            }
-
-            return ParkEvaluation::InProgress;
+            if (!settled) return ParkEvaluation::InProgress;
+            return stationary_after_park_command(
+                ":Gps reported not-parked after park command, but mount is stationary; inferring park complete");
         case ParkStatus::Error:
             park_command_active_ = false;
             park_motion_seen_ = false;
@@ -2858,19 +2824,8 @@ private:
                 return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::Unknown;
             }
 
-            if (mount_status.has_value()) {
-                if (!mount_status->stop_or_tracking) {
-                    park_motion_seen_ = true;
-                    return ParkEvaluation::InProgress;
-                }
-
-                if (park_motion_seen_ || now - park_command_started_ >= kParkMotionSettle) {
-                    return stationary_after_park_command(
-                        ":Gps remained in-progress but mount is stationary; inferring park complete");
-                }
-            }
-
-            return ParkEvaluation::InProgress;
+            if (!settled) return ParkEvaluation::InProgress;
+            return stationary_after_park_command(":Gps remained in-progress but mount is stationary; inferring park complete");
         default:
             return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::Unknown;
         }
@@ -3454,7 +3409,8 @@ private:
         }
         const auto evaluation = unpark_in_progress_
                                     ? ParkEvaluation::NotParked
-                                    : evaluate_park_state_locked(park_status, status, *frame.mandatory_at);
+                                    : evaluate_park_state_locked(park_status.value_or(ParkStatus::Unknown), *status,
+                                                                 *frame.mandatory_at);
         frame.parked = evaluation == ParkEvaluation::Parked || (!unpark_in_progress_ && parked_cached_);
         if (!snapshot_.publish(token, frame)) return;
         park_state_cached_ = frame.parked;
