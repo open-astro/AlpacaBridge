@@ -1568,6 +1568,46 @@ TEST_CASE("SynScan GOTO landing - a GOTO the handset ends 49 arcmin off is repea
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan GOTO landing - AbortSlew before or after a repeat dispatch prevents another GOTO",
+          "[synscan][telescope][goto-landing]") {
+    const bool far_miss = GENERATE(false, true);
+    const bool before_dispatch = GENERATE(false, true);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_scripted = true;
+    st->ra_offset_script[0] = far_miss ? kFarMissCounts : 2400;  // 185 arcsec exceeds the timed nudge's reach
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    alpacacore::test::Latch dispatch;
+    std::atomic<bool> first_repeat{false};
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (st->goto_count.load() == 0) return;
+        if (!first_repeat.exchange(true)) {
+            st->goto_ms = 100000;  // once sent, the repeat stays in progress until AbortSlew
+            if (before_dispatch) dispatch.block();
+        } else {
+            dispatch.release();  // AbortSlew has claimed the mount and taken its ticket
+        }
+    });
+    const auto idle = parked_threads(clock);
+    driver->slew_to_coordinates_async(kTargetRa, kTargetDec);
+    const auto deadline = Clock::now() + kRealLimit;
+    const auto ready = [&] { return before_dispatch ? first_repeat.load() : st->goto_count.load() == 2; };
+    while (!ready() && Clock::now() < deadline) step_virtual(clock, 1, idle);
+    REQUIRE(ready());
+    run_virtual_on_own_thread(clock, [&] { driver->abort_slew(); });
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);  // join the older landing before inspecting its final commands
+    CHECK(st->goto_count.load() == (before_dispatch ? 1 : 2));
+    CHECK(st->nudge_starts.load() == 0);
+}
+
 TEST_CASE("SynScan GOTO landing - a GOTO that misses by 49 arcmin twice fails the slew (#1105)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;
