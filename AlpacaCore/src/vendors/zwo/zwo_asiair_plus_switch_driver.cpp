@@ -27,8 +27,7 @@ namespace {
 
 constexpr const char* kLogCategory = "ZWO_ASIAIR_PLUS";
 
-util::PowerPortProfile asiair_plus_profile(const AsiairPlusSwitchConfig& config) {
-    util::PowerPortProfile profile;
+util::PowerPortProfile asiair_plus_profile(const AsiairPlusSwitchConfig& config, util::PowerPortProfile profile = {}) {
     profile.name = "ZWO ASIAIR Plus Switch";
     profile.description = "ZWO ASIAIR Plus (RK3568) 12V power switch (" + config.device_path + ")";
     profile.driver_info = "AlpacaCore ZWO ASIAIR Plus Switch";

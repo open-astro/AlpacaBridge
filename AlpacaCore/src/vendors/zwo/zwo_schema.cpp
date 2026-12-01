@@ -97,9 +97,8 @@ NormalizeResult normalize_telescope(const DeviceConfig& in, Source source) {
 // The camera's selector range, identity strings and selector rule, in the router arm's
 // order. The API refuses an invalid value ("Invalid value for <field>"); a saved config
 // loses it and relearns it at registration, so the camera stays listed.
-NormalizeResult normalize_camera(const DeviceConfig& in, Source source) {
-    NormalizeResult result;
-    result.config = in;
+NormalizeResult normalize_camera(NormalizeResult result, Source source) {
+    const DeviceConfig& in = result.config;
     // The selectors first, cameraId before cameraIndex, as the arm read them.
     for (const Field<std::int64_t>* selector : {&kZwoCamId, &kZwoCamIndex}) {
         const std::optional<std::int64_t> value = in.find(*selector);
@@ -138,7 +137,9 @@ NormalizeResult normalize_camera(const DeviceConfig& in, Source source) {
 
 void register_zwo_schema(DeviceCatalog& catalog) {
     add_schema(catalog, DeviceType::Telescope, "ZWO AM Mount", zwo_telescope_fields(), normalize_telescope);
-    add_schema(catalog, DeviceType::Camera, "ZWO Camera", zwo_camera_fields(), normalize_camera);
+    add_schema(catalog, DeviceType::Camera, "ZWO Camera", zwo_camera_fields(), [](const DeviceConfig& in, Source source) {
+        return normalize_camera({.config = in, .warnings = {}, .rejection = {}}, source);
+    });
     add_schema(catalog, DeviceType::FilterWheel, "ZWO EFW Filter Wheel", zwo_filterwheel_fields(),
                [](const DeviceConfig& in, Source source) {
                    return refusal_only(
