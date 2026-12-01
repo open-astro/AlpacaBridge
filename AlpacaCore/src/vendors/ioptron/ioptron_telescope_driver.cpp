@@ -433,14 +433,15 @@ public:
     }
 
     std::string get_description() const override {
-        std::string description = "iOptron CEM120,70,40,26, GEM, HEM, HAE, HAZ series and SkyHunter Mount Driver";
+        constexpr char description[] = "iOptron CEM120,70,40,26, GEM, HEM, HAE, HAZ series and SkyHunter Mount Driver";
         // Issue #2766: the connect's limit warning, until the next connect or disconnect.
-        if (const int warning = altitude_limit_warning_.load(); warning == kLimitNotRead) {
-            description +=
-                std::string(" (warning: the mount's altitude limit could not be read; ") +
-                (accept_low_altitude_limit_.load() ? "MoveAxis is refused)" : "GOTOs and MoveAxis are refused)");
-        } else if (warning != kNoLimitWarning) {
-            description += " (warning: " + low_altitude_limit_text(warning) + ")";
+        const int warning = altitude_limit_warning_.load();
+        if (warning == kLimitNotRead) {
+            return std::string(description) + " (warning: the mount's altitude limit could not be read; " +
+                   (accept_low_altitude_limit_.load() ? "MoveAxis is refused)" : "GOTOs and MoveAxis are refused)");
+        }
+        if (warning != kNoLimitWarning) {
+            return std::string(description) + " (warning: " + low_altitude_limit_text(warning) + ")";
         }
         return description;
     }
@@ -842,8 +843,8 @@ public:
         // connected_ and the wrapper's loss latch are atomic: no mutex_, so a command_* exchange holding it cannot
         // stall this getter. Every action is listed while connected.
         if (!connected_.load() || link_lost()) return {};
-        return {std::string(kGpsStatusAction), std::string(util::kFindHomeSensorSearchAction),
-                std::string(util::kMotionSafetyAction)};
+        constexpr std::array actions{kGpsStatusAction, util::kFindHomeSensorSearchAction, util::kMotionSafetyAction};
+        return {actions.begin(), actions.end()};
     }
 
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
