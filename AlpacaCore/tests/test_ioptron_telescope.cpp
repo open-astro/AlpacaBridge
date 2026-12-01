@@ -2875,6 +2875,24 @@ TEST_CASE("iOptron hold window - FindHome, Park and Unpark hold Slewing for 5 s,
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron PulseGuide renews the unpark readback window while firmware still reports parked",
+          "[ioptron][telescope][unit][fake][hold-window]") {
+    FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    mount.set_system_status(6);
+    driver->unpark();
+    advance_polling(clock, std::chrono::seconds(110));
+    REQUIRE_FALSE(driver->get_at_park());
+    REQUIRE_NOTHROW(driver->pulse_guide(2, 100));
+    advance_polling(clock, std::chrono::seconds(11));
+    CHECK_FALSE(driver->get_at_park());
+    advance_polling(clock, std::chrono::seconds(110));
+    CHECK(driver->get_at_park());
+    driver->set_connected(false);
+}
+
 // Issue #2562, with the poll (#2491): a Park, FindHome or GOTO right after Connect is followed by the mount's status
 // through the poll's next tick, not by the status the driver wrote or read at its start. These cases do not pass the
 // 30 s grace the site cache keeps first.
