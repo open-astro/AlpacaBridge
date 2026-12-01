@@ -668,16 +668,18 @@ TEST_CASE("SkyWatcher async - a slew that does not converge after three re-gotos
 }
 
 // open-astro#2407: a stop the board never saw is owed to the next connect. These cases disconnect while the board
-// refuses every ":K" on RA (RA first, so the throw ends the pair), then connect again with no link-loss stamp:
+// refuses both ramped stops, then connect again with no link-loss stamp:
 // only the owed stop (relink_stop_pending_) can stop the axis, since a connect with no stamp preserves motion.
 namespace {
 
 void reconnect_through_refused_disconnect_stop(alpacacore::TelescopeDriver& driver, FakeSkyWatcherMount& mount) {
     mount.reject_ramped_stops(1, 10);
+    mount.reject_ramped_stops(2, 10);
     driver.set_connected(false);
     const bool still_running = mount.axis_running(1) || mount.axis_running(2);
     REQUIRE(still_running);           // the disconnect left an axis running
     mount.reject_ramped_stops(1, 0);  // the board takes stops again
+    mount.reject_ramped_stops(2, 0);
     mount.reject_instant_stop(1, 0);
     driver.set_connected(true);
     REQUIRE(driver.get_connected());
@@ -907,10 +909,9 @@ TEST_CASE("SkyWatcher async - a relink stop that fails stays owed to the next co
     auto driver = connected_driver(mount, clock);
     driver->move_axis(1, 1.0);
     REQUIRE(mount.axis_running(2));
-    // The disconnect's ":K" fails (RA first), so the jog is owed a stop; the connect's own stop on Dec fails too.
-    mount.reject_ramped_stops(1, 10);
+    // Refuse the moving Dec axis on disconnect and its first stop attempt on reconnect.
+    mount.reject_ramped_stops(2, 10);
     driver->set_connected(false);
-    mount.reject_ramped_stops(1, 0);
     mount.reject_ramped_stops(2, 10);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
