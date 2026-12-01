@@ -4450,22 +4450,30 @@ TEST_CASE("iOptron Telescope Driver - Slewing stays true for a PulseGuide after 
 // declination jump with the mount still. The next command now drains the late reply first.
 TEST_CASE("iOptron mount wrapper - a reply that arrives after its timeout is not read as the next command's reply",
           "[ioptron][telescope][unit][fake][late-reply]") {
-    alpacacore::test::FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
-    REQUIRE(mount.ok());
-    auto& protocol = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
-    alpacacore::vendor::ioptron::ConnectionInfo info = loopback_endpoint(mount.port());
-    info.response_timeout_ms = 1000;
-    REQUIRE(protocol.connect(info));
-
-    // Past the 1000 ms timeout and its 200 ms late-byte grace (1200 ms), inside the next command's 1000 ms drain
-    // window (until 2000 ms at the earliest): about 400 ms of slack each side.
-    mount.hold_next_reply(std::chrono::milliseconds(1600));
-    CHECK_THROWS_AS((void)protocol.get_status(), alpacacore::AlpacaException);
-    // The late :GLS# reply is drained, not read as this one.
-    const auto pos = protocol.get_position();
-    CHECK(std::abs(pos.dec_degrees) <= 90.0);
-    CHECK_NOTHROW((void)protocol.get_status());  // and the link is back in step
-    protocol.disconnect();
+    auto& protocol = io::iOptronProtocolWrapper::instance();
+    const auto check_exchange = [&](FakeIoptronMount& mount, io::ConnectionInfo info) {
+        info.response_timeout_ms = 1000;
+        REQUIRE(protocol.connect(info));
+        mount.set_position(5.0, -23.0);
+        // Past the first timeout and its late-byte grace (100 ms serial, 200 ms TCP), within the next 1 s drain.
+        mount.hold_next_reply(std::chrono::milliseconds(1600));
+        CHECK_THROWS_AS((void)protocol.get_status(), alpacacore::AlpacaException);
+        const auto position = protocol.get_position();
+        CHECK(std::abs(position.dec_degrees + 23.0) < 1e-5);
+        CHECK(std::abs(position.ra_hours - 5.0) < 1e-5);
+        CHECK_NOTHROW((void)protocol.get_status());
+        protocol.disconnect();
+        CHECK_NOTHROW(protocol.flush_input());
+    };
+    SECTION("TCP") {
+        FakeIoptronMount mount("0036", 0.0);
+        REQUIRE(mount.ok());
+        check_exchange(mount, loopback_endpoint(mount.port()));
+    }
+    SECTION("serial") {
+        PtyIoptronMount mount("0036");
+        check_exchange(mount.model(), serial_endpoint(mount.slave_path()));
+    }
 }
 
 TEST_CASE("iOptron mount wrapper - a position reply of the wrong shape is refused, not parsed",
