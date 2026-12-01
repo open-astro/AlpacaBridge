@@ -23,7 +23,6 @@
 // warned about and kept. An empty or missing connection type is "auto", as for
 // every other mount (#508 item 3).
 
-#include <functional>
 #include <string>
 
 #include "../../catalog/builtin_descriptors.h"
@@ -37,23 +36,20 @@ constexpr std::string_view kZwoBuildOption = "ALPACACORE_ENABLE_ZWO";
 
 void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view display_name,
                 const std::vector<FieldRef>& fields,
-                std::function<NormalizeResult(const DeviceConfig&, Source)> normalize = nullptr) {
+                NormalizeResult (*normalize)(const DeviceConfig&, Source)) {
     Schema schema;
     schema.key = DeviceKey{"zwo", type};
     schema.display_name = display_name;
     schema.build_option = kZwoBuildOption;
     schema.fields = fields;
-    schema.normalize = std::move(normalize);
+    schema.normalize = normalize;
     // The ZWO selectors are catalog fields now: a stored one normalize drops is forgotten in the file.
     schema.forget_dropped_selectors = true;
     catalog.add(std::move(schema));
 }
 
 NormalizeResult refusal_only(const DeviceConfig& in, std::optional<std::string> refusal) {
-    NormalizeResult result;
-    result.config = in;
-    result.rejection = std::move(refusal);
-    return result;
+    return {.config = in, .warnings = {}, .rejection = std::move(refusal)};
 }
 
 NormalizeResult normalize_telescope(const DeviceConfig& in, Source source) {
