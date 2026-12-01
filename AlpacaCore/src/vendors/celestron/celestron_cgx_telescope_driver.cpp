@@ -52,7 +52,7 @@ namespace alpacacore::vendor::celestron {
 namespace {
 
 std::string motor_version(const std::vector<std::uint8_t>& bytes) {
-    const auto major_minor = std::to_string(bytes[0]) + "." + std::to_string(bytes[1]);
+    auto major_minor = std::to_string(bytes[0]) + "." + std::to_string(bytes[1]);
     if (bytes.size() == 4) {
         return major_minor + "." + std::to_string((static_cast<std::uint16_t>(bytes[2]) << 8) | bytes[3]);
     }
