@@ -208,7 +208,7 @@ The build and test gates are reported `[SKIP]` in that run, because CI runs them
 Line coverage says a line ran; a mutation run says whether a test fails when the line is wrong.
 [Mull](https://github.com/mull-project/mull) mutates one driver's sources, runs the whole test binary
 against each mutant and reports the mutants that no test killed (the survivors). Issue #2959 tried it on
-WeeWX and Astroasis and made it a weekly job. It is not a pull request check.
+WeeWX and Astroasis and made it a weekly job; gphoto and SVBONY followed. It is not a pull request check.
 
 #### The weekly job
 
@@ -266,8 +266,9 @@ survivor on the same line.
    It writes every survivor with an empty `classification` and `reason`. Fill in both for each entry;
    the script refuses an entry without them.
 4. Add a matrix row to `mutation-weekly.yml`: `vendor` (the directory under `AlpacaCore/src/vendors/`
-   and the baseline name), `option` (the `ALPACACORE_ENABLE_` suffix) and `packages` (its extra `-dev`
-   libraries from the Ubuntu archive).
+   and the baseline name), `option` (the `ALPACACORE_ENABLE_` suffix), `packages` (its extra `-dev`
+   libraries from the Ubuntu archive), `mutant_timeout_ms` (Mull's bound for one mutant; above the
+   binary's own run time, which Mull prints as its warm-up run) and `minutes` (the job bound).
 5. Check that the compare passes:
    `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --baseline scripts/mutation_baselines/<vendor>.json`.
 
@@ -310,7 +311,14 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
 - Run the whole test binary, not one tag: catalog and stress cases outside `[weewx]` kill WeeWX
   mutants too. With `[weewx]` alone the trial scored lower (205 killed of 268).
 - Cost on a 12-core x86_64 VM: build about 2 minutes; run about 14 minutes for WeeWX's 268 mutants
-  and about 9 minutes for Astroasis's 212 (one baseline run of the binary is about 25 s).
+  and about 9 minutes for Astroasis's 212 (one baseline run of the binary is about 25 s). SVBONY's
+  binary runs about a minute, so pass `--timeout` above that (the trial used 187800 ms); its 680 mutants
+  took 47 minutes on 20 workers and 166 minutes on 6.
+- SVBONY's SDK is an arm64 static library. On x86_64 the trial linked a stub archive with one empty
+  function per `SVB*` name in `SVBCameraSDK.h` and turned the architecture check in its
+  `CMakeLists.txt` into a message; the tests use the fake SDK, so the stub is never called. Keep both
+  out of the tree. As with gphoto, the wrapper's own cases are in a second binary,
+  `alpacacore_svbony_c_api_tests`, and the baseline lists the wrapper mutants they kill as `misreport`.
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 
