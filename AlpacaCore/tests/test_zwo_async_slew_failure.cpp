@@ -3033,6 +3033,8 @@ TEST_CASE("ZWO GOTO - cancelling before an unknown site is read leaves the mount
     CHECK(rig.mount.count(":GMGE") == site_reads);
     CHECK(rig.mount.count(":Sr") == 0);
     CHECK(rig.mount.count(":MS") == 0);
+    rig.await_poll_resumed();
+    rig.tick();  // Slewing now reads a complete controller sample after the abort.
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
