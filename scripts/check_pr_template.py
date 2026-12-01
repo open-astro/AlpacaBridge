@@ -11,12 +11,10 @@ the check with no edit here:
 
   * Every `## <Heading>` of the template appears in the body (case and
     surrounding spaces ignored; order not checked).
-  * A section whose template holds `- [ ]` items (the checklist) keeps every
-    one of them, checked or not. Each item's text is compared with case and
-    spacing ignored; text added after an item, and extra items, are allowed.
   * A section whose template comment offers `<Keyword> #123` links (Linked
     Issues) holds one of those keywords with an issue or pull request number
-    (`#N` or a github.com/open-astro/AlpacaBridge issues/pull URL), or every
+    (`#N`, `open-astro/AlpacaBridge#N` or a github.com/open-astro/AlpacaBridge
+    issues/pull URL), or every
     bold label of one `<Kind>: **Label**  **Label**` line of that comment,
     each followed by content. "Part of #N" is not a link.
   * The `## Verification` section holds a fenced code block or an inline code
@@ -25,6 +23,8 @@ the check with no edit here:
   * Every other section holds at least one line of its own: not blank, not a
     bare `-` or `>` marker, and not a line copied unchanged from the template's
     placeholder text in that section.
+  * Sections the template does not have (an old `## Checklist`, for
+    example) are allowed and not checked.
 
 HTML comments are ignored on both sides, and `## ` lines inside fenced code
 blocks are not headings. The script checks shape, not quality; review reads
@@ -50,11 +50,10 @@ COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 HEADING_RE = re.compile(r"^##\s+(.+?)\s*$")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 FILLER_RE = re.compile(r"^[->*\s]*$")
-CHECKBOX_TEXT_RE = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+(.*)$")
 KEYWORD_RE = re.compile(r"`([A-Za-z]+) #\d+`")
 LABEL_LINE_RE = re.compile(r"^\s*(\w+):\s+((?:\*\*[^*]+\*\*\s*)+)$", re.M)
 LABEL_RE = re.compile(r"\*\*([^*]+)\*\*")
-LINK_TARGET = r"(?:#\d+|https://github\.com/open-astro/AlpacaBridge/(?:issues|pull)/\d+)"
+LINK_TARGET = r"(?:#\d+|open-astro/AlpacaBridge#\d+|https://github\.com/open-astro/AlpacaBridge/(?:issues|pull)/\d+)"
 PART_OF_RE = re.compile(r"\bpart of #\d+", re.I)
 CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 COMMAND_SECTIONS = ("verification",)
@@ -98,7 +97,8 @@ def link_problem(title, lines, raw):
         if all(label_content(lines, label, labels) for label in labels):
             return None
     links = ", ".join("`%s #N`" % k for k in keywords)
-    msg = "section '## %s' links no issue: add %s (or the same keyword with a github.com/open-astro/AlpacaBridge issue or pull URL)" % (title, links)
+    msg = ("section '## %s' links no issue: add %s (the keyword may also take open-astro/AlpacaBridge#N"
+           " or a github.com/open-astro/AlpacaBridge issue or pull URL)" % (title, links))
     if PART_OF_RE.search(text):
         msg += "; 'Part of #N' is not a link, write 'Refs #N'"
     for kind, labels in groups:
@@ -152,14 +152,6 @@ def check(body, template):
             errors.append("missing section '## %s'" % title)
             continue
         lines = found[hit]
-        items = [m.group(1) for m in map(CHECKBOX_TEXT_RE.match, tlines) if m]
-        if items:
-            have = [norm(m.group(1)) for m in map(CHECKBOX_TEXT_RE.match, lines) if m]
-            for item in items:
-                if not any(h.startswith(norm(item)) for h in have):
-                    errors.append("section '## %s' is missing the template item '- [ ] %s'"
-                                  " (keep every item, checked or not)" % (title, item))
-            continue
         placeholders = {t for t in tlines if t}
         own = [line for line in lines if not FILLER_RE.match(line) and line not in placeholders]
         if not own:
@@ -218,11 +210,11 @@ def self_test():
         real = f.read()
     tpl = (
         "<!-- top note -->\n## Thinking Path\n<!-- say why -->\n> - Project line\n> - [placeholder]\n\n"
-        "## What Changed\n\n-\n\n## Checklist\n\n- [ ] item one\n- [ ] item two\n"
+        "## What Changed\n\n-\n"
     )
     good = (
         "## Thinking Path\n> - Project line\n> - The real reason\n\n"
-        "## What Changed\n- `a.py`: did a thing\n\n## Checklist\n- [x] item one\n- [ ] item two\n"
+        "## What Changed\n- `a.py`: did a thing\n"
     )
     expect(check(good, tpl) == [], "filled body rejected: %r" % check(good, tpl))
     expect(check(good.replace("\n", "\r\n"), tpl) == [], "CRLF body rejected")
@@ -236,23 +228,19 @@ def self_test():
            "section holding only a comment accepted")
     expect(any("missing" in e and "What Changed" in e for e in check(good.replace("## What Changed", "## Summary"), tpl)),
            "missing section accepted")
-    expect(any("Checklist" in e for e in check(good.replace("- [x] item one\n- [ ] item two\n", "done\n"), tpl)),
-           "checklist without items accepted")
-    # checklist: every template item stays, checked or not; case, spacing and trailing text ignored
-    expect(any("item two" in e for e in check(good.replace("- [ ] item two\n", ""), tpl)),
-           "deleted checklist item accepted")
-    expect(check(good.replace("- [ ] item two", "- [X]   Item  TWO (n/a: docs only)\n- [x] my own item"), tpl) == [],
-           "checklist item with case, spacing or trailing text rejected")
-    expect(sum("Checklist" in e for e in check(good.replace("- [x] item one\n- [ ] item two\n", "- [x] custom\n"), tpl)) == 2,
-           "custom-only checklist: expected one problem per missing item")
+    # the template has no Checklist; a body that still carries one is an extra section, and passes
+    expect(check(good + "\n## Checklist\n- [ ] item one\n- [x] item two\n", tpl) == [],
+           "leftover Checklist section rejected")
     # Linked Issues: a keyword link or every bold label of one kind, read from the section's comment
     ltpl = ("## Linked Issues\n<!--\n  (A) `Fixes #123` or `Refs #123`.\n"
             "  Bug:  **What happened?**  **Expected**\n  Feature: **Problem**  **Change**\n-->\n\n-\n")
     for ok in ("Fixes #12", "refs #3 and #4", "Refs https://github.com/open-astro/AlpacaBridge/pull/7",
+               "Fixes open-astro/AlpacaBridge#12",
                "**What happened?**\nIt hangs.\n**Expected**\nIt returns.",
                "**Problem** no way to X\n**Change** add Y"):
         expect(check("## Linked Issues\n%s\n" % ok, ltpl) == [], "linked issue %r rejected: %r" % (ok, check("## Linked Issues\n%s\n" % ok, ltpl)))
     for bad in ("Part of #2877.", "See #12", "Closes #9", "Fixes the hang", "Refs https://example.com/issues/1",
+                "Fixes someone/fork#12", "Fixes open-astro/AlpacaBridge#",
                 "**What happened?**\nIt hangs.\n**Expected**\n-", "**Problem** no way\n**Expected** x"):
         expect(any("links no issue" in e for e in check("## Linked Issues\n%s\n" % bad, ltpl)), "linked issue %r accepted" % bad)
     expect(any("write 'Refs #N'" in e for e in check("## Linked Issues\nPart of #2877.\n", ltpl)),
@@ -274,6 +262,14 @@ def self_test():
     expect(any("missing" in e for e in check("## Issues\nCloses #1\n", choice_tpl)), "other heading accepted for a choice")
     # the real template: unfilled fails, the #857-style Summary/Validation body fails
     expect(len(check(real, real)) >= 6, "unfilled real template: %r" % check(real, real))
+    expect("## checklist" not in real.lower(), "the real template has a Checklist section again")
+    filled = "\n".join(
+        "## %s\n%s\n" % (title, {"verification": "```\n$ ctest -R x\n```",
+                                  "linked issues or issue description": "Closes #1"}.get(key, "Real text."))
+        for key, title, _ in sections(real))
+    expect(check(filled, real) == [], "filled real template with no Checklist rejected: %r" % check(filled, real))
+    expect(check(filled + "\n## Checklist\n- [x] old item\n", real) == [],
+           "filled real template with a leftover Checklist rejected: %r" % check(filled + "\n## Checklist\n- [x] old item\n", real))
     old_style = "Closes #1.\n\n## Summary\n- x\n\n## Validation\n- y\n\n## Falsified by:\n- z\n"
     expect(len(check(old_style, real)) >= 6, "Summary/Validation body accepted: %r" % check(old_style, real))
 

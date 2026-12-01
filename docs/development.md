@@ -78,7 +78,7 @@ Runs ConformU against a connected AlpacaBridge device and processes the results:
 - Auto-detects direct contributor vs fork and handles both flows
 - Runs the pre-submission checklist (tests, ConformU, changelog fragment, SUPPORTED-DRIVERS, instruction files, license headers, SDK cleanup)
 - Runs the quick pre-flight (`scripts/ci_preflight.sh`, every gate that needs no build) before pushing; CI runs the build and test gates, and the review waits for them
-- Builds the PR title and a body that follows `.github/PULL_REQUEST_TEMPLATE.md` (thinking path, linked issues, what changed, verification, risks, model used, checklist), then creates the PR via `gh`; the `pr-template` job in `.github/workflows/pr-body.yml` (`scripts/check_pr_template.py`) fails a PR whose body drops a template section or leaves one unfilled, deletes a Checklist item, links no issue with `Fixes`/`Closes`/`Resolves`/`Refs #N` (or the bold labels of an in-PR issue description), or gives no command under Verification
+- Builds the PR title and a body that follows `.github/PULL_REQUEST_TEMPLATE.md` (thinking path, linked issues, what changed, verification, risks, model used), then creates the PR via `gh`; the `pr-template` job in `.github/workflows/pr-body.yml` (`scripts/check_pr_template.py`) fails a PR whose body drops a template section or leaves one unfilled, links no issue with `Fixes`/`Closes`/`Resolves`/`Refs #N` (or the bold labels of an in-PR issue description), or gives no command under Verification
 - Watches for the automated review verdict and batches fixes into single pushes (every push restarts a full fresh review)
 
 ### AGENTS.md — the knowledge base
