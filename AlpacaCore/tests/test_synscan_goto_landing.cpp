@@ -122,6 +122,8 @@ struct LandingOffsetHandset {
     std::atomic<bool> fail_t{false};
     // The site's hemisphere as the `w` reply reports it; it decides which RA code runs westward.
     std::atomic<bool> southern{false};
+    // The handset p response. When it reports W the Dec motor runs in the opposite direction.
+    std::atomic<char> pointing_state{'E'};
     // The `m` reply: 50 is an EQ mount (GermanPolar); 128..159 and 160 are Alt-Az.
     std::atomic<int> model_id{50};
     // The tracking mode the last `T` wrote, which `t` reports: 1 (on) until the first write.
@@ -331,8 +333,8 @@ alpacacore::test::FakeMountServer::Responder responder(const std::shared_ptr<Lan
                             st->last_nudge_stop_at.store(st->now().time_since_epoch().count());
                         }
                     } else {
-                        // Dec: code 6 raises Dec (no tracking on this axis, so the rate is the move).
-                        st->axis_counts_per_s[axis].store((chunk[3] == 6 ? 1.0 : -1.0) * rate_arcsec *
+                        const char north = st->pointing_state.load() == 'W' ? 7 : 6;
+                        st->axis_counts_per_s[axis].store((chunk[3] == north ? 1.0 : -1.0) * rate_arcsec *
                                                           kCountsPerArcsec);
                         st->axis_move_started[axis].store(st->now().time_since_epoch().count());
                         st->nudge_starts.fetch_add(1);
@@ -348,6 +350,8 @@ alpacacore::test::FakeMountServer::Responder responder(const std::shared_ptr<Lan
                 st->tracking_mode.store(chunk.size() > 1 ? static_cast<unsigned char>(chunk[1]) : 0);
                 st->set_ra_motor(chunk.size() > 1 && chunk[1] != 0 ? kSiderealArcsecPerSec : 0.0, false);
                 return "#";
+            case 'p':
+                return std::string(1, st->pointing_state.load()) + "#";
             case 'm':
                 return std::string(1, static_cast<char>(st->model_id.load())) + "#";
             case 't':  // tracking mode read
@@ -777,11 +781,37 @@ TEST_CASE("SynScan GOTO landing - an async landing that never converges is bound
     driver->set_connected(false);
 }
 
+TEST_CASE("Fake SynScan landing handset - the same Dec motor command moves opposite ways across the pier",
+          "[synscan][fake][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    const auto send = responder(st);
+    const auto starting_dec = st->dec_raw.load();
+    // P variable rate, Dec motor, direction 6, four quarter-arcseconds per second.
+    const std::string north_on_east{'P', 3, 17, 6, 0, 4, 0, 0};
+    const std::string stop{'P', 3, 17, 6, 0, 0, 0, 0};
+    CHECK(send("p") == "E#");
+    REQUIRE(send(north_on_east) == "#");
+    clock.advance(std::chrono::seconds(1));
+    REQUIRE(send(stop) == "#");
+    CHECK(st->dec_raw.load() == starting_dec + static_cast<uint32_t>(std::lround(kCountsPerArcsec)));
+
+    st->pointing_state.store('W');
+    CHECK(send("p") == "W#");
+    REQUIRE(send(north_on_east) == "#");
+    clock.advance(std::chrono::seconds(1));
+    REQUIRE(send(stop) == "#");
+    CHECK(st->dec_raw.load() == starting_dec);
+}
+
 TEST_CASE("SynScan GOTO landing - Dec scatter of the GOTO is removed by a timed move, never another GOTO (#1027)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;
     LandingWarnCounter counter;
     auto st = std::make_shared<LandingOffsetHandset>();
+    SECTION("handset reports east") { st->pointing_state.store('E'); }
+    SECTION("handset reports west") { st->pointing_state.store('W'); }
     st->attach(clock);
     script_rig_dec_scatter(*st);
     alpacacore::test::FakeMountServer server(responder(st));
