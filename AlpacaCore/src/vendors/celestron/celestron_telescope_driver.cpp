@@ -659,10 +659,10 @@ public:
             // ITelescopeV4: tracking on is refused while parked; tracking off stays allowed.
             check_not_fully_parked_locked("Tracking");
             const AlignmentMode alignment = alignment_mode_locked();
-            if (alignment != AlignmentMode::AltAz && !site_info_valid_) {
-                ensure_site_info_cached(lock);
-                check_connected();  // the site query released mutex_
-                if (!site_info_valid_) {
+            if (alignment != AlignmentMode::AltAz) {
+                const bool have_site = ensure_site_info_cached(lock);
+                check_connected();  // fetching an uncached site released mutex_
+                if (!have_site) {
                     throw AlpacaException("Set SiteLatitude before enabling equatorial tracking",
                                           AlpacaError::ValueNotSet);
                 }
@@ -4253,13 +4253,14 @@ private:
         return south ? 3 : 2;
     }
 
-    // Callers hold mutex_, have checked the connection and need an unread site. Retry at most once per
-    // interval with mutex_ free for the exchange. A client site write during that read wins.
-    void ensure_site_info_cached(std::unique_lock<std::mutex>& lock) const {
+    // Return whether the site is available. Retry a missing site at most once per interval with mutex_ free
+    // for the exchange. A client site write during that read wins.
+    bool ensure_site_info_cached(std::unique_lock<std::mutex>& lock) const {
+        if (site_info_valid_) return true;
         const auto now = clock_.now();
         if (last_site_info_attempt_ != util::TaskClock::clock::time_point::min() &&
             (now - last_site_info_attempt_) < kSiteInfoRetryDelay) {
-            return;
+            return false;
         }
         last_site_info_attempt_ = now;
         const auto info = without_lock(lock, [] {
@@ -4274,6 +4275,7 @@ private:
             site_longitude_cached_ = info->longitude_degrees;
             site_info_valid_ = true;
         }
+        return site_info_valid_;
     }
 
     // The site the mount holds, for a setter that rewrites one half of it: the cache, else a read with mutex_ free.
@@ -4390,13 +4392,7 @@ private:
     // the target. The encoder coordinates belong in the refusal diagnostic only.
     bool compute_flip(std::unique_lock<std::mutex>& lock, double ra, double dec, double ra_biased) const {
         if (!hc_available_) return false;
-        if (!site_info_valid_) {
-            ensure_site_info_cached(lock);
-            // ensure_site_info_cached() sets site_info_valid_ on success;
-            // this re-check detects a failed cache populate, not a dead condition.
-            // cppcheck-suppress identicalInnerCondition
-            if (!site_info_valid_) return false;
-        }
+        if (!ensure_site_info_cached(lock)) return false;
         char hw_side = without_lock(lock, [] { return CelestronProtocolWrapper::instance().get_pier_side(); });
         int curr = (hw_side == 'W') ? 0 : (hw_side == 'E') ? 1 : -1;
         if (curr < 0) return false;
