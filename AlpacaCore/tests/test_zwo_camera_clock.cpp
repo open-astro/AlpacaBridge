@@ -272,7 +272,22 @@ TEST_CASE("ZWO camera clock - IsPulseGuiding stays true after a short pulse ends
 }
 
 TEST_CASE("ZWO camera clock - exposure retries are paced by the task clock", "[zwo][camera][unit][clock]") {
+    const bool reject_first_stop = GENERATE(false, true);
+    std::atomic<bool> warned{false};
+    std::atomic<int> stops{0};
+    using alpacacore::logging::LogLevel;
+    alpacacore::test::CaseLogSink sink(LogLevel::Debug, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Debug &&
+            message.find("best-effort stop before retry failed: simulated stop failure") == 0) {
+            warned = true;
+        }
+    });
     FakeZWOSDK sdk;
+    sdk.before_call = [&](const std::string& call) {
+        if (call == "stop_exposure" && reject_first_stop && stops.fetch_add(1) == 0) {
+            throw std::runtime_error("simulated stop failure");
+        }
+    };
     FakeTaskClock clock;
     sdk.frame_bytes = std::vector<std::uint8_t>(16 * 8 * 2, 1);
     auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
@@ -294,6 +309,29 @@ TEST_CASE("ZWO camera clock - exposure retries are paced by the task clock", "[z
     REQUIRE(alpacacore::test::wait_exposure_end(*camera));
     CHECK(error_code_of([&] { static_cast<void>(camera->get_image_ready()); }) == AlpacaError::DriverException);
     CHECK(sdk.call_count("start_exposure") == 3);
+    CHECK(warned.load() == reject_first_stop);
+}
+
+TEST_CASE("ZWO camera clock - AbortExposure between a failed frame and its retry prevents the next trigger",
+          "[zwo][camera][unit][clock]") {
+    alpacacore::test::Latch retry;
+    using alpacacore::logging::LogLevel;
+    alpacacore::test::CaseLogSink sink(LogLevel::Warn, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Warn && message.find("; retrying, ") != std::string_view::npos) retry.block();
+    });
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    sdk.script_exposure_status({FakeZWOSDK::ExposureStatus::Failed});
+    camera->start_exposure(0.001, true);
+    const bool pending = retry.wait_entered();
+    camera->abort_exposure();
+    retry.release();
+    REQUIRE(pending);
+    REQUIRE(alpacacore::test::wait_exposure_end(*camera, clock));
+    CHECK(sdk.call_count("start_exposure") == 1);
+    CHECK_FALSE(camera->get_image_ready());
 }
 
 namespace {

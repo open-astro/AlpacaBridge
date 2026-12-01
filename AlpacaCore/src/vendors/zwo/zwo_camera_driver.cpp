@@ -303,7 +303,7 @@ public:
                 // Published after with_link returns, so mutex_ is never taken under the SDK lock.
                 // The serial was read at the open. Some cameras have none: non-fatal, connect with an
                 // empty serial (same policy as the EAF/EFW/CAA siblings).
-                lock.lock();
+                std::lock_guard<std::mutex> publish(mutex_);
                 camera_id_ = resolved_id;
                 camera_info_ = info;
                 camera_info_valid_ = info_valid;
@@ -321,10 +321,23 @@ public:
                 roi_crop_x_ = 0;
                 roi_crop_y_ = 0;
                 serial_number_ = opened.serial;
-            } catch (...) {
-                if (lock.owns_lock()) {
-                    lock.unlock();
+                if (opened.serial.empty()) {
+                    ALPACA_LOG_WARN("ZWO", "Camera serial number unavailable");
+                } else {
+                    // Every later Connect scans for this serial, so a replug that moved the camera to another SDK id,
+                    // or swapped two cameras' ids, still opens the same camera and never another (issue #1667).
+                    bound_serial_ = opened.serial;
                 }
+                {
+                    std::lock_guard<std::mutex> lost(lost_mutex_);
+                    unit_label_ = opened.serial.empty() ? "ZWO camera id " + std::to_string(resolved_id)
+                                                        : "ZWO camera " + printable(opened.serial);
+                }
+                reset_exposure_state_locked();
+                first_temperature_read_pending_.store(true);
+                session_.open();
+                link_.publish_open();
+            } catch (...) {
                 try {
                     release_open();
                 } catch (const std::exception& e) {
@@ -332,23 +345,6 @@ public:
                 }
                 throw;
             }
-            if (opened.serial.empty()) {
-                ALPACA_LOG_WARN("ZWO", "Camera serial number unavailable");
-            } else {
-                // Every later Connect scans for this serial, so a replug that moved the camera to another SDK id,
-                // or swapped two cameras' ids, still opens the same camera and never another (issue #1667).
-                bound_serial_ = opened.serial;
-            }
-            {
-                std::lock_guard<std::mutex> lost(lost_mutex_);
-                unit_label_ = opened.serial.empty() ? "ZWO camera id " + std::to_string(resolved_id)
-                                                    : "ZWO camera " + printable(opened.serial);
-            }
-            reset_exposure_state_locked();
-            first_temperature_read_pending_.store(true);
-            session_.open();
-            link_.publish_open();
-            if (lock.owns_lock()) lock.unlock();
             report_identity_learned(opened.serial, info.name);
             return;
         }
@@ -1354,9 +1350,6 @@ private:
         }
         auto due = std::stable_partition(pending_offs_.begin(), pending_offs_.end(),
                                          [&](const PendingOff& off) { return off.deadline > due_by; });
-        if (due == pending_offs_.end()) {
-            return;
-        }
         std::vector<PendingOff> offs(std::make_move_iterator(due), std::make_move_iterator(pending_offs_.end()));
         pending_offs_.erase(due, pending_offs_.end());
         std::stable_sort(offs.begin(), offs.end(),
@@ -1413,10 +1406,8 @@ private:
             } else {
                 std::optional<Result> result;
                 sdk_.with_link(camera_id, open_link_.load(), [&] { result.emplace(fn()); });
-                if (!result) {
-                    throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
-                }
-                return std::move(*result);
+                // Every with_link implementation runs its callback synchronously or throws before returning.
+                return std::move(result).value();
             }
         } catch (const std::exception& e) {
             if (!util::is_link_loss(e)) {
