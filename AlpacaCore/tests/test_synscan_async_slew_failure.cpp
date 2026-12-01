@@ -3000,14 +3000,31 @@ TEST_CASE("SynScan GOTO - an unconfirmed start keeps the error when three stops 
     st->land_on_goto.store(false);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    std::atomic<std::thread::id> worker{};
+    std::atomic<bool> finished{false};
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            worker = std::this_thread::get_id();
+            body();
+            finished = true;
+        });
+    });
 
     st->drift_counts.store(1000);  // Each position read moves more than the stop tolerance.
     driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(wait_until([&] { return st->goto_count.load() == 1; }, 5s));
-    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) == SlewingRead::Threw; }));
+    // Step only while the slew body itself waits on the clock. advance_until() meets any waiter, and the paused poll is
+    // always one, so virtual time could run out its steps while the body was still on the socket.
+    REQUIRE(wait_until([&] {
+        if (finished.load() || clock.wait_for_waiter_thread(worker.load(), 10ms)) {
+            clock.advance(250ms);
+            clock.wait_for_woken_settled(2s);
+        }
+        return read_slewing(*driver) == SlewingRead::Threw;
+    }));
 
     std::string message;
     REQUIRE(read_slewing(*driver, &message) == SlewingRead::Threw);
