@@ -3369,9 +3369,21 @@ TEST_CASE("SynScan V3 - AbortSlew ends a drifting landing between position sampl
     REQUIRE(advance_until(clock, [&] { return st->drift_reads.load() >= 6; }, 100ms, 180));
     REQUIRE(clock.wait_for_waiters(2, 5s));  // the landing's next sample is still on virtual time
     st->drift_counts = 0;                    // the explicit stop can now confirm that the mount is stationary
-    auto abort = std::async(std::launch::async, [&] { driver->abort_slew(); });
+    std::promise<std::thread::id> abort_thread;
+    auto abort = std::async(std::launch::async, [&] {
+        abort_thread.set_value(std::this_thread::get_id());
+        driver->abort_slew();
+    });
+    const auto abort_id = abort_thread.get_future().get();
     const auto interrupted = ended.wait_for(2s);  // no clock advance can end the old body's wait here
-    const bool completed = advance_until(clock, [&] { return abort.wait_for(0s) == std::future_status::ready; }, 50ms);
+    const auto done = [&] { return abort.wait_for(0s) == std::future_status::ready; };
+    const bool completed = wait_until(
+        [&] {
+            if (!done() && clock.wait_for_waiter_thread(abort_id, 10ms)) clock.advance(50ms);
+            return done();
+        },
+        10s);
+    if (!completed) clock.drain_until(done, 100ms, 5s);
     REQUIRE(completed);
     REQUIRE_NOTHROW(abort.get());
     CHECK(interrupted == std::future_status::ready);
