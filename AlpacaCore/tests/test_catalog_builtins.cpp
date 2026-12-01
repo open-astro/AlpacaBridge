@@ -3097,6 +3097,18 @@ TEST_CASE("Builtin catalog - ToupTek and Player One register a camera lister onl
 #endif
 }
 
+// Falsified by: touptek_thermal_listing.cpp:25 the built-in catalog not registering the ToupTek thermal lister (the
+// thermal camera picker gets no list for touptek).
+TEST_CASE("Builtin catalog - ToupTek registers a thermal camera lister only when built", "[catalog][touptek][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+#ifdef ALPACACORE_ENABLE_TOUPTEK
+    // The real ToupTek library: a runner has no camera, so only the registration is checked.
+    CHECK(catalog.list_thermal_cameras("touptek").has_value());
+#else
+    CHECK_FALSE(catalog.list_thermal_cameras("touptek").has_value());
+#endif
+}
+
 TEST_CASE("Builtin catalog - ToupTek switch normalize accepts thermal and stellavita and refuses others",
           "[catalog][touptek][unit]") {
     DeviceCatalog catalog;
@@ -3135,6 +3147,24 @@ TEST_CASE("Builtin catalog - a ToupTek thermal cameraIndex below -1 is refused b
     const auto stored = catalog.normalize(kTouptekSwitchKey, cfg, Source::Persisted);
     CHECK_FALSE(stored.rejection.has_value());
     CHECK(stored.warnings == std::vector<std::string>{"cameraIndex below -1 loads as Auto"});
+}
+
+// Falsified by: touptek_schema.cpp:51 the cameraIndex bound `< -1` becoming `<= -1` (Auto is refused by the API and
+// warned about on load).
+TEST_CASE("Builtin catalog - a ToupTek thermal cameraIndex of -1 is Auto and accepted with no warning",
+          "[catalog][touptek][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    DeviceConfig cfg;
+    cfg.set("switchType", std::string{"thermal"});
+    cfg.set("cameraIndex", std::int64_t{-1});
+
+    const auto api = catalog.normalize(kTouptekSwitchKey, cfg, Source::Api);
+    CHECK_FALSE(api.rejection.has_value());
+    CHECK(api.warnings.empty());
+    const auto stored = catalog.normalize(kTouptekSwitchKey, cfg, Source::Persisted);
+    CHECK_FALSE(stored.rejection.has_value());
+    CHECK(stored.warnings.empty());
 }
 
 #ifdef ALPACACORE_TOUPTEK_STELLAVITA

@@ -91,6 +91,21 @@ TEST_CASE("ToupTek StellaVita Switch Driver - connected async and read-only writ
     driver->set_connected(false);
 }
 
+// Falsified by: touptek_switch_driver.cpp:47 the profile marking every port writable (the read-only Port 4 reports
+// CanWrite true while the engine still refuses its writes).
+TEST_CASE("ToupTek StellaVita Switch Driver - a read-only port reports CanWrite false",
+          "[touptek][switch][unit][fake-gpio]") {
+    Rig rig;
+    auto driver = rig.make(mixed_config());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_can_write(0));
+    CHECK(driver->get_can_write(1));
+    CHECK(driver->get_can_write(2));
+    CHECK_FALSE(driver->get_can_write(3));
+    driver->set_connected(false);
+}
+
 // Falsified by: soft_pwm_ports.cpp open() swallowing a backend that refuses the claim (the connect succeeds).
 TEST_CASE("ToupTek StellaVita Switch Driver - a backend that refuses the claim refuses the connect",
           "[touptek][switch][unit][fake-gpio]") {
