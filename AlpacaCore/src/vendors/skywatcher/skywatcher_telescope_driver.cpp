@@ -1663,7 +1663,7 @@ public:
             if (homing_) {
                 return;  // already homing
             }
-            if (at_home_ && !get_hardware_slewing_locked(true)) {
+            if (at_home_ && !get_hardware_slewing_locked()) {
                 return;  // already at home
             }
             displaced = claim_slew_slot_locked(claim);
@@ -3186,17 +3186,14 @@ public:
         // is to stop NOW, and the ramp-down from an 800x slew otherwise leaves
         // the axes reporting a GOTO in progress for over a second, which the
         // next ConformU test observes as Slewing stuck true.
-        // On a faulted link both stops are tried and a failure ends the call with the fault, the state
-        // untouched (open-astro#2068); otherwise the first failure ends it as before.
+        // An RA refusal leaves Dec independently reachable. Try both axes before propagating the first refusal.
+        // An already faulted link keeps its latched diagnostic (open-astro#2068).
         const bool faulted = link_faulted_locked();
         std::exception_ptr stop_error;
         for (const int channel : {kAxisRa, kAxisDec}) {
             try {
                 protocol.instant_stop(channel);
             } catch (...) {
-                if (!faulted) {
-                    throw;
-                }
                 stop_error = stop_error ? stop_error : std::current_exception();
             }
         }
@@ -3205,7 +3202,7 @@ public:
                 std::rethrow_exception(stop_error);
             } catch (const AlpacaException& e) {
                 // As faulted_stop_locked(): a lost link (NotConnected) passes through, anything else is the fault.
-                if (e.error_code() != AlpacaError::NotConnected) {
+                if (faulted && e.error_code() != AlpacaError::NotConnected) {
                     throw_if_link_faulted_locked();
                 }
                 throw;
@@ -5955,7 +5952,7 @@ private:
                motion_owner_.stop_reason(*abort_braking_watch_) == util::StopReason::None;
     }
 
-    // The client-facing form of get_hardware_slewing_locked(true): answered
+    // The client-facing form of get_hardware_slewing_locked(): answered
     // from the polled frame, never from the board (decision 0010). Motion the
     // driver itself started (a manual axis, the force window of an async slew
     // initiator) answers first, as in the direct form.
@@ -5975,17 +5972,12 @@ private:
     // get_slewing_locked() while parking_ is set can never see "stopped" and
     // times out at util::park_time_budget() (AtPark stays false -- ConformU Park failure).
     //
-    // honor_force_window: client-facing reads (get_slewing_locked, the
-    // FindHome already-at-home check) pass true, so Slewing reads true from
-    // the moment SlewToCoordinatesAsync returns until its task has set
-    // goto_in_progress_. Landing detection (wait_for_slew_complete) passes
-    // false and asks the board on every poll: a goto has landed when the
-    // board says it stopped, not when a timer expires (open-astro#715).
-    bool get_hardware_slewing_locked(bool honor_force_window) const {
+    // Only an async coordinate goto arms the public Slewing hold. Its initiator
+    // clears AtHome under the same lock, and claiming Park or FindHome clears
+    // the hold before their bodies can publish AtHome. Both landing detection
+    // and the already-home check therefore ask the board directly (#715).
+    bool get_hardware_slewing_locked() const {
         if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
-            return true;
-        }
-        if (honor_force_window && slew_hold_.active(clock_.now())) {
             return true;
         }
         bool was_slewing = slewing_cached_;
@@ -6263,7 +6255,7 @@ private:
                 // replaced it; abandon the wait promptly so the join is bounded.
                 throw AlpacaException("Slew wait cancelled");
             }
-            bool slewing = get_hardware_slewing_locked(false);
+            bool slewing = get_hardware_slewing_locked();
             if (slewing) {
                 saw_slewing = true;
             }
@@ -7223,11 +7215,8 @@ private:
         bool stopped = false;
         if (connected_ && failure_owns_axes()) {
             stop_error = stop_axes_after_operation_failure_locked();
-            // The stop gave up mutex_ for each exchange: a newer operation
-            // may own the slot now.
-            if (!owns_slew_state_locked(ctx)) {
-                return false;
-            }
+            // Each instant stop drops only the state lock. A replacement must claim
+            // the slew generation under the operation lock, which this body still holds.
             stopped = stop_error.empty();
         }
         goto_in_progress_ = false;

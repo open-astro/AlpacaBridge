@@ -1329,7 +1329,7 @@ TEST_CASE("SkyWatcher async - a Park whose AbortSlew stop failed is still stoppe
     }
     REQUIRE(body_ended->load());
     CHECK(mount.stop_count(1) > ra_stops);   // the body's RA stop
-    CHECK(mount.stop_count(2) > dec_stops);  // and its Dec stop, which AbortSlew never reached
+    CHECK(mount.stop_count(2) >= dec_stops + 2);  // AbortSlew and the cancelled body both sent Dec its stop
     CHECK_FALSE(mount.axis_running(1));
     CHECK_FALSE(mount.axis_running(2));
     CHECK(read_slewing(*driver) == SlewingRead::False);
@@ -1982,5 +1982,21 @@ TEST_CASE("SkyWatcher async - a rate-applied check that cannot start is logged",
                           [](const std::string& w) { return w.find("RA rate-applied check did not start: ") == 0; }));
     }
     sw::set_rate_verify_spawn_for_testing(*driver, nullptr);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher AbortSlew stops a running Dec jog when a healthy board refuses the RA stop",
+          "[skywatcher][async][abort][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    const int dec_stops = mount.stop_count(2);
+    mount.reject_instant_stop(1, 1);
+    CHECK_THROWS_AS(driver->abort_slew(), alpacacore::AlpacaException);
+    CHECK(mount.stop_count(2) == dec_stops + 1);
+    CHECK_FALSE(mount.axis_running(2));
     driver->set_connected(false);
 }
