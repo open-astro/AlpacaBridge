@@ -5428,7 +5428,8 @@ bool motion_bound_watchdog_running_for_testing(TelescopeDriver& driver) {
     return false;
 }
 
-void set_state_poll_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+void set_state_poll_spawn_for_testing(TelescopeDriver& driver,
+                                      std::function<std::thread(std::function<void()>)> spawn) {
     dynamic_cast<iOptronTelescopeDriver&>(driver).set_state_poll_spawn_for_testing(std::move(spawn));
 }
 
