@@ -76,8 +76,6 @@ constexpr std::size_t kMaxReplyLen = 65536;
 constexpr int kOwedReplyBoundMs = 600;
 // Once the owed reply's terminator has arrived, the fence waits this long for the line to go quiet.
 constexpr int kOwedReplyQuietMs = 30;
-// An explicit network Connect ends within this, as the SynScan, Celestron, iOptron and Bisque connects do (#2711).
-constexpr int kNetworkConnectTimeoutMs = 7000;
 
 // The twelve hexadecimal characters ZWO ASCOM 6.5.37 GetMountSN validates from :GMA#.
 bool is_zwo_mount_serial(const std::string& reply) {
@@ -550,10 +548,11 @@ std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoM
 class ZWOMountProtocolWrapper::Impl {
 public:
     explicit Impl(bool require_identity, std::optional<std::vector<ZWODeviceInfo>> discovery_candidates,
-                  util::TcpResolver resolver)
+                  util::TcpResolver resolver, int network_connect_timeout_ms)
         : require_identity_(require_identity),
           discovery_candidates_(std::move(discovery_candidates)),
           resolver_(std::move(resolver)),
+          network_connect_timeout_ms_(network_connect_timeout_ms),
           connected_(false),
           connection_type_(ConnectionType::Serial),
           serial_fd_(-1),
@@ -998,7 +997,7 @@ private:
             return false;
         };
         // One deadline for the lookup, the claim wait and the TCP connect (#2711).
-        const auto deadline = util::TcpDeadline::in(kNetworkConnectTimeoutMs);
+        const auto deadline = util::TcpDeadline::in(network_connect_timeout_ms_);
         sockaddr_in addr{};
         // shortcut: a driver's cancel flag replaces closing_ for the lookup, the claim and the TCP connect (one flag
         // per wait); nothing sets closing_ during a driver's connect. Upgrade if a caller ever needs both.
@@ -1014,7 +1013,7 @@ private:
             last_connect_error_ = "ZWO mount network endpoint is held by another ZWO entry or discovery probe";
             if (result == NetworkEndpointClaim::Result::TimedOut)
                 last_connect_error_ =
-                    out_of_time ? "ZWO mount network connect deadline (" + std::to_string(kNetworkConnectTimeoutMs) +
+                    out_of_time ? "ZWO mount network connect deadline (" + std::to_string(network_connect_timeout_ms_) +
                                       " ms) passed while a discovery probe held the endpoint; retry Connect"
                                 : "ZWO mount network endpoint claim deadline expired after waiting up to 1500 ms for a "
                                   "discovery probe; retry Connect";
@@ -1029,7 +1028,7 @@ private:
         }
         // A lookup that used the whole budget leaves the connect none: say so, not "no answer".
         if (out_of_time) {
-            return fail("the " + std::to_string(kNetworkConnectTimeoutMs) +
+            return fail("the " + std::to_string(network_connect_timeout_ms_) +
                         " ms connect deadline passed before the TCP connect started");
         }
         util::TcpAddress address;
@@ -1177,6 +1176,7 @@ private:
     const bool require_identity_;
     const std::optional<std::vector<ZWODeviceInfo>> discovery_candidates_;
     const util::TcpResolver resolver_;  // empty: getaddrinfo
+    const int network_connect_timeout_ms_;
     bool identity_verified_ = false;
     bool connected_;
     std::atomic<bool> link_lost_{false};
@@ -1201,8 +1201,9 @@ private:
 
 ZWOMountProtocolWrapper::ZWOMountProtocolWrapper(bool require_identity,
                                                  std::optional<std::vector<ZWODeviceInfo>> discovery_candidates,
-                                                 util::TcpResolver resolver)
-    : pimpl_(std::make_unique<Impl>(require_identity, std::move(discovery_candidates), std::move(resolver))) {}
+                                                 util::TcpResolver resolver, int network_connect_timeout_ms)
+    : pimpl_(std::make_unique<Impl>(require_identity, std::move(discovery_candidates), std::move(resolver),
+                                    network_connect_timeout_ms)) {}
 
 ZWOMountProtocolWrapper::~ZWOMountProtocolWrapper() = default;
 

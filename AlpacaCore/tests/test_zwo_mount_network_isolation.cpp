@@ -746,6 +746,21 @@ TEST_CASE("ZWO mount network - a cancel ends an explicit Connect to a mount that
     CHECK(wrapper.last_connect_error().find("cancelled") != std::string::npos);
 }
 
+TEST_CASE("ZWO mount network - a spent connect budget releases the unused endpoint before opening a socket",
+          "[zwo][network]") {
+    FakeMountServer server([](const std::string& chunk) { return mount_reply(chunk, "AM5"); });
+    REQUIRE(server.ok());
+    const auto info = network_info("127.0.0.1", server.port());
+    ZWOMountProtocolWrapper expired(false, std::nullopt, {}, 0);
+    CHECK_FALSE(expired.connect(info));
+    CHECK(expired.last_connect_error().find("deadline passed before the TCP connect started") != std::string::npos);
+
+    ZWOMountProtocolWrapper next;
+    REQUIRE(next.connect(info));
+    CHECK(next.get_mount_info() == "AM5");
+    CHECK(server.accepted_connections() == 1);
+}
+
 TEST_CASE("ZWO mount network - cancelling pending I/O during lookup avoids opening the endpoint", "[zwo][network]") {
     FakeMountServer server([](const std::string& chunk) { return mount_reply(chunk, "AM5"); });
     REQUIRE(server.ok());
