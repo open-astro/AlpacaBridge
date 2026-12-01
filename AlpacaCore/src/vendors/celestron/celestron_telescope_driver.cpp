@@ -1467,26 +1467,26 @@ public:
                            std::to_string(static_cast<long>(kParkArrivalToleranceArcsec)) +
                            " arcsec): the mount did not reach it";
                 };
-                const auto complete = [&] {
-                    // The position is read first; AtPark and Slewing then flip in one locked step, beside the
-                    // position the mount stopped at.
-                    const Measurement landed = measure_full(lock);
-                    if (!still_mine(ctx)) {
-                        return;  // taken over while the mount was read: the new owner has the state
-                    }
-                    publish_measurement_locked(landed);
-                    set_slewing_locked(false);
-                    slew_hold_.clear();
-                    parked_ = true;
-                    parking_ = false;
-                };
                 // These hooks live through the synchronous park flow. A reference fits std::function in place.
                 hooks.abandon = std::ref(abandon);
                 hooks.dispatch = std::ref(dispatch);
                 hooks.stop_tracking = std::ref(stop_tracking);
                 hooks.fail_at_deadline = std::ref(fail_at_deadline);
                 hooks.verify_at_target = std::ref(verify_at_target);
-                hooks.complete = std::ref(complete);
+                const auto publish_landing = [&] {
+                    const Measurement landed = measure_full(lock);
+                    if (!still_mine(ctx)) return false;
+                    publish_measurement_locked(landed);
+                    return true;
+                };
+                // Position and both completion flags are published under one lock.
+                hooks.complete = [this, &publish_landing] {
+                    if (!publish_landing()) return;
+                    set_slewing_locked(false);
+                    slew_hold_.clear();
+                    parked_ = true;
+                    parking_ = false;
+                };
                 util::run_park_slew(ctx, lock, clock_, slew_settle_time_seconds_, hooks);
             },
             displaced,

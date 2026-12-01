@@ -1585,55 +1585,6 @@ TEST_CASE("Celestron MoveAxis - a MoveAxis with no new MoveAxis for 60 s is stop
     driver->set_connected(false);
 }
 
-TEST_CASE("Celestron MoveAxis - the capped axis uses its own position while the other axis still jogs",
-          "[celestron][telescope][async][goto-safety]") {
-    enum class PositionSource { UnknownModel, AltAz, Motor };
-    const auto source = GENERATE(PositionSource::UnknownModel, PositionSource::AltAz, PositionSource::Motor);
-    alpacacore::test::FakeTaskClock clock;
-    auto st = make_handset(clock);
-    st->model_id = source == PositionSource::AltAz ? 7 : 0xff;
-    if (source == PositionSource::Motor) {
-        st->firmware_major = 0;
-        st->firmware_minor = 0;
-    }
-    std::atomic<int> equatorial{0}, horizontal{0}, encoders{0}, statuses{0};
-    const auto answer = st->responder();
-    alpacacore::test::FakeMountServer server([&](const std::string& command) {
-        if (command == "e" || command == "E") ++equatorial;
-        if (command == "z" || command == "Z") ++horizontal;
-        if (command == "L") ++statuses;
-        if (command.size() == 8 && command[0] == 'P') {
-            if (command[3] == 0x01) ++encoders;
-            if (command[3] == 0x13) ++statuses;
-        }
-        return answer(command);
-    });
-    REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
-    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
-    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
-    start_cap(clock, [&] { driver->move_axis(0, 1.0); });
-    step_virtual(clock, 30s);
-    start_cap(clock, [&] { driver->move_axis(1, 1.0); });
-    const int second_axis_stops = axis_stop_count(*st, 1);
-    equatorial.store(0);
-    horizontal.store(0);
-    encoders.store(0);
-    statuses.store(0);
-    step_virtual(clock, 28s);
-    step_virtual_fine(clock, 6s);
-    std::string reason;
-    REQUIRE(read_slewing(*driver, &reason) == SlewingRead::Threw);
-    CHECK(reason.find("MoveAxis on axis 0 ran 60 s") != std::string::npos);
-    CHECK(axis_stop_count(*st, 1) == second_axis_stops);
-    CHECK(statuses.load() == 0);
-    CHECK((equatorial.load() > 0) == (source == PositionSource::UnknownModel));
-    CHECK((horizontal.load() > 0) == (source == PositionSource::AltAz));
-    CHECK((encoders.load() > 0) == (source == PositionSource::Motor));
-    driver->move_axis(1, 0.0);
-    driver->set_connected(false);
-}
-
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("Celestron MoveAxis - a cap stop ends that MoveAxis in the lease book",
@@ -3832,5 +3783,54 @@ TEST_CASE("Celestron NexStar - Park refuses a pier side change between acceptanc
     CHECK(reason.find("forced meridian flip") != std::string::npos);
     CHECK(mc_goto_fast_count(*st) == 0);
     CHECK(st->goto_requests.load() == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron MoveAxis - the capped axis uses its own position while the other axis still jogs",
+          "[celestron][telescope][async][goto-safety]") {
+    enum class PositionSource { UnknownModel, AltAz, Motor };
+    const auto source = GENERATE(PositionSource::UnknownModel, PositionSource::AltAz, PositionSource::Motor);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->model_id = source == PositionSource::AltAz ? 7 : 0xff;
+    if (source == PositionSource::Motor) {
+        st->firmware_major = 0;
+        st->firmware_minor = 0;
+    }
+    std::atomic<int> equatorial{0}, horizontal{0}, encoders{0}, statuses{0};
+    const auto answer = st->responder();
+    alpacacore::test::FakeMountServer server([&](const std::string& command) {
+        if (command == "e" || command == "E") ++equatorial;
+        if (command == "z" || command == "Z") ++horizontal;
+        if (command == "L") ++statuses;
+        if (command.size() == 8 && command[0] == 'P') {
+            if (command[3] == 0x01) ++encoders;
+            if (command[3] == 0x13) ++statuses;
+        }
+        return answer(command);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    start_cap(clock, [&] { driver->move_axis(0, 1.0); });
+    step_virtual(clock, 30s);
+    start_cap(clock, [&] { driver->move_axis(1, 1.0); });
+    const int second_axis_stops = axis_stop_count(*st, 1);
+    equatorial.store(0);
+    horizontal.store(0);
+    encoders.store(0);
+    statuses.store(0);
+    step_virtual(clock, 28s);
+    step_virtual_fine(clock, 6s);
+    std::string reason;
+    REQUIRE(read_slewing(*driver, &reason) == SlewingRead::Threw);
+    CHECK(reason.find("MoveAxis on axis 0 ran 60 s") != std::string::npos);
+    CHECK(axis_stop_count(*st, 1) == second_axis_stops);
+    CHECK(statuses.load() == 0);
+    CHECK((equatorial.load() > 0) == (source == PositionSource::UnknownModel));
+    CHECK((horizontal.load() > 0) == (source == PositionSource::AltAz));
+    CHECK((encoders.load() > 0) == (source == PositionSource::Motor));
+    driver->move_axis(1, 0.0);
     driver->set_connected(false);
 }
