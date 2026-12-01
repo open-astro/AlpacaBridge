@@ -21,6 +21,7 @@
 #ifndef _WIN32
 
 #include <alpacacore/telescope_driver.h>
+#include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/host_clock.h>
 #include <alpacacore/util/logging.h>
@@ -6053,6 +6054,92 @@ TEST_CASE("SkyWatcher slot - a refused goto start on an idle tracking mount keep
     });
     CHECK_THROWS_AS(driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() - 1.0 + 24.0, 24.0), 35.0),
                     alpacacore::AlpacaException);
+    CHECK(driver->get_tracking());
+    CHECK(mount.axis_running(1));
+    driver->set_connected(false);
+}
+
+// open-astro#3071: Park waits for room behind four gated bodies with no lock held. A disconnect joins them, and the
+// woken Park is not scheduled again until the client has reconnected and turned Tracking on. Its refused start then
+// belongs to a session that is gone: it must leave the new session's drive and Tracking alone.
+TEST_CASE("SkyWatcher slot - a delayed Park refusal leaves the next connection tracking (#3071)",
+          "[skywatcher][async][slot]") {
+    SlotGate gate;
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+
+    gate.close();
+    sw::set_slew_spawn_for_testing(*driver, gate.spawn());
+    for (int i = 0; i < 4; ++i) {
+        driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() - 1.0 - i + 24.0, 24.0), 30.0 + i);
+    }
+    sw::set_slew_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    std::string park_error;
+    std::thread parking([&] {
+        try {
+            driver->park();
+        } catch (const std::exception& e) {
+            park_error = e.what();
+        }
+    });
+    const bool waiting = clock.wait_for_waiter_thread(parking.get_id(), kRendezvous);
+
+    // Holds Park, off the slot lock, from the wake that finds room (the disconnect emptied the slot) until resumed.
+    std::mutex m;
+    std::condition_variable cv;
+    bool held = false;
+    bool resume = false;
+    const auto park_id = parking.get_id();
+    clock.set_after_wake([&](std::unique_lock<std::mutex>& lock, const std::function<bool()>& pred) {
+        if (std::this_thread::get_id() != park_id || !pred()) {
+            return;
+        }
+        lock.unlock();
+        {
+            std::unique_lock<std::mutex> g(m);
+            held = true;
+            cv.notify_all();
+            cv.wait(g, [&] { return resume; });
+        }
+        lock.lock();
+    });
+    std::thread disconnecting([&] { driver->set_connected(false); });
+    bool park_held = false;
+    {
+        std::unique_lock<std::mutex> g(m);
+        park_held = cv.wait_for(g, kRendezvous, [&] { return held; });
+    }
+    gate.release();  // the disconnect's join needs the gated bodies to run
+    disconnecting.join();
+
+    std::string session_error;
+    bool tracking_before = false;
+    try {
+        driver->set_connected(true);
+        driver->set_tracking(true);
+        tracking_before = mount.axis_running(1);
+    } catch (const std::exception& e) {
+        session_error = e.what();
+    }
+    {
+        std::lock_guard<std::mutex> g(m);
+        resume = true;
+    }
+    cv.notify_all();
+    parking.join();
+    clock.set_after_wake(nullptr);
+
+    REQUIRE(waiting);
+    REQUIRE(park_held);
+    CAPTURE(session_error, park_error);
+    REQUIRE(session_error.empty());
+    REQUIRE(tracking_before);
+    CHECK_FALSE(park_error.empty());
     CHECK(driver->get_tracking());
     CHECK(mount.axis_running(1));
     driver->set_connected(false);
