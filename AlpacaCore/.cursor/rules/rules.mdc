@@ -107,7 +107,6 @@ AlpacaCore/
 |       |-- alpaca_defs.h
 |       |-- alpaca_errors.h
 |       |-- alpacadriver.h
-|       |-- managementdriver.h
 |       |-- device_capabilities.h
 |       |-- camera_driver.h
 |       |-- telescope_driver.h

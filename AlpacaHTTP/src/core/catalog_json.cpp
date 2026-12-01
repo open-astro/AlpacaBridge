@@ -304,12 +304,21 @@ int get_int(const nlohmann::json& config, const char* key, int fallback) {
     throw_wrong_type(key, *it);
 }
 
-nlohmann::json json_from_config(const alpacacore::catalog::DeviceConfig& config) {
-    nlohmann::json out = nlohmann::json::object();
+namespace {
+
+// `out` comes in as an empty object, by value: a local returned by name would
+// leave its exception cleanup on the closing brace, a line no input reaches (#2897).
+nlohmann::json json_from_config_into(nlohmann::json out, const alpacacore::catalog::DeviceConfig& config) {
     for (const auto& [key, value] : config.entries()) {
         out[key] = value_to_json(value);
     }
     return out;
+}
+
+}  // namespace
+
+nlohmann::json json_from_config(const alpacacore::catalog::DeviceConfig& config) {
+    return json_from_config_into(nlohmann::json::object(), config);
 }
 
 nlohmann::json describe_json(const alpacacore::catalog::DeviceCatalog& catalog) {

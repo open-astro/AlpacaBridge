@@ -12,7 +12,6 @@
 
 #pragma once
 
-#include <alpacacore/managementdriver.h>
 #include <alpacahttp/util/socket_utils.h>
 
 #include <atomic>
@@ -39,9 +38,6 @@ class Server {
 public:
     explicit Server(const Config& config);
     ~Server();
-
-    // Set management driver (from AlpacaCore)
-    void set_management_driver(std::shared_ptr<alpacacore::ManagementDriver> mgmt_driver);
 
     // Set shutdown callback (called when shutdown endpoint is requested)
     void set_shutdown_callback(std::function<void()> callback);
