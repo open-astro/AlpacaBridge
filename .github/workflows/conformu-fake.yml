@@ -150,7 +150,6 @@ on:
       - "AlpacaCore/include/alpacacore/device_registry.h"
       - "AlpacaCore/src/core/**"
       - "AlpacaCore/src/management/**"
-      - "AlpacaCore/include/alpacacore/managementdriver.h"
       - "AlpacaCore/include/alpacacore/version.h"
       # Shared helpers the driver includes (link health, serial I/O, motion
       # limits, state snapshot, task clock) and the catalog it registers in.

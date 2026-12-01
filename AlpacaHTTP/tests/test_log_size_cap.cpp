@@ -798,6 +798,20 @@ int main() {
     }
 
     {
+        // case: an existing log directory whose write probe cannot open falls back to the state directory
+        const fs::path dir = make_dir();
+        const auto preferred = dir / "preferred";
+        const auto probe = preferred / ".alpacabridge-write-test";
+        fs::create_directories(probe);  // opening a directory for append fails even as root
+        const ScopedEnv xdg("XDG_STATE_HOME", (dir / "state").c_str());
+        const auto fallback = dir / "state" / "AlpacaBridge" / "logs";
+        EXPECT(util::configure_log_directory(preferred.string(), true) == fallback.string());
+        EXPECT(fs::is_directory(probe));
+        EXPECT(util::configure_log_directory("", false).empty());
+        fs::remove_all(dir);
+    }
+
+    {
         // case: the fallback directory is under HOME, then the passwd home, then /tmp
         const fs::path dir = make_dir();
         write_file(dir / "plain-file", 1);

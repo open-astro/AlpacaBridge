@@ -1,0 +1,258 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_catalog.cpp",
+    "at": 72,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(factory));",
+    "classification": "misreport",
+    "reason": "deleting the catalog registration: the same edit applied by hand fails existing cases (#2959 trial)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 92,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "std::size_t brace_pos = payload.find('{', key_pos + target.size());",
+    "classification": "equivalent",
+    "reason": "the search starts at the key instead of after it; no key contains '{'"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 97,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (std::size_t i = brace_pos; i < payload.size(); ++i) {",
+    "classification": "equivalent",
+    "reason": "reads only past the end of a balanced block, with the same result"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 103,
+    "mutator": "cxx_sub_to_add",
+    "line": "return payload.substr(brace_pos + 1, i - brace_pos - 1);",
+    "classification": "equivalent",
+    "reason": "the changed length reads only an empty tail past the block, with the same result"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 111,
+    "mutator": "cxx_ge_to_gt",
+    "line": "if (start >= text.size()) {",
+    "classification": "equivalent",
+    "reason": "start == size gives an empty tail either way, with the same result"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 115,
+    "mutator": "cxx_lt_to_ge",
+    "line": "while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {",
+    "classification": "equivalent",
+    "reason": "the whitespace skip is redundant: strtod skips leading whitespace"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 115,
+    "mutator": "cxx_lt_to_le",
+    "line": "while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {",
+    "classification": "equivalent",
+    "reason": "the whitespace skip is redundant: strtod skips leading whitespace"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 115,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {",
+    "classification": "equivalent",
+    "reason": "the whitespace skip is redundant: strtod skips leading whitespace"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 115,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {",
+    "classification": "equivalent",
+    "reason": "the whitespace skip is redundant: strtod skips leading whitespace"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 115,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {",
+    "classification": "equivalent",
+    "reason": "the whitespace skip is redundant: strtod skips leading whitespace"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 118,
+    "mutator": "cxx_add_to_sub",
+    "line": "if (i + 4 <= text.size() && text.substr(i, 4) == \"null\") {",
+    "classification": "equivalent",
+    "reason": "the null check is redundant: strtod rejects null"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 118,
+    "mutator": "cxx_le_to_gt",
+    "line": "if (i + 4 <= text.size() && text.substr(i, 4) == \"null\") {",
+    "classification": "equivalent",
+    "reason": "the null check is redundant: strtod rejects null"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 118,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (i + 4 <= text.size() && text.substr(i, 4) == \"null\") {",
+    "classification": "equivalent",
+    "reason": "the null check is redundant: strtod rejects null"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 118,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (i + 4 <= text.size() && text.substr(i, 4) == \"null\") {",
+    "classification": "equivalent",
+    "reason": "the null check is redundant: strtod rejects null"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 118,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (i + 4 <= text.size() && text.substr(i, 4) == \"null\") {",
+    "classification": "equivalent",
+    "reason": "the null check is redundant: strtod rejects null"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 118,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (i + 4 <= text.size() && text.substr(i, 4) == \"null\") {",
+    "classification": "equivalent",
+    "reason": "the null check is redundant: strtod rejects null"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 136,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "std::size_t value_pos = current_block.find(\"\\\"value\\\"\", key_pos + target.size());",
+    "classification": "equivalent",
+    "reason": "the search starts at the key instead of after it; no key contains the searched text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 158,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "std::size_t colon_pos = block.find(':', key_pos + target.size());",
+    "classification": "equivalent",
+    "reason": "the search starts at the key instead of after it; no key contains ':'"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 168,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (epoch > 1e12) {",
+    "classification": "skipped-gap",
+    "reason": "epoch exactly 1e12; that path overflows system_clock on libstdc++ before a test can tell"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 277,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "deleting shutdown_connection() in the destructor: the same edit applied by hand fails existing cases (#2959 trial)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 333,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "classification": "skipped-gap",
+    "reason": "connect/disconnect race; needs a new connect-spawn seam to pin"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 333,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "classification": "skipped-gap",
+    "reason": "connect/disconnect race; needs a new connect-spawn seam to pin"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 336,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected && consume_pending_disconnect(connected_.load())) {",
+    "classification": "skipped-gap",
+    "reason": "connect/disconnect race; needs a new connect-spawn seam to pin"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 454,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!last_update || entry.second > *last_update) {",
+    "classification": "skipped-gap",
+    "reason": "empty optional read; only a _GLIBCXX_ASSERTIONS build traps it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 498,
+    "mutator": "cxx_init_const",
+    "line": "bool restored = false;",
+    "classification": "equivalent",
+    "reason": "the initial value is always overwritten before it is read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 511,
+    "mutator": "cxx_remove_void_call",
+    "line": "poll_op_.set_spawn_for_testing(std::move(spawn));",
+    "classification": "misreport",
+    "reason": "deleting the poll spawn seam call: the same edit applied by hand fails existing cases (#2959 trial)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 525,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_.load()) {",
+    "classification": "skipped-gap",
+    "reason": "race re-check under data_mutex_ after require_connected(); only a poll that drops the feed between the two checks reaches it; new since the trial, which did not list it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 547,
+    "mutator": "cxx_remove_void_call",
+    "line": "require_connected();",
+    "classification": "equivalent",
+    "reason": "the next statement throws the same NotConnected error"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 634,
+    "mutator": "cxx_init_const",
+    "line": "bool restored = false;",
+    "classification": "equivalent",
+    "reason": "the initial value is always overwritten before it is read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 660,
+    "mutator": "cxx_init_const",
+    "line": "int failures = 0;",
+    "classification": "equivalent",
+    "reason": "the initial value is always overwritten before it is read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 730,
+    "mutator": "cxx_remove_void_call",
+    "line": "weewx->set_poll_spawn_for_testing(std::move(spawn));",
+    "classification": "misreport",
+    "reason": "deleting the factory's poll spawn seam call: the same edit applied by hand fails existing cases (#2959 trial)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_schema.cpp",
+    "at": 30,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "classification": "misreport",
+    "reason": "deleting the schema registration: the same edit applied by hand fails existing cases (#2959 trial)"
+  }
+]

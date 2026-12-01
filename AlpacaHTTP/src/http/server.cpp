@@ -82,10 +82,6 @@ Server::Server(const Config& config, SystemCalls calls)
     }
 }
 
-void Server::set_management_driver(std::shared_ptr<alpacacore::ManagementDriver> mgmt_driver) {
-    router_.set_management_driver(mgmt_driver);
-}
-
 void Server::set_shutdown_callback(std::function<void()> callback) {
     std::lock_guard<std::mutex> lock(shutdown_mutex_);
     shutdown_callback_ = std::move(callback);
