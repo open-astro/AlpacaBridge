@@ -2214,3 +2214,23 @@ TEST_CASE("ZWO telescope - the last jogging axis restores tracking learned after
     CHECK(rig.mount.tracking());
     CHECK_FALSE(rig.mount.jogging());
 }
+
+TEST_CASE("ZWO telescope - a guide read from before the next pulse cannot publish a new declination",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.mount.set_position(12.0, 45.0);
+    rig.connect();
+    REQUIRE(rig.driver->get_declination() == Catch::Approx(45.0));
+    rig.driver->pulse_guide(2, 250);
+    REQUIRE(rig.mount.wait_for_count(":Mg", 1, kReal));
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));
+    rig.mount.set_position(12.0, 5.0);
+    rig.mount.hold_reply(":GD");
+    rig.clock.advance(250ms);
+    REQUIRE(rig.mount.wait_until_held(kReal));
+    rig.driver->pulse_guide(2, 1000);
+    rig.mount.release();
+    REQUIRE(rig.mount.wait_for_count(":Mg", 2, kReal));
+    CHECK(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.driver->get_declination() == Catch::Approx(45.0));
+}
