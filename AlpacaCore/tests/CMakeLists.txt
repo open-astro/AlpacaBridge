@@ -553,7 +553,8 @@ if(TARGET alpacacore_qhy)
 endif()
 
 if(TARGET alpacacore_zwo)
-    alpacacore_add_fake_c_api_tests(alpacacore_zwo fake_zwo_c_api.cpp test_zwo_c_api_wrappers.cpp)
+    alpacacore_add_fake_c_api_tests(alpacacore_zwo fake_zwo_c_api.cpp test_zwo_c_api_wrappers.cpp
+        ${AlpacaCore_SOURCE_DIR}/src/vendors/zwo/zwo_switch_driver.cpp)
 endif()
 
 if(TARGET alpacacore_touptek)

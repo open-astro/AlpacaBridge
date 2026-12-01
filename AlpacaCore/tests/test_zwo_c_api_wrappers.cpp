@@ -20,6 +20,7 @@
 #include <alpacacore/vendor/zwo/zwo_eaf_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_efw_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_sdk_wrapper.h>
+#include <alpacacore/vendor/zwo/zwo_switch_driver.h>
 
 #include <cstdint>
 #include <functional>
@@ -1091,4 +1092,38 @@ TEST_CASE("ZWO C API accessories - unterminated EAF, EFW and CAA names and the C
     std::string type;
     link.in([&] { type = caa_sdk().get_rotator_type(1); });
     CHECK(type == std::string(16, 'T'));
+}
+
+TEST_CASE("ZWO C API - the setup list reports each camera slot and marks only cameras with a dew heater",
+          "[zwo][switch][c-api]") {
+    fz::reset();
+    add_camera(17, "ASI120MM Mini", 0x10);
+    auto& cooled = add_camera(42, "ASI2600MM Pro", 0x20);
+    cooled.controls.push_back(make_caps(ASI_ANTI_DEW_HEATER, "Anti-dew heater", 0, 100, 0));
+    auto cameras = alpacacore::vendor::zwo::list_zwo_dew_heater_cameras();
+    REQUIRE(cameras.size() == 2);
+    CHECK(cameras[0].index == 0);
+    CHECK(cameras[0].name == "ASI120MM Mini");
+    CHECK_FALSE(cameras[0].has_thermal);
+    CHECK(cameras[1].index == 1);
+    CHECK(cameras[1].name == "ASI2600MM Pro");
+    CHECK(cameras[1].serial == "2021222324252627");
+    CHECK(cameras[1].has_thermal);
+    CHECK(fz::asi().count("ASICloseCamera") == 2);
+    CHECK_NOTHROW(fz::reset());
+}
+
+TEST_CASE("ZWO C API - an id-bound dew heater sends its selected camera the requested heater value",
+          "[zwo][switch][c-api]") {
+    fz::reset();
+    auto& camera = add_camera(42, "ASI2600MM Pro", 0x20);
+    camera.controls.push_back(make_caps(ASI_ANTI_DEW_HEATER, "Anti-dew heater", 0, 100, 0));
+    auto heater = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(6, 42);
+    REQUIRE(heater->get_device_number() == 6);
+    heater->set_connected(true);
+    heater->set_switch_value(0, 63);
+    CHECK(camera.values.at(ASI_ANTI_DEW_HEATER) == 63);
+    CHECK(heater->get_switch_value(0) == 63);
+    heater->set_connected(false);
+    CHECK_NOTHROW(fz::reset());
 }
