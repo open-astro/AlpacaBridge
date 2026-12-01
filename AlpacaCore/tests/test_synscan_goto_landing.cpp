@@ -859,6 +859,7 @@ TEST_CASE("SynScan GOTO landing - an interrupted or shifted handset tick still a
     alpacacore::test::FakeTaskClock clock;
     auto st = std::make_shared<LandingOffsetHandset>();
     st->attach(clock);
+    st->ra_offset_counts = 0;  // isolate readback phase from a physical landing offset
     auto reply = responder(st);
     int reads_after_goto = 0;
     Clock::time_point hunt_start{};
