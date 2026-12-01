@@ -19,8 +19,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 
 namespace alpacacore::vendor::ioptron {
 
@@ -71,5 +73,9 @@ std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std
 std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std::string& device_path,
                                                     IGuiderV4L2& v4l2,
                                                     util::TaskClock& clock = util::default_task_clock());
+
+/// Set the stream worker factory on an iGuider created above, while disconnected.
+void set_iguider_stream_spawn_for_testing(CameraDriver& camera,
+                                          std::function<std::thread(std::function<void()>)> spawn);
 
 }  // namespace alpacacore::vendor::ioptron

@@ -732,3 +732,25 @@ TEST_CASE("ZWO mount network - a cancel ends an explicit Connect to a mount that
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
     CHECK(wrapper.last_connect_error().find("cancelled") != std::string::npos);
 }
+
+TEST_CASE("ZWO mount network - cancelling pending I/O during lookup avoids opening the endpoint", "[zwo][network]") {
+    FakeMountServer server([](const std::string& chunk) { return mount_reply(chunk, "AM5"); });
+    REQUIRE(server.ok());
+    std::function<void()> during_lookup;
+    ZWOMountProtocolWrapper wrapper(false, std::nullopt, [&](const std::string&, int port, int family) {
+        during_lookup();
+        return alpacacore::util::lookup_tcp_host("127.0.0.1", port, family, alpacacore::util::TcpDeadline::in(1000));
+    });
+    std::atomic<bool> caller_cancelled{false};
+    during_lookup = [&] { wrapper.cancel_pending_io(); };
+    CHECK_FALSE(wrapper.connect(network_info("mount.test", server.port()), &caller_cancelled));
+    CHECK(wrapper.last_connect_error().find("cancelled") != std::string::npos);
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK_FALSE(caller_cancelled.load());
+
+    // A reply on the next connection proves that the fake accepted every earlier connection in the queue.
+    during_lookup = [] {};
+    REQUIRE(wrapper.connect(network_info("127.0.0.1", server.port())));
+    REQUIRE(wrapper.get_mount_info() == "AM5");
+    CHECK(server.accepted_connections() == 1);
+}

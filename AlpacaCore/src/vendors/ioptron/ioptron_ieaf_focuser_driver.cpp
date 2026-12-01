@@ -363,8 +363,9 @@ std::unique_ptr<FocuserDriver> create_ieaf_focuser_deferred(int device_number,
     return std::make_unique<IeafFocuserDriver>(device_number, std::move(config), std::move(resolver), clock);
 }
 
-IeafConnectionConfig resolve_ieaf_focuser_by_index(int focuser_index, const std::string& model) {
-    auto ports = enumerate_ieaf_ports();
+IeafConnectionConfig resolve_ieaf_focuser_by_index(int focuser_index, const std::string& model,
+                                                   const catalog::AttachedDeviceRoots& roots) {
+    auto ports = enumerate_ieaf_ports(roots);
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("iOptron iEAF focuser"),
                               AlpacaError::NotConnected);

@@ -380,3 +380,37 @@ TEST_CASE("ZWO camera catalog - lists the attached cameras for the web picker", 
     CHECK((*cameras)[1].serial.empty());
     CHECK_FALSE(rig.catalog.list_cameras("qhy").has_value());
 }
+
+// #2895: the wheel, focuser and rotator schemas refuse an API entry with no id or index and keep a saved one; a dew
+// heater's non-hex serial is refused from the API and dropped, with a warning, from a saved entry.
+TEST_CASE("ZWO catalog - unbound wheel, focuser and rotator entries and a bad dew heater serial",
+          "[catalog][zwo][unit]") {
+    Rig rig;
+    const struct {
+        DeviceType type;
+        const char* message;
+    } bound[] = {{DeviceType::FilterWheel, "ZWO filter wheel requires filterwheelIndex or filterwheelId"},
+                 {DeviceType::Focuser, "ZWO EAF focuser requires focuserIndex or focuserId"},
+                 {DeviceType::Rotator, "ZWO rotator requires rotatorIndex or rotatorId"}};
+    for (const auto& entry : bound) {
+        CAPTURE(entry.message);
+        const DeviceKey key{"zwo", entry.type};
+        const auto from_api = rig.catalog.normalize(key, DeviceConfig{}, Source::Api);
+        REQUIRE(from_api.rejection);
+        CHECK(*from_api.rejection == entry.message);
+        CHECK_FALSE(rig.catalog.normalize(key, DeviceConfig{}, Source::Persisted).rejection);
+    }
+
+    const DeviceKey heater{"zwo", DeviceType::Switch};
+    DeviceConfig config;
+    config.set("switchType", std::string("dewheater"));
+    config.set("serialNumber", std::string("not-hex"));
+    const auto from_api = rig.catalog.normalize(heater, config, Source::Api);
+    REQUIRE(from_api.rejection);
+    CHECK(*from_api.rejection == "Invalid value for serialNumber");
+    const auto saved = rig.catalog.normalize(heater, config, Source::Persisted);
+    CHECK_FALSE(saved.rejection);
+    REQUIRE(saved.warnings.size() == 1);
+    CHECK(saved.warnings.front() == "Ignoring invalid ZWO dew heater serialNumber in the stored entry");
+    CHECK(saved.config.find_value("serialNumber") == nullptr);
+}

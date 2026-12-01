@@ -2280,6 +2280,8 @@ public:
             }
             // Sent, but a silent mount may not have heard it (#1414).
             refuse_while_faulted_locked("MoveAxis stop");
+            // ITelescopeV4 reports InvalidWhileParked even for a zero rate. Send the physical stops first.
+            check_not_parked_locked("MoveAxis stop", /*stop=*/true);
             return;
         }
         // Always a fresh body, never "already running": a body that has just
@@ -3991,9 +3993,7 @@ private:
         const char* who;
 
         void check_connected() const { driver.check_connected(); }
-        // A non-stop first needs a status read since the connect; a stop refuses only a status that reads parked.
-        // #2435: a MoveAxis stop is never refused, parked or not (motion fails closed): its :Qe#/:Qw# or :Qn#/:Qs#
-        // are harmless on a parked mount.
+        // MoveAxis checks parked status after sending a stop. A non-zero move checks before sending.
         void check_not_parked(bool stop) const {
             if (stop) return;
             driver.check_not_parked_locked(who, stop);

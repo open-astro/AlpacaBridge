@@ -352,8 +352,8 @@ std::unique_ptr<FocuserDriver> create_ifr_focuser_deferred(int device_number,
     return std::make_unique<IfrFocuserDriver>(device_number, IfrConnectionConfig{}, std::move(resolver), model, clock);
 }
 
-IfrConnectionConfig resolve_ifr_by_index(int index) {
-    const auto ports = enumerate_ifr_ports();
+IfrConnectionConfig resolve_ifr_by_index(int index, const catalog::AttachedDeviceRoots& roots) {
+    const auto ports = enumerate_ifr_ports(roots);
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("iOptron iFR"), AlpacaError::NotConnected);
     }

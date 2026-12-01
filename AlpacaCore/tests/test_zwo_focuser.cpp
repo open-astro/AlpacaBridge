@@ -1216,3 +1216,151 @@ TEST_CASE("ZWO EAF Focuser Driver - IsMoving holds until a timed move arrives", 
     CHECK(driver->get_position() == 1100);
     driver->set_connected(false);
 }
+
+// ---- #2895: the paths no case reached ----
+
+namespace {
+
+bool logged(const WarnCapture& capture, const std::string& text) {
+    for (const auto& message : capture.messages) {
+        if (message.find(text) != std::string::npos) return true;
+    }
+    return false;
+}
+
+// A FakeEAFSDK focuser on a fake clock, built by its SDK id.
+struct Eaf {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    FakeEAFSDK sdk;
+    std::unique_ptr<alpacacore::FocuserDriver> driver =
+        alpacacore::vendor::zwo::create_zwo_eaf_focuser(0, sdk.id, sdk, std::nullopt, clock);
+};
+
+}  // namespace
+
+TEST_CASE("FakeZWOEAFSDK - open_failures, close_failures and sdk_version", "[zwo][focuser][unit][fake-sdk]") {
+    FakeEAFSDK sdk;
+    CHECK(sdk.get_sdk_version() == "1, 7, 0, 0");
+    sdk.sdk_version = "unknown";
+    CHECK(sdk.get_sdk_version() == "unknown");
+
+    sdk.open_failures = 1;
+    CHECK(error_code_of([&] { (void)sdk.open_focuser_link(sdk.id); }) == alpacacore::AlpacaError::DriverException);
+    CHECK(sdk.open_calls == 0);
+    const auto opened = sdk.open_focuser_link(sdk.id);  // one failure only
+    CHECK(sdk.open_calls == 1);
+
+    sdk.close_failures = 1;
+    CHECK(error_code_of([&] { sdk.close_focuser_link(sdk.id, opened.link); }) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(sdk.close_calls == 1);
+    const auto reopened = sdk.open_focuser_link(sdk.id);  // the table dropped the entry before the close failed
+    CHECK(sdk.open_calls == 2);
+    CHECK_NOTHROW(sdk.close_focuser_link(sdk.id, reopened.link));
+    CHECK(sdk.close_calls == 2);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - an SDK version the library cannot name is no version",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    CHECK(rig.driver->get_device_sdk_version() == std::optional<std::string>("1.7.0.0"));
+    rig.sdk.sdk_version = "unknown";
+    CHECK_FALSE(rig.driver->get_device_sdk_version().has_value());
+    rig.sdk.sdk_version.clear();
+    CHECK_FALSE(rig.driver->get_device_sdk_version().has_value());
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - StepSize and temperature compensation answer while connected",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    rig.driver->set_connected(true);
+    require_alpaca_error([&] { (void)rig.driver->get_step_size(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    CHECK_FALSE(rig.driver->get_temp_comp_available());
+    CHECK_FALSE(rig.driver->get_temp_comp());
+    require_alpaca_error([&] { rig.driver->set_temp_comp(true); }, alpacacore::AlpacaError::NotImplemented);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - MaxIncrement is MaxStep when the step range is unavailable",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    rig.sdk.step_range_fails = true;
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->get_max_step() == 60000);
+    CHECK(rig.driver->get_max_increment() == 60000);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - a latched fault refuses SetZero with its text",
+          "[zwo][focuser][unit][fake-sdk][link]") {
+    FaultedEaf eaf;
+    try {
+        (void)eaf.driver->action("SetZero", "");
+        FAIL("expected a throw");
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(ex.what()).find(eaf.driver->get_link_fault()) != std::string::npos);
+    }
+    CHECK(eaf.sdk.reset_position_calls == 0);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - a Disconnect whose close fails surfaces the error and reads disconnected",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    rig.driver->set_connected(true);
+    rig.sdk.close_failures = 1;
+    require_alpaca_error([&] { rig.driver->set_connected(false); }, alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.sdk.close_calls == 1);
+    rig.driver->set_connected(true);  // nothing is left half-open: the next Connect opens afresh
+    CHECK(rig.sdk.open_calls == 2);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - the destructor of a connected focuser whose close fails logs and does not throw",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    rig.driver->set_connected(true);
+    rig.sdk.close_failures = 1;
+    WarnCapture capture;
+    CHECK_NOTHROW(rig.driver.reset());
+    CHECK(rig.sdk.close_calls == 1);
+    CHECK(logged(capture, "Error during EAF destruction"));
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - a close that fails at a staleness loss still loses the link",
+          "[zwo][focuser][unit][fake-sdk][link]") {
+    FaultedEaf eaf;
+    eaf.clock.advance(alpacacore::util::kLinkStalenessBound);
+    eaf.sdk.close_failures = 1;
+    WarnCapture capture;
+    require_alpaca_error([&] { (void)eaf.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(eaf.driver->get_connected());
+    CHECK(eaf.sdk.close_calls == 1);
+    CHECK(logged(capture, "EAF close at a lost link failed"));
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - a Connect scan skips a unit that will not open", "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    rig.driver->set_connected(true);  // binds EAF-SN-1 on id 3
+    rig.driver->set_connected(false);
+    rig.sdk.second_id = 1;      // enumerated first
+    rig.sdk.open_failures = 1;  // its open fails
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.sdk.last_open_id == 3);
+    CHECK(rig.sdk.open_calls == 2);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - a Connect scan whose close of another unit fails still binds its own",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    rig.driver->set_connected(true);  // binds EAF-SN-1 on id 3
+    rig.driver->set_connected(false);
+    rig.sdk.second_id = 1;  // EAF-SN-2, enumerated first: opened, not ours, closed
+    rig.sdk.close_failures = 1;
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.sdk.last_open_id == 3);
+    CHECK(rig.sdk.close_calls == 2);  // the first Disconnect, then the scan's close of id 1
+    wait_past_status_ttl(rig.clock);
+    CHECK(rig.driver->get_position() == 500);
+    CHECK(rig.sdk.last_read_id == 3);
+}

@@ -27,6 +27,7 @@
 #include <alpacacore/util/alignment_mode.h>
 
 #include <string>
+#include <utility>
 
 #include "../../catalog/builtin_descriptors.h"
 #include "celestron_fields.h"
@@ -120,7 +121,7 @@ NormalizeResult normalize_celestron_focuser(const DeviceConfig& in, Source sourc
             result.warnings.emplace_back(message);
         }
     }
-    return result;
+    return NormalizeResult(std::move(result));
 }
 
 }  // namespace

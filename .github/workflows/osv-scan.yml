@@ -69,6 +69,16 @@ jobs:
           docker run --rm osv-target:nightly dpkg-query -W -f='${Package} ${source:Package}\n' > direct-sources.txt
           cat direct-depends.txt
 
+      - name: Restore the OSV-Scanner binary
+        # A failed release download would fail the scan with nothing scanned.
+        # The key holds the next step's ver and sha256: change all three
+        # together. A stale key only misses: the next step re-downloads when the
+        # restored file fails the checksum.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/tool-dl/osv-scanner
+          key: osv-scanner-2.7.1-983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install OSV-Scanner
         # Prebuilt arm64 release binary, checksum-verified before it runs. Bump
         # `ver` and `sha256` together. scripts/dependency_snapshot.py reads `ver`
@@ -78,10 +88,14 @@ jobs:
           set -euo pipefail
           ver=2.7.1
           sha256=983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81
-          curl -fsSL "https://github.com/google/osv-scanner/releases/download/v${ver}/osv-scanner_linux_arm64" \
-            -o /tmp/osv-scanner
-          echo "${sha256}  /tmp/osv-scanner" | sha256sum --check --strict -
-          sudo install -m 0755 /tmp/osv-scanner /usr/local/bin/osv-scanner
+          bin="${HOME}/tool-dl/osv-scanner/osv-scanner"
+          mkdir -p "${HOME}/tool-dl/osv-scanner"
+          if ! echo "${sha256}  ${bin}" | sha256sum --check --strict --status - 2>/dev/null; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/google/osv-scanner/releases/download/v${ver}/osv-scanner_linux_arm64" \
+              -o "${bin}"
+            echo "${sha256}  ${bin}" | sha256sum --check --strict -
+          fi
+          sudo install -m 0755 "${bin}" /usr/local/bin/osv-scanner
           osv-scanner --version
 
       - name: Scan
@@ -108,7 +122,7 @@ jobs:
           path: |
             osv-all.sarif
             osv-all.json
-          retention-days: 14
+          retention-days: 7  # stored artifacts are billed
 
       - name: Keep the findings in the .deb's own dependencies
         # Base-system packages and the C/C++ runtime (glibc, gcc) are dropped,
