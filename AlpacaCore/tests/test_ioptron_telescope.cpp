@@ -476,6 +476,10 @@ TEST_CASE("iOptron Telescope Driver - HAE16 EQ (0012) GOTO settle is closed by t
           "[ioptron][telescope][unit][fake]") {
     alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/12.0);
     REQUIRE(mount.ok());
+    // At 75% of sidereal the 12 arcsec trim takes 1063 ms; a missing or unusably low rate falls back to 50%.
+    const auto rate = GENERATE(std::string("7570#"), std::string("0#"), std::string("0570#"));
+    CAPTURE(rate);
+    mount.set_guide_rate_reply(rate);
     alpacacore::test::FakeTaskClock clock;
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
     driver->set_connected(true);
@@ -487,6 +491,7 @@ TEST_CASE("iOptron Telescope Driver - HAE16 EQ (0012) GOTO settle is closed by t
     // One westward (RA-) trim pulse closed the 12 arcsec east residual;
     // the fake then reports the target exactly, so no further trims.
     CHECK(mount.count(":ZQ") == 1);
+    CHECK(mount.count(rate == "7570#" ? ":ZQ01063#" : ":ZQ01595#") == 1);
     CHECK(mount.count(":ZS") == 0);
     CHECK(std::abs(driver->get_right_ascension() - 12.0) * 15.0 * 3600.0 < 1.0);
 
