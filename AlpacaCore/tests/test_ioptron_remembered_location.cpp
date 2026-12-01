@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -336,6 +337,18 @@ TEST_CASE("iOptron network sweep returns no mounts with no probe ports or no soc
         hooks.probe_ports.emplace();
         SweepEnvironment environment(std::move(hooks));
         CHECK(ioptron::enumerate_ioptron_network_hosts().empty());
+    }
+    SECTION("a synchronous refusal on the loopback broadcast address closes its socket") {
+        hooks.known_addresses = std::vector<std::pair<std::string, int>>{{"127.255.255.255", 8899}};
+        hooks.local_subnets = [] { return std::vector<ioptron::iOptronScanSubnet>{}; };
+        SweepEnvironment environment(std::move(hooks));
+        const auto open_descriptors = [] {
+            return std::distance(std::filesystem::directory_iterator("/proc/self/fd"),
+                                 std::filesystem::directory_iterator{});
+        };
+        const auto before = open_descriptors();
+        CHECK(ioptron::enumerate_ioptron_network_hosts().empty());
+        CHECK(open_descriptors() == before);
     }
     SECTION("descriptor exhaustion skips addresses, including when interfaces cannot be listed") {
         const bool loopback_subnet = GENERATE(false, true);

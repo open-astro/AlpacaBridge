@@ -464,6 +464,22 @@ iOptronNetworkHostInfo try_known_address(const char* host, int port, int timeout
     return {"", 0, ""};
 }
 
+// Start one pending IPv4 connection for either discovery phase. An immediate error
+// leaves the caller with no descriptor to poll or close.
+static int start_scan_connect(in_addr address, int port) {
+    const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -1;
+    sockaddr_in endpoint{};
+    endpoint.sin_family = AF_INET;
+    endpoint.sin_port = htons(static_cast<uint16_t>(port));
+    endpoint.sin_addr = address;
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&endpoint), sizeof(endpoint)) == 0 || errno == EINPROGRESS) {
+        return fd;
+    }
+    close(fd);
+    return -1;
+}
+
 std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
     if (const auto& enumerate = scan_hooks().enumerate_hosts) return enumerate();
     std::vector<iOptronNetworkHostInfo> results;
@@ -495,23 +511,10 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
         pending.reserve(known_addresses.size());
 
         for (const auto& [host, port] : known_addresses) {
-            const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
-            if (fd < 0) {
-                continue;
-            }
-
-            sockaddr_in sin{};
-            std::memset(&sin, 0, sizeof(sin));
-            sin.sin_family = AF_INET;
-            sin.sin_port = htons(static_cast<uint16_t>(port));
-            inet_pton(AF_INET, host.c_str(), &sin.sin_addr);
-
-            int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&sin), sizeof(sin));
-            if (rc == 0 || errno == EINPROGRESS) {
-                pending.push_back({fd, host, port});
-            } else {
-                close(fd);
-            }
+            in_addr address{};
+            inet_pton(AF_INET, host.c_str(), &address);
+            const int fd = start_scan_connect(address, port);
+            if (fd >= 0) pending.push_back({fd, host, port});
         }
 
         if (!pending.empty()) {
@@ -643,26 +646,13 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
 
             for (std::size_t ci = batch_start; ci < batch_end; ++ci) {
                 const auto& c = candidates[ci];
-                const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
-                if (fd < 0) {
-                    continue;
-                }
-
-                sockaddr_in addr{};
-                std::memset(&addr, 0, sizeof(addr));
-                addr.sin_family = AF_INET;
-                addr.sin_port = htons(static_cast<uint16_t>(c.port));
-                addr.sin_addr.s_addr = htonl(c.ip);
-
-                int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-                if (rc == 0 || errno == EINPROGRESS) {
-                    struct in_addr a{};
-                    a.s_addr = htonl(c.ip);
+                in_addr address{};
+                address.s_addr = htonl(c.ip);
+                const int fd = start_scan_connect(address, c.port);
+                if (fd >= 0) {
                     char ip_str[INET_ADDRSTRLEN];
-                    inet_ntop(AF_INET, &a, ip_str, sizeof(ip_str));
+                    inet_ntop(AF_INET, &address, ip_str, sizeof(ip_str));
                     pending.push_back({fd, std::string(ip_str), c.port});
-                } else {
-                    close(fd);
                 }
             }
 
