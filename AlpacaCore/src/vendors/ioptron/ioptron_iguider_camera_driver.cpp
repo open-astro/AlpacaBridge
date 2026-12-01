@@ -915,7 +915,8 @@ std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std
     return std::make_unique<IGuiderCameraDriver>(device_number, device_path, v4l2, clock);
 }
 
-void set_iguider_stream_spawn_for_testing(CameraDriver& camera, std::function<std::thread(std::function<void()>)> spawn) {
+void set_iguider_stream_spawn_for_testing(CameraDriver& camera,
+                                          std::function<std::thread(std::function<void()>)> spawn) {
     dynamic_cast<IGuiderCameraDriver&>(camera).set_stream_spawn_for_testing(std::move(spawn));
 }
 

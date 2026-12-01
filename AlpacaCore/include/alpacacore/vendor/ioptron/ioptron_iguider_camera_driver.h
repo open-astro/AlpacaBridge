@@ -75,6 +75,7 @@ std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std
                                                     util::TaskClock& clock = util::default_task_clock());
 
 /// Set the stream worker factory on an iGuider created above, while disconnected.
-void set_iguider_stream_spawn_for_testing(CameraDriver& camera, std::function<std::thread(std::function<void()>)> spawn);
+void set_iguider_stream_spawn_for_testing(CameraDriver& camera,
+                                          std::function<std::thread(std::function<void()>)> spawn);
 
 }  // namespace alpacacore::vendor::ioptron

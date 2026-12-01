@@ -859,7 +859,8 @@ TEST_CASE("iOptron iGuider closes the streaming handle when its worker cannot st
     Rig rig;
     bool refuse = true;
     alpacacore::vendor::ioptron::set_iguider_stream_spawn_for_testing(*rig.camera, [&](std::function<void()> body) {
-        if (std::exchange(refuse, false)) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        if (std::exchange(refuse, false))
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         return std::thread(std::move(body));
     });
     std::string message;
