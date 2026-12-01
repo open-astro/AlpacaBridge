@@ -921,7 +921,8 @@ constexpr int kHeaderDeadlineSeconds = 10;
 // header/body bytes at 64 KiB/s, rounded up by util::send_budget. Large images
 // receive more time on slow links; a peer that stops making progress still
 // meets the independent 30 s bound. Fixed policy, no configuration keys.
-constexpr auto kSendDeadline = std::chrono::milliseconds(std::chrono::seconds(120));
+constexpr int kSendDeadlineSeconds = 120;
+constexpr auto kSendDeadline = std::chrono::milliseconds(std::chrono::seconds(kSendDeadlineSeconds));
 constexpr auto kSendStall = std::chrono::milliseconds(std::chrono::seconds(kSocketTimeoutSeconds));
 constexpr std::size_t kSendMinBytesPerSecond = std::size_t{64} * 1024;
 
