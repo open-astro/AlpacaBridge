@@ -2995,30 +2995,16 @@ private:
     }
 
     void ensure_not_parked(const char* operation) const {
-        if (!connected_.load()) {
-            return;
-        }
-
-        // Park transitions are always driven by our own park()/unpark() code,
-        // which updates parked_cached_ immediately.  Use the cached value to
-        // avoid mount round-trips that add ~500ms+ latency on Wi-Fi links.
-        // If the frame's mandatory sample is fresh, prefer its parked flag; otherwise
-        // fall back to parked_cached_ rather than querying the mount.
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (const auto frame = fresh_frame_locked(); frame && frame->parked.has_value()) {
-                if (*frame->parked) {
-                    throw AlpacaException(std::string(operation) + " is not allowed while parked",
-                                          AlpacaError::InvalidWhileParked);
-                }
-                return;
-            }
-            // No fresh park query cache — trust parked_cached_ which is kept
-            // in sync by park(), unpark(), and evaluate_park_state().
-            if (parked_cached_) {
-                throw AlpacaException(std::string(operation) + " is not allowed while parked",
-                                      AlpacaError::InvalidWhileParked);
-            }
+        std::lock_guard<std::mutex> lock(mutex_);
+        // A Disconnect can publish after the command's initial connection check.
+        check_connected_locked(/*skip_fault=*/true);
+        // A fresh mandatory sample reports the measured park state. Without one, park(), unpark() and the
+        // park evaluator maintain the cached result, so this gate never waits on another mount exchange.
+        const auto frame = fresh_frame_locked();
+        const bool parked = frame && frame->parked.has_value() ? *frame->parked : parked_cached_;
+        if (parked) {
+            throw AlpacaException(std::string(operation) + " is not allowed while parked",
+                                  AlpacaError::InvalidWhileParked);
         }
     }
 
