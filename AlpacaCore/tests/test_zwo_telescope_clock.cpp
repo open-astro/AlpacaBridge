@@ -2192,3 +2192,25 @@ TEST_CASE("ZWO telescope - a failed tracking restore after a manual stop warns a
     CHECK_FALSE(rig.mount.tracking());
     CHECK(warning.find("e2") != std::string::npos);
 }
+
+TEST_CASE("ZWO telescope - the last jogging axis restores tracking learned after its own start",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.mount.override_reply(":GU", "e2#");
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);  // no tracking sample was available when RA began
+    rig.mount.override_reply(":GU", "", 0);
+    rig.driver->set_tracking(true);
+    rig.driver->move_axis(1, 1.0);
+    rig.driver->move_axis(1, 0.0);
+    REQUIRE(rig.mount.jogging_axes() == 1);
+
+    rig.mount.set_tracking(false);
+    rig.advance(2500ms);
+    REQUIRE_FALSE(rig.driver->get_tracking());
+    const int enables = rig.mount.count(":Te");
+    rig.driver->move_axis(0, 0.0);
+    CHECK(rig.mount.count(":Te") == enables + 1);
+    CHECK(rig.mount.tracking());
+    CHECK_FALSE(rig.mount.jogging());
+}
