@@ -4864,15 +4864,14 @@ TEST_CASE("iOptron refuses to confirm an emergency MoveAxis stop that never reac
     mount.set_system_status(1);
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
-    io::set_move_axis_cap_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
-        throw std::runtime_error("cap worker unavailable");
-    });
+    io::set_move_axis_cap_spawn_for_testing(
+        *driver, [](std::function<void()>) -> std::thread { throw std::runtime_error("cap worker unavailable"); });
     alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
         EHOSTUNREACH, [](const std::string& command) { return command == ":qR#"; });
     fault.arm();
     std::string message;
-    const auto result = alpacacore::test::error_code_of(
-        [&] { driver->move_axis(0, driver->get_axis_rate_range(0).second); }, &message);
+    const auto result =
+        alpacacore::test::error_code_of([&] { driver->move_axis(0, driver->get_axis_rate_range(0).second); }, &message);
     CHECK(result == alpacacore::AlpacaError::DriverException);
     CHECK(fault.failed() == 1);
     CHECK(mount.count(":mw#") == 1);

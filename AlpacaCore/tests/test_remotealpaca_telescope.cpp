@@ -1679,7 +1679,8 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - a cap that cannot start stops the 
             if (request.method == "PUT" && request.url.find("/moveaxis") != std::string::npos &&
                 request.form_body.find("Rate=0&") != std::string::npos) {
                 if (refused) {
-                    return alpacacore::util::HttpResponse{200, R"({"ErrorNumber":1035,"ErrorMessage":"stop refused"})", {}};
+                    return alpacacore::util::HttpResponse{
+                        200, R"({"ErrorNumber":1035,"ErrorMessage":"stop refused"})", {}};
                 }
                 return alpacacore::util::HttpResponse{500, "", {}};
             }

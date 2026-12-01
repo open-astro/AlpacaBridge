@@ -1086,9 +1086,7 @@ private:
         }
     }
 
-    void put_axis_stop(int axis) {
-        proxy_.client().put("moveaxis", {{"Axis", std::to_string(axis)}, {"Rate", "0"}});
-    }
+    void put_axis_stop(int axis) { proxy_.client().put("moveaxis", {{"Axis", std::to_string(axis)}, {"Rate", "0"}}); }
 
     // MoveAxis(axis, 0) with no lock held, best effort: true when the upstream answered (an error answer included),
     // false when the call got no usable reply. Logged either way; it never throws.
@@ -1205,7 +1203,8 @@ private:
             try {
                 put_axis_stop(axis);
             } catch (const std::exception& stop_error) {
-                ALPACA_LOG_WARN(detail::kComponent, "MoveAxis emergency stop failed: " + std::string(stop_error.what()));
+                ALPACA_LOG_WARN(detail::kComponent,
+                                "MoveAxis emergency stop failed: " + std::string(stop_error.what()));
                 throw AlpacaException(std::string("MoveAxis: the cap on the move could not start: ") + e.what() +
                                           "; the emergency stop failed: " + stop_error.what(),
                                       code);
