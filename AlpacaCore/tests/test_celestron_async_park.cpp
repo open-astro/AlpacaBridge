@@ -226,7 +226,9 @@ TEST_CASE("Celestron FindHome - a home still running at the 300 s home-search bo
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
-    SECTION("disconnecting after the physical stop ends the old home poll without taking another sample") {
+    enum class AfterStop { Disconnect, Verify, RefuseVerifier };
+    const auto after_stop = GENERATE(AfterStop::Disconnect, AfterStop::Verify, AfterStop::RefuseVerifier);
+    if (after_stop == AfterStop::Disconnect) {
         namespace cel = alpacacore::vendor::celestron;
         cel::set_status_poll_paused_for_testing(*driver, true);
         driver->find_home();
@@ -249,45 +251,43 @@ TEST_CASE("Celestron FindHome - a home still running at the 300 s home-search bo
         driver->set_connected(false);
         return;
     }
-    SECTION("the original session retains the failure") {
-        const bool verifier_refused = GENERATE(false, true);
-        if (verifier_refused) {
-            alpacacore::vendor::celestron::set_stop_verify_spawn_for_testing(
-                *driver, [](std::function<void()>) -> std::thread {
-                    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-                });
-        }
-        const auto homed_at = clock.now();
-        REQUIRE_NOTHROW(driver->find_home());
-        REQUIRE(advance_until(clock, [&] { return clock.now() - homed_at >= 298s; }, 1, 2s));
-        CHECK(st->cancel_goto_count.load() == 0);
-        CHECK(driver->get_slewing());
-        REQUIRE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 0; }, 1, 250ms));
-        std::string message;
-        REQUIRE(read_slewing_error(*driver, &message));
-        CHECK(message.find("FindHome did not end within 300 s; the driver stopped it") != std::string::npos);
-        if (verifier_refused) {
-            REQUIRE(wait_until(
-                [&] {
-                    return read_slewing_error(*driver, &message) &&
-                           message.find("stop check did not start") != std::string::npos;
-                },
-                5s));
-            CHECK(message.find("FindHome did not end within 300 s") != std::string::npos);
-            CHECK_THROWS_WITH(driver->get_at_home(), message);
-            CHECK(st->cancel_goto_count.load() == 1);
-            driver->set_connected(false);
-            return;
-        }
-        // The stop check runs on its own slot: let it read the mount still, with no stop sent again. Its round runs
-        // from the stop, so a step taken before it parks (on the status poll alone) ends the round early and resends
-        // the stop.
-        REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the status poll and the stop check
-        CHECK_FALSE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 1; }, 1, 100ms, 60));
-        CHECK_THROWS_AS(driver->get_at_home(), alpacacore::AlpacaException);  // AtHome raises the kept failure
-        st->hold_home.store(false);
-        driver->set_connected(false);
+    const bool verifier_refused = after_stop == AfterStop::RefuseVerifier;
+    if (verifier_refused) {
+        alpacacore::vendor::celestron::set_stop_verify_spawn_for_testing(
+            *driver, [](std::function<void()>) -> std::thread {
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            });
     }
+    const auto homed_at = clock.now();
+    REQUIRE_NOTHROW(driver->find_home());
+    REQUIRE(advance_until(clock, [&] { return clock.now() - homed_at >= 298s; }, 1, 2s));
+    CHECK(st->cancel_goto_count.load() == 0);
+    CHECK(driver->get_slewing());
+    REQUIRE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 0; }, 1, 250ms));
+    std::string message;
+    REQUIRE(read_slewing_error(*driver, &message));
+    CHECK(message.find("FindHome did not end within 300 s; the driver stopped it") != std::string::npos);
+    if (verifier_refused) {
+        REQUIRE(wait_until(
+            [&] {
+                return read_slewing_error(*driver, &message) &&
+                       message.find("stop check did not start") != std::string::npos;
+            },
+            5s));
+        CHECK(message.find("FindHome did not end within 300 s") != std::string::npos);
+        CHECK_THROWS_WITH(driver->get_at_home(), message);
+        CHECK(st->cancel_goto_count.load() == 1);
+        driver->set_connected(false);
+        return;
+    }
+    // The stop check runs on its own slot: let it read the mount still, with no stop sent again. Its round runs
+    // from the stop, so a step taken before it parks (on the status poll alone) ends the round early and resends
+    // the stop.
+    REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the status poll and the stop check
+    CHECK_FALSE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 1; }, 1, 100ms, 60));
+    CHECK_THROWS_AS(driver->get_at_home(), alpacacore::AlpacaException);  // AtHome raises the kept failure
+    st->hold_home.store(false);
+    driver->set_connected(false);
 }
 
 TEST_CASE("Celestron async - Unpark during a park cancels it", "[celestron][telescope][async]") {
