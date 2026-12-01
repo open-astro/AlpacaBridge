@@ -226,7 +226,7 @@ TEST_CASE("Celestron FindHome - a home still running at the 300 s home-search bo
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
-    enum class AfterStop { Disconnect, Verify, RefuseVerifier };
+    enum class AfterStop : std::uint8_t { Disconnect, Verify, RefuseVerifier };
     const auto after_stop = GENERATE(AfterStop::Disconnect, AfterStop::Verify, AfterStop::RefuseVerifier);
     if (after_stop == AfterStop::Disconnect) {
         namespace cel = alpacacore::vendor::celestron;

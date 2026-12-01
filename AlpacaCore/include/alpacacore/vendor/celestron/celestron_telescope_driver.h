@@ -80,7 +80,7 @@ void set_status_poll_before_tick_hook_for_testing(TelescopeDriver& driver, std::
 /// Runs once a poll tick has planned its sample (whether it reads Slewing), before its site read and sample exchanges,
 /// without any driver lock held; null clears it.
 void set_status_poll_after_plan_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-enum class SlewingReadStep { Status, BlockingLanding };
+enum class SlewingReadStep : std::uint8_t { Status, BlockingLanding };
 /// Runs after a slew status or final blocking landing read, before publication and with no driver lock held.
 void set_slewing_read_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook,
                                        SlewingReadStep step = SlewingReadStep::Status);
@@ -88,14 +88,14 @@ void set_slewing_read_hook_for_testing(TelescopeDriver& driver, std::function<vo
 /// send gate, on the chain's thread with no driver lock held; a newer command that lands here must stop the chunk.
 /// Null clears it.
 void set_pulse_chunk_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-enum class FailureStopStep { BeforeSend, BeforePublish, AxisCapPublish };
+enum class FailureStopStep : std::uint8_t { BeforeSend, BeforePublish, AxisCapPublish };
 /// Runs without a driver lock before the failed motion's stop attempt or before publishing its result.
 void set_failure_stop_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook,
                                        FailureStopStep step = FailureStopStep::BeforeSend);
 /// What a slew-slot body passes its test hook: reads the body's own stop reason (None, Cancelled or Superseded).
 using SlewBodyStopReason = std::function<util::StopReason()>;
 using SlewBodyHook = std::function<void(const SlewBodyStopReason&)>;
-enum class SlewBodyStep { Dispatched, BeforeLanding, Landed, TrackingRestored, Measured };
+enum class SlewBodyStep : std::uint8_t { Dispatched, BeforeLanding, Landed, TrackingRestored, Measured };
 /// Runs without the driver mutex after dispatch, or at the selected boundary in async GOTO completion.
 void set_slew_body_hook_for_testing(TelescopeDriver& driver, SlewBodyHook hook,
                                     SlewBodyStep step = SlewBodyStep::Dispatched);

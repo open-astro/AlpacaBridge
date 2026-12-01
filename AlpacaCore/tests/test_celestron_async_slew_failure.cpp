@@ -3788,7 +3788,7 @@ TEST_CASE("Celestron NexStar - Park refuses a pier side change between acceptanc
 
 TEST_CASE("Celestron MoveAxis - the capped axis uses its own position while the other axis still jogs",
           "[celestron][telescope][async][goto-safety]") {
-    enum class PositionSource { UnknownModel, AltAz, Motor };
+    enum class PositionSource : std::uint8_t { UnknownModel, AltAz, Motor };
     const auto source = GENERATE(PositionSource::UnknownModel, PositionSource::AltAz, PositionSource::Motor);
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);

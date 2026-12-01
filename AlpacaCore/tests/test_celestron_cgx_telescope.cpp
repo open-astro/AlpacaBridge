@@ -4514,7 +4514,7 @@ TEST_CASE(
 TEST_CASE("Celestron CGX - a completion failure after FindHome or Park takes over leaves the new owner in control",
           "[celestron][cgx][telescope][motion-owner]") {
     using namespace std::chrono_literals;
-    enum class First { Home, SameSide, AcrossMeridian };
+    enum class First : std::uint8_t { Home, SameSide, AcrossMeridian };
     const auto first = GENERATE(First::Home, First::SameSide, First::AcrossMeridian);
     alpacacore::test::FakeCelestronCgxMount mount;
     REQUIRE(mount.ok());
@@ -5610,7 +5610,7 @@ TEST_CASE(
     "Celestron CGX - aborting the settle leaves no completed home and restores tracking only for a referenced GOTO",
     "[celestron][cgx][telescope][motion-owner]") {
     using namespace std::chrono_literals;
-    enum class Route { SameSide, AcrossMeridian, Home };
+    enum class Route : std::uint8_t { SameSide, AcrossMeridian, Home };
     const Route route = GENERATE(Route::SameSide, Route::AcrossMeridian, Route::Home);
     alpacacore::test::FakeCelestronCgxMount mount;
     REQUIRE(mount.ok());
