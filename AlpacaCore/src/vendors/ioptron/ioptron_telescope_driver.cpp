@@ -185,8 +185,8 @@ private:
             }
             // A probe the Disconnect asked to stop sends nothing more (decision 0016 item 4): the exchange in
             // flight finishes, the next one is refused here, whichever effect of the probe asks for it.
-            if (tl_state_poll_driver == &driver_ && driver_.poll_stop_.load()) {
-                throw AlpacaException("iOptron state poll stopped", AlpacaError::DriverException);
+            if (tl_state_poll_driver == &driver_) {
+                driver_.throw_if_poll_stopped();
             }
             return gate.exchange([&]() -> decltype(auto) { return f(wrapper); });
         }
@@ -2588,6 +2588,12 @@ private:
         }
     }
 
+    void throw_if_poll_stopped() const {
+        if (poll_stop_.load()) {
+            throw AlpacaException("iOptron state poll stopped", AlpacaError::DriverException);
+        }
+    }
+
     // Ends the state poll, with no driver lock held (it takes both for its reads, so a join under either would
     // deadlock). The stop flag first: a probe mid-exchange finishes that exchange and sends nothing after it (the
     // wrapper has no interrupt, so a Disconnect waits for one reply at most), see Wire::call.
@@ -2821,9 +2827,7 @@ private:
         const bool seed = seeding_.exchange(false);
         try {
             StateLock lock(lock_gate_);
-            if (poll_stop_.load()) {
-                throw AlpacaException("iOptron state poll stopped", AlpacaError::DriverException);
-            }
+            throw_if_poll_stopped();
             const auto token = polled_.begin_poll();
             const Wire protocol = wire();
             PolledFrame frame;
@@ -2850,9 +2854,7 @@ private:
                 frame.position_known = true;
             });
             read_altaz_optional_locked(protocol, frame);
-            if (poll_stop_.load()) {
-                throw AlpacaException("iOptron state poll stopped", AlpacaError::DriverException);
-            }
+            throw_if_poll_stopped();
             // Nothing the effects throw ends the probe (decision 0010 rule 7): a failed operation keeps its error in
             // last_slew_error_ for Slewing to raise and is not a failed poll, so the tick's frame is published whatever
             // an effect did. A stopped probe publishes nothing, and a lost link ends the poll after this tick.
@@ -2863,9 +2865,7 @@ private:
                 if (!iOptronProtocolWrapper::instance().link_alive()) polled_.lose_link();
                 ALPACA_LOG_DEBUG("iOptron", "A state poll effect did not complete; the tick's frame is published");
             }
-            if (poll_stop_.load()) {
-                throw AlpacaException("iOptron state poll stopped", AlpacaError::DriverException);
-            }
+            throw_if_poll_stopped();
             polled_.publish(token, frame);
             return std::nullopt;
         } catch (...) {
