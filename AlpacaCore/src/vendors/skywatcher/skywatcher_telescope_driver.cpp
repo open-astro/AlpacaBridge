@@ -1676,11 +1676,7 @@ public:
                     }
                 }
             },
-            displaced,
-            [this] {
-                homing_ = false;
-                set_slewing_cached_false_locked();
-            });
+            displaced, home_error_epoch, [this] { set_slewing_cached_false_locked(); });
     }
 
     // Park is an asynchronous initiator (ITelescopeV4): dispatch the park slew
@@ -1777,11 +1773,7 @@ public:
                     }
                 }
             },
-            displaced,
-            [this] {
-                parking_ = false;
-                set_slewing_cached_false_locked();
-            });
+            displaced, park_error_epoch, [this] { set_slewing_cached_false_locked(); });
     }
 
     void pulse_guide(int direction, int duration) override {
@@ -6660,16 +6652,25 @@ private:
     // the initiator published and the AlpacaException goes to the caller.
     // `displaced` is claim_slew_slot_locked()'s result: a refused start that
     // replaced nothing cancels nothing (a tracking mount keeps tracking).
+    // `error_epoch` is slew_error_epoch_ right after the claim: start() can wait
+    // for room with no lock held, and a MoveAxis, AbortSlew or reconnect since
+    // then owns the axes and the flags, so the refusal leaves them alone
+    // (open-astro#3071).
     template <typename Rollback>
-    void start_slew_body(std::function<void(util::OperationContext&)> body, bool displaced,
+    void start_slew_body(std::function<void(util::OperationContext&)> body, bool displaced, uint64_t error_epoch,
                          Rollback&& rollback_locked) {
         try {
             slew_.start(std::move(body));
         } catch (...) {
             StateLock lock(lock_gate_);
-            rollback_locked();
-            if (displaced) {
-                stop_axes_after_refused_start_locked();
+            // Only this initiator can have set them: it holds initiator_mutex_ until it returns.
+            parking_ = false;
+            homing_ = false;
+            if (slew_error_epoch_ == error_epoch) {
+                rollback_locked();
+                if (displaced) {
+                    stop_axes_after_refused_start_locked();
+                }
             }
             throw;
         }
@@ -6921,7 +6922,7 @@ private:
         lock.unlock();
         std::function<void(util::OperationContext&)> run =
             [body = std::move(body), slew_epoch](util::OperationContext& ctx) { body(ctx, slew_epoch); };
-        start_slew_body(std::move(run), displaced, [this] {
+        start_slew_body(std::move(run), displaced, slew_epoch, [this] {
             set_slewing_cached_false_locked();
             slew_hold_.clear();
         });
