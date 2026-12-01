@@ -2908,7 +2908,7 @@ TEST_CASE("iOptron hold window - FindHome, Park and Unpark hold Slewing for 5 s,
     driver->set_connected(false);
 }
 
-TEST_CASE("iOptron PulseGuide renews the unpark readback window while firmware still reports parked",
+TEST_CASE("iOptron PulseGuide and Tracking renew the unpark window while firmware still reports parked",
           "[ioptron][telescope][unit][fake][hold-window]") {
     FakeIoptronMount mount("0025", 0.0);
     REQUIRE(mount.ok());
@@ -2918,7 +2918,14 @@ TEST_CASE("iOptron PulseGuide renews the unpark readback window while firmware s
     driver->unpark();
     advance_polling(clock, std::chrono::seconds(110));
     REQUIRE_FALSE(driver->get_at_park());
-    REQUIRE_NOTHROW(driver->pulse_guide(2, 100));
+    REQUIRE_NOTHROW(driver->abort_slew());  // The delayed parked flag must not mask a real safety stop.
+    REQUIRE(mount.count(":Q#") >= 1);
+    if (GENERATE(false, true)) {
+        REQUIRE_NOTHROW(driver->set_tracking(true));
+    } else {
+        REQUIRE_NOTHROW(driver->pulse_guide(2, 100));
+    }
+    mount.set_system_status(6);  // The firmware still echoes its old state after either command.
     advance_polling(clock, std::chrono::seconds(11));
     CHECK_FALSE(driver->get_at_park());
     advance_polling(clock, std::chrono::seconds(110));
