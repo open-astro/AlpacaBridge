@@ -1970,6 +1970,55 @@ std::string first_command(PtyIoptronMount& mount) {
 
 }  // namespace
 
+TEST_CASE("iOptron reconnect stops a GOTO that may have been accepted before the cable was pulled",
+          "[ioptron][telescope][unit][fake][goto-reply-relink]") {
+    enum class Pull { Target, Goto, Confirmation };
+    Pull pull{};
+    SECTION("only the target register was written") { pull = Pull::Target; }
+    SECTION("the GOTO reached the mount and its reply was lost") { pull = Pull::Goto; }
+    SECTION("the GOTO answered ambiguously and its confirming status was lost") { pull = Pull::Confirmation; }
+    for (const bool asynchronous : {false, true}) {
+        CAPTURE(asynchronous);
+        std::atomic<bool> dispatch_ended{false};
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+            if (message.find("SlewToCoordinatesAsync dispatch failed") != std::string_view::npos) dispatch_ended = true;
+        });
+        FakeTaskClock clock;
+        MovablePort port;
+        PtyIoptronMount first;
+        port.point_at(first.slave_path());
+        auto driver = link_driver(serial_endpoint(port.path()), clock);
+        io::set_state_poll_paused_for_testing(*driver, true);
+        driver->set_connected(true);
+        first.model().set_goto_reply("x", true);
+        first.unplug_on([&](const std::string& command) {
+            if (pull == Pull::Target) return command.starts_with(":SRA");
+            if (pull == Pull::Goto) return command == ":MS1#";
+            return command == ":GLS#" && first.model().count(":MS1#") == 1;
+        });
+        if (asynchronous) {
+            driver->slew_to_coordinates_async(5.5, 20.0);
+            REQUIRE(wait_until([&] { return dispatch_ended.load(); }));
+        } else {
+            REQUIRE_THROWS_AS(driver->slew_to_coordinates(5.5, 20.0), alpacacore::AlpacaException);
+        }
+        REQUIRE(first.unplugged());
+        REQUIRE_FALSE(driver->get_connected());
+        CHECK(first.model().count(":MS1#") == (pull == Pull::Target ? 0 : 1));
+        PtyIoptronMount replacement;
+        port.point_at(replacement.slave_path());
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        if (pull == Pull::Target) {
+            CHECK(replacement.model().count(":Q#") == 0);
+        } else {
+            CHECK(first_command(replacement) == ":Q#");
+            CHECK(replacement.model().count(":Q#") == 1);
+        }
+        driver->set_connected(false);
+    }
+}
+
 TEST_CASE("iOptron keeps its resolved serial port after the present node refuses terminal configuration",
           "[ioptron][telescope][unit][fake][serial]") {
     alpacacore::test::TempLocationDir store;
@@ -2029,6 +2078,55 @@ TEST_CASE("iOptron Link - a relink stop that could not be sent is sent by the ne
     CHECK(first_command(second) == ":Q#");
     CHECK(second.model().count(":Q#") == 1);
     driver->set_connected(false);
+}
+
+TEST_CASE("iOptron reconnect stops a GOTO that may have been accepted before the cable was pulled",
+          "[ioptron][telescope][unit][fake][goto-reply-relink]") {
+    enum class Pull { Target, Goto, Confirmation };
+    Pull pull{};
+    SECTION("only the target register was written") { pull = Pull::Target; }
+    SECTION("the GOTO reached the mount and its reply was lost") { pull = Pull::Goto; }
+    SECTION("the GOTO answered ambiguously and its confirming status was lost") { pull = Pull::Confirmation; }
+    for (const bool asynchronous : {false, true}) {
+        CAPTURE(asynchronous);
+        std::atomic<bool> dispatch_ended{false};
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+            if (message.find("SlewToCoordinatesAsync dispatch failed") != std::string_view::npos) dispatch_ended = true;
+        });
+        FakeTaskClock clock;
+        MovablePort port;
+        PtyIoptronMount first;
+        port.point_at(first.slave_path());
+        auto driver = link_driver(serial_endpoint(port.path()), clock);
+        io::set_state_poll_paused_for_testing(*driver, true);
+        driver->set_connected(true);
+        first.model().set_goto_reply("x", true);
+        first.unplug_on([&](const std::string& command) {
+            if (pull == Pull::Target) return command.starts_with(":SRA");
+            if (pull == Pull::Goto) return command == ":MS1#";
+            return command == ":GLS#" && first.model().count(":MS1#") == 1;
+        });
+        if (asynchronous) {
+            driver->slew_to_coordinates_async(5.5, 20.0);
+            REQUIRE(wait_until([&] { return dispatch_ended.load(); }));
+        } else {
+            REQUIRE_THROWS_AS(driver->slew_to_coordinates(5.5, 20.0), alpacacore::AlpacaException);
+        }
+        REQUIRE(first.unplugged());
+        REQUIRE_FALSE(driver->get_connected());
+        CHECK(first.model().count(":MS1#") == (pull == Pull::Target ? 0 : 1));
+        PtyIoptronMount replacement;
+        port.point_at(replacement.slave_path());
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        if (pull == Pull::Target) {
+            CHECK(replacement.model().count(":Q#") == 0);
+        } else {
+            CHECK(first_command(replacement) == ":Q#");
+            CHECK(replacement.model().count(":Q#") == 1);
+        }
+        driver->set_connected(false);
+    }
 }
 
 TEST_CASE("iOptron keeps its resolved serial port after the present node refuses terminal configuration",
