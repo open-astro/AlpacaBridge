@@ -6145,6 +6145,111 @@ TEST_CASE("SkyWatcher slot - a delayed Park refusal leaves the next connection t
     driver->set_connected(false);
 }
 
+namespace {
+
+// open-astro#3071 review: a GoTo runs with three gated bodies stale behind it, so `second` claims the slot (the GoTo
+// is Superseded and will not stop itself) and then waits for room with no lock held. `during_wait` runs in that
+// wait; the gate then opens, room appears and the thread factory refuses the start. Returns the refusal's message.
+std::string refused_start_after_wait(FakeTaskClock& clock, FakeSkyWatcherMount& mount,
+                                     alpacacore::TelescopeDriver& driver,
+                                     const std::function<void(alpacacore::TelescopeDriver&)>& second,
+                                     const std::function<void(alpacacore::TelescopeDriver&)>& during_wait) {
+    SlotGate gate;
+    driver.set_tracking(true);
+    gate.close();
+    sw::set_slew_spawn_for_testing(driver, gate.spawn());
+    for (int i = 0; i < 3; ++i) {
+        driver.slew_to_coordinates_async(std::fmod(driver.get_sidereal_time() - 1.0 - i + 24.0, 24.0), 30.0 + i);
+    }
+    sw::set_slew_spawn_for_testing(driver, [](std::function<void()> f) { return std::thread(std::move(f)); });
+    driver.slew_to_coordinates_async(std::fmod(driver.get_sidereal_time() - 3.0 + 24.0, 24.0), 20.0);
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.axis_running(1) || mount.axis_running(2); }, std::chrono::milliseconds(5000)));
+
+    sw::set_slew_spawn_for_testing(driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    std::string error;
+    std::thread starting([&] {
+        try {
+            second(driver);
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+    });
+    const bool waiting = clock.wait_for_waiter_thread(starting.get_id(), kRendezvous);
+    std::string wait_error;
+    try {
+        during_wait(driver);
+    } catch (const std::exception& e) {
+        wait_error = e.what();
+    }
+    gate.release();
+    starting.join();
+    REQUIRE(waiting);
+    CAPTURE(wait_error);
+    REQUIRE(wait_error.empty());
+    return error;
+}
+
+// A Park is not covered: MoveAxis is refused while parking. A MoveAxis(axis, 0) with no manual motion commands nothing,
+// so the refused start still owns the flags it set and the displaced GoTo's axes: Slewing (and an armed 8 s GoTo
+// window) ends, SiteLongitude is writable, the axes stop.
+void noop_move_axis_in_wait_then_refusal(const std::function<void(alpacacore::TelescopeDriver&)>& second) {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    const std::string error = refused_start_after_wait(clock, mount, *driver, second,
+                                                       [](alpacacore::TelescopeDriver& d) { d.move_axis(1, 0.0); });
+    CHECK_FALSE(error.empty());
+    CHECK_FALSE(driver->get_slewing());  // before any clock advance: the GoTo window would still be open
+    CHECK_NOTHROW(driver->set_site_longitude(driver->get_site_longitude()));
+    for (int i = 0; i < 20; ++i) {
+        clock.advance(std::chrono::milliseconds(500));
+        clock.wait_for_woken_settled(kRendezvous);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK_FALSE(driver->get_slewing());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK_FALSE(driver->get_tracking());
+    driver->set_connected(false);
+}
+
+}  // namespace
+
+TEST_CASE("SkyWatcher slot - a no-op MoveAxis in a GoTo's wait for room does not keep its refusal from rolling back",
+          "[skywatcher][async][slot]") {
+    noop_move_axis_in_wait_then_refusal([](alpacacore::TelescopeDriver& d) {
+        d.slew_to_coordinates_async(std::fmod(d.get_sidereal_time() - 1.0 + 24.0, 24.0), 35.0);
+    });
+}
+
+TEST_CASE(
+    "SkyWatcher slot - a no-op MoveAxis in a FindHome's wait for room does not keep its refusal from rolling back",
+    "[skywatcher][async][slot]") {
+    noop_move_axis_in_wait_then_refusal([](alpacacore::TelescopeDriver& d) { d.find_home(); });
+}
+
+// AbortSlew in the wait stops the displaced GoTo itself; the refusal after it leaves nothing slewing.
+TEST_CASE("SkyWatcher slot - an AbortSlew in a Park's wait for room leaves the refused Park stopped",
+          "[skywatcher][async][slot]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    const std::string error = refused_start_after_wait(
+        clock, mount, *driver, [](alpacacore::TelescopeDriver& d) { d.park(); },
+        [](alpacacore::TelescopeDriver& d) { d.abort_slew(); });
+    CHECK_FALSE(error.empty());
+    CHECK_FALSE(driver->get_slewing());
+    CHECK_NOTHROW(driver->set_site_longitude(driver->get_site_longitude()));
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
+
 TEST_CASE(
     "SkyWatcher slot - a refused start that displaced an undispatched goto ends a pending RightAscensionRate check",
     "[skywatcher][async][slot]") {
