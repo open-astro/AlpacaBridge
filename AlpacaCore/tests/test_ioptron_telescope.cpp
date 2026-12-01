@@ -5469,6 +5469,54 @@ TEST_CASE("iOptron motion bound - a Park still moving at the 300 s slew budget i
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulled on the stop",
+          "[ioptron][telescope][unit][fake][park-deadline-write]") {
+    FakeTaskClock clock;
+    MotionBoundThread watchdog;
+    SECTION("the mount is reachable but the stop write fails") {
+        FakeIoptronMount mount("0012", 0.0);
+        auto driver = hold_driver(mount, clock);
+        io::set_state_poll_paused_for_testing(*driver, true);
+        watchdog.attach(*driver);
+        driver->park();
+        mount.set_system_status(2);
+        alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command == ":Q#"; });
+        fault.arm();
+        REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+        clock.advance(std::chrono::seconds(301));
+        REQUIRE(wait_until([&] { return fault.failed() == 1; }));
+        REQUIRE(wait_until([&] { return contains(slewing_failure(*driver), "stopping the mount failed"); }));
+        CHECK(mount.count(":Q#") == 0);
+        CHECK(driver->get_connected());
+        fault.disarm();
+        driver->set_connected(false);
+    }
+    SECTION("the failed stop is the first command on the replacement link") {
+        MovablePort port;
+        PtyIoptronMount mount("0012");
+        mount.model().set_system_status(1);
+        port.point_at(mount.slave_path());
+        auto driver = link_driver(serial_endpoint(port.path()), clock);
+        driver->set_connected(true);
+        wait_for_ioptron_connect_parked(clock);
+        io::set_state_poll_paused_for_testing(*driver, true);
+        watchdog.attach(*driver);
+        driver->park();
+        mount.model().set_system_status(2);
+        mount.unplug_on(on_command(":Q#"));
+        REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+        clock.advance(std::chrono::seconds(301));
+        REQUIRE(wait_until([&] { return mount.unplugged() && !driver->get_connected(); }));
+        require_alpaca_error([&] { (void)driver->get_slewing(); }, AlpacaError::NotConnected);
+        PtyIoptronMount replacement("0012");
+        port.point_at(replacement.slave_path());
+        driver->set_connected(true);
+        CHECK(first_command(replacement) == ":Q#");
+        driver->set_connected(false);
+    }
+}
+
 // #2823: a :MH# go-to-home gets the shared home-search bound (util::kMaxHomeSearchDuration, 300 s) on the motion
 // bound watchdog, and the watchdog's stop is verified.
 TEST_CASE("iOptron motion bound - a :MH# FindHome still moving at the 300 s home-search bound is stopped and verified",
