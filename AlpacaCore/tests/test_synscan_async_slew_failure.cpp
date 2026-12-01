@@ -3265,6 +3265,40 @@ bool is_stop_command(const std::string& command) {
 
 }  // namespace
 
+TEST_CASE("SynScan V3 - unreadable coordinates cannot confirm either a GOTO start or its landing",
+          "[synscan][telescope][goto-safety][send-fault]") {
+    const bool reports_motion = GENERATE(false, true);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->no_motion.store(!reports_motion);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_v3_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return st->goto_count.load() == 1; }, 5s));
+    // The first status read must precede any clock step so the running GOTO is observed.
+    REQUIRE(clock.wait_for_waiters(2, 5s));
+    SynScanSendFault fault(EHOSTUNREACH, [](const std::string& command) { return command == "E"; });
+    fault.arm();
+    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) == SlewingRead::Threw; }, 250ms, 200));
+    std::string message;
+    REQUIRE(read_slewing(*driver, &message) == SlewingRead::Threw);
+    if (reports_motion) {
+        CHECK(message.find("did not come to rest after the handset reported it done") != std::string::npos);
+    } else {
+        CHECK(message.find("the mount never started moving") != std::string::npos);
+        CHECK(st->command_count('M') >= 1);
+    }
+    CHECK(fault.failed() >= 1);
+    CHECK(st->goto_count.load() == 1);
+    CHECK(driver->get_connected());
+    fault.disarm();
+    driver->set_connected(false);
+}
+
 // #2263: a MoveAxis whose rate command fails on a live link still keeps the slew error a refused GOTO stored.
 TEST_CASE("SynScan MoveAxis - a dispatch whose send fails on a live link preserves a stored slew error",
           "[synscan][telescope][async][slewfailure][send-fault]") {
