@@ -1233,8 +1233,12 @@ TEST_CASE("SynScan GOTO landing - AbortSlew overtakes the Dec pier read or its q
     const auto held = [&] { return during_pier_read ? found_pier_read.load() : queued_correction.load(); };
     const auto deadline = Clock::now() + kRealLimit;
     while (!held() && Clock::now() < deadline) {
-        if (clock.wait_for_waiter_other_than(idle, std::chrono::milliseconds(10))) clock.advance(kVirtualStep);
+        if (clock.wait_for_waiter_other_than(idle, std::chrono::milliseconds(10))) {
+            clock.advance(kVirtualStep);
+            clock.wait_for_woken_settled(std::chrono::milliseconds(10));
+        }
     }
+    CAPTURE(during_pier_read, st->position_reads.load(), st->nudge_starts.load());
     REQUIRE(held());
     run_virtual_on_own_thread(clock, [&] { driver->abort_slew(); });
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
