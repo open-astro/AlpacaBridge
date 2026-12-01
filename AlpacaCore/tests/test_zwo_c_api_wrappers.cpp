@@ -734,9 +734,12 @@ TEST_CASE("ZWO C API camera - ROI, start position, exposure, download and guide 
     }
     CHECK(camera.guide_pulses[8] == std::pair<int, bool>{ASI_GUIDE_NORTH, true});
 
+    auto driver = alpacacore::vendor::zwo::create_zwo_camera_by_index(0, 0);
+    CHECK(driver->get_device_sdk_version() == "1.0.0");
     CHECK(sdk.get_sdk_version() == "1, 0, 0");
     fz::asi().sdk_version = nullptr;
     CHECK(sdk.get_sdk_version() == "unknown");
+    CHECK_FALSE(driver->get_device_sdk_version().has_value());
 
     // The removal code scripted on the download above is still queued: it retires the link at the end.
     CHECK(link.code([&] { sdk.get_data_after_exposure(3, buffer.data(), 8); }) == AlpacaError::NotConnected);

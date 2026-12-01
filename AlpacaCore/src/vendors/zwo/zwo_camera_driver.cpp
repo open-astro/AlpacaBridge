@@ -28,6 +28,7 @@
 #include <alpacacore/version.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -784,23 +785,9 @@ public:
             throw AlpacaException("Pulse guide not supported", AlpacaError::NotImplemented);
         }
 
-        ZWOGuideDirection guide_direction = ZWOGuideDirection::North;
-        switch (direction) {
-            case 0:
-                guide_direction = ZWOGuideDirection::North;
-                break;
-            case 1:
-                guide_direction = ZWOGuideDirection::South;
-                break;
-            case 2:
-                guide_direction = ZWOGuideDirection::East;
-                break;
-            case 3:
-                guide_direction = ZWOGuideDirection::West;
-                break;
-            default:
-                break;
-        }
+        constexpr std::array directions{ZWOGuideDirection::North, ZWOGuideDirection::South, ZWOGuideDirection::East,
+                                        ZWOGuideDirection::West};
+        const auto guide_direction = directions[static_cast<std::size_t>(direction)];
 
         // Serialises the SDK write and the timer start against the stop paths (stop_pulse_timer), so a pulse either
         // lands before a Disconnect's join, which turns it off, or finds the camera closed.

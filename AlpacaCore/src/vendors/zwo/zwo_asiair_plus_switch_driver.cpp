@@ -92,12 +92,11 @@ AsiairPlusSwitchConfig default_asiair_plus_rk3568_config() {
     // on GPIO bank 4, so a true-hardware-PWM path isn't an option
     // either way.
     cfg.pwm_frequency_hz = 50;
-    cfg.ports = {
-        {"Port 1", false},
-        {"Port 2", false},
-        {"Port 3", false},
-        {"Port 4", false},
-    };
+    cfg.ports.resize(4);
+    for (std::size_t i = 0; i < cfg.ports.size(); ++i) {
+        cfg.ports[i].name = "Port " + std::to_string(i + 1);
+        cfg.ports[i].pwm_enabled = false;
+    }
     return cfg;
 }
 
