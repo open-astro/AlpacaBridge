@@ -1841,18 +1841,22 @@ private:
         return control_caps_or_throw_locked(type);
     }
 
+    // Under mutex_: Disconnect clears the ID before releasing the SDK open. An operation can reach this
+    // check after its public connection check, for example when a temperature retry wakes after Disconnect.
+    int camera_id_locked() const {
+        if (!camera_id_) throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
+        return *camera_id_;
+    }
+
     // Caps check, id read, and SDK call under ONE mutex_ hold (driver-lifecycle.instructions.md
     // shape (a)) — the previous shape snapshotted the id and called the SDK
     // unlocked, racing a concurrent disconnect's close (issue #116).
     long get_control_value_or_throw(ZWOControlType type) const {
         std::lock_guard<std::mutex> lock(mutex_);
         control_caps_or_throw_locked(type);
-        if (!camera_id_.has_value()) {
-            throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-        }
         bool is_auto = false;
         long value = 0;
-        if (!dev_.get_control_value(camera_id_.value(), type, value, is_auto)) {
+        if (!dev_.get_control_value(camera_id_locked(), type, value, is_auto)) {
             throw AlpacaException("Failed to get control value", AlpacaError::DriverException);
         }
         return value;
@@ -1867,10 +1871,7 @@ private:
         if (value < caps.min_value || value > caps.max_value) {
             throw AlpacaException("Control value out of range", AlpacaError::InvalidValue);
         }
-        if (!camera_id_.has_value()) {
-            throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-        }
-        dev_.set_control_value(camera_id_.value(), type, value, false);
+        dev_.set_control_value(camera_id_locked(), type, value, false);
     }
 
     // Runs fn(camera_id) while holding mutex_, so a concurrent disconnect
@@ -1880,10 +1881,7 @@ private:
     template <typename Fn>
     auto with_camera(Fn&& fn) const -> decltype(fn(0)) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!camera_id_.has_value()) {
-            throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-        }
-        return fn(camera_id_.value());
+        return fn(camera_id_locked());
     }
 
     // #2259 canonical order for the geometry setters: the static value check, the connection, the camera's
@@ -1893,13 +1891,10 @@ private:
         ensure_connected();
         (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!camera_id_.has_value()) {
-            throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-        }
+        const int active_camera_id = camera_id_locked();
         util::check_bin_supported(
             bin, camera_info_valid_ ? std::span<const int>(camera_info_.supported_bins) : std::span<const int>());
         ensure_frame_geometry_mutable_locked();
-        const int active_camera_id = camera_id_.value();
         const int max_width = camera_info_.max_width / bin;
         const int max_height = camera_info_.max_height / bin;
         int width = 0;
@@ -1935,11 +1930,8 @@ private:
         ensure_connected();
         (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!camera_id_.has_value()) {
-            throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-        }
+        const int active_camera_id = camera_id_locked();
         ensure_frame_geometry_mutable_locked();
-        const int active_camera_id = camera_id_.value();
         const int width = width_opt.value_or(num_x_);
         const int height = height_opt.value_or(num_y_);
         util::check_frame_size(width);
@@ -1956,11 +1948,8 @@ private:
         ensure_connected();
         (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!camera_id_.has_value()) {
-            throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-        }
+        const int active_camera_id = camera_id_locked();
         ensure_frame_geometry_mutable_locked();
-        const int active_camera_id = camera_id_.value();
         const int start_x = start_x_opt.value_or(start_x_);
         const int start_y = start_y_opt.value_or(start_y_);
         util::check_frame_start(start_x);

@@ -73,6 +73,24 @@ TEST_CASE("ZWO camera clock - first CCDTemperature retry sleeps on the task cloc
     CHECK(sdk.call_count("get_control_value") == connect_reads + 6);
 }
 
+TEST_CASE("ZWO camera clock - Disconnect during the first temperature retry leaves the closed camera untouched",
+          "[zwo][camera][unit][clock]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    sdk.zero_temperature_reads_after_open = 10;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    auto reader = std::async(std::launch::async, [&] { return camera->get_ccd_temperature(); });
+    const bool waiting = clock.wait_for_wait_count(1, kRendezvous);
+    camera->set_connected(false);
+    const int reads = sdk.call_count("get_control_value");
+    clock.advance(milliseconds(50));
+    REQUIRE(waiting);
+    REQUIRE(reader.wait_for(kRendezvous) == std::future_status::ready);
+    CHECK(error_code_of([&] { (void)reader.get(); }) == AlpacaError::NotConnected);
+    CHECK(sdk.call_count("get_control_value") == reads);
+}
+
 // Issue #2292: a PulseGuide Duration had no upper bound; above kDefaultMaxPulseGuideMs it is InvalidValue, before any
 // pulse starts.
 TEST_CASE("ZWO camera - a PulseGuide longer than the bound is InvalidValue and starts no pulse (#2292)",

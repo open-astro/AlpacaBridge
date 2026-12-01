@@ -1161,10 +1161,15 @@ TEST_CASE("ZWO C API - the camera index factory binds the requested SDK slot ind
     add_camera(17, "ASI120MM Mini", 0x10);
     auto& selected = add_camera(42, "ASI2600MM Pro", 0x20);
     selected.controls.push_back(make_caps(ASI_EXPOSURE, "Exposure", 1, 1000000, 10000));
+    selected.controls.push_back(make_caps(ASI_GAIN, "Gain", 0, 100, 0));
     auto driver = alpacacore::vendor::zwo::create_zwo_camera_by_index(6, 1, camera_sdk());
     driver->set_connected(true);
     CHECK(driver->get_device_number() == 6);
     CHECK(driver->get_name() == "ZWO ASI2600MM Pro");
+    fz::asi().script("ASIGetControlValue", {ASI_ERROR_TIMEOUT});
+    std::string reason;
+    CHECK(error_code_of([&] { (void)driver->get_gain(); }, &reason) == AlpacaError::DriverException);
+    CHECK(reason == "Failed to get control value");
     driver->set_connected(false);
     CHECK_NOTHROW(fz::reset());
 }
