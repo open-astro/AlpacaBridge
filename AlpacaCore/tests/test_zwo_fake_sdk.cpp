@@ -207,8 +207,7 @@ TEST_CASE("ZWO connect and setter frame-format writes and the USB Limit write ru
     }
 }
 
-TEST_CASE("ZWO ASI camera - a saved ID preloads readable geometry before the camera connects",
-          "[zwo][camera][unit]") {
+TEST_CASE("ZWO ASI camera - a saved ID preloads readable geometry before the camera connects", "[zwo][camera][unit]") {
     FakeZWOSDK sdk;
     // This fake can answer GetCameraPropertyByID only on an already open device.
     const int id = sdk.camera.camera_id;
@@ -1371,8 +1370,7 @@ TEST_CASE("ZWO fake SDK - ImageReady is false from StartExposure until the new f
     CHECK(camera->get_last_exposure_duration() == 0.002);
 }
 
-TEST_CASE("ZWO ASI camera - padding a full-width SDK dimension fits the last aligned pixel",
-          "[zwo][camera][unit]") {
+TEST_CASE("ZWO ASI camera - padding a full-width SDK dimension fits the last aligned pixel", "[zwo][camera][unit]") {
     FakeZWOSDK sdk;
     sdk.camera.max_width = std::numeric_limits<int>::max();
     auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);

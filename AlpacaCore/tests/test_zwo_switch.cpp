@@ -1029,9 +1029,8 @@ TEST_CASE("ZWO dew heater - a USB removal arriving after Disconnect keeps the cl
     auto heater = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(0, 3, sdk);
     heater->set_connected(true);
     std::string reason;
-    auto writer = std::async(std::launch::async, [&] {
-        return error_code_of([&] { heater->set_switch_value(0, 10); }, &reason);
-    });
+    auto writer = std::async(std::launch::async,
+                             [&] { return error_code_of([&] { heater->set_switch_value(0, 10); }, &reason); });
     REQUIRE(wait_for_flag(write_entered));
     auto disconnect = std::async(std::launch::async, [&] { heater->set_connected(false); });
     const bool published = zwo_eventually([&] { return !heater->get_connected(); });

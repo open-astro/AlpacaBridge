@@ -28,10 +28,10 @@
 #include <cctype>
 #include <cstdint>
 #include <limits>
-#include <utility>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Designated initializers of Field<T> leave most members defaulted on purpose

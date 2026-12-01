@@ -2016,8 +2016,8 @@ private:
     // The ImageArray of one downloaded frame: the SDK buffer is effective_width x effective_height, the window starts
     // crop_x, crop_y into it, and an uncovered edge reads 0.
     static ImageArray frame_image(const std::vector<std::uint8_t>& buffer, const ExposureFrame& frame) {
-        const util::FrameLayout layout{frame.format.pixels, static_cast<std::size_t>(frame.effective_width), frame.effective_width,
-                                       frame.effective_height};
+        const util::FrameLayout layout{frame.format.pixels, static_cast<std::size_t>(frame.effective_width),
+                                       frame.effective_width, frame.effective_height};
         const util::FrameWindow window{frame.crop_x, frame.crop_y, frame.width, frame.height};
         return util::build_frame_image(buffer, layout, window, util::FrameEdgeRule::ZeroFill, "ZWO");
     }

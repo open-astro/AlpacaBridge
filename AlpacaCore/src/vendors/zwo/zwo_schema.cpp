@@ -35,8 +35,7 @@ namespace {
 constexpr std::string_view kZwoBuildOption = "ALPACACORE_ENABLE_ZWO";
 
 void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view display_name,
-                const std::vector<FieldRef>& fields,
-                NormalizeResult (*normalize)(const DeviceConfig&, Source)) {
+                const std::vector<FieldRef>& fields, NormalizeResult (*normalize)(const DeviceConfig&, Source)) {
     Schema schema;
     schema.key = DeviceKey{"zwo", type};
     schema.display_name = display_name;
@@ -137,9 +136,10 @@ NormalizeResult normalize_camera(NormalizeResult result, Source source) {
 
 void register_zwo_schema(DeviceCatalog& catalog) {
     add_schema(catalog, DeviceType::Telescope, "ZWO AM Mount", zwo_telescope_fields(), normalize_telescope);
-    add_schema(catalog, DeviceType::Camera, "ZWO Camera", zwo_camera_fields(), [](const DeviceConfig& in, Source source) {
-        return normalize_camera({.config = in, .warnings = {}, .rejection = {}}, source);
-    });
+    add_schema(catalog, DeviceType::Camera, "ZWO Camera", zwo_camera_fields(),
+               [](const DeviceConfig& in, Source source) {
+                   return normalize_camera({.config = in, .warnings = {}, .rejection = {}}, source);
+               });
     add_schema(catalog, DeviceType::FilterWheel, "ZWO EFW Filter Wheel", zwo_filterwheel_fields(),
                [](const DeviceConfig& in, Source source) {
                    return refusal_only(

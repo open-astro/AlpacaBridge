@@ -2311,12 +2311,11 @@ TEST_CASE("ZWO goto-safety - AbortSlew warns when its post-stop check cannot sta
     const bool untyped = GENERATE(false, true);
     const std::string expected = untyped ? "unknown exception" : "thread allocation refused";
     std::atomic<bool> warned{false};
-    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn,
-                                      [&](alpacacore::logging::LogLevel level, std::string_view message) {
-                                          if (level == alpacacore::logging::LogLevel::Warn &&
-                                              message == "The stop check did not start: " + expected)
-                                              warned = true;
-                                      });
+    alpacacore::test::CaseLogSink log(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn && message == "The stop check did not start: " + expected)
+                warned = true;
+        });
     Rig rig;
     rig.connect();
     start_held_goto(rig);
@@ -2968,12 +2967,11 @@ TEST_CASE("ZWO goto-safety - telemetry loss after an unconfirmed GOTO transfers 
     alpacacore::test::Latch unconfirmed;
     std::promise<void> finished;
     auto body_done = finished.get_future();
-    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn,
-                                      [&](alpacacore::logging::LogLevel level, std::string_view message) {
-                                          if (level == alpacacore::logging::LogLevel::Warn &&
-                                              message.ends_with("; stopping the mount"))
-                                              unconfirmed.block();
-                                      });
+    alpacacore::test::CaseLogSink log(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn && message.ends_with("; stopping the mount"))
+                unconfirmed.block();
+        });
     Rig rig;
     alpacacore::vendor::zwo::set_goto_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
         return std::thread([&finished, body = std::move(body)] {
