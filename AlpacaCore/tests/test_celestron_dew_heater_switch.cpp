@@ -464,47 +464,45 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Shorted heater", "[celestron][de
     CHECK(warnings.load() == 2);
 }
 
-// Falsified by: sample_frame() not taking command_mutex_, so a poll that woke while the aggression-0 write waited on
-// its 0x16 reply sends its reads between 0x16 and the manual-0 0x17.
-TEST_CASE("Celestron Dew Heater Switch Driver - a poll never lands between the two exchanges of aggression 0",
+// Falsified by: removing the std::lock_guard on command_mutex_ at the top of sample_frame() in
+// celestron_dew_heater_switch_driver.cpp; the woken poll then sends its reads while the aggression-0 write is between
+// its exchanges (here held at its "may still be heating" WARN, with command_mutex_ held and the wrapper's mutex free).
+TEST_CASE("Celestron Dew Heater Switch Driver - the state poll waits while an aggression-0 write is between exchanges",
           "[celestron][dewheater][switch][fake]") {
-    using Payload = std::vector<std::uint8_t>;
+    std::promise<void> reached_promise;
+    auto reached = reached_promise.get_future();
+    std::promise<void> release_promise;
+    const auto release = release_promise.get_future().share();
+    std::atomic<bool> held{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn &&
+                message.find("may still be heating") != std::string_view::npos && !held.exchange(true)) {
+                reached_promise.set_value();
+                (void)release.wait_for(kBound);
+            }
+        });
     DewRig rig;
     REQUIRE(rig.fake().ok());
     REQUIRE(rig.connect());
     auto& fake = rig.fake();
-    const auto before = fake.requests().size();
-    const int polls = fake.count(0x12);
 
-    fake.gate_next(0x16);
+    fake.drop_next_reply(0x17, 2);  // the manual-0 follow-up and its retry both go unanswered
     auto write = std::async(std::launch::async, [&] {
         return alpacacore::test::worker_code_of([&] { rig.driver().set_switch_value(1, 0); });
     });
-    REQUIRE(fake.wait_gate_reached(kBound));
+    REQUIRE(reached.wait_for(kBound) == std::future_status::ready);
+    const auto seen = fake.requests().size();
     const auto calls = rig.clock().now_calls();
     rig.clock().advance(kTick);
-    REQUIRE(rig.clock().wait_for_now_calls(calls + 1, kBound));  // the poll has woken and begun its cycle
-    fake.release_gate();
-    REQUIRE(write.wait_for(kBound) == std::future_status::ready);
-    CHECK(write.get() == 0);
-    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
-    REQUIRE(rig.clock().wait_for_waiters(1, kBound));
+    REQUIRE(rig.clock().wait_for_now_calls(calls + 1, kBound));  // the poll has woken
+    CHECK_FALSE(fake.wait_for_requests(seen + 1, 300ms));        // and waits on command_mutex_
 
-    const auto requests = fake.requests();
-    std::size_t auto_zero = requests.size();
-    for (std::size_t i = before; i < requests.size(); ++i) {
-        if (requests[i].command == 0x16) {
-            auto_zero = i;
-            break;
-        }
-    }
-    REQUIRE(auto_zero + 1 < requests.size());
-    CHECK(requests[auto_zero].payload == Payload{0x00, 0x00});
-    CHECK(requests[auto_zero + 1].command == 0x17);
-    CHECK(requests[auto_zero + 1].payload == Payload{0x00, 0x00});
-    CHECK(fake.count(0x12) > polls);  // the poll did run, after the write
-    CHECK(rig.driver().get_switch_value(2) == 0);
-    CHECK(rig.driver().get_switch_value(0) == 0);
+    release_promise.set_value();
+    REQUIRE(write.wait_for(kBound) == std::future_status::ready);
+    CHECK(write.get() == AlpacaError::DriverException);
+    REQUIRE(fake.wait_for_requests(seen + 1, kBound));  // then the poll runs
+    CHECK(fake.requests()[seen].command == 0x12);
 }
 
 // Falsified by: the manual-0 follow-up of an aggression-0 write giving up on its first lost reply (the heater stays
@@ -1041,6 +1039,30 @@ TEST_CASE("Celestron catalog - a saved Manual dew heater with no port refuses Co
     CHECK(message == "Connection is Manual but no serial port path is set; set portPath or choose Auto-detect");
     CHECK(message.find("portPath") != std::string::npos);
     CHECK_FALSE(driver->get_connected());
+    CHECK(scans.load() == 0);
+    CHECK(probes.empty());
+}
+
+// Falsified by: a Manual driver treating an "auto" (or empty) port as auto-detect, or trying to open it.
+TEST_CASE("Celestron Dew Heater Switch Driver - Manual with an empty or auto port refuses Connect without scanning",
+          "[celestron][dewheater][autodetect][unit]") {
+    std::atomic<int> scans{0};
+    ProbeLog probes;
+    celestron::CelestronDewHeaterScanHooks hooks;
+    hooks.on_probe = [&](const std::string& path) { probes.add(path); };
+    hooks.enumerate = [&] {
+        scans.fetch_add(1);
+        return std::vector<std::string>{};
+    };
+    celestron::set_celestron_dew_heater_scan_hooks_for_testing(std::move(hooks));
+    DewScanReset reset;
+    for (const char* path : {"", "auto"}) {
+        INFO("port_path '" << path << "'");
+        auto driver = create_celestron_dew_heater_switch(0, path, celestron::CelestronDewHeaterConnection::Manual);
+        const auto message = alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::NotConnected);
+        CHECK(message == "Connection is Manual but no serial port path is set; set portPath or choose Auto-detect");
+        CHECK_FALSE(driver->get_connected());
+    }
     CHECK(scans.load() == 0);
     CHECK(probes.empty());
 }

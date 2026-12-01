@@ -158,6 +158,12 @@ public:
         return static_cast<int>(std::count_if(requests_.begin(), requests_.end(),
                                               [command](const auto& frame) { return frame.command == command; }));
     }
+    // Blocks until at least `n` requests have been recorded, or `bound` of real time passes; whether they were.
+    bool wait_for_requests(std::size_t n, std::chrono::milliseconds bound) const {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return requests_cv_.wait_for(lock, bound, [this, n] { return requests_.size() >= n; });
+    }
+
     std::vector<alpacacore::vendor::celestron::AuxFrame> requests() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return requests_;
@@ -256,6 +262,7 @@ private:
     void record(const alpacacore::vendor::celestron::AuxFrame& request) {
         std::lock_guard<std::mutex> lock(mutex_);
         requests_.push_back(request);
+        requests_cv_.notify_all();
     }
 
     bool take_drop(std::uint8_t command) {
@@ -292,6 +299,7 @@ private:
     std::optional<std::vector<std::uint8_t>> respond(const alpacacore::vendor::celestron::AuxFrame& request) {
         std::lock_guard<std::mutex> lock(mutex_);
         requests_.push_back(request);
+        requests_cv_.notify_all();
         if (cgx_.load())
             return request.command == 0xFE ? std::optional(std::vector<std::uint8_t>{7, 11, 0x0b, 0xb8}) : std::nullopt;
         const auto key =
@@ -382,6 +390,7 @@ private:
     }
 
     mutable std::mutex mutex_;
+    mutable std::condition_variable requests_cv_;
     std::array<Port, 8> ports_ = [] {
         std::array<Port, 8> ports{};
         ports[0] = {.automatic = true,

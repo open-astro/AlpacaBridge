@@ -240,13 +240,14 @@ public:
                 teardown_locked();
             }
             // Auto-detect resolves here, at connect, never in the factory; a configured port is used as given. A
-            // Manual entry with no port refuses without scanning (as the Gemini PDH switch does).
-            if (manual_ && port_path_.empty()) {
+            // Manual entry with no port (empty or "auto") refuses without scanning or opening anything, as the
+            // Gemini PDH switch does.
+            if (manual_ && is_auto_port(port_path_)) {
                 throw AlpacaException(
                     "Connection is Manual but no serial port path is set; set portPath or choose Auto-detect",
                     AlpacaError::NotConnected);
             }
-            active_port_ = !manual_ && is_auto_port(port_path_) ? resolve_auto_port() : port_path_;
+            active_port_ = is_auto_port(port_path_) ? resolve_auto_port() : port_path_;
             try {
                 protocol_.connect_serial(active_port_, AuxLinkSpeed::Baud115200);
             } catch (const AlpacaException& e) {
@@ -535,7 +536,8 @@ private:
     // Auto at aggression 0 keeps heating; manual level 0 turns the heater off. That follow-up is idempotent, so a
     // lost reply gets one retry: giving up would leave the heater in auto 0, still heating, after the client asked
     // for off. Caller holds command_mutex_. A failed exchange bumps the wrapper's session generation once, so the
-    // retry runs only when nothing else moved it (no disconnect or reconnect since), and `session` then follows it.
+    // retry runs only on a port still open and when nothing else moved it (no disconnect or reconnect since);
+    // `session` then takes that one bump alone, so the write's own session check still catches any other.
     void turn_off_after_auto_zero(std::uint8_t index, std::uint64_t& session) {
         const auto warn_still_heating = [index] {
             ALPACA_LOG_WARN(kTag, "Dew heater " + std::to_string(index + 1) +
@@ -546,15 +548,15 @@ private:
             command_exchange(dew::Cmd::DhEnableManual, {index, 0});
             return;
         } catch (const AlpacaException&) {
-            // The port gone, or another session since: nothing to retry on.
-            if (!protocol_.link_alive() || protocol_.session_generation() != session + 1) {
+            // The port gone or closed, or another session since: nothing to retry on.
+            if (!protocol_.link_alive() || !protocol_.is_connected() || protocol_.session_generation() != session + 1) {
                 warn_still_heating();
                 throw;
             }
+            ++session;  // the one bump the failed exchange made
         }
         try {
             command_exchange(dew::Cmd::DhEnableManual, {index, 0});
-            session = protocol_.session_generation();
         } catch (const AlpacaException&) {
             warn_still_heating();
             throw;
@@ -780,9 +782,10 @@ std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_numb
     return std::make_unique<CelestronDewHeaterSwitchDriver>(device_number, port_path, clock);
 }
 
-std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch_manual(int device_number,
-                                                                        const std::string& port_path) {
-    return std::make_unique<CelestronDewHeaterSwitchDriver>(device_number, port_path, util::default_task_clock(), true);
+std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_number, const std::string& port_path,
+                                                                 CelestronDewHeaterConnection connection) {
+    return std::make_unique<CelestronDewHeaterSwitchDriver>(device_number, port_path, util::default_task_clock(),
+                                                            connection == CelestronDewHeaterConnection::Manual);
 }
 
 }  // namespace alpacacore::vendor::celestron

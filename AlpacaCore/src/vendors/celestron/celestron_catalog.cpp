@@ -128,8 +128,9 @@ void register_celestron_factory(DeviceCatalog& catalog) {
         // "serial" with no port; a saved one is warned about by normalize and built anyway, and its connect refuses
         // rather than auto-detecting (as the Gemini PDH switch does).
         if (config.get(kCelestronDewHeaterConnectionType) == "serial") {
-            return vendor::celestron::create_celestron_dew_heater_switch_manual(
-                device_number, config.get(kCelestronDewHeaterPortPath));
+            return vendor::celestron::create_celestron_dew_heater_switch(
+                device_number, config.get(kCelestronDewHeaterPortPath),
+                vendor::celestron::CelestronDewHeaterConnection::Manual);
         }
         return vendor::celestron::create_celestron_dew_heater_switch(device_number, "");
     };
