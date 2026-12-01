@@ -5552,6 +5552,42 @@ TEST_CASE("iOptron async landing gate - a deadline stop the mount ignored once i
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron landing deadline replays a stop lost on the serial cable before the next handshake",
+          "[ioptron][telescope][unit][fake][landing-stop-relink]") {
+    FakeTaskClock clock;
+    MovablePort port;
+    PtyIoptronMount first("0025");
+    first.model().status_lies_until_stable();
+    port.point_at(first.slave_path());
+    auto driver = link_driver(serial_endpoint(port.path()), clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    io::set_motion_bound_watchdog_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    driver->slew_to_coordinates_async(12.0, 20.0);
+    REQUIRE(wait_for_goto_dispatch(first.model()));
+    first.unplug_on(on_command(":Q#"));
+    clock.advance(std::chrono::seconds(6));
+    io::poll_state_now_for_testing(*driver);
+    REQUIRE(driver->get_slewing());
+    REQUIRE(first.model().count(":Q#") == 0);
+
+    clock.advance(std::chrono::seconds(301));
+    io::poll_state_now_for_testing(*driver);
+    REQUIRE(first.unplugged());
+    REQUIRE_FALSE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_slewing(); }, AlpacaError::NotConnected);
+
+    PtyIoptronMount replacement("0025");
+    port.point_at(replacement.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(first_command(replacement) == ":Q#");
+    driver->set_connected(false);
+}
+
 // Issue #2769: Alt 45, Az 90 at this site is Dec -23.2, so the Dec axis over the south pole turns 156.8 degrees from
 // Dec 0, the longest turn: 2 x 156.8 / 6 degree/s + 10 s = 62.3 s.
 TEST_CASE("iOptron motion bound - an async Alt/Az GOTO still slewing at its deadline is stopped with no client polling",
