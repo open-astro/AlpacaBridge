@@ -679,7 +679,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Switch device 
 
 - **Smart DewHeater Controller 2x** (item 94035; `vendor: celestron`, `deviceType: switch`) — two dew heater outputs as 16 fixed Alpaca switches. Per heater: Power 0–100 % (sets Manual), Aggression 0–10 (sets Auto), Mode (read-only), Output W and Ring Temperature °C (-127 without a thermistor). Then the 12V Output, ambient temperature, humidity, dew point, and input voltage and current. Aggression 0 also sends Manual 0, because Auto 0 keeps heating. The 4x model is refused (untested).
   - **Protocol**: Celestron AUX frames over USB CDC-ACM (no SDK). Identity at AUX address 0xBB (GET_VERSION), port controller at 0x17.
-  - **Connection**: auto-detect scans USB descriptors for vendor `15a2` / "Celestron" and confirms by the AUX identity reply, since the CGX mount shares that USB ID. An explicit `portPath` overrides it.
+  - **Connection**: auto-detect scans USB descriptors for vendor `15a2` / "Celestron" and confirms by the AUX identity reply, since the CGX mount shares that USB ID. An explicit `portPath` (Connection Manual) overrides it; Manual with no `portPath` refuses Connect instead of scanning.
   - **Tested model**: Celestron Smart DewHeater Controller 2x (controller firmware 1.1.1270, model 1) on Linux arm64 (Raspberry Pi 4, Debian 13), heater outputs unplugged and nothing on the 12V output, thermistor on heater 1 plugged in.
   - **ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, 2026-12-01, AlpacaBridge 6.1.0~nightly202612011507.g0a485e1 built from commit `0a485e1`; all members returned within their target response times. [Report](AlpacaCore/conformu/Celestron/Smart%20DewHeater%20Controller%202x/Linux-arm64.txt).
 
