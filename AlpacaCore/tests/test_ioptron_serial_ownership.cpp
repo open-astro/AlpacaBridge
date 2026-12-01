@@ -20,8 +20,8 @@
 
 #include <alpacacore/util/device_location_store.h>
 #include <alpacacore/util/error_handling.h>
-#include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_focuser_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_protocol_wrapper.h>
