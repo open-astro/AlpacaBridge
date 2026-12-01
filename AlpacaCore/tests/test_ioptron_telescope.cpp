@@ -508,6 +508,25 @@ TEST_CASE("iOptron Telescope Driver - HAE16 EQ (0012) GOTO settle is closed by t
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron lands an on-target GOTO when its optional settle trim cannot be sent on a healthy link",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/12.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    alpacacore::test::SendFaultGuard<alpacacore::vendor::ioptron::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command.starts_with(":ZQ"); });
+    fault.arm();
+    REQUIRE(slew_and_settle(*driver, clock, mount));
+    CHECK(fault.failed() == 1);
+    CHECK(mount.count(":ZQ") == 0);
+    CHECK(mount.count(":MS1#") == 1);
+    CHECK(driver->get_connected());
+    CHECK(std::abs(driver->get_right_ascension() - 12.0) * 15.0 * 3600.0 == Catch::Approx(12.0).margin(0.02));
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron Park reads the current parked status before sending a park", "[ioptron][telescope][park][fake]") {
     alpacacore::test::FakeIoptronMount mount("0025", 0.0);
     REQUIRE(mount.ok());
