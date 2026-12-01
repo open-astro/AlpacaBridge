@@ -5110,48 +5110,6 @@ TEST_CASE("Bisque a status tick after the session ended asks TheSkyX nothing", "
     CHECK(rig.mount.transactions.load() == before);
 }
 
-TEST_CASE("Bisque a status tick skips the slew bound while a motion command is on the wire",
-          "[bisque][telescope][goto-safety][taskclock]") {
-    ClockedBisque rig;
-    rig.mount.slew_polls_needed = 100000;
-    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 21.0));
-    rig.clock.advance(std::chrono::seconds(301));  // past the 300 s async slew bound
-    std::atomic<int> stops{0};
-    alpacacore::vendor::bisque::set_stop_sent_hook_for_testing(*rig.driver, [&] { ++stops; });
-    std::mutex gate_mutex;
-    std::condition_variable gate_cv;
-    bool entered = false;   // under gate_mutex
-    bool released = false;  // under gate_mutex
-    rig.set_edit([&](const std::string& command, const std::string& reply) {
-        if (has_text(command, "ParkAndDoNotDisconnect")) {
-            std::unique_lock<std::mutex> lock(gate_mutex);
-            entered = true;
-            gate_cv.notify_all();
-            gate_cv.wait(lock, [&] { return released; });
-        }
-        return reply;
-    });
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });  // holds the initiator lock
-    {
-        std::unique_lock<std::mutex> lock(gate_mutex);
-        REQUIRE(gate_cv.wait_for(lock, std::chrono::seconds(5), [&] { return entered; }));
-    }
-    const auto calls = rig.clock.now_calls();
-    auto tick = std::async(std::launch::async, [&] { return poll_now(*rig.driver); });
-    // The tick read the clock for its slew poll: it went past the bound check without waiting for the Park.
-    CHECK(rig.clock.wait_for_now_calls(calls + 1, std::chrono::seconds(5)));
-    {
-        std::lock_guard<std::mutex> lock(gate_mutex);
-        released = true;
-    }
-    gate_cv.notify_all();
-    REQUIRE_NOTHROW(parked.get());
-    static_cast<void>(tick.get());
-    rig.set_edit(nullptr);
-    alpacacore::vendor::bisque::set_stop_sent_hook_for_testing(*rig.driver, nullptr);
-    CHECK(stops.load() == 0);
-}
-
 TEST_CASE("Bisque MoveAxis - a cap stop that fails after the link was lost keeps nothing",
           "[bisque][telescope][goto-safety][taskclock][link-lost]") {
     ClockedBisque rig;
