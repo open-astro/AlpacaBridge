@@ -1134,7 +1134,13 @@ TEST_CASE("ZWO C API - camera setup trims its model filter and preserves the mat
     fz::reset();
     add_camera(17, "ASI120MM Mini", 0x10);
     add_camera(42, "ASI2600MM Pro", 0x20);
-    const auto found = alpacacore::vendor::zwo::enumerate_zwo_cameras("  ASI2600MM Pro  ");
+    // The SDK right-pads its model names. A leading space is significant and must not open either camera.
+    const auto different = alpacacore::vendor::zwo::enumerate_zwo_cameras(" ASI2600MM Pro");
+    REQUIRE(different.size() == 2);
+    CHECK(different[0].serial.empty());
+    CHECK(different[1].serial.empty());
+    CHECK(fz::asi().count("ASIOpenCamera") == 0);
+    const auto found = alpacacore::vendor::zwo::enumerate_zwo_cameras("ASI2600MM Pro  ");
     REQUIRE(found.size() == 2);
     CHECK(found[0].index == 0);
     CHECK(found[0].camera_id == 17);
