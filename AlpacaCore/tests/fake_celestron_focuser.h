@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -28,6 +29,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "fake_pty_write.h"
@@ -86,6 +88,12 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         drop_next_ = command;
         drop_times_ = times;
+    }
+
+    // Shorten the next emitted payload for this command while keeping its AUX frame valid.
+    void truncate_next_reply(std::uint8_t command, std::size_t size) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        truncation_.emplace(command, size);
     }
 
     // Opt-in: a GOTO travels at this many encoder counts per second instead of waiting for complete_move(). 0 (the
@@ -214,8 +222,9 @@ private:
             buffer.erase(buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(size));
             if (request.destination != 0x12) continue;
             hold_at_gate(request.command);
-            const auto payload = respond(request);
+            auto payload = respond(request);
             if (!payload || muted_.load() || take_drop(request.command)) continue;
+            truncate_if_requested(request.command, *payload);
             const auto bytes = encode_aux_frame(AuxFrame{
                 .source = 0x12, .destination = request.source, .command = request.command, .payload = *payload});
             static_cast<void>(
@@ -238,6 +247,13 @@ private:
         if (drop_next_ != command) return false;
         if (--drop_times_ <= 0) drop_next_.reset();
         return true;
+    }
+
+    void truncate_if_requested(std::uint8_t command, std::vector<std::uint8_t>& payload) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!truncation_ || truncation_->first != command) return;
+        payload.resize(std::min(payload.size(), truncation_->second));
+        truncation_.reset();
     }
 
     static void put_be(std::vector<std::uint8_t>& out, std::uint32_t value, int bytes) {
@@ -331,6 +347,7 @@ private:
     std::optional<std::uint32_t> last_goto_;
     std::optional<std::uint8_t> drop_next_;
     int drop_times_ = 0;
+    std::optional<std::pair<std::uint8_t, std::size_t>> truncation_;
     bool calibrating_ = false;
     bool calibration_complete_ = false;
     bool status_idle_held_ = false;

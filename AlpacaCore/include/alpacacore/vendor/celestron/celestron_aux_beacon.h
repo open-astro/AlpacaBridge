@@ -12,6 +12,8 @@
 
 #pragma once
 
+#include <sys/socket.h>
+
 #include <chrono>
 #include <string>
 #include <vector>
@@ -40,5 +42,17 @@ struct AuxBeacon {
 // AlpacaException InvalidValue for a bad window or port, DriverException when the socket cannot be opened or bound.
 // Blocks the caller for the window; no thread is started.
 std::vector<AuxBeacon> listen_for_aux_beacons(std::chrono::milliseconds window, int port = kAuxBeaconPort);
+
+namespace detail {
+
+// Used by tests to supply socket and address conversion failures. The returned socket is owned by the listener.
+struct BeaconSocketOps {
+    int (*open_socket)(int domain, int type, int protocol);
+    const char* (*format_address)(int family, const void* source, char* destination, socklen_t size);
+};
+
+std::vector<AuxBeacon> listen_for_aux_beacons(std::chrono::milliseconds window, int port, BeaconSocketOps ops);
+
+}  // namespace detail
 
 }  // namespace alpacacore::vendor::celestron

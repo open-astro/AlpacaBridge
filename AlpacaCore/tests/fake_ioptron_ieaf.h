@@ -101,6 +101,14 @@ public:
         hold_prefix_ = prefix;
         hold_prefix_ms_ = static_cast<int>(delay.count());
     }
+    /// One shot, then spent: the next command starting with @p prefix is answered with @p reply verbatim (no '#'
+    /// added) in place of its normal answer, and changes no state. For a reply shape the unit rarely sends: a
+    /// refused or garbled ack byte, or a reply too long for the wrapper's buffer.
+    void override_reply(const std::string& prefix, const std::string& reply) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        override_prefix_ = prefix;
+        override_reply_ = reply;
+    }
     /// The slot :WP# reports once the wheel has settled.
     int wheel_slot() const { return wheel_slot_.load(); }
     void set_wheel_slot(int slot) { wheel_slot_.store(slot); }
@@ -147,6 +155,8 @@ private:
 
     void handle(const std::string& cmd) {
         int prefix_hold_ms = 0;
+        std::string overridden;
+        bool override_hit = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             commands_.push_back(cmd);
@@ -154,8 +164,17 @@ private:
                 prefix_hold_ms = hold_prefix_ms_;
                 hold_prefix_.clear();
             }
+            if (!override_prefix_.empty() && cmd.rfind(override_prefix_, 0) == 0) {
+                override_hit = true;
+                overridden = override_reply_;
+                override_prefix_.clear();
+            }
         }
         if (silent_.load()) return;
+        if (override_hit) {
+            pty_write_bounded(pty_.master_fd(), overridden, stop_);
+            return;
+        }
         char reply[40] = {};
         if (const int hold_ms = hold_ms_.exchange(0); hold_ms > 0)
             alpacacore::test::connect_hold(std::chrono::milliseconds(hold_ms));  // connect_hold_gate.h
@@ -215,6 +234,8 @@ private:
     std::vector<std::string> commands_;
     std::string hold_prefix_;  // hold_reply_to(); guarded by mutex_
     int hold_prefix_ms_ = 0;
+    std::string override_prefix_;  // override_reply(); guarded by mutex_
+    std::string override_reply_;
 
     std::atomic<int> position_{1000};
     std::atomic<int> model_{2};

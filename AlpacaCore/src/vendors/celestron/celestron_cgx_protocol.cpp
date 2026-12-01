@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace alpacacore::vendor::celestron {
 
@@ -48,7 +49,7 @@ std::vector<std::uint8_t> encode_aux_frame(const AuxFrame& frame) {
     bytes[4] = frame.command;
     std::copy(frame.payload.begin(), frame.payload.end(), bytes.begin() + 5);
     bytes.back() = checksum(std::span<const std::uint8_t>(bytes).subspan(1, length + 1));
-    return bytes;
+    return std::vector<std::uint8_t>(std::move(bytes));
 }
 
 AuxFrame decode_aux_frame(std::span<const std::uint8_t> bytes) {
@@ -66,12 +67,10 @@ AuxFrame decode_aux_frame(std::span<const std::uint8_t> bytes) {
         throw std::invalid_argument("Celestron AUX frame checksum is invalid");
     }
 
-    AuxFrame frame;
-    frame.source = bytes[2];
-    frame.destination = bytes[3];
-    frame.command = bytes[4];
-    frame.payload.assign(bytes.begin() + 5, bytes.end() - 1);
-    return frame;
+    return {.source = bytes[2],
+            .destination = bytes[3],
+            .command = bytes[4],
+            .payload = std::vector<std::uint8_t>(bytes.begin() + 5, bytes.end() - 1)};
 }
 
 }  // namespace alpacacore::vendor::celestron

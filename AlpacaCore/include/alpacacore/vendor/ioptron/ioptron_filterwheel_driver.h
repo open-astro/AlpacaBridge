@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/util/task_clock.h>
 
@@ -50,10 +51,12 @@ std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel(int device_number, co
  * @param wheel_index 0-based index into the list of detected wheels
  * @param model "iefw15" (default) or "iefw18": sets the reported device name
  * @param clock TaskClock as for create_iefw_filterwheel()
+ * @param roots where the connect-time scan looks (enumerate_iefw_ports()); tests point it at a fake tree
  * @return Unique pointer to filter wheel driver
  */
-std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(
-    int device_number, int wheel_index = 0, const std::string& model = "iefw15",
-    util::TaskClock& clock = util::default_task_clock());
+std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(int device_number, int wheel_index = 0,
+                                                                    const std::string& model = "iefw15",
+                                                                    util::TaskClock& clock = util::default_task_clock(),
+                                                                    const catalog::AttachedDeviceRoots& roots = {});
 
 }  // namespace alpacacore::vendor::ioptron

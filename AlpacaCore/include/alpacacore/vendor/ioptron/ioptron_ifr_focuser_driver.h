@@ -43,7 +43,7 @@ std::unique_ptr<FocuserDriver> create_ifr_focuser_deferred(int device_number,
 
 /// The serial scan behind both by-index factories: the @p index-th port answering as an iFR. Throws the
 /// operator-facing refusal when none does.
-IfrConnectionConfig resolve_ifr_by_index(int index);
+IfrConnectionConfig resolve_ifr_by_index(int index, const catalog::AttachedDeviceRoots& roots = {});
 
 /// Auto-detect by enumeration index; the scan runs at connect, so construction succeeds with the unit absent.
 std::unique_ptr<FocuserDriver> create_ifr_focuser_by_index(int device_number, int index = 0,

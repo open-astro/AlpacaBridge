@@ -57,9 +57,11 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace alpacacore::vendor::celestron {
 
@@ -122,6 +124,10 @@ public:
           state_(
               clock_, state_poll_generation_, {kStatePollPeriod, kFaultThreshold, 2 * kStatePollPeriod, "Celestron"},
               [this] { return probe(); }, [this] { protocol_.disconnect(); }) {}
+
+    void set_calibration_start_hook(std::function<void(FocuserCalibrationStartStep)> hook) {
+        calibration_start_hook_ = std::move(hook);
+    }
 
     ~CelestronFocuserDriver() override {
         // Blocks new connection tasks, then joins the in-flight one; MUST be
@@ -464,6 +470,7 @@ private:
                                   AlpacaError::InvalidOperation);
         }
         resync_if_needed();
+        if (calibration_start_hook_) calibration_start_hook_(FocuserCalibrationStartStep::BeforeCommandLock);
         std::lock_guard<std::mutex> command(calibration_command_mutex_);
         {
             std::lock_guard<std::mutex> lock(calibration_mutex_);
@@ -482,6 +489,7 @@ private:
                             "Check CalibrationStatus or power-cycle the motor before moving it");
             throw;
         }
+        if (calibration_start_hook_) calibration_start_hook_(FocuserCalibrationStartStep::BeforePublication);
         {
             std::lock_guard<std::mutex> lock(calibration_mutex_);
             // A reconnect in between reset the state for its own session.
@@ -609,8 +617,7 @@ private:
     // reason until the next Connect; a Disconnect hides it with connected_.
     std::string get_link_fault() const override {
         if (connected_.load() && !protocol_.link_alive()) {
-            auto lost = protocol_.link_fault();
-            if (!lost.empty()) return lost;
+            if (auto lost = protocol_.link_fault(); !lost.empty()) return lost;
         }
         auto fault = state_.fault();
         if (!fault.empty()) return fault;
@@ -692,6 +699,7 @@ private:
     // Limits and calibration progress; never held across an exchange.
     mutable std::mutex calibration_mutex_;
     CalibrationState calibration_;
+    std::function<void(FocuserCalibrationStartStep)> calibration_start_hook_;
     util::OperationGeneration state_poll_generation_;
     // Position and motion served to the getters. Declared after clock_,
     // protocol_ and the calibration members its probe uses: it is destroyed
@@ -710,6 +718,13 @@ std::unique_ptr<FocuserDriver> create_celestron_focuser(int device_number, const
 std::unique_ptr<FocuserDriver> create_celestron_focuser(int device_number, const std::string& port_path,
                                                         util::TaskClock& clock) {
     return std::make_unique<CelestronFocuserDriver>(device_number, port_path, clock);
+}
+
+void set_focuser_calibration_start_hook_for_testing(FocuserDriver& driver,
+                                                    std::function<void(FocuserCalibrationStartStep)> hook) {
+    if (auto* focuser = dynamic_cast<CelestronFocuserDriver*>(&driver)) {
+        focuser->set_calibration_start_hook(std::move(hook));
+    }
 }
 
 }  // namespace alpacacore::vendor::celestron

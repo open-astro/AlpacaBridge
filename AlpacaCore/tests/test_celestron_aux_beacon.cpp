@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -159,7 +160,58 @@ std::vector<std::string> ips_of(const std::vector<AuxBeacon>& beacons) {
     return ips;
 }
 
+namespace logging = alpacacore::logging;
+
+class BeaconLogCapture {
+public:
+    explicit BeaconLogCapture(std::string_view prefix) {
+        logging::set_log_level(logging::LogLevel::Debug);
+        logging::set_log_sink([this, prefix](logging::LogLevel, std::string_view component, std::string_view message) {
+            if (component != "Celestron" || !message.starts_with(prefix)) return;
+            std::lock_guard lock(mutex_);
+            lines_.emplace_back(message);
+        });
+    }
+    ~BeaconLogCapture() {
+        logging::set_log_sink(previous_sink_);
+        logging::set_log_level(previous_level_);
+    }
+    BeaconLogCapture(const BeaconLogCapture&) = delete;
+    BeaconLogCapture& operator=(const BeaconLogCapture&) = delete;
+
+    std::vector<std::string> lines() const {
+        std::lock_guard lock(mutex_);
+        return lines_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::vector<std::string> lines_;
+    logging::LogSink previous_sink_ = logging::get_log_sink();
+    logging::LogLevel previous_level_ = logging::get_log_level();
+};
+
 }  // namespace
+
+TEST_CASE("Celestron SkyPortal beacon - escapes control bytes and backslashes in the debug log",
+          "[celestron][beacon]") {
+    BeaconLogCapture capture("SkyPortal beacon from 127.0.0.10:");
+    const int port = free_port();
+    REQUIRE(port > 0);
+    const std::string payload = R"({"manufacturer":"Celestron",)"
+                                "\n\t"
+                                R"("ssid":"Celestron-AFFC","path":"a\b"})";
+    BeaconSender adapter("127.0.0.10", port, {payload});
+    REQUIRE(adapter.ok());
+
+    const auto found = listen_for_aux_beacons(milliseconds(400), port);
+
+    REQUIRE(ips_of(found) == std::vector<std::string>{"127.0.0.10"});
+    CHECK(found.front().ssid == "Celestron-AFFC");
+    const std::string expected = R"(SkyPortal beacon from 127.0.0.10: {"manufacturer":"Celestron",\x0a\x09)"
+                                 R"("ssid":"Celestron-AFFC","path":"a\x5cb"})";
+    CHECK(capture.lines() == std::vector<std::string>{expected});
+}
 
 TEST_CASE("Celestron SkyPortal beacon - finds one adapter and parses its beacon", "[celestron][beacon]") {
     const int port = free_port();
@@ -251,28 +303,7 @@ TEST_CASE("Celestron SkyPortal beacon - garbage datagrams are ignored", "[celest
 // Issue #2542: past the 16-adapter cap a new adapter's beacons are skipped, and the summary line counts them as
 // ignored instead of dropping them from the tally.
 TEST_CASE("Celestron SkyPortal beacon - adapters past the cap of 16 are counted as ignored", "[celestron][beacon]") {
-    namespace logging = alpacacore::logging;
-    struct SummaryCapture {
-        std::mutex mutex;
-        std::vector<std::string> lines;
-        logging::LogSink previous_sink = logging::get_log_sink();
-        logging::LogLevel previous_level = logging::get_log_level();
-        SummaryCapture() {
-            logging::set_log_level(logging::LogLevel::Debug);
-            logging::set_log_sink([this](logging::LogLevel, std::string_view component, std::string_view message) {
-                if (component != "Celestron" || message.find("SkyPortal beacon listen on") == std::string_view::npos)
-                    return;
-                std::lock_guard<std::mutex> lock(mutex);
-                lines.emplace_back(message);
-            });
-        }
-        ~SummaryCapture() {
-            logging::set_log_sink(previous_sink);
-            logging::set_log_level(previous_level);
-        }
-        SummaryCapture(const SummaryCapture&) = delete;
-        SummaryCapture& operator=(const SummaryCapture&) = delete;
-    } capture;
+    BeaconLogCapture capture("SkyPortal beacon listen on");
     const int port = free_port();
     REQUIRE(port > 0);
     std::vector<std::unique_ptr<BeaconSender>> adapters;
@@ -286,11 +317,7 @@ TEST_CASE("Celestron SkyPortal beacon - adapters past the cap of 16 are counted 
     const auto found = listen_for_aux_beacons(milliseconds(400), port);
 
     CHECK(found.size() == 16);
-    std::vector<std::string> lines;
-    {
-        std::lock_guard<std::mutex> lock(capture.mutex);
-        lines = capture.lines;
-    }
+    const auto lines = capture.lines();
     REQUIRE(lines.size() == 1);
     INFO("summary: " << lines[0]);
     CHECK(lines[0].find("16 adapter(s), ") != std::string::npos);
@@ -323,6 +350,41 @@ TEST_CASE("Celestron SkyPortal beacon - a port held without SO_REUSEADDR is a dr
         CHECK(error.error_code() == AlpacaError::DriverException);
         CHECK(std::string(error.what()).find(std::to_string(port)) != std::string::npos);
     }
+}
+
+TEST_CASE("Celestron SkyPortal beacon - a socket open failure reports the port", "[celestron][beacon]") {
+    using alpacacore::vendor::celestron::detail::BeaconSocketOps;
+    const BeaconSocketOps ops{.open_socket =
+                                  [](int, int, int) {
+                                      errno = EMFILE;
+                                      return -1;
+                                  },
+                              .format_address = ::inet_ntop};
+    const auto error = alpacacore::test::alpaca_error_message(
+        [&] { (void)alpacacore::vendor::celestron::detail::listen_for_aux_beacons(milliseconds(400), 12345, ops); },
+        AlpacaError::DriverException);
+    CHECK(error.find("cannot open a socket for UDP port 12345") != std::string::npos);
+}
+
+TEST_CASE("Celestron SkyPortal beacon - datagrams without a printable source address are ignored",
+          "[celestron][beacon]") {
+    using alpacacore::vendor::celestron::detail::BeaconSocketOps;
+    BeaconLogCapture capture("SkyPortal beacon listen on");
+    const int port = free_port();
+    REQUIRE(port > 0);
+    BeaconSender adapter("127.0.0.11", port, {kCapturedBeacon});
+    REQUIRE(adapter.ok());
+    const BeaconSocketOps ops{
+        .open_socket = ::socket,
+        .format_address = [](int, const void*, char*, socklen_t) -> const char* { return nullptr; }};
+
+    const auto found = alpacacore::vendor::celestron::detail::listen_for_aux_beacons(milliseconds(400), port, ops);
+
+    CHECK(found.empty());
+    const auto lines = capture.lines();
+    REQUIRE(lines.size() == 1);
+    CHECK(lines.front().find("0 adapter(s), ") != std::string::npos);
+    CHECK(lines.front().find("0 adapter(s), 0 other") == std::string::npos);
 }
 
 TEST_CASE("Celestron SkyPortal beacon - a bad window or port is an invalid value", "[celestron][beacon]") {
