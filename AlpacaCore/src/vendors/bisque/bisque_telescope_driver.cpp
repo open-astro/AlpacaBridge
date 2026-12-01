@@ -1407,7 +1407,6 @@ public:
         pulse_guide_op_.set_spawn_for_testing(std::move(spawn));
     }
 
-
     void set_slew_stop_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         slew_stop_.set_spawn_for_testing(std::move(spawn));
     }
@@ -2996,7 +2995,6 @@ void set_pulse_guide_spawn_for_testing(TelescopeDriver& driver,
         bisque->set_pulse_guide_spawn_for_testing(std::move(spawn));
     }
 }
-
 
 void set_slew_stop_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
