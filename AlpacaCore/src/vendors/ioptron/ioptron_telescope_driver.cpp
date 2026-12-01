@@ -5390,7 +5390,8 @@ void set_zero_search_watchdog_spawn_for_testing(TelescopeDriver& driver,
     }
 }
 
-void set_stop_verify_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+void set_stop_verify_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_stop_verify_spawn_for_testing(std::move(spawn));
     }

@@ -95,11 +95,9 @@ public:
     /// 0009 rule 5). Takes only a small text mutex that no exchange holds, so it never waits on the wire.
     std::string link_fault() const;
 
-    std::string send_command(const std::string& command,
-                             bool require_hash_terminator = true,
+    std::string send_command(const std::string& command, bool require_hash_terminator = true,
                              int timeout_ms_override = 0);
-    std::string send_raw_command(const std::string& bytes,
-                                 bool require_hash_terminator = true,
+    std::string send_raw_command(const std::string& bytes, bool require_hash_terminator = true,
                                  int timeout_ms_override = 0);
     void send_command_blind(const std::string& command);
 
@@ -179,7 +177,7 @@ public:
     void pec_record_stop();
     bool pec_record_done();
     void pec_playback(bool enable);
-    int  pec_get_bin();
+    int pec_get_bin();
 
     // Slew completion polling via MC pass-through (per-axis, more granular than 'L').
     bool is_slew_done(int axis);

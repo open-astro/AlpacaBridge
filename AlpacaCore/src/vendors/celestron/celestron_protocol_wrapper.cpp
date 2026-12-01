@@ -765,9 +765,8 @@ public:
         double percent = 100.0 * static_cast<double>(val) / 256.0;
         {
             char buf[128];
-            std::snprintf(buf, sizeof(buf),
-                          "get_autoguide_rate axis=%d dev=0x%02X response_byte=0x%02X → %.4f%%",
-                          axis, dev, val, percent);
+            std::snprintf(buf, sizeof(buf), "get_autoguide_rate axis=%d dev=0x%02X response_byte=0x%02X → %.4f%%", axis,
+                          dev, val, percent);
             ALPACA_LOG_WARN("Celestron", std::string(buf));
         }
         return percent;
@@ -778,9 +777,7 @@ public:
         seek_index(0);
     }
 
-    bool pec_at_index() {
-        return is_at_index(0);
-    }
+    bool pec_at_index() { return is_at_index(0); }
 
     void pec_record_start() {
         // MC_PEC_RECORD_START (0x0C): P chr(1) chr(0x10) chr(0x0C) chr(0) chr(0) chr(0) chr(0)
@@ -1664,8 +1661,7 @@ std::string CelestronProtocolWrapper::send_command(const std::string& command,
     return pimpl_->send_command(command, require_hash_terminator, timeout_ms_override);
 }
 
-std::string CelestronProtocolWrapper::send_raw_command(const std::string& bytes,
-                                                       bool require_hash_terminator,
+std::string CelestronProtocolWrapper::send_raw_command(const std::string& bytes, bool require_hash_terminator,
                                                        int timeout_ms_override) {
     return pimpl_->send_command(bytes, require_hash_terminator, timeout_ms_override);
 }
@@ -1698,13 +1694,9 @@ void CelestronProtocolWrapper::cancel_goto() {
     pimpl_->cancel_goto();
 }
 
-void CelestronProtocolWrapper::seek_index(int axis) {
-    pimpl_->seek_index(axis);
-}
+void CelestronProtocolWrapper::seek_index(int axis) { pimpl_->seek_index(axis); }
 
-bool CelestronProtocolWrapper::is_at_index(int axis) {
-    return pimpl_->is_at_index(axis);
-}
+bool CelestronProtocolWrapper::is_at_index(int axis) { return pimpl_->is_at_index(axis); }
 
 void CelestronProtocolWrapper::level_start(int axis) {
     pimpl_->level_start(axis);
@@ -1726,9 +1718,7 @@ void CelestronProtocolWrapper::pulse_guide_axis(int axis, int velocity, int dura
     pimpl_->pulse_guide_axis(axis, velocity, duration_cs);
 }
 
-bool CelestronProtocolWrapper::is_aux_guide_active(int axis) {
-    return pimpl_->is_aux_guide_active(axis);
-}
+bool CelestronProtocolWrapper::is_aux_guide_active(int axis) { return pimpl_->is_aux_guide_active(axis); }
 
 char CelestronProtocolWrapper::get_pier_side() {
     return pimpl_->get_pier_side();
@@ -1738,37 +1728,21 @@ void CelestronProtocolWrapper::set_autoguide_rate(int axis, double percent) {
     pimpl_->set_autoguide_rate(axis, percent);
 }
 
-double CelestronProtocolWrapper::get_autoguide_rate(int axis) {
-    return pimpl_->get_autoguide_rate(axis);
-}
+double CelestronProtocolWrapper::get_autoguide_rate(int axis) { return pimpl_->get_autoguide_rate(axis); }
 
-void CelestronProtocolWrapper::pec_seek_index() {
-    pimpl_->pec_seek_index();
-}
+void CelestronProtocolWrapper::pec_seek_index() { pimpl_->pec_seek_index(); }
 
-bool CelestronProtocolWrapper::pec_at_index() {
-    return pimpl_->pec_at_index();
-}
+bool CelestronProtocolWrapper::pec_at_index() { return pimpl_->pec_at_index(); }
 
-void CelestronProtocolWrapper::pec_record_start() {
-    pimpl_->pec_record_start();
-}
+void CelestronProtocolWrapper::pec_record_start() { pimpl_->pec_record_start(); }
 
-void CelestronProtocolWrapper::pec_record_stop() {
-    pimpl_->pec_record_stop();
-}
+void CelestronProtocolWrapper::pec_record_stop() { pimpl_->pec_record_stop(); }
 
-bool CelestronProtocolWrapper::pec_record_done() {
-    return pimpl_->pec_record_done();
-}
+bool CelestronProtocolWrapper::pec_record_done() { return pimpl_->pec_record_done(); }
 
-void CelestronProtocolWrapper::pec_playback(bool enable) {
-    pimpl_->pec_playback(enable);
-}
+void CelestronProtocolWrapper::pec_playback(bool enable) { pimpl_->pec_playback(enable); }
 
-int CelestronProtocolWrapper::pec_get_bin() {
-    return pimpl_->pec_get_bin();
-}
+int CelestronProtocolWrapper::pec_get_bin() { return pimpl_->pec_get_bin(); }
 
 bool CelestronProtocolWrapper::is_slew_done(int axis) {
     return pimpl_->is_slew_done(axis);
