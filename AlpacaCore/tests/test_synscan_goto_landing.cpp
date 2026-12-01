@@ -852,6 +852,55 @@ TEST_CASE("SynScan GOTO landing - async Dec scatter of the GOTO is removed by a 
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan GOTO landing - an interrupted or shifted handset tick still anchors right ascension",
+          "[synscan][telescope][goto-landing]") {
+    using namespace std::chrono_literals;
+    const bool tick_stops = GENERATE(false, true);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    auto reply = responder(st);
+    int reads_after_goto = 0;
+    Clock::time_point hunt_start{};
+    std::atomic<bool> changed{false};
+    std::atomic<bool> script_active{true};
+    alpacacore::test::FakeMountServer server([&](const std::string& command) {
+        if (command == "e" && st->goto_count.load() && script_active.load()) {
+            if (++reads_after_goto == 2) {  // the first read publishes the end of the slew
+                hunt_start = clock.now();
+                st->sawtooth_epoch = (hunt_start - 800ms).time_since_epoch().count();
+                st->sawtooth = true;  // the first tick is 200 ms into the hunt
+            }
+            if (reads_after_goto > 2 && !changed) {
+                const auto elapsed = clock.now() - hunt_start;
+                if (tick_stops && elapsed >= 500ms) {
+                    st->sawtooth = false;  // one jump, then steady readings until the hunt's budget ends
+                    changed = true;
+                } else if (!tick_stops && elapsed >= 1650ms) {
+                    st->sawtooth_epoch.fetch_add(Clock::duration(350ms).count());
+                    changed = true;  // the third jump occurs 350 ms later than the first two predict
+                }
+            }
+        }
+        return reply(command);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); });
+    script_active = false;
+    REQUIRE(changed.load());
+    CHECK(st->goto_count.load() == 1);
+    CHECK(st->nudge_starts.load() == 0);
+    if (tick_stops) CHECK(clock.now() - hunt_start >= 3400ms);
+    st->sawtooth = true;
+    advance_to_sawtooth_phase(clock, *st, 0.6);
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    CHECK(ra_error_arcsec(*driver, kTargetRa) < 1.5);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan GOTO landing - RightAscension is corrected for the handset's one-second readback sawtooth (#1030)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;
