@@ -1465,6 +1465,33 @@ TEST_CASE("Bisque MoveAxis - a rate beyond the AxisRates maximum is InvalidValue
                          alpacacore::AlpacaError::InvalidValue);
 }
 
+// Mull #2959: MoveAxis picks the open-loop preset nearest the rate, in multiples of sidereal, and sends its index in
+// DoCommand(9,'direction|index'). Each preset rate must send its own index; a positive axis 0 rate is East (2).
+TEST_CASE("Bisque Telescope Driver - MoveAxis sends the index of the nearest open-loop rate preset",
+          "[bisque][telescope][unit][moveaxis]") {
+    ClockedBisque rig;
+    std::mutex starts_mutex;
+    std::vector<std::string> starts;  // the 'direction|index' text of each DoCommand(9)
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        const auto at = command.find("DoCommand(9,'");
+        if (at != std::string::npos) {
+            const auto begin = at + 13;
+            std::lock_guard<std::mutex> lock(starts_mutex);
+            starts.push_back(command.substr(begin, command.find('\'', begin) - begin));
+        }
+        return reply;
+    });
+    const auto& presets = alpacacore::test::FakeBisqueMount::kOpenLoopRatesSidereal;
+    for (int index = 0; index < 9; ++index) {
+        CAPTURE(index);
+        REQUIRE_NOTHROW(rig.driver->move_axis(0, presets[index] * 15.0411 / 3600.0));
+        std::lock_guard<std::mutex> lock(starts_mutex);
+        REQUIRE(starts.size() == static_cast<std::size_t>(index + 1));
+        CHECK(starts.back() == "2|" + std::to_string(index));
+    }
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
+}
+
 TEST_CASE("Bisque AtHome - Park clears it (#2461)", "[bisque][telescope][findhome][taskclock]") {
     ClockedBisque rig;
     home(rig);
@@ -1689,6 +1716,14 @@ TEST_CASE("Bisque Telescope Driver - out-of-range guide rates are InvalidValue a
         CHECK(driver->get_guide_rate().ra == 0.0);
         CHECK(driver->get_guide_rate().dec == kSiderealDegPerSec);
     }
+}
+
+// Mull #2959: before any GuideRate write, both axes read the default of half sidereal.
+TEST_CASE("Bisque Telescope Driver - the guide rate starts at half sidereal on both axes",
+          "[bisque][telescope][unit][guiderate]") {
+    ConnectedFakeBisque mount;
+    CHECK(mount.driver->get_guide_rate().ra == 0.5 * 15.0411 / 3600.0);
+    CHECK(mount.driver->get_guide_rate().dec == 0.5 * 15.0411 / 3600.0);
 }
 
 // open-astro#1112: the synchronous slew wait used to swallow every poll error and
