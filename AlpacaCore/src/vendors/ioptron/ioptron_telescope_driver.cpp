@@ -3843,6 +3843,9 @@ private:
             } catch (const std::exception& stop_error) {
                 ALPACA_LOG_WARN("iOptron",
                                 "MoveAxis stop after the refused cap failed: " + std::string(stop_error.what()));
+                throw AlpacaException(std::string("MoveAxis: the cap on the move could not start: ") + e.what() +
+                                          "; the emergency stop failed: " + stop_error.what(),
+                                      AlpacaError::DriverException);
             }
             throw AlpacaException(
                 std::string("MoveAxis: the cap on the move could not start, so the axis was stopped: ") + e.what(),

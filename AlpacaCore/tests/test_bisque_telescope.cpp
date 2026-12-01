@@ -4953,6 +4953,8 @@ TEST_CASE("Bisque MoveAxis - a cap the slot cannot start fails the MoveAxis even
         FAIL("Expected the MoveAxis to fail");
     } catch (const alpacacore::AlpacaException& ex) {
         CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(ex.what(), "the emergency stop failed"));
+        CHECK_FALSE(contains(ex.what(), "the axis was stopped"));
         CHECK(contains(ex.what(), "the cap on the move could not start"));
     }
     CHECK(rig.mount.move_stops.load() == 1);

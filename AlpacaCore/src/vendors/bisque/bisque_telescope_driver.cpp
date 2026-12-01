@@ -2659,6 +2659,9 @@ private:
             } catch (const std::exception& stop_error) {
                 ALPACA_LOG_WARN("Bisque",
                                 std::string("MoveAxis stop after the refused cap failed: ") + stop_error.what());
+                throw AlpacaException(std::string("MoveAxis: the cap on the move could not start: ") + e.what() +
+                                          "; the emergency stop failed: " + stop_error.what(),
+                                      AlpacaError::DriverException);
             }
             throw AlpacaException(
                 std::string("MoveAxis: the cap on the move could not start, so the axis was stopped: ") + e.what(),
