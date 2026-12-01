@@ -3888,6 +3888,33 @@ TEST_CASE("iOptron Telescope Driver - gps_status reports the GPS fix from :GLS#"
     driver->set_connected(false);
 }
 
+// Issue #3087: a site the mount reports out of range at Connect was cached as known. It is refused there as the site
+// refresh refuses it: the site getters and gps_status are DriverException, DestinationSideOfPier has no site, and
+// the connection stays up. Three refused site reads latch the fault (decision 0009 rule 1), so the first good probe
+// reply after a valid site clears it and the getters serve the valid site.
+TEST_CASE("iOptron Telescope Driver - an impossible site at Connect is refused and a valid one restores it",
+          "[ioptron][telescope][unit][fake][issue-3087]") {
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    SECTION("latitude north of the pole") { mount.set_gps(2, 91.0, 30.0); }
+    SECTION("longitude beyond the antimeridian") { mount.set_gps(2, 45.0, 181.0); }
+    FakeTaskClock clock;
+    auto driver = link_driver(loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_site_latitude(); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { (void)driver->get_site_longitude(); }, AlpacaError::DriverException);
+    CHECK_THROWS_AS((void)driver->get_destination_side_of_pier(12.0, 20.0), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)driver->action("gps_status", ""); }, AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    mount.set_gps(2, -33.0, 151.0);  // made-up site
+    clock.advance(std::chrono::seconds(5));
+    (void)driver->get_right_ascension();  // the probe's good reply clears the latch
+    CHECK(driver->get_site_latitude() == Catch::Approx(-33.0).margin(1e-6));
+    CHECK(driver->get_site_longitude() == Catch::Approx(151.0).margin(1e-6));
+    driver->set_connected(false);
+}
+
 // Issue #1277, decision 0016: the gps_status action reads the wire without holding mutex_, so a mutex_ getter
 // answers at once while the :GLS# reply is held, and the action sends :GLS# only (no :GUT#).
 TEST_CASE("iOptron Telescope Driver - gps_status does not hold mutex_ across the :GLS# exchange",

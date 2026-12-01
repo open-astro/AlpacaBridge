@@ -731,6 +731,7 @@ public:
         const SiteInfo site = wire().get_site_location();
         const bool fix = (site.gps_status == 2);
         if (!fix) return util::format_gps_status(false, std::nullopt, std::nullopt);
+        require_valid_site_coordinates(site);
         return util::format_gps_status(true, site.latitude_degrees, site.longitude_degrees);
     }
 
@@ -2666,6 +2667,7 @@ private:
         }
         try {
             SiteInfo site = protocol.get_site_info();
+            require_valid_site_coordinates(site);  // an impossible site at Connect stays unknown (#3087)
             site_longitude_cached_ = site.longitude_degrees;
             site_latitude_cached_ = site.latitude_degrees;
             hemisphere_north_ = site.is_northern_hemisphere;
@@ -3630,6 +3632,12 @@ private:
             // A pulled cable is NotConnected, never the status read just before it served as AtPark or Slewing.
             throw_if_link_lost();
             // Otherwise best-effort: leave the flag armed and retry on the next refresh.
+        }
+    }
+
+    static void require_valid_site_coordinates(const SiteInfo& site) {
+        if (std::abs(site.latitude_degrees) > 90.0 || std::abs(site.longitude_degrees) > 180.0) {
+            throw AlpacaException("Invalid site information reported by mount", AlpacaError::DriverException);
         }
     }
 
