@@ -351,6 +351,7 @@ if(TARGET alpacacore_celestron)
     list(APPEND TEST_SOURCES test_celestron_dew_heater_protocol.cpp)
     # Smart DewHeater Controller 2x Switch driver.
     list(APPEND TEST_SOURCES test_celestron_dew_heater_switch.cpp)
+    list(APPEND TEST_SOURCES test_celestron_dew_heater_concurrency_stress.cpp)
     # Focus motor on its own USB port (issue #896).
     list(APPEND TEST_SOURCES test_celestron_focuser.cpp test_celestron_focuser_concurrency_stress.cpp)
     # Serial-port ownership over a pty handset (issue #1202).

@@ -51,6 +51,11 @@
 
 #include "fake_gemini_pdh.h"
 #endif
+#ifdef FAKE_CONFORMU_CELESTRON
+#include <alpacacore/vendor/celestron/celestron_dew_heater_switch_driver.h>
+
+#include "fake_celestron_dew_heater.h"
+#endif
 #ifdef FAKE_CONFORMU_WANDERERASTRO
 #include <alpacacore/vendor/wandererastro/wandererastro_box_switch_driver.h>
 
@@ -136,6 +141,16 @@ inline FakeGeminiPdh& gemini_pdh() {
 }
 inline std::unique_ptr<SwitchDriver> make_gemini_pdh_switch(int device_number) {
     return vendor::gemini::create_gemini_pdh_switch(device_number, gemini_pdh().slave_path());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_CELESTRON
+inline FakeCelestronDewHeater& celestron_dew_heater() {
+    static FakeCelestronDewHeater fake;
+    return fake;
+}
+inline std::unique_ptr<SwitchDriver> make_celestron_dew_heater_switch(int device_number) {
+    return vendor::celestron::create_celestron_dew_heater_switch(device_number, celestron_dew_heater().slave_path());
 }
 #endif
 

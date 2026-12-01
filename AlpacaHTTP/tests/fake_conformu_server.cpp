@@ -292,6 +292,12 @@ const std::vector<ConformuHost> kHosts = {
      "FakeGeminiPdh (simulated Power & Data Hubs Advanced 3 over a pseudo-terminal)",
      [] { return !cu::gemini_pdh().slave_path().empty(); }, driver_of(cu::make_gemini_pdh_switch)},
 #endif
+#ifdef FAKE_CONFORMU_CELESTRON
+    {"celestron", "switch", "fake_celestron_dew_heater.h", alpacacore::DeviceType::Switch, "celestron-fake",
+     "Celestron Smart DewHeater Controller (fake, test only)", "ALPACACORE_ENABLE_CELESTRON",
+     "FakeCelestronDewHeater (simulated 2x over a pseudo-terminal)",
+     [] { return !cu::celestron_dew_heater().slave_path().empty(); }, driver_of(cu::make_celestron_dew_heater_switch)},
+#endif
 #if defined(FAKE_CONFORMU_TOUPTEK) && defined(ALPACACORE_TOUPTEK_STELLAVITA)
     {"touptek", "switch", "fake_touptek_powerbox_sdk.h", alpacacore::DeviceType::Switch, "touptek-fake",
      "ToupTek StellaVita power box (fake, test only)", "ALPACACORE_ENABLE_TOUPTEK",
