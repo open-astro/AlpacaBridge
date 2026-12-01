@@ -1003,8 +1003,8 @@ TEST_CASE("SkyWatcher async - a cancelled slew body whose stop the board refused
 }
 
 // #2889 (#2942): a disconnect cancels a Park body while the link is still up, and the body stops both axes itself
-// (stop_axes_if_cancelled_locked()). Here the board refuses that ":L" on RA, so Dec gets no ":L" from the body and the
-// stop is owed; the disconnect's own ":K" on RA is refused too, and the next connect stops RA.
+// (stop_axes_if_cancelled_locked()). Here the board refuses that ":L" on RA, so Dec receives its own stop while the RA
+// stop is still owed; the disconnect's own ":K" on RA is refused too, and the next connect stops RA.
 TEST_CASE(
     "SkyWatcher async - a Park body a disconnect cancels whose stop the board refused is owed to the next connect",
     "[skywatcher][async][parkfailure][goto-safety]") {
@@ -1021,7 +1021,7 @@ TEST_CASE(
     mount.reject_instant_stop(1, 1);
     const int instant_stops = mount.frames_seen('L');
     reconnect_through_refused_disconnect_stop(*driver, mount);
-    CHECK(mount.frames_seen('L') == instant_stops + 1);  // RA's, refused; the body sent no ":L" to Dec after it
+    CHECK(mount.frames_seen('L') == instant_stops + 2);  // RA refused; Dec still received its stop
     CHECK_FALSE(mount.axis_running(1));
     driver->set_connected(false);
 }
