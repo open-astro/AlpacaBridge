@@ -5969,6 +5969,38 @@ std::function<bool(const std::string&)> starts_with(std::string prefix) {
 
 }  // namespace
 
+TEST_CASE("iOptron zero search reports a failed status read at its bound and the outcome of its stop",
+          "[ioptron][telescope][unit][fake][send-fault]") {
+    const bool refuse_stop = GENERATE(false, true);
+    FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(7);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    age_past_connect_grace(clock);
+    WatchdogThread watchdog;
+    watchdog.install(*driver);
+
+    driver->find_home();
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.id->load(), std::chrono::seconds(5)));
+    IoptronSendFault fault(EHOSTUNREACH, [refuse_stop](const std::string& command) {
+        return command == ":GLS#" || (refuse_stop && command == ":Q#");
+    });
+    fault.arm();
+    advance_polling(clock, std::chrono::seconds(121));
+    REQUIRE(wait_until([&] { return refuse_stop ? fault.failed() == 2 : mount.count(":Q#") == 1; }));
+    fault.disarm();
+    io::poll_state_now_for_testing(*driver);
+    const std::string failure = slewing_failure(*driver);
+    CHECK(contains(failure, "no zero sensor search status could be read at its 120 s bound"));
+    CHECK(contains(failure, refuse_stop ? "stopping the mount failed" : "the mount was stopped"));
+    CHECK(mount.count(":Q#") == (refuse_stop ? 0 : 1));
+    CHECK_FALSE(driver->get_at_home());
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron connect survives an unavailable mount identity, UTC and meridian treatment",
           "[ioptron][telescope][unit][fake][send-fault]") {
     FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
