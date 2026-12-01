@@ -34,7 +34,9 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "camera_percent_cooler_checks.h"
@@ -850,6 +852,28 @@ TEST_CASE("iOptron iGuider Camera Driver - two cameras found connect to the firs
         CHECK_FALSE(rig.camera->get_connected());
         CHECK(rig.fake.open_handles() == 0);
     }
+}
+
+TEST_CASE("iOptron iGuider closes the streaming handle when its worker cannot start and accepts a retry",
+          "[ioptron][iguider][camera][unit]") {
+    Rig rig;
+    bool refuse = true;
+    alpacacore::vendor::ioptron::set_iguider_stream_spawn_for_testing(*rig.camera, [&](std::function<void()> body) {
+        if (std::exchange(refuse, false)) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        return std::thread(std::move(body));
+    });
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { rig.camera->set_connected(true); }, &message) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(message.find("iGuider stream: could not start a background thread") != std::string::npos);
+    CHECK_FALSE(rig.camera->get_connected());
+    CHECK(rig.fake.open_handles() == 0);
+
+    rig.camera->set_connected(true);
+    CHECK(rig.camera->get_connected());
+    CHECK(rig.fake.open_handles() == 1);
+    rig.camera->set_connected(false);
+    CHECK(rig.fake.open_handles() == 0);
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - connected sensor readout and subframe members",
