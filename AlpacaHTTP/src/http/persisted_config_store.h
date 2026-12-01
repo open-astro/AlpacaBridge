@@ -162,6 +162,10 @@ public:
     std::optional<Reservation> reserve_unique_id(nlohmann::json& config);
 
 private:
+    // load() with its result passed in by value: a result returned by name would
+    // leave its exception cleanup on the closing brace, a line no input reaches.
+    LoadResult load_into(LoadResult result, const Sanitize& sanitize);
+
     std::filesystem::path file_;
     // Serialises the file write in save(): request workers reach it
     // concurrently (#444), and two truncate-and-write passes interleave into

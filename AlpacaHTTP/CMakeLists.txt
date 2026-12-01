@@ -660,6 +660,21 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_include_directories(test_wifi_manager PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/tests)
     add_test(NAME test_wifi_manager COMMAND test_wifi_manager)
 
+    # Issue #2897: the router's management handlers, common device members and
+    # error paths. Own working directory (the router reads config/ relative to
+    # the cwd). fake_nm_bus.cpp answers the WiFi routes, so the host's system bus
+    # is never reached; the host name and zlib calls are wrapped so a case can
+    # make them fail. fake_usb_serial_tree.h lives under AlpacaCore/tests.
+    add_executable(test_router_management tests/test_router_management.cpp tests/fake_nm_bus.cpp)
+    target_link_libraries(test_router_management alpacahttp)
+    target_link_options(test_router_management PRIVATE "LINKER:--as-needed" "-Wl,--wrap=gethostname"
+                        "-Wl,--wrap=deflate" "-Wl,--wrap=deflateInit2_")
+    target_include_directories(test_router_management PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/tests)
+    set(TEST_ROUTER_MANAGEMENT_DIR ${CMAKE_CURRENT_BINARY_DIR}/test_router_management_cwd)
+    file(MAKE_DIRECTORY ${TEST_ROUTER_MANAGEMENT_DIR})
+    add_test(NAME test_router_management COMMAND test_router_management
+             WORKING_DIRECTORY ${TEST_ROUTER_MANAGEMENT_DIR})
+
     add_executable(test_wifi_ssid tests/test_wifi_ssid.cpp)
     target_link_libraries(test_wifi_ssid alpacahttp)
     add_test(NAME test_wifi_ssid COMMAND test_wifi_ssid)

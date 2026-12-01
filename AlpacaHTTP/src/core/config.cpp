@@ -141,8 +141,11 @@ bool parse_log_size_mb(const std::string& value, int& result) {
 
 }  // namespace
 
-std::vector<std::string> split_host_list(std::string_view value) {
-    std::vector<std::string> hosts;
+namespace {
+
+// `hosts` comes in empty, by value: a local returned by name would leave its
+// exception cleanup on the closing brace, a line no input reaches (#2897).
+std::vector<std::string> split_host_list_into(std::vector<std::string> hosts, std::string_view value) {
     std::size_t start = 0;
     while (start <= value.size()) {
         auto end = value.find(',', start);
@@ -157,6 +160,10 @@ std::vector<std::string> split_host_list(std::string_view value) {
     }
     return hosts;
 }
+
+}  // namespace
+
+std::vector<std::string> split_host_list(std::string_view value) { return split_host_list_into({}, value); }
 
 void Config::load_config_from_yaml(const std::string& config_path) {
     std::ifstream file(config_path);

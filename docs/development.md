@@ -203,11 +203,77 @@ The default run takes about a minute and builds nothing: clang-format, the Unico
 
 The build and test gates are reported `[SKIP]` in that run, because CI runs them on every PR and the review bot waits for them before it reviews. `PREFLIGHT_FULL=1 ./scripts/ci_preflight.sh` runs them locally on an arm64 Linux host too: both build+test configurations (vendors OFF and ON), clang-tidy, and the ASan+UBSan pass, which is on by default inside a full run since #588 and runs last, after zizmor; `RUN_SANITIZERS=0` opts out. The opt-in `RUN_TSAN=1` and `RUN_SCAN_BUILD=1` passes build their own trees and run in either mode.
 
-### Mutation testing with Mull (trial)
+### Mutation testing with Mull
 
 Line coverage says a line ran; a mutation run says whether a test fails when the line is wrong.
-Issue #2959 tried [Mull](https://github.com/mull-project/mull) on the WeeWX driver. It is not a CI
-gate. To run it on one vendor (Debian 13, clang 18):
+[Mull](https://github.com/mull-project/mull) mutates one driver's sources, runs the whole test binary
+against each mutant and reports the mutants that no test killed (the survivors). Issue #2959 tried it on
+WeeWX and Astroasis and made it a weekly job. It is not a pull request check.
+
+#### The weekly job
+
+`.github/workflows/mutation-weekly.yml` ("Mutation testing (weekly)") runs every Saturday at 03:17 UTC,
+and on demand from the Actions tab (`workflow_dispatch`). It has one matrix row per driver, on the arm64
+runner. Each row installs clang 18 and Mull 0.39.1 (`mull-18`) from the Mull project's Cloudsmith
+repository, builds `alpacacore_tests` with only that driver on and the Mull plugin in the compiler, runs
+`mull-runner-18` over the whole binary, uploads the report as the `mull-report-<vendor>` artifact (kept
+30 days) and runs `scripts/mutation_survivors.py`.
+
+Each driver has a baseline, `scripts/mutation_baselines/<vendor>.json`. It lists every survivor a person
+has triaged and accepted, each with a `classification` and a one-line `reason`:
+
+- `equivalent`: the mutant behaves like the original, so no test can tell them apart.
+- `misreport`: Mull says it survived, but the same edit applied by hand fails an existing case. In the
+  trial these were the catalog and schema registration calls and the destructor's thread join.
+- `skipped-gap`: a real gap that was left on purpose, with the reason (a seam that does not exist yet,
+  a build mode CI does not use).
+
+The script keys a survivor by its file, its Mull mutator and the text of its source line, not by line
+number, so a line that only moved keeps its key. Two survivors with one key need two entries. The script
+prints the score, fails on each **new** survivor, and lists the baseline entries that no longer survive
+without failing.
+
+#### When the job fails
+
+A failed run opens one issue, `Scheduled run failing: Mutation testing (weekly)`, or comments on it
+(see [Scheduled run failures](#scheduled-run-failures)); the next green run closes it. Open the run's
+job summary: it lists each new survivor as its file and line, its Mull mutator and the source line. The
+artifact's `<vendor>.json` is the full report, in the
+[Mutation Testing Elements](https://stryker-mutator.io/docs/mutation-testing-elements/) format.
+For each new survivor:
+
+1. Apply the same edit by hand and run the suite. If a case fails, it is a `misreport`.
+2. If no input can make the mutant behave differently, it is `equivalent`.
+3. Otherwise it is a real gap: write a test that fails with the edit and passes without it, with its
+   `## Falsified by` line naming the mutant.
+
+Add a misreport or an equivalent mutant to the baseline with its reason. A failed build or a failed Mull
+run is not a survivor: read the step log.
+
+#### Pruning a baseline
+
+The summary lists a baseline entry that no longer survives (a new test kills it, or its line changed or
+went away) under "baseline entries no longer survive". It does not fail the run. Delete those entries in
+the next pull request that touches the driver or the baseline, so a stale entry cannot accept a later
+survivor on the same line.
+
+#### Adding a driver
+
+1. Run Mull locally on the driver (below) and check every survivor by hand.
+2. Write tests for the real gaps.
+3. Generate the baseline from a run on the branch with the tests:
+   `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --new-baseline > scripts/mutation_baselines/<vendor>.json`.
+   It writes every survivor with an empty `classification` and `reason`. Fill in both for each entry;
+   the script refuses an entry without them.
+4. Add a matrix row to `mutation-weekly.yml`: `vendor` (the directory under `AlpacaCore/src/vendors/`
+   and the baseline name), `option` (the `ALPACACORE_ENABLE_` suffix) and `packages` (its extra `-dev`
+   libraries from the Ubuntu archive).
+5. Check that the compare passes:
+   `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --baseline scripts/mutation_baselines/<vendor>.json`.
+
+#### Running it locally
+
+Debian 13, clang 18:
 
 ```sh
 # Mull 0.39.1 for LLVM 18 from the project's Cloudsmith apt repository
@@ -230,21 +296,22 @@ CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja
     -DCMAKE_CXX_FLAGS="-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 \
 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
 ninja -C AlpacaCore/build-mull alpacacore_tests
-cd AlpacaCore/build-mull/tests
-mull-runner-18 --workers 10 --reporters IDE --reporters Elements --report-dir mull-report ./alpacacore_tests
+(cd AlpacaCore/build-mull/tests && mull-runner-18 --workers 10 --allow-surviving \
+    --reporters IDE --reporters Elements --report-dir mull-report --report-name weewx ./alpacacore_tests)
+python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-report/weewx.json \
+    --baseline scripts/mutation_baselines/weewx.json
 ```
 
+- `MULL_CONFIG` must be set when you build: the compiler plugin reads it.
 - The `-Wno-error` flags are needed only because clang 18 with the other vendors off flags unused
   constants under `-Werror`.
+- Without `--allow-surviving`, `mull-runner-18` exits nonzero when any mutant survives.
 - `mull-runner-18 --dry-run` printed nothing useful in the trial; run the real thing.
 - Run the whole test binary, not one tag: catalog and stress cases outside `[weewx]` kill WeeWX
   mutants too. With `[weewx]` alone the trial scored lower (205 killed of 268).
-- Cost on a 12-core x86_64 VM: build about 2 minutes, run about 14 minutes for 268 mutants
-  (one baseline run of the binary is about 25 s).
-- Check each survivor by hand before you write a test. In the trial, 21 of 55 were equivalent
-  mutants, and 5 `cxx_remove_void_call` survivors were killed by existing cases when the same edit
-  was applied by hand (a Mull reporting artifact).
-- A vendor with a library that is not installed (the second trial, Astroasis, needs hidapi): unpack the
+- Cost on a 12-core x86_64 VM: build about 2 minutes; run about 14 minutes for WeeWX's 268 mutants
+  and about 9 minutes for Astroasis's 212 (one baseline run of the binary is about 25 s).
+- A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 
   ```sh
@@ -253,9 +320,9 @@ mull-runner-18 --workers 10 --reporters IDE --reporters Elements --report-dir mu
   D=$PWD/deps/root
   export PKG_CONFIG_PATH=$D/usr/lib/x86_64-linux-gnu/pkgconfig PKG_CONFIG_SYSROOT_DIR=$D
   # cmake as above with -DALPACACORE_ENABLE_ASTROASIS=ON and "-isystem $D/usr/include" added to CMAKE_CXX_FLAGS
-  LD_LIBRARY_PATH=$D/usr/lib/x86_64-linux-gnu mull-runner-18 --workers 10 \
+  LD_LIBRARY_PATH=$D/usr/lib/x86_64-linux-gnu mull-runner-18 --workers 10 --allow-surviving \
       --ld-search-path $D/usr/lib/x86_64-linux-gnu --reporters IDE --reporters Elements \
-      --report-dir mull-report ./alpacacore_tests
+      --report-dir mull-report --report-name astroasis ./alpacacore_tests
   ```
 
 ## Writing tests
@@ -487,7 +554,7 @@ The Debian package is built from the `debian/` directory. It installs:
 
 ## Scheduled run failures
 
-`.github/workflows/scheduled-failure.yml` runs after each scheduled or manually dispatched run of Nightly Build, CodeQL, OSV scan, Dependency updates, Link check, APT install check, ConformU fake, Lock closed threads, Stale and OpenSSF Scorecard on `main` (issue #1352). A failed, timed-out or never-started run opens one issue for its workflow (`Scheduled run failing: <workflow>`, labels `bug` and `P3`), or adds a comment with the run link when that issue is already open; the next successful run of that workflow closes it, unless one of that run's jobs was skipped (a Nightly Build run whose `check` job found the tag already at `HEAD` skips the build and the suite, so it does not show that the failure is fixed). A cancelled run changes nothing. The issue is found by the `<!-- scheduled-run: ... -->` marker in its body, so it can be retitled or relabelled. The rules are in `scripts/scheduled_run_issue.py`; to see what it would do for a run: `WORKFLOW_NAME="Nightly Build" CONCLUSION=failure RUN_URL=<url> HEAD_SHA=<sha> EVENT=schedule GH_REPO=open-astro/AlpacaBridge python3 scripts/scheduled_run_issue.py --dry-run`.
+`.github/workflows/scheduled-failure.yml` runs after each scheduled or manually dispatched run of Nightly Build, CodeQL, OSV scan, Dependency updates, Link check, APT install check, ConformU fake, Lock closed threads, Stale, OpenSSF Scorecard and Mutation testing (weekly) on `main` (issue #1352). A failed, timed-out or never-started run opens one issue for its workflow (`Scheduled run failing: <workflow>`, labels `bug` and `P3`), or adds a comment with the run link when that issue is already open; the next successful run of that workflow closes it, unless one of that run's jobs was skipped (a Nightly Build run whose `check` job found the tag already at `HEAD` skips the build and the suite, so it does not show that the failure is fixed). A cancelled run changes nothing. The issue is found by the `<!-- scheduled-run: ... -->` marker in its body, so it can be retitled or relabelled. The rules are in `scripts/scheduled_run_issue.py`; to see what it would do for a run: `WORKFLOW_NAME="Nightly Build" CONCLUSION=failure RUN_URL=<url> HEAD_SHA=<sha> EVENT=schedule GH_REPO=open-astro/AlpacaBridge python3 scripts/scheduled_run_issue.py --dry-run`.
 
 ## Link check
 
