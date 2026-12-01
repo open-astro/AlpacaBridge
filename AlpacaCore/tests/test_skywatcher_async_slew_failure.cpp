@@ -1075,8 +1075,8 @@ TEST_CASE("SkyWatcher async - an Unpark stop the board refused is owed to the ne
     mount.jump_axis_degrees(2, 20.0);
     sw::set_status_poll_paused_for_testing(*driver, true);
     REQUIRE_NOTHROW(driver->park());
-    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1) && mount.axis_running(2); },
-                            std::chrono::milliseconds(5000)));
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
     mount.ignore_instant_stops(1, 10);  // keep both axes moving until Unpark's own ramped stops
     mount.ignore_instant_stops(2, 10);
     mount.reject_ramped_stops(1, 10);
