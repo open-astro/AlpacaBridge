@@ -106,6 +106,7 @@ struct FakeCelestronState {
     std::atomic<int> drift_reads{0};
     std::atomic<bool> reject_positions{false};  // every position read goes unanswered
     std::atomic<bool> aligned{true};            // what the hand controller's alignment query ('J') answers
+    std::atomic<int> alignment_byte{-1};        // >= 0: 'J' answers this byte instead; -2: 'J' goes unanswered
     std::atomic<bool> hold_home{false};         // MC_LEVEL_DONE answers "not done" while set
     std::atomic<int> goto_count_at_write{-1};   // goto_count when the last site ('W') or time ('H') write arrived
     alpacacore::test::CelestronLanding landing;
@@ -219,8 +220,12 @@ alpacacore::test::FakeMountServer::Responder celestron_responder(const std::shar
                 }
                 st->goto_cancelled.store(true);
                 return "#";
-            case 'J':  // alignment complete (the slew-safety gate requires it)
+            case 'J': {  // alignment complete (the slew-safety gate requires it)
+                const int byte = st->alignment_byte.load();
+                if (byte == -2) return "";
+                if (byte >= 0) return std::string(1, static_cast<char>(byte)) + "#";
                 return st->aligned.load() ? "1#" : "0#";
+            }
             case 'p':  // pier side used by the DEC guide command
                 return "W#";
             case 't':  // tracking mode query
@@ -2223,6 +2228,48 @@ TEST_CASE("Celestron Sync - after the unbounded first Sync of an unaligned mount
     REQUIRE_NOTHROW(driver->sync_to_coordinates(3.75, 15.0));
     require_alpaca_error([&] { driver->sync_to_coordinates(1.75, 15.0); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(st->command_count('s') + st->command_count('S') == 1);
+    driver->set_connected(false);
+}
+
+// #3091: only chr(0)/chr(1) (binary or ASCII) answers `J`. Any other byte, or no reply, is a failed alignment query,
+// so the first Sync stays bounded: a far Sync is refused before anything is sent, the position holds and the slew
+// gate stays closed. A near Sync still works, and an explicit chr(0) "unaligned" still sets the reference.
+TEST_CASE("Celestron Sync - a malformed or missing alignment reply bounds the first Sync",
+          "[celestron][telescope][async][goto-safety]") {
+    auto st = std::make_shared<FakeCelestronState>();
+    alpacacore::test::FakeMountServer server(celestron_responder(st));
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const int reply = GENERATE(static_cast<int>('?'), 0x7F, -2);
+    CAPTURE(reply);
+    st->alignment_byte.store(reply);
+    const double ra_start = driver->get_right_ascension();
+    const double dec_start = driver->get_declination();
+    using alpacacore::test::require_alpaca_error;
+    require_alpaca_error([&] { driver->sync_to_coordinates(3.75, 15.0); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(st->command_count('s') + st->command_count('S') == 0);
+    CHECK(driver->get_right_ascension() == ra_start);
+    CHECK(driver->get_declination() == dec_start);
+    require_alpaca_error([&] { driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0); },
+                         alpacacore::AlpacaError::InvalidOperation);  // the gate stays closed
+    CHECK(st->goto_count.load() == 0);
+    REQUIRE_NOTHROW(driver->sync_to_coordinates(1.75, 49.0));
+    CHECK(st->command_count('s') + st->command_count('S') == 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron Sync - a binary chr(0) alignment reply leaves the first Sync unbounded",
+          "[celestron][telescope][async][goto-safety]") {
+    auto st = std::make_shared<FakeCelestronState>();
+    st->alignment_byte.store(0);  // the protocol reference's `J` answer for an unaligned hand controller
+    alpacacore::test::FakeMountServer server(celestron_responder(st));
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE_NOTHROW(driver->sync_to_coordinates(3.75, 15.0));
+    CHECK(st->command_count('s') + st->command_count('S') == 1);
+    CHECK_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
     driver->set_connected(false);
 }
 
