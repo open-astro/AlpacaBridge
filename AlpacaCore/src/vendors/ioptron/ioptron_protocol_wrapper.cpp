@@ -163,6 +163,7 @@ std::string probe_ioptron_network(const std::string& host, int port, int timeout
             break;
         }
         char ch = 0;
+        // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): connect_tcp released its resolver lock on return
         ssize_t r = read(fd, &ch, 1);
         if (r == 1) {
             resp[total++] = ch;
@@ -194,53 +195,13 @@ std::string probe_ioptron_network(const std::string& host, int port, int timeout
     return "";
 }
 
-struct LocalSubnet {
-    uint32_t base;
-    uint32_t mask;
-    uint32_t self;
-    std::string iface_name;
-};
-
-std::vector<LocalSubnet> get_local_subnets() {
-    std::vector<LocalSubnet> subnets;
+std::vector<iOptronScanSubnet> get_local_subnets() {
+    std::vector<iOptronScanSubnet> subnets;
     struct ifaddrs* ifaddr = nullptr;
     if (getifaddrs(&ifaddr) != 0) {
         return subnets;
     }
-
-    for (struct ifaddrs* ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
-        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) {
-            continue;
-        }
-        if (ifa->ifa_flags & IFF_LOOPBACK) {
-            continue;
-        }
-        if (!(ifa->ifa_flags & IFF_UP)) {
-            continue;
-        }
-        if (!ifa->ifa_netmask) {
-            continue;
-        }
-
-        auto* sa = reinterpret_cast<sockaddr_in*>(ifa->ifa_addr);
-        auto* nm = reinterpret_cast<sockaddr_in*>(ifa->ifa_netmask);
-        uint32_t ip = ntohl(sa->sin_addr.s_addr);
-        uint32_t mask = ntohl(nm->sin_addr.s_addr);
-        uint32_t base = ip & mask;
-        std::string name = ifa->ifa_name ? ifa->ifa_name : "";
-
-        bool duplicate = false;
-        for (const auto& s : subnets) {
-            if (s.base == base && s.mask == mask) {
-                duplicate = true;
-                break;
-            }
-        }
-        if (!duplicate) {
-            subnets.push_back({base, mask, ip, name});
-        }
-    }
-
+    ioptron_subnets_from_interfaces(ifaddr, subnets);
     freeifaddrs(ifaddr);
     return subnets;
 }
@@ -263,8 +224,8 @@ static constexpr KnownIOptronAddress KNOWN_IOPTRON_ADDRESSES[] = {
 
 // Read default gateway for a given interface from /proc/net/route.
 // Returns the gateway IP in host byte order, or 0 if not found.
-uint32_t get_interface_gateway(const std::string& iface_name) {
-    FILE* fp = fopen("/proc/net/route", "r");
+uint32_t get_interface_gateway(const std::string& iface_name, const std::string& route_table) {
+    FILE* fp = fopen(route_table.c_str(), "r");
     if (!fp) {
         return 0;
     }
@@ -296,13 +257,48 @@ uint32_t get_interface_gateway(const std::string& iface_name) {
 // unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
 // ttyUSB namespace -- not just iOptron-shaped USB-serial hardware. Filters
 // the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_ioptron_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_ioptron_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, ioptron_mount_usb_tokens());
 }
 
 } // anonymous namespace
+
+void ioptron_subnets_from_interfaces(const struct ifaddrs* list, std::vector<iOptronScanSubnet>& subnets) {
+    for (const struct ifaddrs* ifa = list; ifa != nullptr; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) {
+            continue;
+        }
+        if (ifa->ifa_flags & IFF_LOOPBACK) {
+            continue;
+        }
+        if (!(ifa->ifa_flags & IFF_UP)) {
+            continue;
+        }
+        if (!ifa->ifa_netmask) {
+            continue;
+        }
+
+        auto* sa = reinterpret_cast<sockaddr_in*>(ifa->ifa_addr);
+        auto* nm = reinterpret_cast<sockaddr_in*>(ifa->ifa_netmask);
+        uint32_t ip = ntohl(sa->sin_addr.s_addr);
+        uint32_t mask = ntohl(nm->sin_addr.s_addr);
+        uint32_t base = ip & mask;
+        std::string name = ifa->ifa_name ? ifa->ifa_name : "";
+
+        bool duplicate = false;
+        for (const auto& s : subnets) {
+            if (s.base == base && s.mask == mask) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) {
+            subnets.push_back({base, mask, ip, name});
+        }
+    }
+}
 
 std::string model_code_to_name(const std::string& code) {
     // Current v3 protocol assignments (from INDI ioptronv3 driver).
@@ -414,7 +410,7 @@ std::string probe_ioptron_network_host(const std::string& host, int tcp_port) {
     return probe_ioptron_network(host, tcp_port, 2500);
 }
 
-std::vector<iOptronPortInfo> enumerate_ioptron_ports() {
+std::vector<iOptronPortInfo> enumerate_ioptron_ports(const catalog::AttachedDeviceRoots& roots) {
     if (const auto& enumerate = scan_hooks().enumerate_ports) return enumerate();
     std::vector<iOptronPortInfo> results;
 
@@ -422,9 +418,8 @@ std::vector<iOptronPortInfo> enumerate_ioptron_ports() {
     // pass below never re-opens a port the by-id pass already tried.
     std::unordered_set<std::string> probed;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+    if (alpacacore::util::path_exists(roots.serial_by_id)) {
+        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
             const std::string& name = sym.name;
 
             bool is_candidate =
@@ -472,14 +467,14 @@ std::vector<iOptronPortInfo> enumerate_ioptron_ports() {
     // resolved canonical path so a port already tried via by-id isn't opened
     // a second time.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        const std::filesystem::path port = roots.dev / ("ttyUSB" + std::to_string(i));
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code canon_ec;
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_ioptron_candidate(resolved)) continue;
+        if (!raw_port_looks_like_ioptron_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         if (skip_or_count_held_port(resolved, "", results)) continue;
 
@@ -517,8 +512,16 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
     if (const auto& enumerate = scan_hooks().enumerate_hosts) return enumerate();
     std::vector<iOptronNetworkHostInfo> results;
 
-    static constexpr int PROBE_PORTS[] = {8899, 4030};
-    static constexpr int NUM_PROBE_PORTS = 2;
+    const iOptronScanHooks& hooks = scan_hooks();
+    std::vector<std::pair<std::string, int>> known_addresses;
+    if (hooks.known_addresses) {
+        known_addresses = *hooks.known_addresses;
+    } else {
+        for (const auto& addr : KNOWN_IOPTRON_ADDRESSES) known_addresses.emplace_back(addr.host, addr.port);
+    }
+    const std::vector<int> PROBE_PORTS = hooks.probe_ports ? *hooks.probe_ports : std::vector<int>{8899, 4030};
+    const std::size_t NUM_PROBE_PORTS = PROBE_PORTS.size();
+    const std::string route_table = hooks.route_table.empty() ? "/proc/net/route" : hooks.route_table;
     static constexpr int CONNECT_BATCH_SIZE = 256;
     static constexpr int CONNECT_TIMEOUT_MS = 1200;
     static constexpr int PROBE_TIMEOUT_MS = 2500;
@@ -533,9 +536,9 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
     {
         struct PendingConnect { int fd; std::string host; int port; };
         std::vector<PendingConnect> pending;
-        pending.reserve(sizeof(KNOWN_IOPTRON_ADDRESSES) / sizeof(KNOWN_IOPTRON_ADDRESSES[0]));
+        pending.reserve(known_addresses.size());
 
-        for (const auto& addr : KNOWN_IOPTRON_ADDRESSES) {
+        for (const auto& [host, port] : known_addresses) {
             int fd = socket(AF_INET, SOCK_STREAM, 0);
             if (fd < 0) {
                 continue;
@@ -552,12 +555,12 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
             sockaddr_in sin{};
             std::memset(&sin, 0, sizeof(sin));
             sin.sin_family = AF_INET;
-            sin.sin_port = htons(static_cast<uint16_t>(addr.port));
-            inet_pton(AF_INET, addr.host, &sin.sin_addr);
+            sin.sin_port = htons(static_cast<uint16_t>(port));
+            inet_pton(AF_INET, host.c_str(), &sin.sin_addr);
 
             int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&sin), sizeof(sin));
             if (rc == 0 || errno == EINPROGRESS) {
-                pending.push_back({fd, addr.host, addr.port});
+                pending.push_back({fd, host, port});
             } else {
                 close(fd);
             }
@@ -601,7 +604,7 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
     ALPACA_LOG_INFO("iOptron", "Network discovery: scanning local subnets for additional mounts...");
 
     // --- Phase 2: Enumerate local subnets and scan ---
-    auto subnets = get_local_subnets();
+    auto subnets = hooks.local_subnets ? hooks.local_subnets() : get_local_subnets();
     if (subnets.empty()) {
         ALPACA_LOG_INFO("iOptron", "Network discovery: no local network interfaces found");
         return results;
@@ -625,7 +628,7 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
                         " (" + std::to_string(host_bits > 1 ? host_bits - 1 : 0) + " scannable hosts)");
 
         // Try the gateway address first — on mount WiFi networks, the mount IS the gateway
-        uint32_t gw = get_interface_gateway(subnet.iface_name);
+        uint32_t gw = get_interface_gateway(subnet.iface_name, route_table);
         if (gw != 0 && gw != subnet.self) {
             struct in_addr gw_addr{};
             gw_addr.s_addr = htonl(gw);
@@ -809,8 +812,8 @@ int64_t parse_int64_field(const std::string& text, const char* context) {
     try {
         std::size_t consumed = 0;
         int64_t value = std::stoll(text, &consumed);
-        if (consumed == 0) {
-            throw std::invalid_argument("empty");
+        if (consumed != text.size()) {
+            throw std::invalid_argument("unexpected trailing byte");
         }
         return value;
     } catch (const std::exception&) {
@@ -1130,12 +1133,7 @@ private:
                         "connect_serial() called with port: [" + port_path + "], baud: " + std::to_string(baud_rate));
         // Linux/macOS serial port
         ALPACA_LOG_INFO("iOptron", "Opening serial port: [" + port_path + "]");
-        
-        // Validate port_path is not empty
-        if (port_path.empty()) {
-            ALPACA_LOG_ERROR("iOptron", "Port path is empty!");
-            return false;
-        }
+        // connect(), the only caller, has refused an empty port_path already.
 
         // Set baud rate
         speed_t speed = B9600;
@@ -1491,7 +1489,8 @@ MountInfo iOptronProtocolWrapper::get_mount_info() {
                             response == "0069" || response == "0071" ||
                             response == "0072" || response == "0121" ||
                             response == "0122");
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        ALPACA_LOG_DEBUG("iOptron", "Mount info unavailable: " + std::string(e.what()));
     }
     return info;
 }
@@ -1921,18 +1920,6 @@ void iOptronProtocolWrapper::set_tracking_rate(int rate) {
     send_command_blind(cmd.str());
 }
 
-double iOptronProtocolWrapper::get_custom_tracking_rate() {
-    std::string response = send_command(":GTR");
-    if (response.length() < 5) {
-        throw AlpacaException("Invalid custom tracking rate response");
-    }
-    
-    // Response is nnnnn# representing n.nnnn × sidereal
-    // e.g., "10000" = 1.0000, "12000" = 1.2000
-    int value = static_cast<int>(parse_int64_field(response, ":GTR rate"));
-    return value / 10000.0;
-}
-
 void iOptronProtocolWrapper::set_custom_tracking_rate(double rate_multiplier) {
     if (rate_multiplier < 0.1000 || rate_multiplier > 1.9000) {
         throw AlpacaException("Custom tracking rate must be 0.1000 to 1.9000");
@@ -1948,11 +1935,11 @@ void iOptronProtocolWrapper::set_custom_tracking_rate(double rate_multiplier) {
 
 // Guiding rate commands
 std::pair<double, double> iOptronProtocolWrapper::get_guide_rates() {
-    std::string response = send_command(":AG");
-    if (response.length() < 4) {
+    const std::string response = send_command(":AG");
+    if (response.size() != 4 || response.find_first_not_of("0123456789") != std::string::npos) {
         throw AlpacaException("Invalid guide rate response");
     }
-    
+
     // Response is nnnn#: first 2 digits = RA rate (0.nn), last 2 = Dec rate (0.nn)
     std::string ra_str = response.substr(0, 2);
     std::string dec_str = response.substr(2, 2);

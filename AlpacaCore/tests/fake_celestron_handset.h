@@ -345,6 +345,8 @@ private:
         switch (op) {
             case 0xFE:  // GET_VER: chr(major) chr(minor) '#'
                 return device == 0x32 ? std::string("\x01\x00#", 3) : std::string("\x00\x00#", 3);
+            case 0x01:  // MC_GET_POSITION: the axis's 24 bits of the position reply, big-endian, '#'
+                return mc_position(device) + "#";
             case 0x0B:  // MC_LEVEL_START: ack
                 level_start_count.fetch_add(1);
                 if (reject_level_start.load()) return "";
@@ -373,6 +375,22 @@ private:
             default:
                 return std::string("\xFF#");  // unknown command: one garbage byte before the '#'
         }
+    }
+
+    // The RA (0x10) or Dec (0x11) motor's three position bytes: the first six hex digits of that axis's field in
+    // the e reply (set_position() and a landed GOTO move it). The scripted default only: ConformU mode never
+    // answers it.
+    std::string mc_position(unsigned char device) {
+        std::string pair;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pair = position_.empty() ? landing_.position() : position_;
+        }
+        const std::size_t comma = pair.find(',');
+        const std::string field = device == 0x10 ? pair.substr(0, 6) : pair.substr(comma + 1, 6);
+        const unsigned long value = std::stoul(field, nullptr, 16);
+        return std::string{static_cast<char>((value >> 16) & 0xFF), static_cast<char>((value >> 8) & 0xFF),
+                           static_cast<char>(value & 0xFF)};
     }
 
     std::string answer(const std::string& chunk) {

@@ -154,6 +154,7 @@ public:
         streaming_ = false;
         open_ = false;
         ++closes;
+        if (throw_from.count("close") != 0) fail("close failed (scripted)");
     }
 
     void set_control(int handle, Control control, std::int32_t value) override {

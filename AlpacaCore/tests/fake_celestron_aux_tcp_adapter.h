@@ -70,15 +70,17 @@ namespace alpacacore::test {
 class FakeCelestronAuxTcpAdapter {
 public:
     enum class Fault {
-        Drop,           ///< take the request and lose it: never executed, never answered (the adapter TCP-acks it)
-        DropReply,      ///< execute the request, never answer it (the request reached the bus; the reply was lost)
-        BadChecksum,    ///< answer with a corrupted checksum byte
-        Debris,         ///< send the collision-debris byte 0xac just before the reply
-        HoldUntilNext,  ///< hold the reply until the next request, then send both replies in one segment (late reply)
-        Split,          ///< send the reply in two TCP segments 30 ms apart
-        Close,          ///< close the connection (FIN) instead of answering
-        Reset,          ///< reset the connection (RST) instead of answering
-        Late,           ///< answer late: 250 ms, or set_late_delay()
+        Drop,            ///< take the request and lose it: never executed, never answered (the adapter TCP-acks it)
+        DropReply,       ///< execute the request, never answer it (the request reached the bus; the reply was lost)
+        BadChecksum,     ///< answer with a corrupted checksum byte
+        Debris,          ///< send the collision-debris byte 0xac just before the reply
+        HoldUntilNext,   ///< hold the reply until the next request, then send both replies in one segment (late reply)
+        Split,           ///< send the reply in two TCP segments 30 ms apart
+        Close,           ///< close the connection (FIN) instead of answering
+        Reset,           ///< reset the connection (RST) instead of answering
+        Late,            ///< answer late: 250 ms, or set_late_delay()
+        ReplyThenClose,  ///< answer, then close the connection (FIN) with the client idle
+        ReplyThenReset,  ///< answer, then reset the connection (RST) with the client idle
     };
 
     FakeCelestronAuxTcpAdapter() {
@@ -220,6 +222,12 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         muted_ = muted;
     }
+    /// Closes every connection (FIN) as soon as it is accepted, before the startup backlog: the client's connect
+    /// meets it while it drains the backlog.
+    void set_close_on_accept(bool close) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        close_on_accept_ = close;
+    }
     /// Applies `fault` to the `nth` (1-based) request to (`destination`, `command`), counted over all connections.
     void script(std::uint8_t destination, std::uint8_t command, int nth, Fault fault) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -285,6 +293,7 @@ private:
         std::chrono::milliseconds backlog_delay{};
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (close_on_accept_) return;
             backlog = backlog_;
             backlog_delay = backlog_delay_;
         }
@@ -419,7 +428,8 @@ private:
         }
         out.insert(out.end(), reply.begin(), reply.end());
         send_bytes(fd, out);
-        return true;
+        if (fault == Fault::ReplyThenReset) abort_connection(fd);
+        return fault != Fault::ReplyThenClose && fault != Fault::ReplyThenReset;
     }
 
     static constexpr std::uint32_t kCountMask = 0xffffff;  // 24-bit encoder counts
@@ -595,6 +605,7 @@ private:
     Burst burst_;
     bool echo_ = false;
     bool foreign_ = false;
+    bool close_on_accept_ = false;
     bool muted_ = false;
     std::vector<std::uint8_t> backlog_;
     std::chrono::milliseconds backlog_delay_{0};

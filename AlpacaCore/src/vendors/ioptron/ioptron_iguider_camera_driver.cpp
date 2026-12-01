@@ -172,6 +172,10 @@ public:
           configured_path_(std::move(device_path)),
           stream_("iGuider stream", stream_generation_, clock) {}
 
+    void set_stream_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        stream_.set_spawn_for_testing(std::move(spawn));
+    }
+
     ~IGuiderCameraDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: MUST be
         // first, before members the task touches are destroyed (base contract).
@@ -909,6 +913,11 @@ std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std
 std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std::string& device_path,
                                                     IGuiderV4L2& v4l2, util::TaskClock& clock) {
     return std::make_unique<IGuiderCameraDriver>(device_number, device_path, v4l2, clock);
+}
+
+void set_iguider_stream_spawn_for_testing(CameraDriver& camera,
+                                          std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<IGuiderCameraDriver&>(camera).set_stream_spawn_for_testing(std::move(spawn));
 }
 
 }  // namespace alpacacore::vendor::ioptron

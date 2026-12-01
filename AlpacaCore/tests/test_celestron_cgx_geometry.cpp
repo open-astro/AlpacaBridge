@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -44,6 +45,12 @@ TEST_CASE("Celestron CGX geometry - chooses shortest signed encoder delta across
     CHECK(signed_cgx_encoder_delta(0x800000U, 0x000000U) == -0x800000);
 }
 
+TEST_CASE("Celestron CGX geometry - refuses non-finite encoder angles", "[celestron][cgx][geometry][unit]") {
+    using alpacacore::vendor::celestron::encode_cgx_encoder_degrees;
+    CHECK_THROWS_AS(encode_cgx_encoder_degrees(std::numeric_limits<double>::quiet_NaN()), std::invalid_argument);
+    CHECK_THROWS_AS(encode_cgx_encoder_degrees(std::numeric_limits<double>::infinity()), std::invalid_argument);
+}
+
 TEST_CASE("Celestron CGX geometry - computes local apparent sidereal time east and west of Greenwich",
           "[celestron][cgx][geometry][unit]") {
     using alpacacore::vendor::celestron::cgx_local_sidereal_time_hours;
@@ -52,6 +59,16 @@ TEST_CASE("Celestron CGX geometry - computes local apparent sidereal time east a
     ALPACA_REQUIRE_APPROX(cgx_local_sidereal_time_hours(j2000, 0.0), 18.69713616);
     ALPACA_REQUIRE_APPROX(cgx_local_sidereal_time_hours(j2000, 90.0), 0.69713616);
     ALPACA_REQUIRE_APPROX(cgx_local_sidereal_time_hours(j2000, -90.0), 12.69713616);
+}
+
+TEST_CASE("Celestron CGX geometry - refuses invalid longitude when computing sidereal time",
+          "[celestron][cgx][geometry][unit]") {
+    using alpacacore::vendor::celestron::cgx_local_sidereal_time_hours;
+    const auto utc = std::chrono::system_clock::time_point{};
+    CHECK_THROWS_AS(cgx_local_sidereal_time_hours(utc, -180.1), std::invalid_argument);
+    CHECK_THROWS_AS(cgx_local_sidereal_time_hours(utc, 180.1), std::invalid_argument);
+    CHECK_THROWS_AS(cgx_local_sidereal_time_hours(utc, std::numeric_limits<double>::quiet_NaN()),
+                    std::invalid_argument);
 }
 
 TEST_CASE("Celestron CGX geometry - maps northern normal and beyond-pole encoder states",
@@ -179,6 +196,35 @@ TEST_CASE("Celestron CGX geometry - rejects invalid sky coordinates and encoder 
     CHECK_THROWS_AS(cgx_sky_position_to_encoders(0.0, 90.1, 0.0, CgxHemisphere::South, CgxPointingSide::BeyondPole),
                     std::invalid_argument);
     CHECK_THROWS_AS(cgx_encoder_position_to_sky(0x1000000U, 0, 0.0, CgxHemisphere::North), std::invalid_argument);
+}
+
+TEST_CASE("Celestron CGX geometry - refuses an unknown hemisphere", "[celestron][cgx][geometry][unit]") {
+    using alpacacore::vendor::celestron::cgx_encoder_position_to_sky;
+    using alpacacore::vendor::celestron::CgxHemisphere;
+    CHECK_THROWS_AS(cgx_encoder_position_to_sky(0x400000U, 0x400000U, 6.0, static_cast<CgxHemisphere>(2)),
+                    std::invalid_argument);
+}
+
+TEST_CASE("Celestron CGX geometry - refuses non-finite sidereal time when decoding encoders",
+          "[celestron][cgx][geometry][unit]") {
+    using alpacacore::vendor::celestron::cgx_encoder_position_to_sky;
+    using alpacacore::vendor::celestron::CgxHemisphere;
+    CHECK_THROWS_AS(cgx_encoder_position_to_sky(0x400000U, 0x400000U, std::numeric_limits<double>::infinity(),
+                                                CgxHemisphere::North),
+                    std::invalid_argument);
+}
+
+TEST_CASE("Celestron CGX geometry - refuses invalid site and altitude floor before checking a target",
+          "[celestron][cgx][geometry][unit]") {
+    using alpacacore::vendor::celestron::cgx_encoder_target_refusal;
+    using alpacacore::vendor::celestron::CgxHemisphere;
+    using alpacacore::vendor::celestron::CgxPointingSide;
+    CHECK_THROWS_AS(
+        cgx_encoder_target_refusal(0x400000U, 0x400000U, CgxHemisphere::North, CgxPointingSide::Normal, 90.1),
+        std::invalid_argument);
+    CHECK_THROWS_AS(cgx_encoder_target_refusal(0x400000U, 0x400000U, CgxHemisphere::North, CgxPointingSide::Normal,
+                                               45.0, std::numeric_limits<double>::quiet_NaN()),
+                    std::invalid_argument);
 }
 
 TEST_CASE("Celestron CGX geometry - the pose guard refuses targets below the horizon or past a side's limits",

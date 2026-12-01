@@ -142,14 +142,14 @@ namespace {
 // fallback to Prolific PL2303-class adapters. The iOptron mount and the
 // iEAF/iAFS focusers enumerate the same way; the :DeviceInfo# model code
 // is what tells an iEFW apart from them.
-bool raw_port_looks_like_iefw_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_iefw_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
     if (!descriptor) return false;
     return alpacacore::util::usb_tty_descriptor_matches(*descriptor, iefw_usb_tokens());
 }
 }  // namespace
 
-std::vector<IefwPortInfo> enumerate_iefw_ports() {
+std::vector<IefwPortInfo> enumerate_iefw_ports(const catalog::AttachedDeviceRoots& roots) {
     std::vector<IefwPortInfo> results;
 
     std::set<std::string> probed;
@@ -178,9 +178,8 @@ std::vector<IefwPortInfo> enumerate_iefw_ports() {
         }
     };
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+    if (alpacacore::util::path_exists(roots.serial_by_id)) {
+        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
             const std::string& name = sym.name;
             bool is_candidate =
                 (name.find("Prolific") != std::string::npos) || (name.find("PL2303") != std::string::npos) ||
@@ -199,14 +198,14 @@ std::vector<IefwPortInfo> enumerate_iefw_ports() {
     // Always also probe raw /dev/ttyUSB* nodes: generic Prolific adapters with
     // no per-device serial number collide in udev's by-id naming.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        const std::filesystem::path port = roots.dev / ("ttyUSB" + std::to_string(i));
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code canon_ec;
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_iefw_candidate(resolved)) continue;
+        if (!raw_port_looks_like_iefw_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         add_candidate(resolved, "");
     }

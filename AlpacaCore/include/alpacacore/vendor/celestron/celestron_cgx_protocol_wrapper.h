@@ -25,6 +25,13 @@
 
 namespace alpacacore::vendor::celestron {
 
+namespace detail {
+
+// A deadline that has passed uses a nonblocking poll. A positive fraction of a millisecond can still wait.
+int cgx_poll_timeout_ms(std::chrono::steady_clock::duration remaining);
+
+}  // namespace detail
+
 enum class CgxAxis : std::uint8_t { RightAscension = 0x10, Declination = 0x11 };
 
 /// Line rate of a direct AUX serial link: 115200 for the CGX/CGX-L mount, 9600
