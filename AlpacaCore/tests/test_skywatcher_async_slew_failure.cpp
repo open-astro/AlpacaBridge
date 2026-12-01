@@ -1688,37 +1688,70 @@ TEST_CASE("SkyWatcher async - a MoveAxis stop whose rest check cannot start ends
     driver->set_connected(false);
 }
 
-// #2889: a motion-limit guard the slot cannot start is logged as an error; the tracking start that asked for it
-// stands.
-TEST_CASE("SkyWatcher async - a motion-limit guard that cannot start is logged", "[skywatcher][async][limits]") {
-    alpacacore::test::FakeTaskClock clock;
-    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
-    REQUIRE(mount.ok());
+namespace {
+
+std::thread refuse_guard_thread(std::function<void()>) {
+    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+}
+
+std::unique_ptr<alpacacore::TelescopeDriver> limited_driver(const FakeSkyWatcherMount& mount) {
     alpacacore::util::MotionLimits limits;
     limits.min_altitude_deg = 0.0;
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, limits, clock);
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, limits);
     driver->set_connected(true);
+    return driver;
+}
+
+}  // namespace
+
+// #2889, open-astro#3011: with limits enabled, a motion no limit guard can watch is stopped and refused, and Slewing
+// keeps the error, instead of running with the limits unenforced.
+TEST_CASE("SkyWatcher async - Tracking on whose limit guard cannot start is stopped and refused",
+          "[skywatcher][async][limits]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = limited_driver(mount);
     REQUIRE(driver->get_connected());
-    sw::set_limit_guard_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
-    std::mutex logged_mutex;
-    std::vector<std::string> errors;
-    {
-        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
-                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
-                                               if (level != alpacacore::logging::LogLevel::Error) return;
-                                               std::lock_guard<std::mutex> lock(logged_mutex);
-                                               errors.emplace_back(message);
-                                           });
-        driver->set_tracking(true);
-    }
-    CHECK(driver->get_tracking());
-    std::lock_guard<std::mutex> lock(logged_mutex);
-    REQUIRE(errors.size() == 1);
-    CHECK(errors[0].find("Motion limit guard did not start: ") == 0);
-    CHECK(errors[0].find("could not start a background thread") != std::string::npos);
-    sw::set_limit_guard_spawn_for_testing(*driver, nullptr);
+    sw::set_limit_guard_spawn_for_testing(*driver, refuse_guard_thread);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_tracking(true); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("Motion limit guard did not start: ") == 0);
+    CHECK(message.find("could not start a background thread") != std::string::npos);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK(read_slewing(*driver) == SlewingRead::Threw);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a MoveAxis whose limit guard cannot start is stopped and refused",
+          "[skywatcher][async][limits]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = limited_driver(mount);
+    REQUIRE(driver->get_connected());
+    sw::set_limit_guard_spawn_for_testing(*driver, refuse_guard_thread);
+    CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, 1.0); }) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(read_slewing(*driver) == SlewingRead::Threw);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - an AbortSlew whose restored tracking has no limit guard stops it and throws",
+          "[skywatcher][async][limits]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = limited_driver(mount);
+    REQUIRE(driver->get_connected());
+    driver->set_tracking(true);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    sw::set_limit_guard_spawn_for_testing(*driver, refuse_guard_thread);
+    CHECK(alpacacore::test::error_code_of([&] { driver->abort_slew(); }) == alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
     driver->set_connected(false);
 }
 
@@ -1827,31 +1860,28 @@ std::thread refuse_thread(std::function<void()>) {
 
 }  // namespace
 
-// #2889: a status poll the slot cannot start at connect is logged as an error; the connect itself stands.
-TEST_CASE("SkyWatcher async - a status poll that cannot start is logged", "[skywatcher][async]") {
+// #2889, open-astro#3011: the status poll is the only silence detector while idle; a connect that cannot start it
+// fails and closes the link.
+TEST_CASE("SkyWatcher async - a connect whose status poll cannot start fails", "[skywatcher][async]") {
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, {}, clock);
-    sw::set_status_poll_spawn_for_testing(*driver, refuse_thread);
-    std::mutex logged_mutex;
-    std::vector<std::string> errors;
-    {
-        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
-                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
-                                               if (level != alpacacore::logging::LogLevel::Error) return;
-                                               std::lock_guard<std::mutex> lock(logged_mutex);
-                                               errors.emplace_back(message);
-                                           });
-        driver->set_connected(true);
-    }
+    bool refused = false;  // one-shot: the reconnect below gets its poll
+    sw::set_status_poll_spawn_for_testing(*driver, [&refused](std::function<void()> body) {
+        if (!refused) {
+            refused = true;
+            return refuse_thread(std::move(body));
+        }
+        return std::thread(std::move(body));
+    });
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("Status poll did not start: ") == 0);
+    CHECK_FALSE(driver->get_connected());
+    driver->set_connected(true);
     CHECK(driver->get_connected());
-    {
-        std::lock_guard<std::mutex> lock(logged_mutex);
-        REQUIRE(errors.size() == 1);
-        CHECK(errors[0].find("Status poll did not start: ") == 0);
-    }
-    sw::set_status_poll_spawn_for_testing(*driver, nullptr);
     driver->set_connected(false);
 }
 
