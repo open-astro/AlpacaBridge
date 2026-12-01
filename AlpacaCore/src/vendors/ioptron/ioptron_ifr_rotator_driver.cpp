@@ -283,7 +283,12 @@ public:
                 try {
                     ack = link->rotator_sync(wrap(360.0 - target));
                 } catch (...) {
-                    restore_reverse(*link);
+                    try {
+                        restore_reverse(*link);
+                    } catch (const AlpacaException& ex) {
+                        ALPACA_LOG_ERROR("iOptron", std::string("iFR rotator: Reverse restore failed after Sync: ") +
+                                                       ex.what());
+                    }
                     throw;
                 }
                 restore_reverse(*link);
