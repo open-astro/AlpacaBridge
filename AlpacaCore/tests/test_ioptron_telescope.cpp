@@ -4001,6 +4001,13 @@ TEST_CASE("iOptron Telescope Driver - connected site and pointing getters read t
     // ":RTn#" is sent blind (its ack is drained for at most 50 ms), so the count is read only after the ":GLS"
     // refill above: the fake answers in wire order, so the write was recorded before that reply went out.
     CHECK(mount.count(":RT1#") == 1);
+    CHECK(mount.count(":RR") == 0);  // the lunar rate sends no custom multiplier
+    driver->set_tracking_rate(4);
+    CHECK(driver->get_tracking_rate() == 4);
+    advance_polling(clock, std::chrono::seconds(3));
+    CHECK(driver->get_tracking_rate() == 4);
+    CHECK(mount.count(":RT4#") == 1);
+    CHECK(mount.count(":RR10000#") == 1);  // 1.0000 times sidereal for the custom rate
     driver->set_connected(false);
 }
 
@@ -4415,6 +4422,26 @@ TEST_CASE("iOptron mount wrapper - a position reply of the wrong shape is refuse
     CHECK_THROWS_AS((void)protocol.get_position(), alpacacore::AlpacaException);
     mount.set_position_reply("");
     CHECK_NOTHROW((void)protocol.get_position());
+    protocol.disconnect();
+}
+
+TEST_CASE("iOptron mount wrapper rejects a guide-rate field containing trailing junk",
+          "[ioptron][telescope][unit][fake]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    auto& protocol = io::iOptronProtocolWrapper::instance();
+    REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
+
+    mount.set_guide_rate_reply("5x70#");
+    CHECK_THROWS_AS((void)protocol.get_guide_rates(), alpacacore::AlpacaException);
+    mount.set_guide_rate_reply("507x#");
+    CHECK_THROWS_AS((void)protocol.get_guide_rates(), alpacacore::AlpacaException);
+    mount.set_guide_rate_reply("5070x#");
+    CHECK_THROWS_AS((void)protocol.get_guide_rates(), alpacacore::AlpacaException);
+    mount.set_guide_rate_reply("5070#");
+    const auto rates = protocol.get_guide_rates();
+    CHECK(rates.first == Catch::Approx(0.50));
+    CHECK(rates.second == Catch::Approx(0.70));
     protocol.disconnect();
 }
 
@@ -6062,6 +6089,8 @@ TEST_CASE("iOptron CommandString still answers a read", "[ioptron][telescope][un
     CHECK(mount.count(":GLS#") == reads_before + 1);
     // :GLS# is sign, 8 + 8 digits of longitude and latitude, then the status digits and '#'.
     CHECK(reply.size() >= 20);
+    CHECK(driver->command_string(":GLS#", false) == reply);
+    CHECK(mount.count(":GLS#") == reads_before + 2);
     driver->set_connected(false);
 }
 

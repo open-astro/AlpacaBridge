@@ -928,18 +928,13 @@ public:
         return wire().send_command(checked) == "1";
     }
     
-    std::string command_string(std::string_view command, bool raw) override {
+    std::string command_string(std::string_view command, bool /*raw*/) override {
         StateLock lock(lock_gate_);
         check_connected();
         const std::string checked = util::checked_raw_command(
             util::RawCommandProtocol::Ioptron, util::kCommandStringMember, command, allow_raw_motion_commands());
 
-        const Wire protocol = wire();
-        if (raw) {
-            return protocol.send_command(checked);
-        } else {
-            return protocol.send_command(checked);
-        }
+        return wire().send_command(checked);
     }
     
     // TelescopeDriver interface
