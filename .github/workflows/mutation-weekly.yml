@@ -1,0 +1,126 @@
+# Runs Mull mutation testing on each driver that has a baseline, once a week
+# (issue #2959). Mull mutates one driver's sources, runs the whole test binary
+# against each mutant and writes which mutants no test killed.
+# scripts/mutation_survivors.py compares those survivors with the driver's
+# triaged baseline in scripts/mutation_baselines/ and fails the job only on a
+# new survivor; scheduled-failure.yml then opens one tracked issue and closes
+# it on the next green run. docs/development.md ("Mutation testing with Mull")
+# says how to read a failure, add a driver and prune a baseline.
+#
+# Not a pull_request check: one driver takes about half an hour on the arm64
+# runner, and an equivalent mutant needs a person to triage it.
+#
+# A matrix row is one driver: `vendor` is the source directory under
+# AlpacaCore/src/vendors/ and the baseline's file name, `option` the CMake
+# ALPACACORE_ENABLE_ suffix, `packages` its extra build libraries.
+
+name: Mutation testing (weekly)
+
+on:
+  schedule:
+    - cron: "17 3 * * 6"   # Saturday, clear of the Monday scheduled workflows
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: mutation-weekly
+  cancel-in-progress: false
+
+jobs:
+  mull:
+    name: Mull on ${{ matrix.vendor }}
+    if: github.repository == 'open-astro/AlpacaBridge'
+    runs-on: ubuntu-24.04-arm
+    # Estimated at about 40 minutes for WeeWX on the runner's 4 cores (16
+    # minutes on 10 x86_64 workers); the bound leaves room for slow runners
+    # and mutants that hit Mull's 30 s timeout. Measure it on the first run.
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - vendor: weewx
+            option: WEEWX
+            packages: ""
+          - vendor: astroasis
+            option: ASTROASIS
+            packages: libhidapi-dev
+    env:
+      MULL_VERSION: "0.39.1"
+      # The signing key of the Mull project's Cloudsmith repository.
+      MULL_KEY_FPR: 6975C1E8A078A727081F4B7541DB35380DE6BD6F
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install clang 18, Mull and the build dependencies
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          curl -1sSfL https://dl.cloudsmith.io/public/mull-project/mull-stable/gpg.key -o mull.key
+          fpr=$(gpg --show-keys --with-colons mull.key | awk -F: '$1 == "fpr" {print $10; exit}')
+          if [ "${fpr}" != "${MULL_KEY_FPR}" ]; then
+            echo "::error::Mull repository key fingerprint is ${fpr}, expected ${MULL_KEY_FPR}"
+            exit 1
+          fi
+          sudo gpg --dearmor -o /usr/share/keyrings/mull-stable.gpg mull.key
+          echo 'deb [signed-by=/usr/share/keyrings/mull-stable.gpg] https://dl.cloudsmith.io/public/mull-project/mull-stable/deb/ubuntu noble main' \
+            | sudo tee /etc/apt/sources.list.d/mull.list
+          sudo apt-get update
+          # shellcheck disable=SC2086 # PACKAGES is a word list
+          sudo apt-get install -y --no-install-recommends \
+            "mull=${MULL_VERSION}" "mull-18=${MULL_VERSION}" clang-18 \
+            cmake ninja-build pkg-config catch2 \
+            libusb-1.0-0-dev libudev-dev libsystemd-dev libgpiod-dev \
+            nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev ${PACKAGES}
+
+      - name: Build the test binary with the Mull plugin
+        env:
+          VENDOR: ${{ matrix.vendor }}
+          OPTION: ${{ matrix.option }}
+        # MULL_CONFIG is read at build time: the plugin mutates only the
+        # driver's sources. The -Wno-error flags: clang 18 with the other
+        # vendors off flags unused constants under -Werror.
+        run: |
+          printf 'mutators: [cxx_all]\nincludePaths: ["vendors/%s/"]\ntimeout: 30000\n' "${VENDOR}" > "${RUNNER_TEMP}/mull.yml"
+          export MULL_CONFIG="${RUNNER_TEMP}/mull.yml"
+          CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "-DALPACACORE_ENABLE_${OPTION}=ON" \
+            -DALPACACORE_BUILD_TESTS=ON \
+            "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
+          ninja -C AlpacaCore/build-mull alpacacore_tests
+
+      - name: Run Mull
+        env:
+          VENDOR: ${{ matrix.vendor }}
+        # The whole binary, not the vendor's tag: catalog and stress cases kill
+        # its mutants too. --allow-surviving: the compare step decides.
+        working-directory: AlpacaCore/build-mull/tests
+        run: |
+          mull-runner-18 --workers "$(nproc)" --allow-surviving \
+            --reporters IDE --reporters Elements \
+            --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${VENDOR}" \
+            ./alpacacore_tests
+
+      - name: Upload the Mull report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: mull-report-${{ matrix.vendor }}
+          path: mull-report/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Compare the survivors with the baseline
+        env:
+          VENDOR: ${{ matrix.vendor }}
+        # pipefail: the default `bash -e` would let tee hide the script's exit code.
+        run: |
+          set -o pipefail
+          python3 -I scripts/mutation_survivors.py --report "mull-report/${VENDOR}.json" \
+            --baseline "scripts/mutation_baselines/${VENDOR}.json" | tee -a "${GITHUB_STEP_SUMMARY}"

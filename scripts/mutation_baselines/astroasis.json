@@ -1,0 +1,138 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_catalog.cpp",
+    "at": 41,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(factory));",
+    "classification": "misreport",
+    "reason": "catalog registration: the same edit by hand fails 3 Builtin catalog cases (#2959 trial)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_catalog.cpp",
+    "at": 44,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_hid_lister(DeviceKey{\"astroasis\", DeviceType::Focuser}, [] {",
+    "classification": "misreport",
+    "reason": "HID lister naming: the same edit by hand fails the Astroasis catalog HID lister case (#2959 trial)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_catalog.cpp",
+    "at": 47,
+    "mutator": "cxx_remove_void_call",
+    "line": "found.push_back({port.hid_path, \"Astroasis Oasis Focuser\"});",
+    "classification": "misreport",
+    "reason": "HID lister naming: the same edit by hand fails the Astroasis catalog HID lister case (#2959 trial)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
+    "at": 66,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "deleting shutdown_connection() aborts the contract sweep and #1757 cases with std::terminate (#2959 trial)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
+    "at": 70,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "with connected_ false the forced branch finds nothing to tear down"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
+    "at": 120,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "classification": "equivalent",
+    "reason": "with connected_ false the forced branch finds nothing to tear down"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
+    "at": 126,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected ? live : !connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "with connected_ false the forced branch finds nothing to tear down"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
+    "at": 131,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "with connected_ false the forced branch finds nothing to tear down"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
+    "at": 166,
+    "mutator": "cxx_remove_void_call",
+    "line": "max_step_.store(0);",
+    "classification": "equivalent",
+    "reason": "max_step_ is read only behind ensure_connected(), and the next connect overwrites it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
+    "at": 186,
+    "mutator": "cxx_remove_void_call",
+    "line": "max_step_.store(0);",
+    "classification": "equivalent",
+    "reason": "max_step_ is read only behind ensure_connected(), and the next connect overwrites it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
+    "at": 270,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (position < 0) {",
+    "classification": "equivalent",
+    "reason": "at the bound the clamp assigns the value it already has"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp",
+    "at": 272,
+    "mutator": "cxx_gt_to_ge",
+    "line": "} else if (position > max_step) {",
+    "classification": "equivalent",
+    "reason": "at the bound the clamp assigns the value it already has"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_protocol_wrapper.cpp",
+    "at": 112,
+    "mutator": "cxx_ge_to_gt",
+    "line": "const double rounded = t_celsius + (t_celsius >= 0.0 ? 0.004999999888241291 : -0.004999999888241291);",
+    "classification": "equivalent",
+    "reason": "differs only at exactly 0.0 C, which rounds to 0 either way"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_protocol_wrapper.cpp",
+    "at": 125,
+    "mutator": "cxx_remove_void_call",
+    "line": "~HidapiTransport() override { close(); }",
+    "classification": "equivalent",
+    "reason": "~Impl has already closed the handle, so the destructor's close finds none"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_protocol_wrapper.cpp",
+    "at": 166,
+    "mutator": "cxx_remove_void_call",
+    "line": "~Impl() { disconnect(); }",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'destroying a connected driver whose close throws does not throw' (#2959 trial)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_protocol_wrapper.cpp",
+    "at": 330,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (payload != nullptr && payload_len > 0) {",
+    "classification": "equivalent",
+    "reason": "a non-null payload of length 0 copies nothing"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/astroasis/astroasis_schema.cpp",
+    "at": 31,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "classification": "misreport",
+    "reason": "schema registration: the same edit by hand fails 4 catalog cases (#2959 trial)"
+  }
+]
