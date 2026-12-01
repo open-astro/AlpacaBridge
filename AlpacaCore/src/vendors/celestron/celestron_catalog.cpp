@@ -22,6 +22,7 @@
 #include <alpacacore/util/alignment_mode.h>
 #include <alpacacore/vendor/celestron/celestron_aux_beacon.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
+#include <alpacacore/vendor/celestron/celestron_dew_heater_scan.h>
 #include <alpacacore/vendor/celestron/celestron_focuser_driver.h>
 #include <alpacacore/vendor/celestron/celestron_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_telescope_driver.h>
@@ -123,6 +124,8 @@ void register_celestron_factory(DeviceCatalog& catalog) {
     // token list its raw-node scan filter matches, read from the wrapper.
     catalog.add_usb_serial_identity(
         {DeviceKey{"celestron", DeviceType::Telescope}, vendor::celestron::celestron_usb_tokens(), {}});
+    catalog.add_usb_serial_identity(
+        {DeviceKey{"celestron", DeviceType::Switch}, vendor::celestron::celestron_dew_heater_usb_tokens(), {}});
 
     // The CGX form's "Find adapter" button: the SkyPortal adapters beaconing on this host's networks.
     catalog.add_network_adapter_finder("celestron", [] {

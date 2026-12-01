@@ -46,9 +46,10 @@ namespace alpacacore::test {
 // dew point 18.581 C, 75 %; input 11.669 V, 1.587 A. Replies carry source = the request's destination. A set
 // command (0x14, 0x16, 0x17) acks with an empty payload; 0x16 sets auto and the aggression and keeps the level,
 // 0x17 sets manual and the level and keeps the aggression. Unknown commands, malformed set requests and other
-// destinations get no reply, as on the bus. act_as_cgx(true) turns the fake into a CGX mount's USB port: it
-// answers only the motor controllers 0x10 and 0x11 and stays silent at 0xBB and 0x17, so the identity check
-// has something to reject.
+// destinations get no reply, as on the bus; requests() records every well-formed frame, answered or not.
+// act_as_cgx(true) turns the fake into a CGX mount's USB port: it answers only the motor controllers 0x10 and
+// 0x11 and stays silent at 0xBB and 0x17, so the identity check and the auto-detect probe have something to
+// reject.
 // KNOWN PARITY GAPS: power draw follows the level at once (the hardware settles 1 to 2 s later); the draw is
 // level / 255 x 17.6 W in manual and a flat 17.6 W in auto at any aggression (the hardware showed about 17.7 W
 // at aggression 0, and the captured 17.64 W stays until the port is first changed), and only for a port with a
@@ -131,8 +132,9 @@ public:
     // A CGX mount's USB port instead of the controller; see the class comment.
     void act_as_cgx(bool cgx) { cgx_.store(cgx); }
 
-    // One-shot: the next request with this command is held, unanswered and unrecorded, until release_gate(), so a
-    // test can act while the driver waits on that reply. wait_gate_reached() reports when it arrived.
+    // One-shot: the next request with this command is held unanswered until release_gate(), so a test can act while
+    // the driver waits on that reply; it is recorded in requests() when the gate opens. wait_gate_reached() reports
+    // when it arrived.
     void gate_next(std::uint8_t command) {
         std::lock_guard<std::mutex> lock(gate_mutex_);
         gate_command_ = command;
@@ -222,7 +224,12 @@ private:
                 continue;
             }
             buffer.erase(buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(size));
-            if (!answers(request.destination)) continue;
+            // Every well-formed frame is recorded, whatever its destination, so a test sees what a probe sent
+            // to a device that stays silent. An answered request is recorded once its gate (if any) opens.
+            if (!answers(request.destination)) {
+                record(request);
+                continue;
+            }
             hold_at_gate(request.command);
             auto payload = respond(request);
             if (!payload || muted_.load() || take_drop(request.command)) continue;
@@ -244,6 +251,11 @@ private:
         gate_reached_ = true;
         gate_cv_.notify_all();
         while (!gate_open_ && !stop_.load()) gate_cv_.wait_for(lock, std::chrono::milliseconds(20));
+    }
+
+    void record(const alpacacore::vendor::celestron::AuxFrame& request) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        requests_.push_back(request);
     }
 
     bool take_drop(std::uint8_t command) {

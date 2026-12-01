@@ -22,12 +22,15 @@
 
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/async_operation.h>
+#include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/polled_state.h>
+#include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_dew_heater_protocol.h>
+#include <alpacacore/vendor/celestron/celestron_dew_heater_scan.h>
 #include <alpacacore/vendor/celestron/celestron_dew_heater_switch_driver.h>
 #include <alpacacore/version.h>
 
@@ -210,13 +213,9 @@ public:
                 // Stale connection over a lost link: start from a clean driver.
                 teardown_locked();
             }
-            // TODO(auto-detect): an empty or "auto" port is resolved here once auto-detect exists.
-            if (is_auto_port(port_path_)) {
-                throw AlpacaException(
-                    "No serial port configured for the Celestron Smart DewHeater Controller; set portPath",
-                    AlpacaError::NotConnected);
-            }
-            protocol_.connect_serial(port_path_, AuxLinkSpeed::Baud115200);
+            // Auto-detect resolves here, at connect, never in the factory; a configured port is used as given.
+            active_port_ = is_auto_port(port_path_) ? resolve_auto_port() : port_path_;
+            protocol_.connect_serial(active_port_, AuxLinkSpeed::Baud115200);
             try {
                 check_identity();
                 check_port_layout();
@@ -242,12 +241,28 @@ public:
                 throw;
             }
             connected_.store(true);
-            ALPACA_LOG_INFO(kTag, "Dew heater connected on " + port_path_ + " (firmware " +
+            ALPACA_LOG_INFO(kTag, "Dew heater connected on " + active_port_ + " (firmware " +
                                       get_device_firmware().value_or("unknown") + ")");
         } else {
             teardown_locked();
             ALPACA_LOG_INFO(kTag, "Dew heater disconnected");
         }
+    }
+
+    // Auto-detect: the first controller the scan finds. A port a connected dew heater holds is listed by the scan
+    // but passed over while another is free; if it is the only one, its link claim refuses the connect and names
+    // the holder. Caller holds transition_mutex_.
+    static std::string resolve_auto_port() {
+        const auto ports = scan_celestron_dew_heater_ports();
+        if (ports.empty()) {
+            throw AlpacaException(util::serial_auto_detect_failed_message(kProduct), AlpacaError::NotConnected);
+        }
+        for (const auto& port : ports) {
+            if (util::serial_candidate_use(port, kTag) != util::SerialCandidateUse::HeldBySibling) {
+                return port;
+            }
+        }
+        return ports.front();
     }
 
     // The disconnect body, shared by the explicit disconnect and the stale-link reconnect. Caller holds
@@ -507,13 +522,13 @@ private:
         } catch (const AlpacaException& e) {
             if (!protocol_.link_alive()) throw AlpacaException(protocol_.link_fault(), AlpacaError::NotConnected);
             if (e.error_code() != AlpacaError::DriverException) throw;
-            throw AlpacaException("No Celestron Smart DewHeater Controller answered on " + port_path_ +
+            throw AlpacaException("No Celestron Smart DewHeater Controller answered on " + active_port_ +
                                       "; check portPath or use auto-detect",
                                   AlpacaError::NotConnected);
         }
         if (model.empty() || model[0] != 1) {
             const std::string reported = model.empty() ? std::string("none") : std::to_string(model[0]);
-            throw AlpacaException("The device on " + port_path_ +
+            throw AlpacaException("The device on " + active_port_ +
                                       " is not a Celestron Smart DewHeater Controller 2x (model " + reported +
                                       "); check portPath",
                                   AlpacaError::NotConnected);
@@ -552,7 +567,7 @@ private:
             matches = false;
         }
         if (!matches) {
-            throw AlpacaException("The device on " + port_path_ +
+            throw AlpacaException("The device on " + active_port_ +
                                       " does not report the Celestron Smart DewHeater Controller 2x port layout (" +
                                       seen + "); check portPath",
                                   AlpacaError::NotConnected);
@@ -652,6 +667,7 @@ private:
     util::TaskClock& clock_;
     int device_number_;
     std::string port_path_;
+    std::string active_port_;  // the configured port, or the one auto-detect found; under transition_mutex_
     std::atomic<bool> connected_{false};
     CelestronCgxProtocol protocol_{kTag};
     // Serializes the writes (aggression 0 is two exchanges). Held across an exchange; taken before the protocol's

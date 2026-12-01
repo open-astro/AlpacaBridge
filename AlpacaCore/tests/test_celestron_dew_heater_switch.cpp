@@ -13,11 +13,13 @@
 // Celestron Smart DewHeater Controller 2x Switch driver against a PTY fake of AUX devices 0xBB and 0x17. The
 // driver runs on a FakeTaskClock, so a poll tick is an advance(), not a sleep.
 
+#include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/celestron/celestron_dew_heater_protocol.h>
+#include <alpacacore/vendor/celestron/celestron_dew_heater_scan.h>
 #include <alpacacore/vendor/celestron/celestron_dew_heater_switch_driver.h>
 #include <alpacacore/version.h>
 #include <termios.h>
@@ -28,9 +30,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <future>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -43,6 +47,7 @@
 #include "fake_celestron_dew_heater.h"
 #include "fake_pty_write.h"
 #include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
 
 namespace AlpacaError = alpacacore::AlpacaError;
 using alpacacore::test::alpaca_error_message;
@@ -213,17 +218,6 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Validation order while disconnec
     require_alpaca_error([&] { driver->set_async_value(0, 1); }, AlpacaError::NotConnected);
     // A read-only switch is refused for the connection first.
     require_alpaca_error([&] { driver->set_switch_value(3, 0); }, AlpacaError::NotConnected);
-}
-
-TEST_CASE("Celestron Dew Heater Switch Driver - Connect with no port configured names portPath",
-          "[celestron][dewheater][switch][unit]") {
-    for (const char* path : {"", "auto"}) {
-        INFO("port_path '" << path << "'");
-        auto driver = create_celestron_dew_heater_switch(0, path);
-        const auto message = alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::NotConnected);
-        CHECK(message.find("portPath") != std::string::npos);
-        CHECK_FALSE(driver->get_connected());
-    }
 }
 
 TEST_CASE("Celestron Dew Heater Switch Driver - Connect reads the live state", "[celestron][dewheater][switch][fake]") {
@@ -660,4 +654,194 @@ TEST_CASE("Celestron Dew Heater Switch Driver - destruction while connected rele
     CHECK(link);
     CHECK(error.empty());
     CHECK(fake.count(0x14) + fake.count(0x16) + fake.count(0x17) == 0);
+}
+
+// --- Auto-detect ---
+
+namespace {
+
+namespace celestron = alpacacore::vendor::celestron;
+
+// Clears the scan hooks when a case ends, pass or fail.
+struct DewScanReset {
+    ~DewScanReset() { celestron::set_celestron_dew_heater_scan_hooks_for_testing({}); }
+};
+
+// The paths the probe was called for, from every probe thread.
+struct ProbeLog {
+    mutable std::mutex mutex;
+    std::vector<std::string> paths;
+
+    void add(const std::string& path) {
+        std::lock_guard<std::mutex> lock(mutex);
+        paths.push_back(path);
+    }
+    bool saw(const std::string& path) const {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& p : paths) {
+            if (p == path) return true;
+        }
+        return false;
+    }
+    bool empty() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return paths.empty();
+    }
+};
+
+std::string canonical(const std::string& path) { return std::filesystem::canonical(path).string(); }
+
+// Three ports: a CGX mount's USB port and a controller, both named Celestron in by-id, and a real controller on a
+// raw ttyACM3 whose sysfs vendor is a CH340's (1a86), so only the USB filter keeps it out of the scan.
+struct DewScanTree {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeCelestronDewHeater cgx;
+    FakeCelestronDewHeater real;
+    FakeCelestronDewHeater unrelated;
+    ProbeLog probes;
+    DewScanReset reset;
+
+    DewScanTree() {
+        cgx.act_as_cgx(true);
+        tree.add_by_id_link("usb-Celestron_USB__CGX_v1-if00", cgx.slave_path());
+        tree.add_by_id_link("usb-Celestron_USB__CGX_v1-if00-port1", real.slave_path());
+        tree.add_linked_port("ttyACM3", unrelated.slave_path(), "1a86", "", "USB Serial");
+        celestron::CelestronDewHeaterScanHooks hooks;
+        hooks.on_probe = [this](const std::string& path) { probes.add(path); };
+        hooks.roots = tree.roots();
+        celestron::set_celestron_dew_heater_scan_hooks_for_testing(std::move(hooks));
+    }
+};
+
+}  // namespace
+
+// Falsified by: celestron_dew_heater_scan.cpp dropping the identity gate (the CGX port is listed), the USB filter on
+// the raw pass (the 1a86 port is probed and listed) or the by-id pass (nothing is found).
+TEST_CASE("Celestron Dew Heater scan - finds only the controller among Celestron ports and skips other vendors",
+          "[celestron][dewheater][autodetect][fake]") {
+    DewScanTree rig;
+    REQUIRE(rig.cgx.ok());
+    REQUIRE(rig.real.ok());
+    REQUIRE(rig.unrelated.ok());
+
+    const auto ports = celestron::enumerate_celestron_dew_heater_ports(rig.tree.roots());
+
+    REQUIRE(ports.size() == 1);
+    CHECK(ports[0] == canonical(rig.real.slave_path()));
+    CHECK(rig.probes.saw(canonical(rig.cgx.slave_path())));
+    CHECK(rig.probes.saw(canonical(rig.real.slave_path())));
+    CHECK_FALSE(rig.probes.saw(canonical(rig.unrelated.slave_path())));
+    CHECK(rig.unrelated.requests().empty());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.real.slave_path()));
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.cgx.slave_path()));
+}
+
+// Falsified by: the probe sending anything but GET_VERSION and GET_MODEL to 0xBB (a CGX mount's port must see
+// nothing else), or the fake recording only the frames it answers.
+TEST_CASE("Celestron Dew Heater scan - the probe sends only GET_VERSION and GET_MODEL to 0xBB",
+          "[celestron][dewheater][autodetect][fake]") {
+    DewScanTree rig;
+    REQUIRE(rig.cgx.ok());
+
+    (void)celestron::enumerate_celestron_dew_heater_ports(rig.tree.roots());
+
+    const auto cgx_requests = rig.cgx.requests();
+    REQUIRE_FALSE(cgx_requests.empty());
+    for (const auto& request : cgx_requests) {
+        INFO("command " << static_cast<int>(request.command) << " to " << static_cast<int>(request.destination));
+        CHECK(request.source == 0x21);
+        CHECK(request.destination == 0xBB);
+        CHECK((request.command == 0xFE || request.command == 0x05));
+        CHECK(request.payload.empty());
+    }
+    for (const auto& request : rig.real.requests()) {
+        CHECK(request.destination == 0xBB);
+        CHECK((request.command == 0xFE || request.command == 0x05));
+    }
+    CHECK(rig.real.count(0xFE) == 1);
+    CHECK(rig.real.count(0x05) == 1);
+}
+
+// Falsified by: the scan ignoring serial_candidate_use(), so it opens a port a connected CGX mount holds, or probes
+// a port a connected dew heater holds instead of listing it.
+TEST_CASE("Celestron Dew Heater scan - a port another device holds is skipped, a sibling's is listed unprobed",
+          "[celestron][dewheater][autodetect][fake]") {
+    DewScanTree rig;
+    REQUIRE(rig.real.ok());
+
+    SECTION("held by a CGX mount") {
+        auto claim = alpacacore::util::SerialPortClaim::acquire(
+            canonical(rig.cgx.slave_path()), alpacacore::util::SerialClaimKind::Link, "Celestron CGX mount");
+        REQUIRE(claim.held());
+        const auto ports = celestron::enumerate_celestron_dew_heater_ports(rig.tree.roots());
+        REQUIRE(ports.size() == 1);
+        CHECK(ports[0] == canonical(rig.real.slave_path()));
+        CHECK_FALSE(rig.probes.saw(canonical(rig.cgx.slave_path())));
+        CHECK(rig.cgx.requests().empty());
+    }
+    SECTION("held by a connected dew heater") {
+        FakeTaskClock clock;
+        auto holder = create_celestron_dew_heater_switch(1, rig.real.slave_path(), clock);
+        REQUIRE(alpacacore::test::connect_and_park(*holder, clock, kBound));
+        const int identity_requests = rig.real.count(0xFE);
+        const auto ports = celestron::enumerate_celestron_dew_heater_ports(rig.tree.roots());
+        REQUIRE(ports.size() == 1);
+        CHECK(ports[0] == canonical(rig.real.slave_path()));
+        CHECK_FALSE(rig.probes.saw(canonical(rig.real.slave_path())));
+        CHECK(rig.real.count(0xFE) == identity_requests);
+        holder->set_connected(false);
+    }
+}
+
+// Falsified by: set_connected(true) keeping the Task 3 "set portPath" refusal for an empty or "auto" port.
+TEST_CASE("Celestron Dew Heater Switch Driver - auto-detect connects to the controller the scan finds",
+          "[celestron][dewheater][autodetect][fake]") {
+    DewScanTree rig;
+    REQUIRE(rig.real.ok());
+    for (const char* path : {"", "auto"}) {
+        INFO("port_path '" << path << "'");
+        FakeTaskClock clock;
+        auto driver = create_celestron_dew_heater_switch(0, path, clock);
+        REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+        CHECK(driver->get_connected());
+        CHECK(driver->get_switch_value(11) == Catch::Approx(23.123));
+        CHECK(alpacacore::util::is_serial_port_in_use(canonical(rig.real.slave_path())));
+        CHECK_FALSE(alpacacore::util::is_serial_port_in_use(canonical(rig.cgx.slave_path())));
+        driver->set_connected(false);
+    }
+}
+
+// Falsified by: a configured port running the scan before (or instead of) opening that port.
+TEST_CASE("Celestron Dew Heater Switch Driver - an explicit portPath bypasses the scan",
+          "[celestron][dewheater][autodetect][fake]") {
+    DewScanTree rig;
+    REQUIRE(rig.real.ok());
+    FakeTaskClock clock;
+    auto driver = create_celestron_dew_heater_switch(0, rig.real.slave_path(), clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    CHECK(driver->get_connected());
+    CHECK(rig.probes.empty());
+    CHECK(rig.cgx.requests().empty());
+    driver->set_connected(false);
+}
+
+// Falsified by: an empty scan connecting anyway, or refusing with another error code or text.
+TEST_CASE("Celestron Dew Heater Switch Driver - auto-detect with nothing found refuses NotConnected",
+          "[celestron][dewheater][autodetect][unit]") {
+    celestron::CelestronDewHeaterScanHooks hooks;
+    hooks.enumerate = [] { return std::vector<std::string>{}; };
+    celestron::set_celestron_dew_heater_scan_hooks_for_testing(std::move(hooks));
+    DewScanReset reset;
+    for (const char* path : {"", "auto"}) {
+        INFO("port_path '" << path << "'");
+        auto driver = create_celestron_dew_heater_switch(0, path);
+        const auto message = alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::NotConnected);
+        CHECK(message == alpacacore::util::serial_auto_detect_failed_message("Celestron Smart DewHeater Controller"));
+        CHECK(message.find("No Celestron Smart DewHeater Controller found") != std::string::npos);
+        CHECK_FALSE(driver->get_connected());
+    }
+}
+
+TEST_CASE("Celestron Dew Heater scan - USB tokens", "[celestron][dewheater][autodetect][unit]") {
+    CHECK(celestron::celestron_dew_heater_usb_tokens() == std::vector<std::string>{"15a2", "Celestron"});
 }
