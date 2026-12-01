@@ -6885,6 +6885,14 @@ public:
         abort_verify_.set_spawn_for_testing(std::move(spawn));
     }
 
+    void set_limit_guard_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        limit_guard_.set_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_status_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        status_poll_.set_spawn_for_testing(std::move(spawn));
+    }
+
     void set_status_poll_paused_for_testing(bool paused) { status_poll_paused_for_testing_.store(paused); }
 
     void set_status_poll_after_sample_hook_for_testing(std::function<void()> hook) {
@@ -7411,6 +7419,20 @@ void set_abort_verify_spawn_for_testing(TelescopeDriver& driver,
                                         std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
         sw->set_abort_verify_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_limit_guard_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
+        sw->set_limit_guard_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
+        sw->set_status_poll_spawn_for_testing(std::move(spawn));
     }
 }
 

@@ -751,3 +751,100 @@ TEST_CASE("SkyWatcher sync - each Connect exempts its first Sync again", "[skywa
 }
 
 #endif  // _WIN32
+
+namespace {
+
+std::thread refuse_thread(std::function<void()>) {
+    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+}
+
+int error_code_of(const std::function<void()>& call, std::string* message = nullptr) {
+    try {
+        call();
+    } catch (const alpacacore::AlpacaException& e) {
+        if (message) *message = e.what();
+        return e.error_code();
+    }
+    return 0;
+}
+
+std::unique_ptr<alpacacore::TelescopeDriver> limited_driver(const FakeSkyWatcherMount& mount) {
+    alpacacore::util::MotionLimits limits;
+    limits.min_altitude_deg = 0.0;
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0, {}, limits);
+    driver->set_connected(true);
+    return driver;
+}
+
+}  // namespace
+
+// open-astro#3011: with limits enabled, a motion no limit guard can watch is stopped and refused, and Slewing keeps
+// the error, instead of running with the limits unenforced.
+TEST_CASE("SkyWatcher async - Tracking on whose limit guard cannot start is stopped and refused",
+          "[skywatcher][async][limits]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = limited_driver(mount);
+    REQUIRE(driver->get_connected());
+    sw::set_limit_guard_spawn_for_testing(*driver, refuse_thread);
+    std::string message;
+    CHECK(error_code_of([&] { driver->set_tracking(true); }, &message) == alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("Motion limit guard did not start") != std::string::npos);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK(read_slewing(*driver) == SlewingRead::Threw);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - a MoveAxis whose limit guard cannot start is stopped and refused",
+          "[skywatcher][async][limits]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = limited_driver(mount);
+    REQUIRE(driver->get_connected());
+    sw::set_limit_guard_spawn_for_testing(*driver, refuse_thread);
+    CHECK(error_code_of([&] { driver->move_axis(1, 1.0); }) == alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(read_slewing(*driver) == SlewingRead::Threw);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - an AbortSlew whose restored tracking has no limit guard stops it and throws",
+          "[skywatcher][async][limits]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = limited_driver(mount);
+    REQUIRE(driver->get_connected());
+    driver->set_tracking(true);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    sw::set_limit_guard_spawn_for_testing(*driver, refuse_thread);
+    CHECK(error_code_of([&] { driver->abort_slew(); }) == alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
+    driver->set_connected(false);
+}
+
+// open-astro#3011: the status poll is the only silence detector while idle; a connect that cannot start it fails
+// and closes the link.
+TEST_CASE("SkyWatcher async - a connect whose status poll cannot start fails", "[skywatcher][async]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0);
+    bool refused = false;  // one-shot: the reconnect below gets its poll
+    sw::set_status_poll_spawn_for_testing(*driver, [&refused](std::function<void()> body) {
+        if (!refused) {
+            refused = true;
+            return refuse_thread(std::move(body));
+        }
+        return std::thread(std::move(body));
+    });
+    std::string message;
+    CHECK(error_code_of([&] { driver->set_connected(true); }, &message) == alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("Status poll did not start") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
