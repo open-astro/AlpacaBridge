@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **ZWO camera link-loss cases wait for the lost WARN before they count it** (AlpacaCore tests, issue #3039): three cases ("a pulled cable during an exposure loses the link at once", "a bare cable pull during an exposure loses the link at the failed status", "a link loss during the status poll ends the body and retries nothing") counted the `lost (` WARN as soon as Connected read false, but `note_loss()` logs it after it publishes the loss, so a loaded runner failed the count. The cases now wait for the WARN, an `after_loss_cancel` hook delays it by 200 ms so a case that counts too early fails every run, and `WarnCapture` takes a lock because the exposure body logs from its own thread.

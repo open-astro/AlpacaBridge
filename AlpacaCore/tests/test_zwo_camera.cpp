@@ -22,6 +22,7 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -414,29 +415,39 @@ using alpacacore::vendor::zwo::ZWOExposureStatus;
 
 constexpr const char* kSerial = "FAKE-ZWO-17";
 
-// Every WARN logged while it lives; restores the previous sink on any exit.
+// Every WARN logged while it lives; restores the previous sink on any exit. The sink runs on driver threads (the
+// exposure body logs a loss), so reads go through snapshot().
 struct WarnCapture {
-    std::vector<std::string> messages;
     alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
     WarnCapture() {
         alpacacore::logging::set_log_sink(
             [this](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
-                if (level == alpacacore::logging::LogLevel::Warn) messages.emplace_back(message);
+                if (level != alpacacore::logging::LogLevel::Warn) return;
+                std::lock_guard lock(mutex);
+                messages.emplace_back(message);
             });
+    }
+    std::vector<std::string> snapshot() const {
+        std::lock_guard lock(mutex);
+        return messages;
     }
     ~WarnCapture() { alpacacore::logging::set_log_sink(previous); }
     WarnCapture(const WarnCapture&) = delete;
     WarnCapture& operator=(const WarnCapture&) = delete;
+
+private:
+    mutable std::mutex mutex;
+    std::vector<std::string> messages;
 };
 
 // A camera with an exposure in flight, the clock past the retry window.
 struct ExposingCamera {
     FakeZWOSDK sdk;
     FakeTaskClock clock;
-    std::unique_ptr<alpacacore::CameraDriver> camera =
-        alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    std::unique_ptr<alpacacore::CameraDriver> camera;
 
-    ExposingCamera() {
+    explicit ExposingCamera(alpacacore::vendor::zwo::ZwoCameraTestHooks hooks = {})
+        : camera(alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, std::move(hooks))) {
         camera->set_connected(true);
         clock.advance(std::chrono::seconds(1));
         sdk.auto_complete_exposure = false;
@@ -445,6 +456,31 @@ struct ExposingCamera {
         REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
     }
 };
+
+namespace {
+
+std::vector<std::string> lost_warnings(const WarnCapture& log) {
+    std::vector<std::string> lost;
+    for (const auto& message : log.snapshot()) {
+        if (message.find(" lost (") != std::string::npos) lost.push_back(message);
+    }
+    return lost;
+}
+
+// note_loss() publishes the loss (Connected reads false, the body ends) before it logs the WARN, so a case waits for
+// the WARN itself before counting.
+std::vector<std::string> await_lost_warnings(const WarnCapture& log) {
+    (void)alpacacore::test::zwo_eventually([&] { return !lost_warnings(log).empty(); });
+    return lost_warnings(log);
+}
+
+// Widens the window between the loss publication and its WARN, so a case that counts the WARN too early fails every
+// time. Only for the exposure body's status-poll loss, which holds no driver lock (zwo_camera_driver.h).
+alpacacore::vendor::zwo::ZwoCameraTestHooks late_loss_warning() {
+    return {[] { std::this_thread::sleep_for(std::chrono::milliseconds(200)); }};
+}
+
+}  // namespace
 
 // Only armed for the exposure body's status poll, which holds no driver lock, never a loss under mutex_.
 struct LossPublicationGate {
@@ -557,7 +593,7 @@ TEST_CASE("ZWO Camera Driver - a delayed loss reporter cannot restore LinkFault 
 // body's status poll meets it (issue #1981).
 TEST_CASE("ZWO Camera Driver - a pulled cable during an exposure loses the link at once", "[zwo][camera][unit][link]") {
     WarnCapture log;
-    ExposingCamera rig;
+    ExposingCamera rig(late_loss_warning());
     const int starts = rig.sdk.call_count("start_exposure");
     const int writes = rig.sdk.call_count("set_control_value");
     rig.sdk.removed = true;  // the status read answers Failed on a camera that no longer enumerates
@@ -571,10 +607,7 @@ TEST_CASE("ZWO Camera Driver - a pulled cable during an exposure loses the link 
     require_alpaca_error([&] { (void)rig.camera->get_camera_state(); }, NotConnected);
     require_alpaca_error([&] { (void)rig.camera->get_ccd_temperature(); }, NotConnected);
     CHECK(rig.camera->get_device_state().empty());
-    std::vector<std::string> lost;
-    for (const auto& message : log.messages) {
-        if (message.find(" lost (") != std::string::npos) lost.push_back(message);
-    }
+    const auto lost = await_lost_warnings(log);
     REQUIRE(lost.size() == 1);  // one WARN, with the serial
     CHECK(lost.front().find(kSerial) != std::string::npos);
 }
@@ -651,18 +684,6 @@ TEST_CASE("ZWO Camera Driver - two cameras swapped while disconnected are told a
 
 // ---- A bare cable pull: no removal code, only a camera the SDK no longer enumerates (issue #1667) ----
 
-namespace {
-
-std::vector<std::string> lost_warnings(const WarnCapture& log) {
-    std::vector<std::string> lost;
-    for (const auto& message : log.messages) {
-        if (message.find(" lost (") != std::string::npos) lost.push_back(message);
-    }
-    return lost;
-}
-
-}  // namespace
-
 // Falsified by: shared_open_table.h call(id, fn, failed) skipping the failed() check (the ASI_EXP_FAILED status
 // starts the retry burst, whose stop finds the pull one SDK call later).
 // Decision 0009 rule 2a: ASI SDK 1.41 answered a bare pull with ASI_EXP_FAILED and generic errors on the rig; the
@@ -671,7 +692,7 @@ std::vector<std::string> lost_warnings(const WarnCapture& log) {
 TEST_CASE("ZWO Camera Driver - a bare cable pull during an exposure loses the link at the failed status",
           "[zwo][camera][unit][link]") {
     WarnCapture log;
-    ExposingCamera rig;
+    ExposingCamera rig(late_loss_warning());
     const int starts = rig.sdk.call_count("start_exposure");
     const int stops = rig.sdk.call_count("stop_exposure");
     const int writes = rig.sdk.call_count("set_control_value");
@@ -686,7 +707,7 @@ TEST_CASE("ZWO Camera Driver - a bare cable pull during an exposure loses the li
     CHECK(rig.sdk.call_count("set_control_value") == writes);
     CHECK(rig.camera->get_device_state().empty());
     CHECK(rig.camera->get_link_fault().find("was removed from USB") != std::string::npos);
-    const auto lost = lost_warnings(log);
+    const auto lost = await_lost_warnings(log);
     REQUIRE(lost.size() == 1);
     CHECK(lost.front().find(kSerial) != std::string::npos);
 }
@@ -944,7 +965,7 @@ TEST_CASE("ZWO Camera Driver - a removal met by the Disconnect itself stamps no 
 TEST_CASE("ZWO Camera Driver - a link loss during the status poll ends the body and retries nothing",
           "[zwo][camera][unit][capture-session][link]") {
     WarnCapture log;
-    ExposingCamera rig;
+    ExposingCamera rig(late_loss_warning());
     REQUIRE(rig.clock.wait_for_wait_count(1, std::chrono::seconds(5)));  // the body waits between two polls
     const int starts = rig.sdk.call_count("start_exposure");
     const int writes = rig.sdk.call_count("set_control_value");
@@ -956,7 +977,7 @@ TEST_CASE("ZWO Camera Driver - a link loss during the status poll ends the body 
     CHECK(rig.sdk.call_count("start_exposure") == starts);
     CHECK(rig.sdk.call_count("set_control_value") == writes);
     require_alpaca_error([&] { (void)rig.camera->get_image_ready(); }, NotConnected);
-    const auto lost = lost_warnings(log);
+    const auto lost = await_lost_warnings(log);
     REQUIRE(lost.size() == 1);
     CHECK(lost.front().find(kSerial) != std::string::npos);
 }
