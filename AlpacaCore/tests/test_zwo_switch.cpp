@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -33,6 +34,7 @@
 #include "fake_task_clock.h"
 #include "fake_zwo_sdk.h"
 #include "getter_stall_probe.h"
+#include "zwo_exposure_wait.h"
 
 namespace {
 
@@ -1010,4 +1012,33 @@ TEST_CASE("ZWO Dew Heater Switch Driver - a failed close in the destructor is lo
     fail_close = true;
     CHECK_NOTHROW(driver.reset());
     CHECK(failed_closes == 1);
+}
+
+TEST_CASE("ZWO dew heater - a USB removal arriving after Disconnect keeps the client disconnect reason",
+          "[zwo][switch][unit][link]") {
+    using namespace alpacacore::test;
+    FakeDewSdk sdk;
+    std::atomic<bool> write_entered{false};
+    std::atomic<bool> release_write{false};
+    sdk.before_call = [&](const std::string& call) {
+        if (call != "write") return;
+        write_entered.store(true);
+        hold_until(release_write);
+        throw alpacacore::AlpacaException("camera was removed", NotConnected);
+    };
+    auto heater = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(0, 3, sdk);
+    heater->set_connected(true);
+    std::string reason;
+    auto writer = std::async(std::launch::async, [&] {
+        return error_code_of([&] { heater->set_switch_value(0, 10); }, &reason);
+    });
+    REQUIRE(wait_for_flag(write_entered));
+    auto disconnect = std::async(std::launch::async, [&] { heater->set_connected(false); });
+    const bool published = zwo_eventually([&] { return !heater->get_connected(); });
+    release_write.store(true);
+    REQUIRE(published);
+    CHECK(writer.get() == NotConnected);
+    disconnect.get();
+    CHECK(reason == "Dew heater not connected");
+    CHECK(heater->get_link_fault().empty());
 }

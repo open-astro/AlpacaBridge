@@ -288,20 +288,15 @@ public:
         // the I/O lock, which the close below waits for -- same order as the
         // EFW/CAA/EAF siblings, per the driver-lifecycle.instructions.md
         // disconnect rule.
-        std::optional<int> close_id;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            close_id = camera_id_;
             forget_camera_locked();
-            dew_caps_.reset();
             lost_reason_.clear();
             connected_.store(false);
         }
         status_cache_.reset();
         std::lock_guard<std::mutex> io(io_mutex_);
-        if (close_id.has_value()) {
-            release_open_locked();
-        }
+        release_open_locked();
     }
 
     int get_max_switch() const override {
@@ -521,7 +516,6 @@ private:
             }
             label = unit_label_locked();
             lost_reason_ = label + ": the camera was removed from USB; Connect again when it is back";
-            dew_caps_.reset();
             connected_.store(false);
         }
         open_link_ = 0;  // retired by the table: nothing left to close
@@ -549,7 +543,6 @@ private:
             lost_reason_ = label + ": the heater did not answer for " +
                            std::to_string(util::kLinkStalenessBound.count()) + " s (" + printable(fault) +
                            "); Connect again when it answers";
-            dew_caps_.reset();
             connected_.store(false);
         }
         ALPACA_LOG_WARN("ZWO", label + " lost: heater read fault stood for " +
@@ -580,20 +573,16 @@ private:
         }
     }
 
-    // Return by VALUE: a reference into the mutex-guarded optional dangles as
-    // soon as the lock releases if a concurrent disconnect .reset()s it —
-    // same fix as the camera's control-caps accessor (issue #116).
+    // The connect publishes the heater capability before setting connected_. Return a locked copy so a
+    // following connect can replace the capability while the caller is using its snapshot.
     ZWOControlCaps dew_caps_or_throw() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        // A disconnect or a loss racing past ensure_connected() clears dew_caps_ and connected_ together under mutex_.
+        // A disconnect or loss may have raced past the first ensure_connected().
         if (!connected_.load()) {
             throw AlpacaException(lost_reason_.empty() ? "Dew heater not connected" : lost_reason_,
                                   AlpacaError::NotConnected);
         }
-        if (!dew_caps_.has_value()) {
-            throw AlpacaException("Dew heater not supported", AlpacaError::NotImplemented);
-        }
-        return dew_caps_.value();
+        return dew_caps_;
     }
 
     // A cameraId with no index or serial is the legacy binding: that SDK id, as is.
@@ -724,8 +713,7 @@ private:
     std::string bound_serial_;
     std::string serial_number_;
     std::string camera_name_;
-    // dew_caps_, lost_reason_, connected_ and open_link_ are mutable: a getter's refill can find the camera gone.
-    mutable std::optional<ZWOControlCaps> dew_caps_;
+    ZWOControlCaps dew_caps_;  // valid while connected; find_dew_caps refuses a camera without this control
     // Under mutex_: why the camera link was lost; cleared by the next Connect or Disconnect.
     mutable std::string lost_reason_;
     mutable std::atomic<bool> connected_;
