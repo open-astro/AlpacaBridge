@@ -1006,18 +1006,44 @@ TEST_CASE("SynScan hold window - a GOTO the handset reports done keeps Slewing u
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    std::atomic<std::thread::id> worker{};
+    std::atomic<bool> finished{false};
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     driver->set_tracking(true);
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
 
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            worker = std::this_thread::get_id();
+            body();
+            finished = true;
+        });
+    });
+    // The paused poll also waits on the clock. Advance for the GOTO itself, allowing its socket reads to finish.
+    const auto step_slew = [&] {
+        if (finished.load() || clock.wait_for_waiter_thread(worker.load(), 10ms)) {
+            clock.advance(250ms);
+            clock.wait_for_woken_settled(2s);
+        }
+    };
     const auto start = clock.now();
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
-    REQUIRE(advance_until(clock, [&] { return clock.now() - start >= std::chrono::milliseconds(7750); }));
+    REQUIRE(wait_until(
+        [&] {
+            step_slew();
+            return clock.now() - start >= 7750ms;
+        },
+        10s));
     CHECK_FALSE(st->goto_in_progress());
     CHECK(driver->get_slewing());
-    REQUIRE(advance_until(clock, [&] { return !driver->get_slewing(); }));
+    REQUIRE(wait_until(
+        [&] {
+            step_slew();
+            return !driver->get_slewing();
+        },
+        10s));
     CHECK(clock.now() - start >= std::chrono::seconds(8));
     driver->set_connected(false);
 }
