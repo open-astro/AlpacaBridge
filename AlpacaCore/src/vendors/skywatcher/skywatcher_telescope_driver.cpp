@@ -7203,11 +7203,8 @@ private:
         bool stopped = false;
         if (connected_ && failure_owns_axes()) {
             stop_error = stop_axes_after_operation_failure_locked();
-            // The stop gave up mutex_ for each exchange: a newer operation
-            // may own the slot now.
-            if (!owns_slew_state_locked(ctx)) {
-                return false;
-            }
+            // Each instant stop drops only the state lock. A replacement must claim
+            // the slew generation under the operation lock, which this body still holds.
             stopped = stop_error.empty();
         }
         goto_in_progress_ = false;
