@@ -34,6 +34,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <limits>
@@ -587,6 +588,25 @@ TEST_CASE(
     CHECK(rig.puts_from(from).empty());
 }
 
+// Falsified by: remotealpaca_telescope_driver.cpp:1017 write_setting's `require_frame()` removed (also :1027
+// write_offset_setting's): a target, site or rate write is sent while disconnected or faulted.
+TEST_CASE("Remote Alpaca Telescope Driver - target and site and rate writes send nothing while disconnected or faulted",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    auto& t = *rig.driver;
+    require_alpaca_error([&] { t.set_site_latitude(10.0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { t.set_declination_rate(1.0); }, AlpacaError::NotConnected);
+    CHECK(rig.http.calls() == 0);
+    rig.connect();
+    rig.fault();
+    const std::size_t from = rig.upstream.puts().size();
+    require_alpaca_error([&] { t.set_target_right_ascension(1.0); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { t.set_site_latitude(10.0); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { t.set_declination_rate(1.0); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { t.set_tracking_rate(1); }, AlpacaError::DriverException);
+    CHECK(rig.puts_from(from).empty());
+}
+
 // Falsified by: remotealpaca_telescope_driver.cpp:751 `util::check_sync_arguments(...)` removed.
 TEST_CASE("Remote Alpaca Telescope Driver - a SyncToCoordinates out of range is InvalidValue and sends nothing",
           "[remotealpaca][telescope][unit]") {
@@ -938,6 +958,153 @@ TEST_CASE("Remote Alpaca Telescope rate offsets - Altitude and Azimuth follow th
         t.set_tracking_rate(1);
         CHECK(t.get_altitude() == 45.0);
         CHECK(t.get_azimuth() == 90.0);
+    }
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:917 `* kSiderealPerSolar` replaced with `/` (RightAscensionRate is
+// converted 0.55 % slow).
+TEST_CASE("Remote Alpaca Telescope rate offsets - RightAscensionRate is seconds of RA per sidereal second",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig(std::chrono::seconds(5));
+    rig.connect();
+    auto& t = *rig.driver;
+    t.set_right_ascension_rate(0.6);
+    rig.clock.advance(std::chrono::seconds(1));
+    CHECK(std::abs(t.get_right_ascension() - (6.0 + 0.6 * 1.00273790935 / 3600.0)) < 1e-10);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:931 `answer.value` replaced with true (an erroring Tracking, Slewing,
+// IsPulseGuiding or AtPark is read from the empty value), :946 `frame.right_ascension.value` or
+// `frame.declination.value` replaced with true (the other coordinate runs on the model).
+TEST_CASE("Remote Alpaca Telescope rate offsets - a frame member the model needs that answers an error stops the model",
+          "[remotealpaca][telescope][unit]") {
+    for (const char* member : {"tracking", "slewing", "ispulseguiding", "atpark", "rightascension", "declination"}) {
+        INFO(member);
+        const bool dec_errs = std::string(member) == "declination";
+        Rig rig(std::chrono::seconds(5));
+        rig.upstream.set_error(member, 0x400, "not implemented");
+        rig.connect();
+        auto& t = *rig.driver;
+        if (dec_errs) {
+            t.set_right_ascension_rate(0.6);
+        } else {
+            t.set_declination_rate(36.0);
+        }
+        rig.clock.advance(std::chrono::seconds(1));  // short of the next poll
+        if (dec_errs) {
+            CHECK(t.get_right_ascension() == 6.0);
+        } else {
+            CHECK(t.get_declination() == 30.0);
+        }
+    }
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:935 the `std::none_of(axis_moving_ ...)` gate replaced with true
+// (the model runs during this server's MoveAxis on an upstream that reads Slewing false).
+TEST_CASE("Remote Alpaca Telescope rate offsets - the model does not run while this server's MoveAxis runs",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig(std::chrono::seconds(5));
+    rig.connect();
+    auto& t = *rig.driver;
+    t.set_declination_rate(36.0);
+    t.move_axis(1, 1.0);
+    rig.upstream.set("slewing", "false");  // an upstream that does not count MoveAxis as a slew
+    rig.poll(std::chrono::seconds(5));
+    const double measured = t.get_declination();
+    rig.clock.advance(std::chrono::seconds(1));
+    CHECK(t.get_declination() == measured);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:950 `offset_model_.predates(frame.position_at)` replaced with true
+// (the model stays on the anchor of the rate write and never takes a newer frame).
+TEST_CASE("Remote Alpaca Telescope rate offsets - a frame measured after the rate write anchors the model",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig(std::chrono::seconds(2));
+    rig.connect();
+    auto& t = *rig.driver;
+    t.set_declination_rate(36.0);
+    rig.upstream.set("declination", "50");
+    rig.poll(std::chrono::seconds(2));
+    rig.clock.advance(std::chrono::seconds(1));
+    CHECK(std::abs(t.get_declination() - 50.01) < 1e-9);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:968 `held` replaced with false (the rate write after a sync carries
+// the frame forward over the synced anchor).
+TEST_CASE("Remote Alpaca Telescope rate offsets - a rate write right after a sync holds the synced position",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig(std::chrono::seconds(5));
+    rig.connect();
+    auto& t = *rig.driver;
+    t.set_declination_rate(36.0);
+    rig.clock.advance(std::chrono::seconds(1));
+    t.sync_to_coordinates(8.0, 40.0);
+    t.set_declination_rate(72.0);
+    CHECK(t.get_declination() == 40.0);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:986 the sync's `offset_model_.drop(now)` removed (the next rate
+// write takes the anchor from before the sync).
+TEST_CASE(
+    "Remote Alpaca Telescope rate offsets - a sync with no offset running leaves no anchor for the next rate write",
+    "[remotealpaca][telescope][unit]") {
+    Rig rig(std::chrono::seconds(5));
+    rig.connect();
+    auto& t = *rig.driver;
+    t.set_declination_rate(36.0);
+    rig.clock.advance(std::chrono::seconds(1));
+    t.set_declination_rate(0.0);
+    t.sync_to_coordinates(8.0, 40.0);
+    t.set_declination_rate(36.0);
+    CHECK(t.get_right_ascension() == 8.0);
+    CHECK(t.get_declination() == 40.0);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:968 `frame.right_ascension.value` or `frame.declination.value`
+// replaced with true (a rate write over a frame with no position stores an anchor read from the empty value, and a
+// frame sampled before the write but published after it serves that anchor).
+TEST_CASE(
+    "Remote Alpaca Telescope rate offsets - a frame sampled before a rate write that had no position is served as read",
+    "[remotealpaca][telescope][unit]") {
+    for (const char* member : {"rightascension", "declination"}) {
+        INFO(member);
+        const bool ra = std::string(member) == "rightascension";
+        alpacacore::test::Latch sampled;
+        std::atomic<bool> hold{true};
+        std::atomic<std::uint64_t> base{0};
+        std::atomic<bool> entered{false};
+        Rig rig(std::chrono::seconds(5));
+        rig.connect();
+        auto& t = *rig.driver;
+        rig.upstream.set_error(member, 0x400, "not implemented");
+        rig.poll(std::chrono::seconds(5));  // the held frame has no position
+        rig.upstream.set(member, ra ? "7" : "50");
+        rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+            // The next poll has read RightAscension (its position time) and waits at Declination.
+            if (request.url.find("/declination?") != std::string::npos && hold.exchange(false)) sampled.block();
+            return rig.upstream.answer(request);
+        });
+        rig.clock.advance(std::chrono::seconds(5));
+        REQUIRE(sampled.wait_entered());
+        rig.clock.advance(std::chrono::milliseconds(100));  // the write lands after the frame's position time
+        remote::set_command_hook_for_testing(t, [&] {
+            base = rig.clock.now_calls();
+            entered = true;
+        });
+        std::thread writer([&] { t.set_declination_rate(36.0); });
+        // The re-anchor reads the clock, then the held frame: two now() calls before its PUT waits for the poll.
+        const bool reanchored = alpacacore::test::wait_until([&] { return entered.load(); }, kRendezvous) &&
+                                rig.clock.wait_for_now_calls(base + 2, kRendezvous);
+        sampled.release();
+        writer.join();
+        remote::set_command_hook_for_testing(t, {});
+        REQUIRE(reanchored);
+        REQUIRE(rig.clock.wait_for_woken_settled(kRendezvous));
+        if (ra) {
+            CHECK(t.get_right_ascension() == 7.0);
+        } else {
+            CHECK(t.get_declination() == 50.0);
+        }
     }
 }
 
@@ -1540,6 +1707,21 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - an AbortSlew after a cap fired end
     CHECK(error_code_of([&] { (void)t.get_slewing(); }) == 0);
 }
 
+// Falsified by: remotealpaca_telescope_driver.cpp:1060 started_motion's `motion_error_.clear()` removed (also :1059
+// its whole with_state removed): a slew after a cap fired still raises the cap's outcome from Slewing.
+TEST_CASE("Remote Alpaca Telescope MoveAxis - a slew after a cap fired ends the kept outcome",
+          "[remotealpaca][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    t.move_axis(0, 2.0);
+    run_to_cap(rig);
+    REQUIRE(stop_steps_until_raised(rig, 40) >= 0);
+    t.slew_to_coordinates_async(1.0, 2.0);
+    CHECK(error_code_of([&] { (void)t.get_slewing(); }) == 0);
+    CHECK(t.get_slewing());
+}
+
 // Falsified by: remotealpaca_telescope_driver.cpp:629 `move_axis_cap_[index]->cancel()` removed (the first cap is left
 // in place by the refused start, and stops the axis at its deadline).
 TEST_CASE("Remote Alpaca Telescope MoveAxis - a MoveAxis stop cancels the cap so a later refused cap start leaves none",
@@ -1722,6 +1904,7 @@ TEST_CASE("Remote Alpaca Telescope Disconnect - a MoveAxis that races it is stop
         CHECK_FALSE(rig.upstream.axis_moving(0));
     }
     SECTION("a move sent while the Disconnect's stops run is refused") {
+        std::atomic<bool> queued{false};
         Rig rig;
         alpacacore::test::Latch stop_sent;
         std::atomic<bool> hold{false};
@@ -1739,14 +1922,115 @@ TEST_CASE("Remote Alpaca Telescope Disconnect - a MoveAxis that races it is stop
         hold.store(true);
         std::thread disconnecter([&] { rig.driver->set_connected(false); });
         CHECK(stop_sent.wait_entered());
-        // Refused in its caller, before it queues behind the Disconnect's stops.
+        // Refused in its caller, before it queues behind the Disconnect's stops (Falsified by: :1005 run()'s
+        // `disconnecting_.load()` replaced with false: the move waits for the order lock).
+        remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { queued = true; });
         const int code = error_code_of([&] { rig.driver->move_axis(1, 1.0); });
         stop_sent.release();
         disconnecter.join();
         CHECK(code == AlpacaError::NotConnected);
+        CHECK_FALSE(queued.load());
         CHECK_FALSE(rig.upstream.axis_moving(0));
         CHECK_FALSE(rig.upstream.axis_moving(1));
     }
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:1072 `disconnecting_.load()` replaced with false (a slew body queued
+// before a Disconnect sends its PUT while the Disconnect waits to stop the jogs), or `get_connected()` replaced with
+// true (a slew body that starts after the poll lost the link sends its PUT and returns success).
+TEST_CASE("Remote Alpaca Telescope motion - a slew body that starts after a Disconnect began or a loss sends nothing",
+          "[remotealpaca][telescope][goto-safety]") {
+    alpacacore::test::Latch body;
+    alpacacore::test::Latch disconnect_waits;
+    std::atomic<bool> held{false};
+    Rig rig;
+    rig.connect();
+    remote::set_command_hook_for_testing(*rig.driver, [&] {
+        if (!held.exchange(true)) body.block();
+    });
+    int code = 0;
+    std::thread slewer([&] { code = error_code_of([&] { rig.driver->slew_to_coordinates_async(1.0, 2.0); }); });
+    CHECK(body.wait_entered());
+    SECTION("a Disconnect began") {
+        remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { disconnect_waits.block(); });
+        std::thread disconnecter([&] { rig.driver->set_connected(false); });
+        CHECK(disconnect_waits.wait_entered());  // disconnecting_ is set; the stops wait for the slew
+        disconnect_waits.release();
+        body.release();
+        slewer.join();
+        disconnecter.join();
+    }
+    SECTION("the poll lost the link") {
+        rig.http.refuse_next(1);
+        rig.clock.advance(std::chrono::seconds(1));
+        CHECK(rig.clock.wait_for_woken_settled(kRendezvous));
+        CHECK_FALSE(rig.driver->get_connected());
+        body.release();
+        slewer.join();
+    }
+    CHECK(code == AlpacaError::NotConnected);
+    CHECK(rig.upstream.calls("slewtocoordinatesasync") == 0);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:1040 write_through's `get_connected()` replaced with true (a
+// SiteLatitude write whose caller passed its checks before a Disconnect, and whose body runs during the next Connect,
+// overwrites what that Connect read). The body lands inside the Connect only when it wins the client lock between two
+// of the Connect's calls, so the case repeats until one attempt shows that.
+TEST_CASE("Remote Alpaca Telescope Disconnect - a write checked before it writes nothing over the next Connect's reads",
+          "[remotealpaca][telescope][unit]") {
+    bool inside = false;
+    for (int attempt = 0; attempt < 10 && !inside; ++attempt) {
+        alpacacore::test::Latch first_held;
+        alpacacore::test::Latch waiting;
+        std::atomic<bool> a_held{false};
+        std::atomic<bool> armed{false};
+        std::atomic<bool> b_put{false};
+        std::atomic<bool> b_done{false};
+        std::atomic<bool> last_seen{false};
+        std::atomic<bool> b_inside{false};
+        Rig rig;
+        rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+            if (armed.load()) {
+                const bool get = request.method == "GET";
+                if (get && request.url.find("/targetdeclination?") != std::string::npos) {
+                    waiting.release();  // the Connect's last read: the write queues its body
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                } else if (!get && request.url.find("/sitelatitude") != std::string::npos) {
+                    b_put = true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the Connect stores its reads
+                } else if (get && request.url.find("/ispulseguiding?") != std::string::npos &&
+                           !last_seen.exchange(true) && b_put.load()) {
+                    // The first frame's last call: the write ends before the Connect publishes and reads Connected.
+                    b_inside = alpacacore::test::wait_until([&] { return b_done.load(); }, kRendezvous);
+                }
+            }
+            return rig.upstream.answer(request);
+        });
+        rig.connect();
+        auto& t = *rig.driver;
+        remote::set_command_hook_for_testing(t, [&] {
+            if (!a_held.exchange(true)) first_held.block();
+        });
+        remote::set_command_waiting_hook_for_testing(t, [&] { waiting.block(); });
+        std::thread a([&] { t.set_tracking(true); });  // holds the command order
+        CHECK(first_held.wait_entered());
+        std::thread b([&] {
+            (void)error_code_of([&] { t.set_site_latitude(10.0); });
+            b_done = true;
+        });
+        CHECK(waiting.wait_entered());  // checked while connected, waits for the order
+        first_held.release();
+        a.join();
+        t.set_connected(false);
+        armed = true;
+        t.set_connected(true);
+        b.join();
+        armed = false;
+        if (!b_inside.load()) continue;
+        inside = true;
+        CHECK(t.get_site_latitude() == 51.5);  // what the Connect read
+    }
+    CHECK(inside);
 }
 
 // The other axis's move is this server's too: the whole mount's Slewing reads as stopped for the axis being verified.
@@ -1860,6 +2144,22 @@ TEST_CASE("Remote Alpaca Telescope link loss - a Connect after a loss during a G
     t.set_connected(false);
     rig.connect();
     CHECK(rig.upstream.calls("abortslew") == 1);
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:1084 `driver_motion_ = before` assigned true (a slew the upstream
+// refused stays this server's motion, and the Connect after a loss sends a relink AbortSlew).
+TEST_CASE("Remote Alpaca Telescope link loss - a slew the upstream refused owes no relink stop",
+          "[remotealpaca][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    t.park();
+    rig.poll();
+    REQUIRE(t.get_at_park());
+    require_alpaca_error([&] { t.slew_to_coordinates_async(1.0, 1.0); }, AlpacaError::InvalidWhileParked);
+    rig.lose();
+    rig.connect();
+    CHECK(rig.upstream.calls("abortslew") == 0);
 }
 
 TEST_CASE("Remote Alpaca Telescope link loss - a MoveAxis the lost link left running is stopped by the reconnect",
