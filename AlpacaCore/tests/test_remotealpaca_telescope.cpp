@@ -417,6 +417,52 @@ TEST_CASE(
     CHECK_FALSE(rig.driver->get_can_set_declination_rate());
 }
 
+// Falsified by: remotealpaca_telescope_driver.cpp:298-307 `can(&Settings::can_set_guide_rates)`, can_set_park,
+// can_set_pier_side, can_set_right_ascension_rate, can_set_tracking, can_slew_alt_az_async, can_sync, can_sync_alt_az
+// or can_unpark replaced with true or false.
+TEST_CASE("Remote Alpaca Telescope Driver - the remaining Can getters follow the upstream",
+          "[remotealpaca][telescope][unit]") {
+    using Getter = bool (TelescopeDriver::*)() const;
+    const std::vector<std::pair<const char*, Getter>> caps{
+        {"cansetguiderates", &TelescopeDriver::get_can_set_guide_rates},
+        {"cansetpark", &TelescopeDriver::get_can_set_park},
+        {"cansetpierside", &TelescopeDriver::get_can_set_pier_side},
+        {"cansetrightascensionrate", &TelescopeDriver::get_can_set_right_ascension_rate},
+        {"cansettracking", &TelescopeDriver::get_can_set_tracking},
+        {"canslewaltazasync", &TelescopeDriver::get_can_slew_alt_az_async},
+        {"cansync", &TelescopeDriver::get_can_sync},
+        {"cansyncaltaz", &TelescopeDriver::get_can_sync_alt_az},
+        {"canunpark", &TelescopeDriver::get_can_unpark},
+    };
+    {
+        Rig rig;
+        for (const auto& [member, get] : caps) CHECK_FALSE((*rig.driver.*get)());
+        rig.connect();
+        for (const auto& [member, get] : caps) {
+            INFO(member);
+            CHECK((*rig.driver.*get)());
+        }
+    }
+    Rig rig;
+    for (const auto& [member, get] : caps) rig.upstream.set(member, "false");
+    rig.connect();
+    for (const auto& [member, get] : caps) {
+        INFO(member);
+        CHECK_FALSE((*rig.driver.*get)());
+    }
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:316 `proxy_.connected()` replaced with false (the upstream's
+// CanMoveAxis error then reads false).
+TEST_CASE("Remote Alpaca Telescope Driver - a CanMoveAxis the upstream refuses throws its error while connected",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.upstream.set_error_for("canmoveaxis", "2", 0x400, "no third axis");
+    rig.connect();
+    require_alpaca_error([&] { (void)rig.driver->get_can_move_axis(2); }, AlpacaError::NotImplemented);
+    CHECK(rig.driver->get_can_move_axis(0));
+}
+
 // #2923: a mount that moves at the rate offsets it took. The scripted RightAscension and Declination follow the fake
 // task clock: they are set before each upstream call is answered, from the position at `since` plus the rates times
 // the task-clock seconds since then. Declared before the Rig, so it outlives the hook the Rig's script holds.
