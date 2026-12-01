@@ -2950,12 +2950,8 @@ TEST_CASE("Bisque motion safety - a stored motion failure ends at the next motio
         REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
         CHECK(rig.driver->get_slewing());
     }
-    SECTION("FindHome") {
-        REQUIRE_NOTHROW(rig.driver->find_home());
-    }
-    SECTION("Park") {
-        REQUIRE_NOTHROW(rig.driver->park());
-    }
+    SECTION("FindHome") { REQUIRE_NOTHROW(rig.driver->find_home()); }
+    SECTION("Park") { REQUIRE_NOTHROW(rig.driver->park()); }
     CHECK(slewing_failure(*rig.driver).empty());
 }
 

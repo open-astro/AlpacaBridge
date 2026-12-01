@@ -336,7 +336,7 @@ void configure_skywatcher_line(struct termios& tty, int baud_rate) {
 // Open a serial port at @p baud_rate 8N1 and probe it with ":e1\r". Returns
 // the motor board version payload on success, empty on failure. Declared in
 // the public header (with probe_skywatcher_port_any_baud) for the pty tests.
-std::string probe_skywatcher_port(const std::string& port_path, int baud_rate) {
+std::string probe_skywatcher_port(const std::string& port_path, int baud_rate, const SkyWatcherOsCalls& os) {
     // One probe claim covers the echo guard and the ":e1" probe (#1202): a
     // port a connected device holds is refused here before anything is
     // opened, and no other scan or connect can take it between the two.
@@ -368,7 +368,11 @@ std::string probe_skywatcher_port(const std::string& port_path, int baud_rate) {
                             "Skipping " + port_path + ": a SynScan hand controller answered the echo test");
             return "";
         }
-        if (!link.reconfigure([baud_rate](struct termios& tty) { configure_skywatcher_line(tty, baud_rate); })) {
+        const bool switched =
+            os.probe_set_baud
+                ? os.probe_set_baud(baud_rate)
+                : link.reconfigure([baud_rate](struct termios& tty) { configure_skywatcher_line(tty, baud_rate); });
+        if (!switched) {
             return "";
         }
     }
@@ -380,7 +384,8 @@ std::string probe_skywatcher_port(const std::string& port_path, int baud_rate) {
     tcflush(fd, TCIOFLUSH);
 
     const char probe[] = ":e1\r";
-    if (!util::tty_write_all(fd, probe, sizeof(probe) - 1)) {
+    if (!(os.probe_write ? os.probe_write(fd, probe, sizeof(probe) - 1)
+                         : util::tty_write_all(fd, probe, sizeof(probe) - 1))) {
         return "";
     }
 
@@ -662,10 +667,11 @@ std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms, const 
 
 class SkyWatcherProtocolWrapper::Impl {
 public:
-    Impl(SerialRead serial_read, SerialWrite serial_write, UdpSend udp_send)
+    Impl(SerialRead serial_read, SerialWrite serial_write, UdpSend udp_send, SkyWatcherOsCalls os)
         : serial_read_(std::move(serial_read)),
           serial_write_(std::move(serial_write)),
-          udp_send_(std::move(udp_send)) {}
+          udp_send_(std::move(udp_send)),
+          os_(std::move(os)) {}
 
     ~Impl() { disconnect(); }
 
@@ -1147,7 +1153,7 @@ private:
         // link_path_ stays empty and link_alive() silently falls back to the
         // pre-#445 connected_-only read, so log it rather than degrade quietly.
         struct stat st {};
-        if (::fstat(serial_fd_, &st) == 0) {
+        if ((os_.fstat ? os_.fstat(serial_fd_, &st) : ::fstat(serial_fd_, &st)) == 0) {
             std::lock_guard<std::mutex> lock(link_id_mutex_);
             link_path_ = info.port_path;
             link_dev_ = st.st_dev;
@@ -1161,10 +1167,12 @@ private:
         return true;
     }
 
-    bool connect_udp(const ConnectionInfo& info) {
+    // Open socket_fd_ as a datagram socket connect()ed to @p info's host and
+    // port. On failure it stays -1 and @p failure says why.
+    bool open_udp_socket(const ConnectionInfo& info, std::string& failure) {
         socket_fd_ = socket(AF_INET, SOCK_DGRAM, 0);
         if (socket_fd_ < 0) {
-            connect_failure_ = "no network socket could be created (" + util::errno_string(errno) + ")";
+            failure = "no network socket could be created (" + util::errno_string(errno) + ")";
             return false;
         }
         sockaddr_in addr{};
@@ -1176,7 +1184,7 @@ private:
             hints.ai_socktype = SOCK_DGRAM;
             addrinfo* result = nullptr;
             if (getaddrinfo(info.host.c_str(), nullptr, &hints, &result) != 0 || !result) {
-                connect_failure_ = "the host name could not be resolved";
+                failure = "the host name could not be resolved";
                 close(socket_fd_);
                 socket_fd_ = -1;
                 return false;
@@ -1187,9 +1195,16 @@ private:
         // connect() the datagram socket so recv() only accepts the mount's
         // replies and send() needs no per-call address.
         if (::connect(socket_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-            connect_failure_ = "the network address is unreachable (" + util::errno_string(errno) + ")";
+            failure = "the network address is unreachable (" + util::errno_string(errno) + ")";
             close(socket_fd_);
             socket_fd_ = -1;
+            return false;
+        }
+        return true;
+    }
+
+    bool connect_udp(const ConnectionInfo& info) {
+        if (!open_udp_socket(info, connect_failure_)) {
             return false;
         }
         // Verify the controller answers before declaring the link up: UDP
@@ -1238,7 +1253,7 @@ private:
         pfd.fd = serial_fd_;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        return ::poll(&pfd, 1, budget_ms);
+        return os_.poll ? os_.poll(pfd.fd, pfd.events, budget_ms) : ::poll(&pfd, 1, budget_ms);
     }
 
     // Mirror of poll_serial_readable for the write side.
@@ -1247,7 +1262,7 @@ private:
         pfd.fd = serial_fd_;
         pfd.events = POLLOUT;
         pfd.revents = 0;
-        return ::poll(&pfd, 1, budget_ms);
+        return os_.poll ? os_.poll(pfd.fd, pfd.events, budget_ms) : ::poll(&pfd, 1, budget_ms);
     }
 
     // Write the whole frame on the non-blocking fd, bounded by a deadline SHARED
@@ -1502,10 +1517,9 @@ private:
                     udp_socket_error_locked("UDP send failed: " + util::errno_string(errno), errno);
                 }
             }
-            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+            auto deadline = udp_now() + std::chrono::milliseconds(timeout_ms);
             while (true) {
-                auto remaining =
-                    std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+                auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - udp_now());
                 if (remaining.count() <= 0) {
                     break;  // timeout — retransmit
                 }
@@ -1516,7 +1530,7 @@ private:
                 char buf[64] = {};
                 // Serialized transport: bounded by SO_RCVTIMEO.
                 // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- SO_RCVTIMEO bounds the wait
-                ssize_t n = recv(socket_fd_, buf, sizeof(buf) - 1, 0);
+                ssize_t n = udp_recv(buf, sizeof(buf) - 1, 0);
                 if (n > 0) {
                     exchange_saw_frame_ = true;  // open-astro#505: the board is talking
                     std::string reply(buf, static_cast<std::size_t>(n));
@@ -1564,7 +1578,7 @@ private:
         while (true) {
             // MSG_DONTWAIT: non-blocking drain, never actually blocks.
             // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- MSG_DONTWAIT, returns at once
-            ssize_t n = recv(socket_fd_, buf, sizeof(buf), MSG_DONTWAIT);
+            ssize_t n = udp_recv(buf, sizeof(buf), MSG_DONTWAIT);
             if (n <= 0) {
                 break;
             }
@@ -1580,32 +1594,8 @@ private:
             close(socket_fd_);
             socket_fd_ = -1;
         }
-        socket_fd_ = socket(AF_INET, SOCK_DGRAM, 0);
-        if (socket_fd_ < 0) {
-            return false;
-        }
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<uint16_t>(info_.udp_port));
-        if (inet_pton(AF_INET, info_.host.c_str(), &addr.sin_addr) <= 0) {
-            addrinfo hints{};
-            hints.ai_family = AF_INET;
-            hints.ai_socktype = SOCK_DGRAM;
-            addrinfo* result = nullptr;
-            if (getaddrinfo(info_.host.c_str(), nullptr, &hints, &result) != 0 || !result) {
-                close(socket_fd_);
-                socket_fd_ = -1;
-                return false;
-            }
-            addr.sin_addr = reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr;
-            freeaddrinfo(result);
-        }
-        if (::connect(socket_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-        return true;
+        std::string ignored;  // the exchange reports the send's own errno
+        return open_udp_socket(info_, ignored);
     }
 
     // Blocking drain: absorb late-arriving datagrams for up to @p window_ms.
@@ -1621,15 +1611,15 @@ private:
         if (udp_send(probe) < 0) {
             return false;
         }
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
-        while (std::chrono::steady_clock::now() < deadline) {
+        auto deadline = udp_now() + std::chrono::milliseconds(400);
+        while (udp_now() < deadline) {
             timeval tv{};
             tv.tv_sec = 0;
             tv.tv_usec = static_cast<long>(100) * 1000;
             setsockopt(socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             char buf[64] = {};
             // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- 100 ms SO_RCVTIMEO bounds the wait
-            ssize_t n = recv(socket_fd_, buf, sizeof(buf) - 1, 0);
+            ssize_t n = udp_recv(buf, sizeof(buf) - 1, 0);
             if (n <= 0) {
                 continue;
             }
@@ -1647,15 +1637,15 @@ private:
     }
 
     void settle_drain(int window_ms) {
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(window_ms);
+        auto deadline = udp_now() + std::chrono::milliseconds(window_ms);
         char buf[64];
-        while (std::chrono::steady_clock::now() < deadline) {
+        while (udp_now() < deadline) {
             timeval tv{};
             tv.tv_sec = 0;
             tv.tv_usec = static_cast<long>(50) * 1000;
             setsockopt(socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- 50 ms SO_RCVTIMEO bounds the wait
-            if (recv(socket_fd_, buf, sizeof(buf), 0) > 0) {
+            if (udp_recv(buf, sizeof(buf), 0) > 0) {
                 exchange_saw_frame_ = true;  // open-astro#505: still answering
             }
         }
@@ -1666,10 +1656,18 @@ private:
         return udp_send_ ? udp_send_(socket_fd_, frame.data(), frame.size())
                          : send(socket_fd_, frame.data(), frame.size(), MSG_NOSIGNAL);
     }
+    ssize_t udp_recv(char* buf, std::size_t len, int flags) {
+        // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- callers bound it: SO_RCVTIMEO/DONTWAIT
+        return os_.recv ? os_.recv(socket_fd_, buf, len, flags) : recv(socket_fd_, buf, len, flags);
+    }
+    std::chrono::steady_clock::time_point udp_now() const {
+        return os_.now ? os_.now() : std::chrono::steady_clock::now();
+    }
 
     SerialRead serial_read_;
     SerialWrite serial_write_;
     UdpSend udp_send_;
+    SkyWatcherOsCalls os_;
     mutable std::mutex io_mutex_;
     // Written only under io_mutex_; atomic so link_alive() can read it without.
     std::atomic<bool> connected_{false};
@@ -1726,8 +1724,10 @@ private:
 
 // ── Public wrapper API ──────────────────────────────────────────────────────
 
-SkyWatcherProtocolWrapper::SkyWatcherProtocolWrapper(SerialRead serial_read, SerialWrite serial_write, UdpSend udp_send)
-    : pimpl_(std::make_unique<Impl>(std::move(serial_read), std::move(serial_write), std::move(udp_send))) {}
+SkyWatcherProtocolWrapper::SkyWatcherProtocolWrapper(SerialRead serial_read, SerialWrite serial_write, UdpSend udp_send,
+                                                     SkyWatcherOsCalls os)
+    : pimpl_(std::make_unique<Impl>(std::move(serial_read), std::move(serial_write), std::move(udp_send),
+                                    std::move(os))) {}
 SkyWatcherProtocolWrapper::~SkyWatcherProtocolWrapper() = default;
 
 SkyWatcherProtocolWrapper& SkyWatcherProtocolWrapper::instance() {

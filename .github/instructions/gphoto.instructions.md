@@ -239,3 +239,7 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   throws `NotImplemented` once connected (matches `CanPulseGuide=false`).
 - **`HasShutter=true`** — the one camera vendor in this project where that's actually true (every
   CMOS SDK camera here reports `false`); a DSLR has a real mechanical shutter.
+
+### Testing the libgphoto2 wrapper
+
+The isolated C API fake selects a camera by port. Use `fail_next(Call, result)` to inject one failure and `resources()` to check the live counts of handles, initialized sessions, widgets and files. Inspect `device(port)` for camera-specific widget, image and event state. The counts establish resource balance across the fake. They do not identify which camera received an individual call. These controls are the libgphoto2 alternative to the scripted return sequences and per-call ledger described in the shared testing instructions.
