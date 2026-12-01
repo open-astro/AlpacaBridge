@@ -2792,13 +2792,19 @@ TEST_CASE("Bisque slew - an unconfirmed slew whose stop cannot start sends Abort
     alpacacore::vendor::bisque::set_slew_stop_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
+    bool abort_refused = false;
+    SECTION("TheSkyX accepts Abort") {}
+    SECTION("TheSkyX refuses Abort") { abort_refused = true; }
+    rig.mount.fail_abort = abort_refused;
     rig.mount.slew_polls_needed = 100000;
     rig.mount.drop_slew_reply = true;
     require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); },
                          alpacacore::AlpacaError::DriverException);
     rig.mount.drop_slew_reply = false;
     CHECK(rig.mount.abort_commands.load() == 1);
-    CHECK(contains(slewing_failure(*rig.driver), "The slew stop could not start"));
+    const auto failure = slewing_failure(*rig.driver);
+    CHECK(contains(failure, "The slew stop could not start"));
+    CHECK(contains(failure, "Abort refused") == abort_refused);
 }
 
 TEST_CASE("Bisque MoveAxis - a move not renewed within 60 s is stopped, and Slewing raises it",
@@ -4743,6 +4749,23 @@ TEST_CASE("Bisque PulseGuide reports a non-standard throw from its DirectGuide e
                       Catch::Matchers::ContainsSubstring("PulseGuide failed with an unknown TheSkyX error"));
     CHECK(stale.thrown.load() == 1);
     CHECK(rig.mount.guide_commands.load() == 0);
+}
+
+TEST_CASE("Bisque Slewing retains a plain status poll failure until a good completion read",
+          "[bisque][telescope][slew][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100;
+    rig.set_edit([](const std::string& command, const std::string& reply) {
+        return has_text(command, "SlewToRaDec") ? reply + "x" : reply;
+    });
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 21.0));
+    rig.clock.advance(std::chrono::seconds(9));  // Slewing now reports the polled outcome.
+    StaleByteThrow stale(1, [] { throw std::runtime_error("completion read failed"); });
+    poll_now(*rig.driver);
+    REQUIRE(stale.thrown.load() == 1);
+    CHECK_THROWS_WITH(rig.driver->get_slewing(), Catch::Matchers::ContainsSubstring("completion read failed"));
+    poll_now(*rig.driver);
+    CHECK(rig.driver->get_slewing());
 }
 
 TEST_CASE("Bisque SlewToCoordinates counts plain and non-standard poll failures toward its limit",
