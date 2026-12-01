@@ -38,6 +38,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -312,6 +313,26 @@ TEST_CASE("SynScan host clock - a trusted connect writes the host clock into the
     CHECK(near_host_now(rig.driver->get_utc_date()));
 }
 
+TEST_CASE("SynScan host clock - a refused re-sync worker logs the failure and the next event retries",
+          "[synscan][clock]") {
+    TrustGuard trust(false);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    trust.set(true);
+    sc::set_clock_resync_spawn_for_testing(*rig.driver, [first = true](std::function<void()> body) mutable {
+        if (std::exchange(first, false)) throw std::runtime_error("re-sync worker unavailable");
+        return std::thread(std::move(body));
+    });
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::BecameTrusted, milliseconds(0)});
+    CHECK(rig.handset.count('H') == 0);
+    CHECK(log.count(alpacacore::logging::LogLevel::Warn, "Could not start the mount clock re-sync") == 1);
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
+    CHECK(rig.handset.count('H') == 1);
+}
+
 TEST_CASE("SynScan host clock - the host clock becoming trusted while connected re-syncs the mount clock",
           "[synscan][clock]") {
     TrustGuard trust(false);
@@ -456,6 +477,33 @@ TEST_CASE("SynScan host clock - a re-sync waits for a MoveAxis to end before it 
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
     CHECK(rig.handset.count('H') == 1);
     CHECK(near_host_now(rig.driver->get_utc_date()));
+}
+
+TEST_CASE("SynScan PulseGuide - a keypad slew detected at the preceding wire turn refuses the guide",
+          "[synscan][clock][pulseguiding]") {
+    TrustGuard trust(true);
+    alpacacore::test::Latch clock_turn;
+    std::atomic<int> tickets{0};
+    Rig rig(true);
+    rig.connect();
+    sc::set_status_poll_paused_for_testing(*rig.driver, true);
+    const int commands = rig.handset.count('P');
+    sc::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] {
+        if (++tickets == 1) {
+            clock_turn.block();
+        } else {
+            // The pulse already read L=0. The preceding clock check now sees L=1.
+            rig.handset.goto_in_progress = true;
+            clock_turn.release();
+        }
+    });
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
+    REQUIRE(clock_turn.wait_entered());
+    alpacacore::test::require_alpaca_error([&] { rig.driver->pulse_guide(0, 500); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    sc::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    CHECK(tickets.load() == 2);
+    CHECK(rig.handset.count('P') == commands);
 }
 
 // The re-sync's first motion check runs before its wire turn and can find nothing: a PulseGuide holds the turn from
