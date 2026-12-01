@@ -7521,7 +7521,8 @@ TEST_CASE("SkyWatcher async - a MoveAxis stop-wait cannot dispatch into a reconn
 // pulse task's end-of-pulse restore used to put the drive step period back and
 // send ":J" regardless, so RA ran at sidereal while Tracking read false.
 // Same contract as the MoveAxis(0) restore (#535/#630): a restore never
-// restarts an axis the client has switched off.
+// restarts an axis the client has switched off. In these three cases the fake stops RA immediately, so the
+// caller sets Tracking=false at the chosen virtual time without advancing the pulse or its verification window.
 TEST_CASE("SkyWatcher async - Tracking=false during an East pulse stays stopped after the pulse (#770)",
           "[skywatcher][async]") {
     FakeTaskClock clock;
@@ -7532,7 +7533,7 @@ TEST_CASE("SkyWatcher async - Tracking=false during an East pulse stays stopped 
 
     driver->pulse_guide(2, 2000);  // East, 2 s
     REQUIRE(advance_through(clock, std::chrono::milliseconds(500)));
-    REQUIRE(call_on_clock(clock, [&] { driver->set_tracking(false); }, std::chrono::milliseconds(5000)));
+    driver->set_tracking(false);
     REQUIRE_FALSE(driver->get_tracking());
 
     REQUIRE(run_clock_until(
@@ -7563,7 +7564,7 @@ TEST_CASE("SkyWatcher async - Tracking=false during the post-pulse rate check st
     REQUIRE(
         run_clock_until(clock, [&] { return mount.step_period(1) == drive_period; }, std::chrono::milliseconds(3000)));
     REQUIRE(driver->get_is_pulse_guiding());
-    REQUIRE(call_on_clock(clock, [&] { driver->set_tracking(false); }, std::chrono::milliseconds(5000)));
+    driver->set_tracking(false);
 
     REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::milliseconds(5000)));
     elapse(clock, std::chrono::milliseconds(300));
@@ -7589,7 +7590,7 @@ TEST_CASE("SkyWatcher async - Tracking=false during the West pulse dispatch chec
     driver->pulse_guide(3, 3000);  // West, 3 s
     // Tracking=false has to land inside the check's 150 ms settle: no clock step has run yet.
     REQUIRE(wait_until([&] { return mount.step_period(1) != drive_period; }, 3s));  // the in-place dispatch landed
-    REQUIRE(call_on_clock(clock, [&] { driver->set_tracking(false); }, std::chrono::milliseconds(5000)));
+    driver->set_tracking(false);
     REQUIRE_FALSE(driver->get_tracking());
 
     elapse(clock, std::chrono::milliseconds(1200));  // check over, pulse still on
