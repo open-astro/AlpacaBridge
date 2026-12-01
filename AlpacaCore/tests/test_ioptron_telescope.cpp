@@ -7232,6 +7232,22 @@ int sync_slew_code(FakeTaskClock& clock, const std::function<void()>& slew) {
 
 }  // namespace
 
+TEST_CASE("iOptron synchronous GOTO waits the configured settling time after landing",
+          "[ioptron][telescope][unit][fake][settling]") {
+    FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_slew_settle_time(60);
+    const auto started = clock.now();
+    REQUIRE(sync_slew_code(clock, [&] { driver->slew_to_coordinates(5.5, 20.0); }) == 0);
+    CHECK(clock.now() - started >= std::chrono::seconds(60));
+    CHECK(mount.count(":MS1#") == 1);
+    CHECK(mount.count(":Q#") == 0);
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron altitude limit - SlewToAltAz is refused for a -89 degree or an unread :GAL# limit",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     // A low limit the user can change is InvalidOperation; an unread one is DriverException (decision 0010 rule 8).
