@@ -159,6 +159,18 @@ void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thre
 void set_abort_verify_spawn_for_testing(TelescopeDriver& driver,
                                         std::function<std::thread(std::function<void()>)> spawn);
 
+/// Test seam: replaces the thread factory of the motion-limit guard slot, so a case can make the guard fail to
+/// start. Call only while no start is in flight. `driver` must come from the factories above; anything else is
+/// ignored.
+void set_limit_guard_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam: replaces the thread factory of the status poll slot (decision 0010), so a case can make the poll fail
+/// to start at connect. Call before the connect. `driver` must come from the factories above; anything else is
+/// ignored.
+void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+
 /// Test seam: while paused the driver's status poll (decision 0010) wakes and
 /// samples nothing, so a case can age the snapshot's frame on the task clock
 /// without the board going quiet. `driver` must come from the factories above;
