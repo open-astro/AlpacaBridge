@@ -1315,9 +1315,9 @@ TEST_CASE("SynScan - a failed Park status read after AbortSlew leaves no Park wa
     CHECK(park_poll_warnings.load() == 0);
 }
 
-TEST_CASE("SynScan Park - AbortSlew during either landing sample leaves the mount unparked",
+TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples leaves the mount unparked",
           "[park][synscan][telescope]") {
-    const int held_sample = GENERATE(1, 2);  // verify_at_target, then the sample published with AtPark
+    const int held_sample = GENERATE(0, 1, 2);  // tracking stop, target verification, AtPark publication
     alpacacore::test::FakeTaskClock clock;
     auto handset = make_handset(clock);
     alpacacore::test::FakeMountServer server(handset->responder());
@@ -1330,8 +1330,9 @@ TEST_CASE("SynScan Park - AbortSlew during either landing sample leaves the moun
     std::atomic<bool> sample_returned_after_claim{false};
     SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& command) {
         if (park_body.on_body_thread()) {
-            if (command == std::string("T\0", 2)) tracking_stopped = true;
-            if (tracking_stopped && command == "e" && ++samples == held_sample) {
+            const bool stop = command == std::string("T\0", 2);
+            if (stop) tracking_stopped = true;
+            if ((stop && held_sample == 0) || (tracking_stopped && command == "e" && ++samples == held_sample)) {
                 landing.block();
                 sample_returned_after_claim = abort_claimed.load();
             }
