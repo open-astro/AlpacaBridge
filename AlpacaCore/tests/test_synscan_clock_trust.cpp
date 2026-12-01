@@ -479,6 +479,33 @@ TEST_CASE("SynScan host clock - a re-sync waits for a MoveAxis to end before it 
     CHECK(near_host_now(rig.driver->get_utc_date()));
 }
 
+TEST_CASE("SynScan PulseGuide - a keypad slew detected at the preceding wire turn refuses the guide",
+          "[synscan][clock][pulseguiding]") {
+    TrustGuard trust(true);
+    alpacacore::test::Latch clock_turn;
+    std::atomic<int> tickets{0};
+    Rig rig(true);
+    rig.connect();
+    sc::set_status_poll_paused_for_testing(*rig.driver, true);
+    const int commands = rig.handset.count('P');
+    sc::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] {
+        if (++tickets == 1) {
+            clock_turn.block();
+        } else {
+            // The pulse already read L=0. The preceding clock check now sees L=1.
+            rig.handset.goto_in_progress = true;
+            clock_turn.release();
+        }
+    });
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
+    REQUIRE(clock_turn.wait_entered());
+    alpacacore::test::require_alpaca_error([&] { rig.driver->pulse_guide(0, 500); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    sc::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    CHECK(tickets.load() == 2);
+    CHECK(rig.handset.count('P') == commands);
+}
+
 // The re-sync's first motion check runs before its wire turn and can find nothing: a PulseGuide holds the turn from
 // its pier side read to its rate command and sets its pulse flags only then. The check at the turn is what keeps
 // the `H` out of the pulse.
