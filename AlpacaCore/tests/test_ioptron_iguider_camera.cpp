@@ -408,6 +408,15 @@ TEST_CASE("iOptron iGuider Camera Driver - Subframe crops the luma", "[ioptron][
     REQUIRE(image.data.size() == 64u * 32u);
     CHECK(image.data.front() == FakeIGuiderV4L2::pixel_value(100, 50));
     CHECK(image.data.back() == FakeIGuiderV4L2::pixel_value(163, 81));
+
+    // A one-pixel crop at both sensor limits contains the last physical pixel.
+    c.set_num_x(1);
+    c.set_num_y(1);
+    c.set_start_x(1279);
+    c.set_start_y(959);
+    const auto corner = expose(c, 0.01);
+    REQUIRE(corner.data.size() == 1);
+    CHECK(corner.data.front() == FakeIGuiderV4L2::pixel_value(1279, 959));
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - Gain maps onto the UVC gain", "[ioptron][iguider][camera][unit]") {

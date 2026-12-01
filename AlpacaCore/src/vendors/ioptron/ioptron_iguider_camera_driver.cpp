@@ -36,7 +36,7 @@
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/camera_frame_request.h>
 #include <alpacacore/util/error_handling.h>
-#include <alpacacore/util/image_validation.h>
+#include <alpacacore/util/frame_layout.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
@@ -133,29 +133,6 @@ constexpr util::CameraRequestTexts kRequestTexts = [] {
 }();
 static_assert(util::all_texts_set(kRequestTexts), "every frame-request text is set");
 constexpr int kIGuiderBins[] = {1};
-
-ImageArray crop_luma(const std::vector<std::uint8_t>& luma, const Roi& roi) {
-    if (luma.size() != static_cast<std::size_t>(kWidth) * kHeight) {
-        util::throw_invalid_camera_image("iGuider frame has the wrong size");
-    }
-    if (!roi_fits(roi)) {
-        util::throw_invalid_camera_image("iGuider subframe lies outside the sensor");
-    }
-    ImageArray image;
-    image.width = roi.num_x;
-    image.height = roi.num_y;
-    image.rank = 2;
-    const auto shape = util::validate_image_shape(image);
-    image.data.resize(shape.element_count);
-    for (int row = 0; row < roi.num_y; ++row) {
-        const std::size_t src = static_cast<std::size_t>(row + roi.start_y) * kWidth + roi.start_x;
-        const std::size_t dst = static_cast<std::size_t>(row) * roi.num_x;
-        std::copy(luma.begin() + static_cast<std::ptrdiff_t>(src),
-                  luma.begin() + static_cast<std::ptrdiff_t>(src + roi.num_x),
-                  image.data.begin() + static_cast<std::ptrdiff_t>(dst));
-    }
-    return image;
-}
 
 }  // namespace
 
@@ -397,10 +374,9 @@ public:
         request_time_ = clock_.now();
         // Room for the settle frames at the longer of the two exposures and one
         // frame at the new one, then the grace.
-        exposure_deadline_ = request_time_ +
-                             seconds_to_duration(kSettleFrames * (std::max(taken, replaced) + kReadoutMarginSeconds) +
-                                                 taken + kReadoutMarginSeconds) +
-                             kExposureGrace;
+        const double settle_seconds = kSettleFrames * (std::max(taken, replaced) + kReadoutMarginSeconds);
+        const auto frame_wait = seconds_to_duration(settle_seconds + taken + kReadoutMarginSeconds);
+        exposure_deadline_ = request_time_ + frame_wait + kExposureGrace;
         ++exposure_token_;  // supersedes an exposure still in flight
         exposure_pending_ = true;
         image_ready_ = false;
@@ -857,7 +833,11 @@ private:
             roi = exposure_roi_;
         }
 
-        auto image = std::make_shared<const ImageArray>(crop_luma(luma, roi));  // outside the lock
+        // read_frame delivers a complete sensor-sized luma plane. StartExposure already checked the immutable crop.
+        constexpr util::FrameLayout layout{util::FrameFormat::Mono8, kWidth, kWidth, kHeight};
+        const util::FrameWindow window{roi.start_x, roi.start_y, roi.num_x, roi.num_y};
+        auto image = std::make_shared<const ImageArray>(
+            util::build_frame_image(luma, layout, window, util::FrameEdgeRule::ZeroFill, kLog));
         std::lock_guard<std::mutex> lock(mutex_);
         latch_exposure_timeout_locked();
         if (!exposure_pending_ || exposure_token_ != token) return;  // aborted or superseded meanwhile
