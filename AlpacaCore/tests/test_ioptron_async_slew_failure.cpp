@@ -25,7 +25,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <barrier>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -45,6 +44,7 @@
 #include "driver_rig.h"
 #include "fake_ioptron_mount.h"
 #include "fake_task_clock.h"
+#include "telescope_settle_time_stress.h"
 
 namespace {
 
@@ -688,19 +688,7 @@ TEST_CASE("iOptron clients can read and write SlewSettleTime concurrently and a 
     auto driver = safety_driver(mount, clock);
     driver->set_connected(true);
 
-    std::barrier clients(2);
-    auto writer = std::async(std::launch::async, [&] {
-        clients.arrive_and_wait();
-        for (int i = 0; i < 500; ++i) driver->set_slew_settle_time(i % 2);
-    });
-    clients.arrive_and_wait();
-    bool valid = true;
-    for (int i = 0; i < 500; ++i) {
-        const auto value = driver->get_slew_settle_time();
-        if (value != 0 && value != 1) valid = false;
-    }
-    writer.get();
-    CHECK(valid);
+    CHECK(alpacacore::test::concurrent_slew_settle_time_reads_are_valid(*driver));
     driver->set_slew_settle_time(60);
     const auto began = clock.now();
     const auto error = run_stepping_clock(clock, [&] { driver->slew_to_coordinates(5.5, 20.0); });

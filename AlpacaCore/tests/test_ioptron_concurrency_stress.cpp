@@ -50,6 +50,7 @@
 #include "fake_ioptron_mount.h"
 #include "fake_mount_server.h"
 #include "fake_pty_write.h"
+#include "telescope_settle_time_stress.h"
 
 using alpacacore::AlpacaDriver;
 
@@ -126,6 +127,7 @@ TEST_CASE("iOptron telescope - concurrent connect/disconnect/slew/pulse stress",
     // The storm reaches the slew dispatch (#1859): a connected driver sends one GOTO, and a Disconnect cancels and
     // joins the next dispatch, still held in its slot, before it returns.
     require_slew_dispatch(*driver, mount, slews);
+    CHECK(alpacacore::test::concurrent_slew_settle_time_reads_are_valid(*driver));
     driver->slew_to_coordinates_async(5.5, 20.0);
     driver->set_connected(false);
     CHECK(slews.running() == 0);

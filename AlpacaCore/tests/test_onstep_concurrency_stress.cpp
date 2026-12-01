@@ -50,6 +50,7 @@
 #include "fake_pty_write.h"
 #include "onstep_controller.h"
 #include "rotator_sync_offset_test_dir.h"
+#include "telescope_settle_time_stress.h"
 
 using alpacacore::AlpacaDriver;
 
@@ -149,6 +150,7 @@ TEST_CASE("OnStep telescope - concurrent connect/disconnect/slew/pulse stress", 
     // The fake accepts a slew and a MoveAxis, so the storm runs them and not
     // only their refusals (#1762).
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    CHECK(alpacacore::test::concurrent_slew_settle_time_reads_are_valid(*driver));
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.0, 20.0));
     REQUIRE(mount->gotos.load() == 1);
     REQUIRE_NOTHROW(driver->abort_slew());
