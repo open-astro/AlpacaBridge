@@ -517,7 +517,7 @@ public:
         // after a check made under the lock would otherwise wait for the next set_connected().
         struct DrainPendingResync {
             iOptronTelescopeDriver& self;
-            ~DrainPendingResync() { self.drain_pending_resync("Host clock changed during a connect or disconnect"); }
+            ~DrainPendingResync() { self.drain_pending_resync(); }
         } drain_pending_resync_on_exit{*this};
         std::lock_guard<std::mutex> transition(transition_mutex_);
         // Test seam: the last thing before transition_mutex_ is released, with no other driver lock held.
@@ -4267,17 +4267,14 @@ private:
     void on_host_clock_changed(const util::HostClockEvent& event) noexcept override {
         // sync_time_on_connect_ is fixed at construction; published_connected_ is lock-free.
         if (!sync_time_on_connect_ || !published_connected_.load()) return;
-        try {
-            host_clock_gate_.owe(event);
-            drain_pending_resync(util::HostClockWriteGate::describe(event));
-        } catch (...) {  // NOLINT(bugprone-empty-catch): a timer-thread hook must not throw (the string building)
-        }
+        host_clock_gate_.owe(event);
+        drain_pending_resync(&event);
     }
 
     // Starts the re-sync a host clock change left pending, unless another thread holds transition_mutex_: every
     // holder (set_connected()) calls this after letting go, so a change stored while the lock was held is never lost.
     // A change seen while disconnected is dropped. Call with no driver lock held.
-    void drain_pending_resync(const std::string& why) noexcept {
+    void drain_pending_resync(const util::HostClockEvent* event = nullptr) noexcept {
         try {
             while (host_clock_gate_.owed()) {
                 std::unique_lock<std::mutex> transition(transition_mutex_, std::try_to_lock);
@@ -4285,6 +4282,9 @@ private:
                     if (host_clock_busy_hook_) host_clock_busy_hook_();  // test seam: no driver lock held
                     return;                                              // its holder drains as it lets go
                 }
+                // Construct the message inside the noexcept boundary, before consuming the owed write.
+                const std::string why =
+                    event ? util::HostClockWriteGate::describe(*event) : "Host clock changed during a connect or disconnect";
                 if (!host_clock_gate_.take_owed()) return;
                 start_resync_transition_locked(why);
             }
