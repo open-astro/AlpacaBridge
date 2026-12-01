@@ -33,6 +33,7 @@
 #include "fake_bisque_mount.h"
 #include "fake_mount_server.h"
 #include "fake_task_clock.h"
+#include "telescope_settle_time_stress.h"
 
 using alpacacore::AlpacaDriver;
 
@@ -99,6 +100,7 @@ TEST_CASE("Bisque UTCDate - connected fake lifecycle stress", "[bisque][telescop
     endpoint.tcp_port = server.port();
     auto driver = alpacacore::vendor::bisque::create_bisque_telescope(0, endpoint, clock);
     driver->set_connected(true);
+    CHECK(alpacacore::test::concurrent_slew_settle_time_reads_are_valid(*driver));
     REQUIRE(driver->get_utc_date() ==
             std::chrono::system_clock::time_point(std::chrono::milliseconds(mount.utc_millis)));
     alpacacore::test::StressCallGuard guard;

@@ -31,10 +31,13 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -292,6 +295,32 @@ TEST_CASE("Celestron host clock - a trusted connect writes the host time into th
     CHECK(rig.st->site_writes.load() == 1);
     CHECK(log.count(kUntrustedWarn) == 0);
     CHECK(distance(rig.driver->get_utc_date(), Clock::now()) < std::chrono::seconds(5));
+}
+
+TEST_CASE("Celestron host clock - a refused re-sync worker reports the failure and retries the next event",
+          "[celestron][clock][telescope][unit]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    CelestronLog log;
+    ClockRig rig;
+    rig.connect();
+    alpacacore::util::HostClockTrust::mark_set("test");
+    const bool standard_exception = GENERATE(false, true);
+    cel::set_clock_resync_spawn_for_testing(
+        *rig.driver, [first = true, standard_exception](std::function<void()> body) mutable {
+            if (std::exchange(first, false)) {
+                if (standard_exception)
+                    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+                throw 42;
+            }
+            return std::thread(std::move(body));
+        });
+    rig.driver->on_host_clock_changed(kBecameTrusted);
+    CHECK(rig.st->time_writes.load() == 0);
+    CHECK(log.contains("Could not start the mount clock re-sync"));
+    CHECK(log.contains("Could not start the mount clock re-sync: ") == standard_exception);
+    rig.driver->on_host_clock_changed(kStepped);
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
+    CHECK(rig.st->time_writes.load() == 1);
 }
 
 TEST_CASE("Celestron host clock - a host clock that becomes trusted while connected re-syncs the mount clock",
@@ -740,6 +769,37 @@ TEST_CASE("Celestron host clock - a host clock change as a set_connected() call 
     rig.driver->set_connected(false);
 }
 
+TEST_CASE("Celestron host clock - a failed exit notification releases the gate for the next clock change",
+          "[celestron][clock][telescope][unit]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    ClockRig rig;
+    rig.connect();
+    alpacacore::util::HostClockTrust::mark_set("test");
+    std::atomic<bool> busy{false};
+    bool timer_returned = false;
+    rig.at_step([&](cel::ClockResyncStep step) {
+        if (step == cel::ClockResyncStep::HookBusy) {
+            busy = true;
+            throw std::bad_alloc();
+        }
+        if (step == cel::ClockResyncStep::ExitChecked) {
+            // The exit pass holds the gate. The timer has already recorded its pending change when its callback fails.
+            std::thread timer([&] { rig.driver->on_host_clock_changed(kBecameTrusted); });
+            timer.join();
+            timer_returned = true;
+            throw std::bad_alloc();
+        }
+    });
+    rig.driver->set_connected(true);
+    rig.at_step(nullptr);
+    REQUIRE(timer_returned);
+    REQUIRE(busy.load());
+    CHECK(rig.st->time_writes.load() == 0);
+    rig.driver->on_host_clock_changed(kStepped);
+    REQUIRE(wait_until([&] { return rig.finished.load() == 1; }));
+    CHECK(rig.st->time_writes.load() == 1);
+}
+
 TEST_CASE("Celestron host clock - a change whose gate try fails during a set_connected() exit pass is not lost",
           "[celestron][clock][telescope][unit]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
@@ -802,6 +862,28 @@ TEST_CASE("Celestron host clock - a host clock change as a set_connected() call 
     CHECK(distance(rig.driver->get_utc_date(), Clock::now()) < std::chrono::seconds(5));
     rig.at_step(nullptr);
     rig.driver->set_connected(false);
+}
+
+TEST_CASE("Celestron host clock - a re-sync superseded before its exchange sends no time write",
+          "[celestron][clock][telescope][unit]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    std::atomic<bool> superseded{false};
+    ClockRig rig;
+    rig.connect();
+    rig.at_step([&](cel::ClockResyncStep step) {
+        if (step != cel::ClockResyncStep::Exchange || superseded.exchange(true)) return;
+        // A new clock change arrives after the first body checked its ownership but before its atomic J/H exchange.
+        std::thread timer([&] { rig.driver->on_host_clock_changed(kStepped); });
+        timer.join();
+    });
+    alpacacore::util::HostClockTrust::mark_set("test");
+    rig.driver->on_host_clock_changed(kBecameTrusted);
+    REQUIRE(wait_until([&] { return rig.finished.load() == 2; }));
+    CHECK(rig.decided.load() == 2);
+    CHECK(rig.written.load() == 1);
+    CHECK(rig.st->time_writes.load() == 1);
+    CHECK(distance(rig.driver->get_utc_date(), Clock::now()) < std::chrono::seconds(5));
+    rig.at_step(nullptr);
 }
 
 TEST_CASE("Celestron host clock - a re-sync superseded after its write still publishes it for UTCDate",

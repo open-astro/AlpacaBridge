@@ -91,7 +91,7 @@ public:
     /// Over TCP the lookup and the connect go through util::connect_tcp() (#2712): they end within 7000 ms,
     /// or within 50 ms of @p cancel being set (the driver's AsyncConnectable::connect_cancel()).
     bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel = nullptr);
-    void disconnect();
+    void disconnect() noexcept;
     bool is_connected() const;
     /// Why the last connect() returned false, written for the operator (a port
     /// another device holds, a failed open); empty when no reason is known.
@@ -111,6 +111,7 @@ public:
     std::string get_handset_firmware_version();
     int get_model_id();
     std::string get_model_name();
+    /// Accepts binary or ASCII 0/1. A malformed reply is a driver error.
     bool is_aligned();
     bool is_goto_in_progress();
     void cancel_goto();

@@ -348,7 +348,7 @@ struct RunningMount {
         REQUIRE(driver->get_connected());
         driver->slew_to_coordinates_async(6.0, 45.0);
         REQUIRE(wait_for_command(mount, ":MS1#", 1));
-        REQUIRE(mount.moving());
+        REQUIRE(alpacacore::test::wait_until([&] { return mount.moving(); }, std::chrono::seconds(5)));
         q_before = mount.count(":Q#");
         driver->abort_slew();
         REQUIRE(mount.count(":Q#") == q_before + 1);

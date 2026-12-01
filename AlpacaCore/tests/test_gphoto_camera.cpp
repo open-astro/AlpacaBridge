@@ -14,10 +14,12 @@
 #include <alpacacore/vendor/gphoto/gphoto_camera_driver.h>
 #include <alpacacore/version.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -371,6 +373,7 @@ struct TestDng {
     bool truncated = false;                    // half the strip the header promises
     std::optional<std::uint16_t> temperature;  // a Kodak IFD (tag 33424) whose tag 0x0413 libraw reads as
                                                // the sensor temperature
+    std::optional<std::vector<std::uint16_t>> active_area;  // ActiveArea (tag 50829): top, left, bottom, right
 };
 
 std::uint16_t test_dng_pixel(std::size_t i) { return static_cast<std::uint16_t>(i % 4096); }
@@ -432,6 +435,7 @@ std::vector<std::uint8_t> build_test_dng(const TestDng& o) {
     bytes(50706, {1, 4, 0, 0});          // DNGVersion 1.4
     ascii(50708, "AlpacaCore Test DNG");
     long1(50717, o.white_level);
+    if (o.active_area) shorts(50829, *o.active_area);
 
     // Header, IFD, the values too long for an entry, the Kodak IFD, then the pixels.
     const std::uint32_t ifd_offset = 8;
@@ -573,4 +577,44 @@ TEST_CASE("GPhoto Camera Driver - a frame libraw refuses fails the exposure and 
     CHECK(message.find("libraw failed to open captured frame: ") != std::string::npos);
 
     driver->set_connected(false);
+}
+
+// Mutation-testing gaps (#2959).
+TEST_CASE("GPhoto LibRawDecoder - a DNG with an ActiveArea decodes that area, every pixel in place",
+          "[gphoto][camera][unit]") {
+    TestDng dng;
+    dng.active_area = std::vector<std::uint16_t>{2, 4, 24, 32};
+    const auto frame = decode_test_dng(dng);
+
+    REQUIRE(frame.width == 28);
+    REQUIRE(frame.height == 22);
+    REQUIRE(frame.pixels.size() == static_cast<std::size_t>(frame.width) * frame.height);
+    std::vector<std::int32_t> expected;
+    for (int row = 0; row < frame.height; ++row) {
+        for (int col = 0; col < frame.width; ++col) {
+            expected.push_back(test_dng_pixel(static_cast<std::size_t>(row + 2) * dng.width + col + 4));
+        }
+    }
+    CHECK(frame.pixels == expected);
+}
+
+TEST_CASE("GPhoto LibRawDecoder - the Bayer phase is the red cell, and 0, 0 when no cell is red",
+          "[gphoto][camera][unit]") {
+    struct PhaseCase {
+        std::uint8_t cfa[4];
+        int x, y;
+    };
+    const PhaseCase cases[] = {
+        {{1, 2, 0, 1}, 0, 1},  // GBRG
+        {{2, 1, 1, 0}, 1, 1},  // BGGR
+        {{1, 1, 1, 1}, 0, 0},  // no red cell
+    };
+    for (const auto& c : cases) {
+        CAPTURE(c.x, c.y, int{c.cfa[0]}, int{c.cfa[1]}, int{c.cfa[2]}, int{c.cfa[3]});
+        TestDng dng;
+        std::copy(std::begin(c.cfa), std::end(c.cfa), std::begin(dng.cfa));
+        const auto frame = decode_test_dng(dng);
+        CHECK(frame.bayer_offset_x == c.x);
+        CHECK(frame.bayer_offset_y == c.y);
+    }
 }

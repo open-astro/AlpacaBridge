@@ -122,8 +122,8 @@ public:
           device_number_(device_number),
           port_path_(std::move(port_path)),
           state_(
-              clock_, state_poll_generation_, {kStatePollPeriod, kFaultThreshold, 2 * kStatePollPeriod, "Celestron"},
-              [this] { return probe(); }, [this] { protocol_.disconnect(); }) {}
+              clock_, state_poll_generation_, poll_config(), [this] { return probe(); },
+              [this] { protocol_.disconnect(); }) {}
 
     void set_calibration_start_hook(std::function<void(FocuserCalibrationStartStep)> hook) {
         calibration_start_hook_ = std::move(hook);
@@ -378,6 +378,10 @@ private:
         int position = 0;
         bool moving = false;
     };
+
+    static util::PolledState<StateFrame>::Config poll_config() {
+        return {kStatePollPeriod, kFaultThreshold, 2 * kStatePollPeriod, "Celestron"};
+    }
 
     struct Limits {
         std::uint32_t low = 0;
