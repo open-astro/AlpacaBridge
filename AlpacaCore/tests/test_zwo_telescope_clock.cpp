@@ -58,12 +58,16 @@ struct Rig {
     std::unique_ptr<TelescopeDriver> driver;
     std::list<std::future<void>> calls;  // callers started with call(); finished before the driver is destroyed
 
-    explicit Rig(std::string model = "AM5N") : mount(clock, std::move(model)) {
+    explicit Rig(std::string model = "AM5N", bool configured_site = true) : mount(clock, std::move(model)) {
         alpacacore::vendor::zwo::ConnectionInfo info;
         info.type = alpacacore::vendor::zwo::ConnectionType::Network;
         info.host = "127.0.0.1";
         info.tcp_port = mount.port();
         info.response_timeout_ms = 500;
+        if (!configured_site) {
+            driver = alpacacore::vendor::zwo::create_zwo_telescope(0, info, clock);
+            return;
+        }
         driver = alpacacore::vendor::zwo::create_zwo_telescope_with_site(0, info, -33.856784, 151.215297, 42.0, false,
                                                                          clock);
     }
@@ -1063,6 +1067,47 @@ TEST_CASE("ZWO telescope clock - FindHome publishes completion only when the for
 // mount. Until #1834 this case pinned Slewing true for the rest of the 2 s window after the stop.
 // Falsified by: zwo_telescope_driver.cpp move_axis(): removing the slew_hold_.clear() in the stop branch, so Slewing
 // stays true for 2 s after the jog stops.
+TEST_CASE("ZWO telescope - DestinationSideOfPier uses the sampled direction while the site is unavailable",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig("AM5N", false);
+    rig.mount.override_reply(":GMGE", "e1#");
+    const std::string direction = GENERATE(as<std::string>{}, "E#", "W#", "N#", "e1#");
+    CAPTURE(direction);
+    rig.mount.override_reply(":Gm", direction);
+    rig.connect();
+    rig.advance(250ms);
+    require_alpaca_error([&] { (void)rig.driver->get_site_longitude(); }, AlpacaError::ValueNotSet);
+    if (direction == "e1#") {
+        require_alpaca_error([&] { (void)rig.driver->get_destination_side_of_pier(6.0, 10.0); },
+                             AlpacaError::DriverException);
+    } else {
+        const int side = direction == "E#" ? 1 : direction == "W#" ? 0 : -1;
+        CHECK(rig.driver->get_destination_side_of_pier(6.0, 10.0) == side);
+    }
+}
+
+TEST_CASE("ZWO telescope - GOTO retries the missing mount site and uses only a successful reply",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig("AM5N", false);
+    rig.mount.override_reply(":GMGE", "e1#");
+    rig.connect();
+    require_alpaca_error([&] { (void)rig.driver->get_site_latitude(); }, AlpacaError::ValueNotSet);
+    const bool recovered = GENERATE(false, true);
+    if (recovered) rig.mount.override_reply(":GMGE", "+25*30:00&+061*15:00#");
+    const int reads = rig.mount.count(":GMGE");
+    const int writes = rig.mount.count(":SMGE");
+    rig.driver->slew_to_coordinates_async(6.0, 30.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    CHECK(rig.mount.count(":GMGE") == reads + 1);
+    CHECK(rig.mount.count(":SMGE") == writes + (recovered ? 1 : 0));
+    if (recovered) {
+        CHECK(rig.driver->get_site_latitude() == 25.5);
+        CHECK(rig.driver->get_site_longitude() == -61.25);
+    } else {
+        require_alpaca_error([&] { (void)rig.driver->get_site_longitude(); }, AlpacaError::ValueNotSet);
+    }
+}
+
 TEST_CASE("ZWO telescope clock - a MoveAxis stop ends the jog's 2 s forced window",
           "[zwo][telescope][unit][clock][hold-window]") {
     Rig rig;
