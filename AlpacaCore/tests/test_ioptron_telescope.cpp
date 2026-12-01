@@ -2010,6 +2010,25 @@ std::string first_command(PtyIoptronMount& mount) {
 
 }  // namespace
 
+TEST_CASE("iOptron synchronous disconnect overtakes an async connect before the mount opens",
+          "[ioptron][telescope][unit][fake][connect]") {
+    FakeTaskClock clock;
+    PtyIoptronMount mount;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view message) {
+        if (message == "run_connection_task: entry connect=true") held.block();
+    });
+    auto driver = link_driver(serial_endpoint(mount.slave_path()), clock);
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);
+    held.release();
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(mount.model().commands().empty());
+}
+
 TEST_CASE("iOptron refuses a status exchange without the operation lock before writing to the mount",
           "[ioptron][telescope][unit][fake][lock-gate]") {
     FakeTaskClock clock;
