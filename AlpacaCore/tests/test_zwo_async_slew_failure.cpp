@@ -1579,6 +1579,29 @@ TEST_CASE("ZWO async - a redundant Connected=true during a refused GOTO start ke
     driver->set_connected(false);
 }
 
+TEST_CASE("ZWO async - disconnect during a refused GOTO start reports NotConnected",
+          "[zwo][telescope][async][operation-slot]") {
+    Latch spawning;
+    Rig rig;
+    alpacacore::vendor::zwo::set_goto_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+        spawning.block();
+        return refuse_thread(std::move(body));
+    });
+    rig.connect();
+
+    auto slew = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); });
+    const bool spawn_held = spawning.wait_entered();
+    auto disconnecting = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    const bool disconnected = wait_until([&] { return !rig.driver->get_connected(); }, 5s);
+    spawning.release();
+    disconnecting.get();
+    REQUIRE(spawn_held);
+    REQUIRE(disconnected);
+    alpacacore::test::require_alpaca_error([&] { slew.get(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(rig.mount.count(":Sr") == 0);
+    CHECK(rig.mount.count(":MS") == 0);
+}
+
 // A GOTO fenced before ":MS" leaves no paused poll behind: the fence releases the pause the slew set, because the
 // fenced body no longer owns the driver state and writes none of it.
 // Falsified by: zwo_telescope_driver.cpp fence_goto(): removing poll_pause_.store(false), so ":GU" never grows.
