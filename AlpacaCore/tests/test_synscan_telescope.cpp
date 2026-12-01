@@ -707,8 +707,8 @@ TEST_CASE(
     const std::chrono::system_clock::time_point written{std::chrono::seconds(4102444800)};
     driver->set_utc_date(written);
     CHECK(driver->get_utc_date() == written);
-    clock.advance(std::chrono::seconds(90));
-    CHECK(driver->get_utc_date() == written + std::chrono::seconds(90));
+    clock.advance(std::chrono::milliseconds(900));
+    CHECK(driver->get_utc_date() == written + std::chrono::milliseconds(900));
 
     // The default fake cannot supply a mount clock, so reconnect leaves time unset.
     driver->set_connected(false);
