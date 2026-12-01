@@ -198,16 +198,18 @@ TEST_CASE("SVBONY Camera Driver - a failed connect publishes no capabilities and
 // Decision 0016 rules 1 and 4: Name and the other identity getters need no device access, so a connect that holds
 // the SDK open must not park them, and the disconnected name refresh must not reach the SDK behind the open (the
 // real wrapper serialises enumerate_cameras and open_camera on one mutex). The open is held on a latch; the getters
-// run on the test thread.
+// run on the test thread and must all return while the fake still holds the open (no wall-clock budget, #3056).
 // Falsified by: svbony_camera_driver.cpp set_connected(true) holding mutex_ across open_camera() (get_name() then
-// waits until the latch is released and the timed call fails its budget), or refresh_cached_camera_info_if_needed()
-// without its transition-in-flight early return (enumerate_cameras then runs behind the held open).
+// waits until hold_until gives up after 5 s, so the open has returned and the held-open check fails), or
+// refresh_cached_camera_info_if_needed() without its transition-in-flight early return (enumerate_cameras then runs
+// behind the held open).
 TEST_CASE("SVBONY Camera Driver - Name and identity getters answer while a connect holds the SDK open",
           "[svbony][camera][unit][getter-stall]") {
     using namespace alpacacore::test;
     FakeSVBSDK sdk;
     std::atomic<bool> open_entered{false};
     std::atomic<bool> release_open{false};
+    std::atomic<bool> open_returned{false};
     std::atomic<int> enumerations_during_open{0};
     sdk.before_call = [&](const std::string& call) {
         if (call == "enumerate_cameras" && open_entered.load() && !release_open.load()) {
@@ -216,6 +218,7 @@ TEST_CASE("SVBONY Camera Driver - Name and identity getters answer while a conne
         if (call != "open_camera") return;
         open_entered = true;
         hold_until(release_open);
+        open_returned = true;
     };
     auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 0, sdk);
 
@@ -223,14 +226,14 @@ TEST_CASE("SVBONY Camera Driver - Name and identity getters answer while a conne
     ReleaseAndJoin release{release_open, connector};
     REQUIRE(wait_for_flag(open_entered));
 
-    CHECK(timed([&] { (void)camera->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)camera->get_sensor_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)camera->get_camera_x_size(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)camera->get_can_pulse_guide(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)camera->get_can_get_cooler_power(); }) < kGetterBudget);
-    CHECK(timed([&] { CHECK_FALSE(camera->get_connected()); }) < kGetterBudget);
+    (void)camera->get_name();
+    (void)camera->get_sensor_name();
+    (void)camera->get_camera_x_size();
+    (void)camera->get_can_pulse_guide();
+    (void)camera->get_can_get_cooler_power();
+    CHECK_FALSE(camera->get_connected());
     CHECK(enumerations_during_open.load() == 0);
-    CHECK_FALSE(release_open.load());  // the open is still held, so the timings above are not vacuous
+    CHECK_FALSE(open_returned.load());  // every getter above returned while the fake still held the open
 
     release_open = true;
     connector.join();
@@ -278,14 +281,16 @@ TEST_CASE("SVBONY Camera Driver - A name refresh that overlapped a connect does 
 // Driver lifecycle (camera exception) and decision 0016 item 4: a camera's disconnect clears state under mutex_ and
 // runs the SDK close with it released, so identity getters answer while the close is held and operational members
 // fail NotConnected at once instead of waiting behind it.
+// The getters must all return while the fake still holds the close (no wall-clock budget, #3056).
 // Falsified by: svbony_camera_driver.cpp set_connected(false) holding mutex_ across close_camera() (get_name() then
-// waits until the latch is released and the timed call fails its budget).
+// waits until hold_until gives up after 5 s, so the close has returned and the held-close check fails).
 TEST_CASE("SVBONY Camera Driver - Name and identity getters answer while a disconnect holds the SDK close",
           "[svbony][camera][unit][getter-stall]") {
     using namespace alpacacore::test;
     FakeSVBSDK sdk;
     std::atomic<bool> close_entered{false};
     std::atomic<bool> release_close{false};
+    std::atomic<bool> close_returned{false};
     std::atomic<int> enumerations_during_close{0};
     auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 0, sdk);
     camera->set_connected(true);
@@ -296,21 +301,20 @@ TEST_CASE("SVBONY Camera Driver - Name and identity getters answer while a disco
         if (call != "close_camera") return;
         close_entered = true;
         hold_until(release_close);
+        close_returned = true;
     };
 
     std::thread disconnector([&] { camera->set_connected(false); });
     ReleaseAndJoin release{release_close, disconnector};
     REQUIRE(wait_for_flag(close_entered));
 
-    CHECK(timed([&] { (void)camera->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)camera->get_sensor_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)camera->get_camera_x_size(); }) < kGetterBudget);
-    CHECK(timed([&] { CHECK_FALSE(camera->get_connected()); }) < kGetterBudget);
-    CHECK(timed([&] {
-              require_alpaca_error([&] { (void)camera->get_gain(); }, alpacacore::AlpacaError::NotConnected);
-          }) < kGetterBudget);
+    (void)camera->get_name();
+    (void)camera->get_sensor_name();
+    (void)camera->get_camera_x_size();
+    CHECK_FALSE(camera->get_connected());
+    require_alpaca_error([&] { (void)camera->get_gain(); }, alpacacore::AlpacaError::NotConnected);
     CHECK(enumerations_during_close.load() == 0);
-    CHECK_FALSE(release_close.load());  // the close is still held, so the timings above are not vacuous
+    CHECK_FALSE(close_returned.load());  // every getter above returned while the fake still held the close
 
     release_close = true;
     disconnector.join();
