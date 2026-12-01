@@ -28,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -35,6 +36,7 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "connect_hold_gate.h"
 #include "driver_rig.h"
 #include "fake_ioptron_mount.h"
 #include "fake_task_clock.h"
@@ -432,12 +434,12 @@ TEST_CASE("iOptron polled state - site getters and DeviceState refuse at once wi
     for (int i = 0; i < 3; ++i) tick_and_require_a_poll(clock, mount);
     REQUIRE_FALSE(driver.get_link_fault().empty());
 
-    // The next probe's first read is held: the poll keeps the operation lock for 1.5 s with the fault still latched.
+    // Hold the next probe on the wire until every getter has answered. No getter may queue for its operation lock.
+    alpacacore::test::ConnectHoldGate gate;
     mount.set_fail_reads(false);
-    mount.hold_next_reply(milliseconds(1500));
+    mount.hold_next_reply(seconds(1));  // uses the gate while it is armed
     clock.advance(kPollPeriod);
-    REQUIRE(mount.wait_until_holding(seconds(5)));
-    const auto sampled_from = steady_clock::now();
+    REQUIRE(gate.wait_entered(kRigBound));
 
     const std::vector<Getter> site_getters = {
         {"SiderealTime", [](TelescopeDriver& d) { static_cast<void>(d.get_sidereal_time()); }},
@@ -446,19 +448,26 @@ TEST_CASE("iOptron polled state - site getters and DeviceState refuse at once wi
         {"DestinationSideOfPier",
          [](TelescopeDriver& d) { static_cast<void>(d.get_destination_side_of_pier(5.0, 10.0)); }},
     };
-    for (const auto& getter : site_getters) {
-        INFO(getter.label);
-        std::string message;
-        int code = 0;
-        const auto elapsed = alpacacore::test::timed(
-            [&] { code = alpacacore::test::error_code_of([&] { getter.read(driver); }, &message); });
-        CHECK(elapsed < kGetterBudget);
-        CHECK(code == AlpacaError::DriverException);
-        CHECK(contains(message, "communications compromised"));
-    }
+    std::vector<std::pair<int, std::string>> failures;
     std::vector<alpacacore::DeviceState> state;
-    const auto elapsed = alpacacore::test::timed([&] { state = driver.get_device_state(); });
-    CHECK(elapsed < kGetterBudget);
+    auto reads = std::async(std::launch::async, [&] {
+        for (const auto& getter : site_getters) {
+            std::string message;
+            const int code = alpacacore::test::error_code_of([&] { getter.read(driver); }, &message);
+            failures.emplace_back(code, std::move(message));
+        }
+        state = driver.get_device_state();
+    });
+    const bool answered_while_held = reads.wait_for(seconds(1)) == std::future_status::ready;
+    gate.release();  // release before joining even if a getter incorrectly waited for the poll
+    reads.get();
+    REQUIRE(answered_while_held);
+    REQUIRE(failures.size() == site_getters.size());
+    for (std::size_t i = 0; i < site_getters.size(); ++i) {
+        INFO(site_getters[i].label);
+        CHECK(failures[i].first == AlpacaError::DriverException);
+        CHECK(contains(failures[i].second, "communications compromised"));
+    }
     // Every entry's getter refuses with the fault latched, and TimeStamp is added only beside another entry: no entry
     // stays.
     for (const auto& entry : state) {
@@ -466,8 +475,6 @@ TEST_CASE("iOptron polled state - site getters and DeviceState refuse at once wi
         CHECK(entry.name != "SiderealTime");
     }
     CHECK(state.empty());
-    // Every sample above landed while the probe still held the wire.
-    CHECK(steady_clock::now() - sampled_from < milliseconds(1500));
 
     static_cast<void>(clock.wait_for_woken_settled(kRigBound));
 }
