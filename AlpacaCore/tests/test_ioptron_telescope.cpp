@@ -5662,6 +5662,43 @@ TEST_CASE("iOptron async landing gate - a deadline stop the mount ignored once i
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron replays the relink stop after the RA deadline verifier loses the serial mount",
+          "[ioptron][telescope][unit][fake][cap-relink]") {
+    FakeTaskClock clock;
+    MovablePort port;
+    PtyIoptronMount first("0025");
+    port.point_at(first.slave_path());
+    auto driver = link_driver(serial_endpoint(port.path()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    std::atomic<bool> finished{};
+    std::thread::id cap_thread;
+    io::set_move_axis_cap_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        std::thread worker([&finished, body = std::move(body)] {
+            body();
+            finished = true;
+        });
+        cap_thread = worker.get_id();
+        return worker;
+    });
+    driver->move_axis(0, driver->get_axis_rate_range(0).first);
+    REQUIRE(clock.wait_for_waiter_thread(cap_thread, std::chrono::seconds(5)));
+    first.unplug_on(on_command(":qR#"));
+    for (int i = 0; i < 12; ++i) advance_polling(clock, std::chrono::seconds(5));
+    REQUIRE(wait_until([&] { return first.unplugged(); }));
+    REQUIRE(advance_verify_until(clock, [&] { return finished.load(); }, std::chrono::seconds(20)));
+    CHECK_FALSE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_slewing(); }, AlpacaError::NotConnected);
+
+    PtyIoptronMount replacement("0025");
+    port.point_at(replacement.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(first_command(replacement) == ":Q#");
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron landing deadline replays a stop lost on the serial cable before the next handshake",
           "[ioptron][telescope][unit][fake][landing-stop-relink]") {
     FakeTaskClock clock;
