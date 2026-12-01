@@ -394,7 +394,6 @@ public:
             clear_session_state();
             throw;
         }
-        relink_stop_.stop_sent();  // only a Connect that completes clears a failed relink stop (#2409)
     }
 
     // "gps_status": whether the mount's GPS module holds a link, with the module's own latitude and longitude
@@ -3122,9 +3121,9 @@ private:
                     "Reconnect: stopping the motion under way when the link was lost failed: " + stop_error +
                     "; the mount may still be moving";
                 ALPACA_LOG_ERROR("Celestron", relink_stop_failure);
-                // Still owed: a handshake step after this that throws, or a refused status poll start, closes the
-                // port again, and the next Connect that opens it must send the stops. A Connect that completes clears
-                // it (set_connected()), and Slewing then raises the failure in that session.
+                // Still owed: only a stop that went out clears it (#3072 review), so the next Connect that opens the
+                // port sends the stops again, whether this Connect completes or a later handshake step fails it. A
+                // Connect that completes raises the failure through Slewing in that session.
             }
         }
         {
@@ -4984,8 +4983,8 @@ private:
     mutable bool manual_axis_slewing_[2] = {false, false};
     // #2409: a relink found driver motion under way when the link was lost; the next connect_session() that opens the
     // port sends the stops before anything else. Kept across a failed open and a Disconnect, since the mount may still
-    // be moving then too, and re-armed when the stop fails, so a handshake step that then fails keeps it for the
-    // next Connect; only a Connect that completes clears it. Under transition_mutex_.
+    // be moving then too, and kept when the stop fails, whether the Connect then completes or not; only a stop that
+    // went out clears it (#3072 review). Under transition_mutex_.
     util::RelinkMotionStop relink_stop_;
     // #2409: the claim of each axis's running MoveAxis, so the cap's stop (run_move_axis_cap()) acts only
     // while that MoveAxis still owns the axis. Under mutex_.

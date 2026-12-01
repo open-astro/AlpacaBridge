@@ -2665,16 +2665,22 @@ TEST_CASE("Celestron Link - a failed relink stop stays owed when the status poll
     driver.set_connected(false);
 }
 
-// A Connect that completes reports a failed relink stop through Slewing and owes no stop after it: a later
-// Disconnect and Connect over a healthy link sends no stops ahead of the handshake.
-TEST_CASE("Celestron Link - a completed Connect clears a failed relink stop",
+// #3072 review: only a stop that went out clears the stop a lost link owes. A GoTo cut off by a pulled cable, a relink
+// stop the mount does not answer and a handshake that still completes leave it owed: Slewing raises the failure, and
+// the next Connect sends the stops again ahead of the handshake.
+TEST_CASE("Celestron Link - a failed relink stop after a lost GoTo is retried at the next Connect",
           "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
     SerialLinkRig rig;
     auto& driver = *rig.driver;
     rig.connect();
-    REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
-    rig.mount->unplug_on(on_command('T'));
-    require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+    const auto idle = rig.clock.waiter_count();  // the paused poll body
+    rig.mount->unplug_on(after_goto());
+    rig.st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
+    driver.slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(rig.clock.wait_for_waiters(idle + 1, std::chrono::seconds(5)));  // the GOTO is out, the body waits
+    rig.advance(std::chrono::milliseconds(250));  // its first completion read meets the pulled cable
+    REQUIRE(rig.mount->unplugged());
+    check_lost(driver);
     rig.replug();
     rig.st->m_mute.store(true);  // the relink cancel goes unanswered, but the handshake completes
     driver.set_connected(true);
@@ -2686,7 +2692,9 @@ TEST_CASE("Celestron Link - a completed Connect clears a failed relink stop",
     REQUIRE(driver.get_connected());
     const std::string received = rig.mount->received();
     REQUIRE_FALSE(received.empty());
-    CHECK(received.front() != 'M');
+    CHECK(received.front() == 'M');
+    CHECK(relink_stops_lead(received, 0x10));
+    CHECK(relink_stops_lead(received, 0x11));
     driver.set_connected(false);
 }
 
