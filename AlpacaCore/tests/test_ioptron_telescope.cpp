@@ -4425,6 +4425,44 @@ TEST_CASE("iOptron mount wrapper - a position reply of the wrong shape is refuse
     protocol.disconnect();
 }
 
+TEST_CASE("iOptron mount wrapper only removes acknowledgment bytes before a signed position",
+          "[ioptron][telescope][unit][fake]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    auto& protocol = io::iOptronProtocolWrapper::instance();
+    REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
+
+    const std::string payload = "+0846720000000000001#";
+    mount.set_position_reply("101" + payload);
+    const auto pos = protocol.get_position();
+    CHECK(pos.dec_degrees == Catch::Approx(23.52));
+    CHECK(pos.ra_hours == Catch::Approx(0.0));
+    CHECK(pos.pointing_state == 1);
+    mount.set_position_reply("10x" + payload);
+    CHECK_THROWS_AS((void)protocol.get_position(), alpacacore::AlpacaException);
+    protocol.disconnect();
+}
+
+TEST_CASE("iOptron mount wrapper refuses missing endpoints and preserves the first connected mount",
+          "[ioptron][telescope][unit][fake]") {
+    auto& protocol = io::iOptronProtocolWrapper::instance();
+    io::ConnectionInfo missing;
+    CHECK_FALSE(protocol.connect(missing));
+    missing.type = io::ConnectionType::Network;
+    CHECK_FALSE(protocol.connect(missing));
+
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    const auto endpoint = loopback_endpoint(mount.port());
+    REQUIRE(protocol.connect(endpoint));
+    std::string failure;
+    CHECK(alpacacore::test::error_code_of([&] { (void)protocol.connect(endpoint); }, &failure) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(failure.find("Only one iOptron mount") != std::string::npos);
+    CHECK(protocol.get_mount_info().model_code == "0036");
+    protocol.disconnect();
+}
+
 TEST_CASE("iOptron mount wrapper rejects a guide-rate field containing trailing junk",
           "[ioptron][telescope][unit][fake]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
