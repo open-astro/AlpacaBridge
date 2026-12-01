@@ -42,7 +42,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -233,27 +232,12 @@ public:
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
         stop_status_poller();
-        // Cancel + join the background slew/pulse task threads before any
-        // member they touch is destroyed. Must run WITHOUT mutex_ held (the
-        // slew task tail re-acquires mutex_).
-        {
-            // Under the gate every re-sync starter holds, so a host clock hook that runs now cannot start a body
-            // after this join (SynScan joins under transition_mutex_ the same way).
-            std::lock_guard<std::mutex> resync_gate(clock_resync_gate_mutex_);
-            clock_resync_.cancel_all_and_join();
-        }
+        // No clock notification may start a new body between the last join and withdrawing Connected.
+        // The slot bodies may take mutex_ while exiting, so join them with the state lock free.
+        std::lock_guard<std::mutex> resync_gate(clock_resync_gate_mutex_);
         cancel_async_tasks();
-        if (connected_) {
-            // Qualify the call so it binds statically (we want this class's
-            // implementation, not virtual dispatch from a destructor), and
-            // swallow any throw so it cannot escape the noexcept destructor.
-            try {
-                CelestronTelescopeDriver::set_connected(false);
-            } catch (...) {
-                // Best-effort disconnect on destruction; log and continue so
-                // nothing escapes the noexcept destructor.
-                ALPACA_LOG_WARN("Celestron", "Error disconnecting mount during destruction");
-            }
+        if (connected_.exchange(false)) {
+            CelestronProtocolWrapper::instance().disconnect();  // noexcept; idle siblings do not own the wrapper
         }
     }
 
@@ -385,13 +369,9 @@ public:
             // connect_session() starts the poll (polled_.start()): #2409, a refused start fails the Connect, since
             // with no poll nothing runs the MoveAxis cap or latches a lost link.
         } catch (...) {
-            // A throw after the open closes it again; clear_session_state() also drops a connected_ set just before
-            // a refused poll start.
-            try {
-                protocol.disconnect();
-            } catch (...) {  // NOLINT(bugprone-empty-catch): the connect's own error is the one to report
-            }
+            // Keep the opening error. The driver and its transport are both down before the caller sees it.
             clear_session_state();
+            protocol.disconnect();
             throw;
         }
         relink_stop_due_ = false;  // only a Connect that completes clears a failed relink stop (#2409)
@@ -405,9 +385,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         // Every action is listed while connected; gps_status only with the GPS module found.
         if (!connected_ || link_lost()) return {};
-        if (!has_gps_) return {std::string(util::kFindHomeSensorSearchAction), std::string(util::kMotionSafetyAction)};
-        return {std::string(kGpsStatusAction), std::string(util::kFindHomeSensorSearchAction),
-                std::string(util::kMotionSafetyAction)};
+        std::vector<std::string> actions;
+        if (has_gps_) actions.emplace_back(kGpsStatusAction);
+        actions.emplace_back(util::kFindHomeSensorSearchAction);
+        actions.emplace_back(util::kMotionSafetyAction);
+        return actions;
     }
 
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
@@ -672,23 +654,18 @@ public:
         std::lock_guard<std::mutex> transition(transition_mutex_);
         int mode = 0;
         if (tracking) {
-            AlignmentMode alignment = AlignmentMode::AltAz;
-            bool read_site = false;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                check_connected();
-                // ITelescopeV4 (ConformU Parked:Tracking = true): refused while AtPark; false stays allowed (#2692).
-                check_not_fully_parked_locked("Tracking");
-                alignment = alignment_mode_locked();
-                read_site = alignment != AlignmentMode::AltAz && !site_info_valid_ && site_info_attempt_due_locked();
-            }
-            if (read_site) {
-                read_site_info_unlocked();
-            }
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::unique_lock<std::mutex> lock(mutex_);
             check_connected();
+            // ITelescopeV4: tracking on is refused while parked; tracking off stays allowed.
+            check_not_fully_parked_locked("Tracking");
+            const AlignmentMode alignment = alignment_mode_locked();
             if (alignment != AlignmentMode::AltAz && !site_info_valid_) {
-                throw AlpacaException("Set SiteLatitude before enabling equatorial tracking", AlpacaError::ValueNotSet);
+                ensure_site_info_cached(lock);
+                check_connected();  // the site query released mutex_
+                if (!site_info_valid_) {
+                    throw AlpacaException("Set SiteLatitude before enabling equatorial tracking",
+                                          AlpacaError::ValueNotSet);
+                }
             }
             mode = tracking_mode_for_alignment_locked(alignment);
         } else {
@@ -997,10 +974,10 @@ public:
     }
 
     std::chrono::system_clock::time_point get_utc_date() const override {
-        std::unique_lock<std::mutex> lock(mutex_);
+        std::lock_guard<std::mutex> lock(mutex_);
         check_connected();
         throw_if_link_faulted();
-        ensure_utc_cached(lock);
+        // Connect seeds the offset or leaves it unset before publishing Connected under this mutex.
         if (const auto utc = utc_offset_.current(clock_.now())) {
             return *utc;
         }
@@ -1052,7 +1029,6 @@ private:
         timezone_offset_valid_ = true;
         dst_observed_ = write.tz.dst;
         utc_offset_.set(write.utc, clock_.now());
-        mount_clock_unreadable_ = false;
         // The mount now runs on the client's clock and so does the cached
         // pointing time; on a disciplined host say so once (open-astro#409).
         alpacacore::util::ClientUtcWarning::warn_once("Celestron", write.client_minus_host,
@@ -1082,30 +1058,13 @@ private:
         }
     }
 
-    // Seeds the clock from the read. A mount that did not answer leaves it unset and remembers that: the host clock
-    // is not the mount's, so UTCDate throws InvalidOperation rather than answer with it, and no getter asks again.
+    // Connect reads the clock once. An unanswered read leaves UTCDate unavailable until a client or host writes it.
     void publish_mount_clock_locked(const std::optional<MountClock>& mount_clock) const {
-        if (!mount_clock) {
-            mount_clock_unreadable_ = true;
-            return;
-        }
+        if (!mount_clock) return;
         timezone_offset_minutes_ = mount_clock->timezone_offset_minutes;
         timezone_offset_valid_ = true;
         dst_observed_ = mount_clock->dst;
         utc_offset_.set(mount_clock->utc, clock_.now());
-    }
-
-    // The mount's clock, read once at connect so no getter reaches the mount for it; a connect-time read that failed
-    // is remembered (mount_clock_unreadable_), so the getter throws without I/O. A getter that finds the clock unset
-    // for another reason reads it with mutex_ free, and a UTCDate write that landed meanwhile wins.
-    void ensure_utc_cached(std::unique_lock<std::mutex>& lock) const {
-        if (utc_offset_.valid() || mount_clock_unreadable_) {
-            return;
-        }
-        const auto mount_clock = without_lock(lock, [] { return read_mount_clock(); });
-        if (!utc_offset_.valid()) {
-            publish_mount_clock_locked(mount_clock);
-        }
     }
 
 public:
@@ -1204,12 +1163,12 @@ private:
     }
 
     // Under mutex_: a motion the driver commanded is under way or on its way to the wire (a GOTO, Park, FindHome,
-    // MoveAxis, pulse guide, stop or meridian flip, or a blocking SlewToCoordinates until it returns), or the last
+    // MoveAxis, pulse guide, stop, or a blocking SlewToCoordinates until it returns), or the last
     // poll saw the hand controller slewing.
     bool driver_motion_active_locked() const {
-        if (parking_ || homing_ || flip_in_progress_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] ||
-            slewing_cached_ || blocking_slew_.has_value() || motion_sends_in_flight_ > 0 || slew_.running() ||
-            pulse_ops_[0].running() || pulse_ops_[1].running()) {
+        if (parking_ || homing_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] || slewing_cached_ ||
+            blocking_slew_.has_value() || motion_sends_in_flight_ > 0 || slew_.running() || pulse_ops_[0].running() ||
+            pulse_ops_[1].running()) {
             return true;
         }
         const auto now = clock_.now();
@@ -1351,31 +1310,22 @@ public:
 
     void find_home() override {
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            check_connected();
-            check_not_parked_locked("FindHome");
-        }
         std::unique_lock<std::mutex> lock(mutex_);
         check_connected();
         check_not_parked_locked("FindHome");
         claim_slew_locked();  // supersedes a slew, park or pulse body in flight; none is joined
-        const util::MotionClaim mine = slew_claim_;
 
         // MC_LEVEL_START (0x0B) — moves each axis to its hardware home switch.
         // Asynchronous: returns immediately, client polls Slewing/AtHome. The initiator lock held here keeps any
         // other initiator out while mutex_ is free for the exchange.
         try {
-            const bool sent = send_motion_locked(
-                lock, [this, &mine] { return !lost_locked(mine); },
+            send_motion_locked(
+                lock, [] { return true; },
                 [] {
                     auto& protocol = CelestronProtocolWrapper::instance();
                     protocol.level_start(0);
                     protocol.level_start(1);
                 });
-            if (!sent) {
-                return;  // taken over before the command went out: the new owner has the state
-            }
         } catch (const std::exception& ex) {
             // TODO: a jog flag with no running cap (cap restart where a jog flag is left set): the claim cancelled the
             // cap bodies and this refused home leaves the flags, so that jog has no 60 s limit until it is renewed.
@@ -1414,16 +1364,6 @@ public:
         // another initiator's, or a park could be cancelled and restarted
         // (or a slew could clobber a park) in the gap.
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
-        {
-            // Check BEFORE claiming: claiming the slew slot would end a park in
-            // flight (its body clears parking_), so a second Park would
-            // restart the slew instead of being the documented no-op.
-            std::lock_guard<std::mutex> lock(mutex_);
-            check_connected();
-            if (parked_ || parking_) {
-                return;  // calling Park twice (or while parking) is harmless
-            }
-        }
         double park_ra = 0.0;
         double park_dec = 0.0;
         // A slew, park or pulse body in flight is superseded by the claim below, not joined (decision 0006 rule 3).
@@ -1437,6 +1377,7 @@ public:
         {
             std::unique_lock<std::mutex> lock(mutex_);
             check_connected();
+            // Claiming the slot would cancel the current Park. A repeated request leaves it alone.
             if (parked_ || parking_) {
                 return;  // ASCOM: Park on a parked (or parking) mount is harmless.
             }
@@ -1451,6 +1392,7 @@ public:
             // still throws from Park (as the blocking implementation did)
             // rather than silently never reaching AtPark.
             check_slew_safety(lock, "Park");
+            check_forced_flip(lock, park_ra, park_dec, "Park");
             // Every check that can refuse Park has run: claim the slot, then snapshot what the block below
             // overwrites (for a refused start) and publish.
             superseded = live_slew_claim_locked();
@@ -1489,16 +1431,16 @@ public:
                 util::ParkSlewHooks hooks;
                 hooks.still_parking = [this] { return connected_ && parking_; };
                 hooks.superseded = [this, park_claim] { return lost_locked(park_claim); };
-                hooks.abandon = [this, park_claim] {
+                const auto abandon = [this, park_claim] {
                     if (!lost_locked(park_claim)) {
                         parking_ = false;
                     }
                 };
-                hooks.dispatch = [&] {
+                const auto dispatch = [&] {
                     do_slew_to_coordinates(lock, park_ra, park_dec, &ctx, [&] { return still_mine(ctx); });
                 };
                 hooks.poll_slewing = [&] { return poll_hardware_slewing(lock, park_claim); };
-                hooks.stop_tracking = [&] {
+                const auto stop_tracking = [&] {
                     const bool sent = send_motion_locked(
                         lock, [&] { return still_mine(ctx); },
                         [] { CelestronProtocolWrapper::instance().set_tracking_mode(0); });
@@ -1507,10 +1449,10 @@ public:
                     }
                 };
                 hooks.fail = [&](const std::string& message) { fail_park(lock, message, ctx); };
-                hooks.fail_at_deadline = [&](const std::string& message) {
+                const auto fail_at_deadline = [&](const std::string& message) {
                     fail_park(lock, message, ctx, /*verify_stop=*/true);
                 };
-                hooks.verify_at_target = [&]() -> std::string {
+                const auto verify_at_target = [&]() -> std::string {
                     const auto [ra_hours, dec_degrees] = measure_equatorial(lock);
                     if (!still_mine(ctx)) {
                         return {};  // taken over while the mount was read: complete() returns for the same reason
@@ -1525,7 +1467,7 @@ public:
                            std::to_string(static_cast<long>(kParkArrivalToleranceArcsec)) +
                            " arcsec): the mount did not reach it";
                 };
-                hooks.complete = [&] {
+                const auto complete = [&] {
                     // The position is read first; AtPark and Slewing then flip in one locked step, beside the
                     // position the mount stopped at.
                     const Measurement landed = measure_full(lock);
@@ -1535,10 +1477,16 @@ public:
                     publish_measurement_locked(landed);
                     set_slewing_locked(false);
                     slew_hold_.clear();
-                    flip_in_progress_ = false;
                     parked_ = true;
                     parking_ = false;
                 };
+                // These hooks live through the synchronous park flow. A reference fits std::function in place.
+                hooks.abandon = std::ref(abandon);
+                hooks.dispatch = std::ref(dispatch);
+                hooks.stop_tracking = std::ref(stop_tracking);
+                hooks.fail_at_deadline = std::ref(fail_at_deadline);
+                hooks.verify_at_target = std::ref(verify_at_target);
+                hooks.complete = std::ref(complete);
                 util::run_park_slew(ctx, lock, clock_, slew_settle_time_seconds_, hooks);
             },
             displaced,
@@ -1572,8 +1520,7 @@ public:
     // The stops, through the send gate with mutex_ released; `lock` is held again on return. `owns` says the caller
     // still holds the mount: when it does not, nothing is sent and the result is empty.
     template <typename Owns>
-    std::string stop_park_slew(std::unique_lock<std::mutex>& lock, Owns&& owns) const {
-        std::string stop_error;
+    std::string stop_park_slew(std::unique_lock<std::mutex>& lock, Owns&& owns, std::string stop_error = {}) const {
         send_motion_locked(lock, owns, [&] { stop_error = stop_park_slew_wire(); });
         return stop_error;
     }
@@ -1597,7 +1544,7 @@ public:
     };
 
     FailureStop stop_park_slew_unless_superseded(const util::MotionClaim& claim) const {
-        run_failure_stop_hook();
+        run_failure_stop_hook(FailureStopStep::BeforeSend);
         std::unique_lock<std::mutex> ilock(initiator_mutex_, std::try_to_lock);
         if (!ilock.owns_lock()) {
             bool first_deferral = false;
@@ -1627,7 +1574,9 @@ public:
     // that still holds the mount: a retry that read the stop before an initiator handed it on leaves it handed on.
     void send_failure_stop(const util::MotionClaim& claim, const std::string& message, bool home) const {
         const FailureStop stop = stop_park_slew_unless_superseded(claim);
+        run_failure_stop_hook(FailureStopStep::BeforePublish);
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!connected_) return;
         if (stop.outcome == StopOutcome::Busy) {
             if (!pending_stop_ || same_claim(pending_stop_->claim, claim) || lost_locked(pending_stop_->claim)) {
                 pending_stop_ = PendingStop{claim, message, home};
@@ -1637,27 +1586,24 @@ public:
         if (pending_stop_ && same_claim(pending_stop_->claim, claim)) {
             pending_stop_.reset();
         }
-        if (stop.outcome == StopOutcome::Sent && connected_) {
+        if (stop.outcome == StopOutcome::Sent) {
             if (home) {
                 finish_home_failure_locked(claim, message, stop.error);
-            } else {
+            } else if (!lost_locked(claim)) {
+                // The stop released the initiator lock. A newer command owns its Slewing flag and failure.
                 finish_slew_poll_failure_locked(message, stop.error);
             }
         }
     }
 
-    // Poll tick: retries a stop that found an initiator busy. A disconnect drops it here; a newer motion drops it in
-    // send_failure_stop, once no initiator is busy, so an initiator that fails before it sends anything can hand it
-    // back first (keep_pending_stop_locked).
+    // Poll tick: retries a stop that found an initiator busy. Disconnect clears it with the session; a newer motion
+    // drops it in send_failure_stop, once no initiator is busy, so an initiator that fails before it sends anything can
+    // hand it back first (keep_pending_stop_locked).
     void retry_pending_stop() const {
         PendingStop pending;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!pending_stop_) {
-                return;
-            }
-            if (!connected_) {
-                pending_stop_.reset();
                 return;
             }
             pending = *pending_stop_;
@@ -1714,16 +1660,6 @@ public:
                " s with no new MoveAxis";
     }
 
-    void run_move_axis_cap(int axis, const util::MotionClaim& claim, util::HoldWindow window,
-                           util::OperationContext& ctx) {
-        const std::string expired = move_axis_cap_ran_text(axis) + "; the driver stopped it";
-        try {
-            util::run_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(axis, claim, ctx), expired);
-        } catch (const AlpacaException& ex) {
-            keep_move_axis_cap_outcome(axis, claim, ctx, expired, ex);
-        }
-    }
-
     // True while the cap body of `axis` still owns its move: connected, not cancelled or superseded, no newer command
     // took the axis (its claim holds) and the axis still jogs. Caller holds mutex_.
     bool move_axis_cap_owns_locked(int axis, const util::MotionClaim& claim, const util::OperationContext& ctx) const {
@@ -1736,9 +1672,10 @@ public:
     // verification reads that axis alone: the hand controller's GOTO flag is the whole mount's and reads false during a
     // jog (and is not read at all while the other axis jogs), and the position is the axis's own coordinate (azimuth
     // and altitude on an alt-az mount, RA and Dec otherwise) with the other field pinned.
-    util::StopVerifyHooks move_axis_cap_hooks(int axis, const util::MotionClaim& claim, util::OperationContext& ctx) {
+    void run_move_axis_cap(int axis, const util::MotionClaim& claim, util::HoldWindow window,
+                           util::OperationContext& ctx) {
         util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, claim, &ctx] {
+        const auto send_stop = [&] {
             std::unique_lock<std::mutex> lock(mutex_);
             const auto owns = [&] { return move_axis_cap_owns_locked(axis, claim, ctx); };
             if (!owns()) return;
@@ -1796,7 +1733,14 @@ public:
             const util::MountPosition position{axis == 0 ? first : 0.0, axis == 0 ? 0.0 : second};
             return util::PositionReading{position, clock_.now()};
         };
-        return hooks;
+        hooks.send_stop = std::ref(send_stop);
+        const std::string expired = move_axis_cap_ran_text(axis) + "; the driver stopped it";
+        try {
+            util::run_motion_deadline(ctx, clock_, window, hooks, expired);
+        } catch (const AlpacaException& ex) {
+            run_failure_stop_hook(FailureStopStep::AxisCapPublish);
+            keep_move_axis_cap_outcome(axis, claim, ctx, expired, ex);
+        }
     }
 
     // What the cap kept, only while the body still owns its move: the stop verified, so the axis stands still and
@@ -1841,9 +1785,6 @@ public:
     // The failure of a motion body is sticky from the moment it is known, before its stops go out with mutex_ free:
     // a client that polls Slewing in the window reads the failure, not a motion still in progress.
     void begin_motion_failure_locked(const std::string& message) const {
-        if (!connected_) {
-            return;
-        }
         last_home_error_.clear();
         last_slew_error_ = message;
     }
@@ -1884,22 +1825,17 @@ public:
                              "stop after park failure failed: " + stop_error + "; the mount may still be moving");
         }
         slew_hold_.clear();
-        flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
         if (verify_stop && stop_error.empty()) {
             start_stop_check(lock, "Park");
         }
     }
 
-    // `verify_stop` (the 120 s slew deadline or the landing gate's, #2699): as fail_park()'s, an answered stop is
-    // checked by the shared verified stop (start_stop_check()) before Slewing reads false.
-    void fail_slew(std::unique_lock<std::mutex>& lock, const std::string& message, util::OperationContext& ctx,
-                   bool verify_stop = false) {
-        const auto owns = [this, &ctx] { return body_owns_locked(ctx); };
-        if (!owns()) {
-            ALPACA_LOG_WARN("Celestron", "slew failure dropped, the slew was taken over: " + message);
-            return;
-        }
+    // Blocking and asynchronous slews use the same stop and error publication. The caller supplies its claim
+    // check because a blocking owner and an AsyncOperation body hold different ownership tokens.
+    void stop_failed_slew(std::unique_lock<std::mutex>& lock, const std::string& message,
+                          const std::function<bool()>& owns, bool verify_stop, const char* member) {
+        if (!owns()) return;  // the superseding command owns the error as well as the axes
         begin_motion_failure_locked(message);
         const std::string stop_error = stop_park_slew(lock, owns);
         if (!owns()) {
@@ -1915,47 +1851,24 @@ public:
         }
         slew_hold_.clear();
         drop_poll_in_flight_locked();
-        flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
         if (verify_stop && stop_error.empty()) {
-            start_stop_check(lock, "SlewToCoordinatesAsync");
+            start_stop_check(lock, member);
         }
     }
 
-    // A blocking SlewToCoordinates whose 120 s wait timed out with the mount still slewing: as fail_slew() for the
-    // async body, the failure is kept for Slewing, the mount is stopped and an answered stop clears Slewing, the
-    // hold and the flip flag. Left set, the stale slewing_cached_ (or flip_in_progress_) held every later host clock
-    // re-sync for its whole bound (#2419). A GOTO send that throws goes through stop_after_failed_goto_locked()
-    // instead. A newer initiator that took the mount (`mine` lost) or a disconnect owns the state, and nothing is
-    // done. `verify_stop` as fail_slew()'s.
+    void fail_slew(std::unique_lock<std::mutex>& lock, const std::string& message, util::OperationContext& ctx,
+                   bool verify_stop = false) {
+        stop_failed_slew(
+            lock, message, [this, &ctx] { return body_owns_locked(ctx); }, verify_stop, "SlewToCoordinatesAsync");
+    }
+
     void fail_blocking_slew_locked(std::unique_lock<std::mutex>& lock, const std::string& message,
-                                   const util::MotionClaim& mine, bool verify_stop = false) {
+                                   const util::MotionClaim& mine, bool verify_stop) {
         if (!lock.owns_lock()) lock.lock();
-        const auto owns = [this, &mine] { return connected_ && !lost_locked(mine); };
-        if (!owns()) {
-            ALPACA_LOG_WARN("Celestron", "slew failure dropped, the slew was taken over: " + message);
-            return;
-        }
-        begin_motion_failure_locked(message);
-        const std::string stop_error = stop_park_slew(lock, owns);
-        if (!owns()) {
-            return;
-        }
-        if (stop_error.empty()) {
-            if (!verify_stop) set_slewing_locked(false);
-        } else {
-            last_slew_error_ =
-                message + "; stopping after failure failed: " + stop_error + "; the mount may still be moving";
-            ALPACA_LOG_ERROR("Celestron",
-                             "stop after slew failure failed: " + stop_error + "; the mount may still be moving");
-        }
-        slew_hold_.clear();
-        drop_poll_in_flight_locked();
-        flip_in_progress_ = false;
-        ALPACA_LOG_WARN("Celestron", message);
-        if (verify_stop && stop_error.empty()) {
-            start_stop_check(lock, "SlewToCoordinates");
-        }
+        stop_failed_slew(
+            lock, message, [this, &mine] { return connected_ && !lost_locked(mine); }, verify_stop,
+            "SlewToCoordinates");
     }
 
     // The blocking SlewToCoordinates' GOTO send threw: an HC R/r, or either MC_GOTO_FAST of a pass-through pair (the
@@ -1964,17 +1877,10 @@ public:
     // An answered stop ends Slewing and the hold (decision 0022 rule 2), and with them the MoveAxis or FindHome this
     // slew took over: the blocking slew clears manual_axis_slewing_ and homing_ only once its GOTO is out, so they
     // are cleared here as AbortSlew clears them after its answered stops. A stop that fails keeps Slewing true and
-    // stores the failure, because the mount may still be moving. A newer owner (or a disconnect) keeps the state.
-    void stop_after_failed_goto_locked(std::unique_lock<std::mutex>& lock, const std::function<bool()>& still_mine,
-                                       const std::string& message) {
-        const auto owns = [this, &still_mine] { return connected_ && still_mine(); };
-        if (!owns()) {
-            return;
-        }
-        const std::string stop_error = stop_park_slew(lock, owns);
-        if (!owns()) {
-            return;
-        }
+    // stores the failure, because the mount may still be moving. The blocking caller retains
+    // initiator_mutex_ across both the dispatch and the cleanup, so another initiator cannot take the axes here.
+    void stop_after_failed_goto_locked(std::unique_lock<std::mutex>& lock, const std::string& message) {
+        const std::string stop_error = stop_park_slew(lock, [] { return true; });
         if (stop_error.empty()) {
             homing_ = false;
             manual_axis_slewing_[0] = false;
@@ -1989,7 +1895,6 @@ public:
         }
         slew_hold_.clear();
         drop_poll_in_flight_locked();
-        flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
     }
 
@@ -2012,7 +1917,6 @@ public:
         }
         slew_hold_.clear();
         drop_poll_in_flight_locked();
-        flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
     }
 
@@ -2130,16 +2034,15 @@ public:
 
             const auto [served_ra, served_dec] = served_equatorial_locked();
 
+            // Both coordinates have the same cross-axis hold policy. A pulse running on the other axis moves it.
+            if (pulse_hold_[other_index].active(now)) {
+                pg_hold_[other_index].clear();
+            } else {
+                pg_hold_[other_index].arm(now, hold);
+            }
+            pg_hold_[axis_index].clear();
             if (is_dec_axis) {
                 pg_hold_ra_hours_ = served_ra;
-                // A pulse still running on the other axis moves it: no hold for that axis then.
-                if (pulse_hold_[0].active(now)) {
-                    pg_hold_[0].clear();
-                } else {
-                    pg_hold_[0].arm(now, hold);
-                }
-                pg_hold_[1].clear();
-
                 double expected_delta = guide_rate_.dec * duration_sec;
                 if (direction == 1) expected_delta = -expected_delta;
                 pg_dec_baseline_degrees_ = served_dec;
@@ -2147,13 +2050,6 @@ public:
                 pg_correction_[1].arm(now, correction);
             } else {
                 pg_hold_dec_degrees_ = served_dec;
-                if (pulse_hold_[1].active(now)) {
-                    pg_hold_[1].clear();
-                } else {
-                    pg_hold_[1].arm(now, hold);
-                }
-                pg_hold_[0].clear();
-
                 double expected_delta = (guide_rate_.ra * duration_sec) / 15.0;
                 if (direction == 3) expected_delta = -expected_delta;
                 pg_ra_baseline_hours_ = served_ra;
@@ -2179,10 +2075,9 @@ public:
         };
         // The guide write goes out through the send gate with mutex_ free: a chunk of the older pulse already on the
         // wire lands first, and the initiator lock keeps any other initiator out meanwhile.
-        bool sent = false;
         try {
-            sent = send_motion_locked(
-                lock, [this, &claim] { return connected_ && !lost_locked(claim); },
+            send_motion_locked(
+                lock, [] { return true; },
                 [&] {
                     protocol.pulse_guide_axis(axis, velocity, first_chunk_cs);
                     run_clock_resync_hook(ClockResyncStep::PulseSent);  // test seam: the pulse is out, mutex_ free
@@ -2190,15 +2085,6 @@ public:
         } catch (...) {
             disarm_locked();  // the gate holds mutex_ again here
             throw;
-        }
-        if (!sent) {
-            // The gate refused (disconnected, or the claim lost): no guide write went out, so no window stays armed
-            // and no chain starts. initiator_mutex_ keeps every claimer and the disconnect out today, so this is a
-            // guard, not a path a client reaches.
-            disarm_locked();
-            check_connected();
-            throw AlpacaException("PulseGuide superseded by a concurrent motion command",
-                                  AlpacaError::InvalidOperation);
         }
         drop_poll_in_flight_locked();
         lock.unlock();
@@ -2289,16 +2175,9 @@ public:
         check_not_parked_locked("SlewToCoordinates");
         // The flip decision's pier read can throw: it runs before the claim, as the async slew's does, so a failed read
         // leaves a running PulseGuide (and the rest of the mount) as it was. initiator_mutex_ keeps every claimer out
-        // while mutex_ is free for the read; do_slew_to_coordinates() takes the decision as it is.
-        FlipDecision flip_decision;
-        {
-            double ra_biased = std::fmod(ra + ra_slew_offset_hours_, 24.0);
-            if (ra_biased < 0.0) ra_biased += 24.0;
-            flip_decision.flip = compute_flip(lock, ra, dec, ra_biased, flip_decision.ra_raw, flip_decision.dec_raw);
-            check_connected();
-            check_not_parked_locked("SlewToCoordinates");
-            if (flip_decision.flip) refuse_forced_flip("SlewToCoordinates");
-        }
+        // while mutex_ is free for the read and through the dispatch.
+        check_forced_flip(lock, ra, dec, "SlewToCoordinates");
+        check_not_parked_locked("SlewToCoordinates");
         claim_slew_locked();  // supersedes a slew, park or pulse body in flight; none is joined
         const util::MotionClaim mine = slew_claim_;
         const auto still_mine = [this, mine] { return !lost_locked(mine); };
@@ -2306,18 +2185,12 @@ public:
         // owner hears finished() only here, on every exit, so a PulseGuide during the landing read, the settle and
         // the tracking restore is refused instead of superseding the slew (set_slewing_flag_locked()).
         blocking_slew_ = mine;
-        // Ends the blocking slew on every exit. Its destructor takes mutex_ again when a throw left it released, so
-        // `lock` MUST be declared before this guard: the guard is destroyed first and `lock` is still alive for the
-        // re-lock, then `lock` itself releases. `mine` is a local of the call and outlives the guard for the same
-        // reason.
+        // Every unlocked wire read, write and sleep has its own relock guard, so this runs with mutex_ held
+        // on success and exception alike. The claim and lock both outlive this cleanup.
         struct EndBlockingSlew {
             CelestronTelescopeDriver& driver;
-            std::unique_lock<std::mutex>& lock;
             const util::MotionClaim& mine;
             ~EndBlockingSlew() {
-                if (!lock.owns_lock()) {
-                    lock.lock();
-                }
                 if (driver.blocking_slew_ && same_claim(*driver.blocking_slew_, mine)) {
                     driver.blocking_slew_.reset();
                 }
@@ -2325,11 +2198,9 @@ public:
                     driver.motion_owner_.finished(mine);  // a timed-out slew still slewing keeps refusing, as before
                 }
             }
-        } end_blocking_slew{*this, lock, mine};
+        } end_blocking_slew{*this, mine};
         // The initiator lock stays held through the dispatch, so no other initiator runs while mutex_ is free.
-        if (!do_slew_to_coordinates(lock, ra, dec, nullptr, still_mine, &flip_decision)) {
-            throw AlpacaException("Slew superseded by a concurrent motion command", AlpacaError::InvalidOperation);
-        }
+        do_slew_to_coordinates(lock, ra, dec, nullptr, still_mine);
         ilock.unlock();
         if (!wait_for_slew_complete(lock, mine, ra, dec)) {
             // Another client's AbortSlew / Park / MoveAxis / FindHome / slew took the
@@ -2353,8 +2224,6 @@ public:
         uint32_t dec_raw = 0;
         bool precise = false;
         bool use_passthrough = false;
-        bool do_flip = false;
-        uint32_t flip_ra = 0, flip_dec = 0;
         // A slew, park or pulse body in flight is superseded by the claim below, before the new slew's state is
         // published; none is joined (decision 0006 rule 3).
         bool displaced = false;
@@ -2377,25 +2246,21 @@ public:
             precise = use_precise_commands_;
 
             // The last read that can refuse the slew: nothing is claimed yet, so a throw leaves the mount as it was.
-            do_flip = compute_flip(lock, ra, dec, ra_biased, flip_ra, flip_dec);
-            if (do_flip) refuse_forced_flip("SlewToCoordinatesAsync");
+            if (compute_flip(lock, ra, dec, ra_biased)) refuse_forced_flip("SlewToCoordinatesAsync");
 
             {
                 char buf[256];
                 std::snprintf(buf, sizeof(buf),
                               "slew_to_coordinates_async request ra_h=%.6f dec_deg=%.6f "
                               "ra_biased=%.6f offset=%.1f\" "
-                              "ra_raw=0x%06X dec_raw=0x%06X bits=%d path=%s flip=%d",
-                              ra, dec, ra_biased, ra_slew_offset_hours_ * 54000.0,
-                              ra_raw, dec_raw, bits,
-                              use_passthrough ? "MC_PASSTHROUGH" : "HC",
-                              do_flip ? 1 : 0);
+                              "ra_raw=0x%06X dec_raw=0x%06X bits=%d path=%s flip=0",
+                              ra, dec, ra_biased, ra_slew_offset_hours_ * 54000.0, ra_raw, dec_raw, bits,
+                              use_passthrough ? "MC_PASSTHROUGH" : "HC");
                 ALPACA_LOG_WARN("Celestron", std::string(buf));
             }
 
             superseded = live_slew_claim_locked();
             displaced = claim_slew_locked();
-            slew_aborted_ = false;
             drop_poll_in_flight_locked();
             prev_slewing = slewing_cached_;
             prev_at_home = at_home_;
@@ -2407,7 +2272,6 @@ public:
             // failed.
             clear_motion_errors_locked();
             slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
-            flip_in_progress_ = do_flip;
             target_ra_hours_ = ra;
             target_dec_degrees_ = dec;
             target_ra_set_ = true;
@@ -2421,25 +2285,19 @@ public:
         double slew_target_ra = ra;
         double slew_target_dec = dec;
         start_slew_body(
-            [this, ra_raw, dec_raw, precise, use_passthrough, do_flip, flip_ra, flip_dec, slew_target_ra,
+            [this, ra_raw, dec_raw, precise, use_passthrough, slew_target_ra,
              slew_target_dec](util::OperationContext& ctx) {
                 {
                     // The goto goes out through the send gate with mutex_ free. An initiator that supersedes this body
                     // does not join it: a goto already committed to the wire lands before the newer initiator's own
                     // command, and a body that lost the slot before the gate sends nothing.
                     std::unique_lock<std::mutex> lock(mutex_);
-                    if (!body_owns_locked(ctx)) {
-                        return;
-                    }
                     try {
                         const bool sent = send_motion_locked(
                             lock, [&] { return body_owns_locked(ctx); },
                             [&] {
                                 auto& protocol = CelestronProtocolWrapper::instance();
-                                if (do_flip) {
-                                    protocol.mc_goto_fast(0, flip_ra);
-                                    protocol.mc_goto_fast(1, flip_dec);
-                                } else if (use_passthrough) {
+                                if (use_passthrough) {
                                     protocol.mc_goto_fast(0, ra_raw);
                                     protocol.mc_goto_fast(1, dec_raw);
                                 } else {
@@ -2456,9 +2314,7 @@ public:
                     } catch (const std::exception& ex) {
                         // open-astro#575: a reap by a newer initiator or AbortSlew is not a
                         // failure -- that operation owns clearing/replacing last_slew_error_.
-                        if (ctx.stop_reason() == util::StopReason::None) {
-                            fail_slew(lock, std::string("SlewToCoordinatesAsync dispatch failed: ") + ex.what(), ctx);
-                        }
+                        fail_slew(lock, std::string("SlewToCoordinatesAsync dispatch failed: ") + ex.what(), ctx);
                         return;
                     }
                 }
@@ -2469,7 +2325,6 @@ public:
                 auto start_grace = std::chrono::seconds(2);
                 bool saw_slewing = false;
                 int completion_poll_failures = 0;
-                bool use_axis_poll = do_flip || use_passthrough;
                 auto& protocol = CelestronProtocolWrapper::instance();
                 while (true) {
                     if (!ctx.wait_for(std::chrono::milliseconds(250))) {
@@ -2479,7 +2334,7 @@ public:
                     }
                     bool still_slewing = false;
                     try {
-                        if (hc_available_ && !use_axis_poll) {
+                        if (!use_passthrough) {
                             still_slewing = protocol.is_goto_in_progress();
                         } else {
                             still_slewing = !protocol.is_slew_done(0) || !protocol.is_slew_done(1);
@@ -2515,9 +2370,7 @@ public:
                     }
                     if (clock_.now() - start > timeout) {
                         std::unique_lock<std::mutex> lock(mutex_);
-                        if (connected_ && ctx.stop_reason() == util::StopReason::None) {
-                            fail_slew(lock, "Slew timed out after 120s", ctx, /*verify_stop=*/true);
-                        }
+                        fail_slew(lock, "Slew timed out after 120s", ctx, /*verify_stop=*/true);
                         return;
                     }
                 }
@@ -2535,7 +2388,8 @@ public:
                 // Each step that asks the mount releases mutex_, so the body checks it still owns the slot after each.
                 try {
                     std::unique_lock<std::mutex> lock(mutex_);
-                    if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
+                    run_slew_body_hook(lock, ctx, SlewBodyStep::BeforeLanding);
+                    if (!body_owns_locked(ctx)) {
                         return;
                     }
                     const auto owns = [this, &ctx] { return body_owns_locked(ctx); };
@@ -2545,6 +2399,7 @@ public:
                         lock.lock();
                         return woke && owns();
                     });
+                    run_slew_body_hook(lock, ctx, SlewBodyStep::Landed);
                     if (!landing || !owns()) {
                         return;
                     }
@@ -2553,6 +2408,7 @@ public:
                         return;
                     }
                     restore_tracking_after_slew(lock, owns);
+                    run_slew_body_hook(lock, ctx, SlewBodyStep::TrackingRestored);
                     if (!owns()) {
                         return;
                     }
@@ -2561,6 +2417,7 @@ public:
                         return;
                     }
                     const Measurement landed = measure_full(lock);
+                    run_slew_body_hook(lock, ctx, SlewBodyStep::Measured);
                     if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
                         return;
                     }
@@ -2568,12 +2425,9 @@ public:
                     publish_measurement_locked(landed);
                     set_slewing_locked(false);
                     slew_hold_.clear();
-                    flip_in_progress_ = false;
                 } catch (const std::exception& ex) {
                     std::unique_lock<std::mutex> lock(mutex_);
-                    if (connected_ && ctx.stop_reason() == util::StopReason::None) {
-                        fail_slew(lock, std::string("Slew completion handling failed: ") + ex.what(), ctx);
-                    }
+                    fail_slew(lock, std::string("Slew completion handling failed: ") + ex.what(), ctx);
                 }
             },
             displaced,
@@ -2586,7 +2440,6 @@ public:
                 manual_axis_slewing_[0] = prev_manual[0];
                 manual_axis_slewing_[1] = prev_manual[1];
                 slew_hold_.clear();
-                flip_in_progress_ = false;
                 keep_pending_stop_locked(superseded);  // the goto never went out
             });
     }
@@ -2734,7 +2587,6 @@ public:
                     set_slewing_locked(false);
                 }
                 slew_hold_.clear();
-                flip_in_progress_ = false;
             }
             if (stop_error.empty()) {
                 // A deferred failure stop stays pending: only a stop or a motion on the wire, or a disconnect, drops
@@ -2803,13 +2655,11 @@ public:
                 throw AlpacaException("MoveAxis stop failed: " + stop_error, AlpacaError::DriverException);
             }
             homing_ = false;
-            slew_aborted_ = true;
             manual_axis_slewing_[1 - axis] = false;
         }
 
         set_slewing_locked(false);
         slew_hold_.clear();
-        flip_in_progress_ = false;
         manual_axis_slewing_[axis] = moving;
         // A renewal or a stop ends the cap of the move it replaces (decision 0006 rules 3 and 6): its stop checks the
         // claim just taken (or the cancel just made) in the send gate, so a body that woke at its deadline while this
@@ -2883,7 +2733,7 @@ public:
             was_moving = motion_to_verify_locked();
             // The claim supersedes the slew or park body, which finds itself Superseded and writes nothing. It is
             // bumped before any stop goes out: a blocking slew that sees the mount stopped must also see that it
-            // was superseded, so it cannot run its completion tail before slew_aborted_ is set. The park state
+            // was superseded, so it cannot run its completion tail. The park state
             // ends here, not after the stop: a failed stop must not leave parking_ set, which would refuse every
             // later slew and make every later Park a no-op (the stored error and Slewing report the failure).
             // A stop, so it cancels both axes and claims none (#2263); the initiator lock it holds keeps every other
@@ -2914,8 +2764,6 @@ public:
         clear_motion_errors_locked();
         clear_pulse_guiding_locked();
         homing_ = false;
-        slew_aborted_ = true;
-        flip_in_progress_ = false;
         slew_hold_.clear();
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
@@ -2944,21 +2792,25 @@ public:
     // Park), sent by the caller, which holds the initiator lock. Under mutex_, released around the start and held again
     // on return: publishes Slewing true and starts verify_abort_stop() on abort_verify_. The check watches the
     // motion owner's axes from now (observe(), after the caller's stop cancelled them): a newer motion command claims
-    // them, a newer stop or a disconnect cancels them, and either ends the check. A refused start (no thread)
-    // reports the acknowledged stop as before rather than fail it.
+    // them, a newer stop or a disconnect cancels them, and either ends the check. A refused worker leaves the
+    // stop unverified. Retain both the initiating failure and the reason the stop could not be checked.
     void start_stop_check(std::unique_lock<std::mutex>& lock, const char* who) {
         set_slewing_locked(true);
         const util::MotionClaim watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
-        lock.unlock();
         try {
-            abort_verify_.start([this, watch](util::OperationContext& ctx) { verify_abort_stop(ctx, watch); });
+            without_lock(lock, [&] {
+                abort_verify_.start([this, watch](util::OperationContext& ctx) { verify_abort_stop(ctx, watch); });
+            });
         } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("Celestron", std::string(who) + ": the stop check did not start: " + e.what());
-            lock.lock();
-            if (!lost_locked(watch)) set_slewing_locked(false);
-            return;
+            const std::string failure =
+                std::string(who) + ": the stop check did not start, so the stop is not verified: " + e.what();
+            ALPACA_LOG_ERROR("Celestron", failure);
+            if (!lost_locked(watch)) {
+                if (!last_slew_error_.empty()) last_slew_error_ += "; ";
+                last_slew_error_ += failure;
+                if (!last_home_error_.empty()) last_home_error_ = last_slew_error_;
+            }
         }
-        lock.lock();
     }
 
     // The body of AbortSlew's verified stop, on util::run_verified_stop() (#2966). The caller already sent the stops,
@@ -2970,7 +2822,7 @@ public:
         const auto owns = [this, &ctx, &watch] { return body_owns_locked(ctx) && !lost_locked(watch); };
         bool first_stop_already_sent = true;
         util::StopVerifyHooks hooks;
-        hooks.send_stop = [&] {
+        const auto send_stop = [&] {
             if (std::exchange(first_stop_already_sent, false)) return;
             std::unique_lock<std::mutex> lock(mutex_);
             if (!owns()) return;
@@ -2979,6 +2831,7 @@ public:
                 ALPACA_LOG_WARN("Celestron", "AbortSlew: the resent stop failed: " + stop_error);
             }
         };
+        hooks.send_stop = std::ref(send_stop);
         hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
             bool hc = false;
             {
@@ -3063,7 +2916,6 @@ private:
             firmware_cache_.clear();
         }
         utc_offset_.clear();  // decision 0014: the written UTCDate lives until the next connect or disconnect
-        mount_clock_unreadable_ = false;
         target_ra_set_ = false;
         target_dec_set_ = false;
         parked_ = false;
@@ -3078,7 +2930,7 @@ private:
         cancel_move_axis_caps_locked();
         sync_completed_this_session_ = false;
         skip_next_ra_learn_ = false;
-        flip_in_progress_ = false;
+        pending_stop_.reset();
         clear_motion_errors_locked();
         polled_.reset();
     }
@@ -3145,7 +2997,6 @@ private:
             set_slewing_locked(false);
             slew_hold_.clear();
             utc_offset_.clear();
-            mount_clock_unreadable_ = false;
             client_disagreement_warned_ = false;
             last_site_info_attempt_ = util::TaskClock::clock::time_point::min();
             clear_motion_errors_locked();
@@ -3477,9 +3328,7 @@ private:
         }
         homing_ = false;
         parking_ = false;
-        slew_aborted_ = true;
         motion_owner_.cancel(util::MotionOwner::kBothAxes);
-        flip_in_progress_ = false;
         slew_hold_.clear();
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
@@ -3492,6 +3341,14 @@ public:
     }
     void set_status_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         polled_.set_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_clock_resync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        clock_resync_.set_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_stop_verify_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        abort_verify_.set_spawn_for_testing(std::move(spawn));
     }
 
     void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
@@ -3644,21 +3501,15 @@ private:
         SamplePlan plan;
         plan.hc = hc_available_;
         plan.precise = use_precise_commands_;
-        plan.hc_slewing = hc_available_ && !flip_in_progress_;
+        plan.hc_slewing = hc_available_;
         plan.full = full;
         return plan;
     }
 
-    // The frame a getter serves, or the refusal that applies: a lost link (NotConnected), a latched fault
-    // (DriverException "communications compromised", Connected stays true, decision 0009 point 1), no frame yet.
-    // A frame past kSnapshotMaxAge is served as it is: stale is not lost.
+    // Connect publishes Connected only after polled_.start() has a seed frame. Disconnect clears Connected under
+    // this mutex before resetting the frame. The module checks link loss and fault when it delivers the snapshot.
     util::PolledState<PolledFrame>::Reading served_frame_locked() const {
         check_connected();
-        if (!polled_.read()) {
-            throw AlpacaException(
-                "Celestron mount state is not available yet: the first status poll has not been answered",
-                AlpacaError::DriverException);
-        }
         return polled_.served();
     }
 
@@ -3706,13 +3557,7 @@ private:
 
     // The age of the state DeviceState serves: how long ago the poll measured it, on the task clock. Takes only the
     // snapshot's own mutex.
-    std::optional<std::chrono::nanoseconds> device_state_age() const override {
-        const auto reading = polled_.read();
-        if (!reading) {
-            return std::nullopt;
-        }
-        return clock_.now() - reading->measured_at;
-    }
+    std::optional<std::chrono::nanoseconds> device_state_age() const override { return polled_.age(); }
 
     // A write that changed what the mount's position means (a slew start, a pulse, a sync): drops the poll in
     // flight so its older sample cannot overwrite what the control path knows. The next poll publishes.
@@ -4006,11 +3851,11 @@ private:
         return decode_sample(sample, previous ? previous->value : PolledFrame{});
     }
 
-    void run_slewing_read_hook() const {
+    void run_slewing_read_hook(SlewingReadStep step = SlewingReadStep::Status) const {
         std::function<void()> hook;
         {
             std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-            hook = slewing_read_hook_;
+            if (step == slewing_read_step_) hook = slewing_read_hook_;
         }
         if (hook) {
             hook();
@@ -4028,11 +3873,11 @@ private:
         }
     }
 
-    void run_failure_stop_hook() const {
+    void run_failure_stop_hook(FailureStopStep step) const {
         std::function<void()> hook;
         {
             std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-            hook = failure_stop_hook_;
+            if (failure_stop_step_ == step) hook = failure_stop_hook_;
         }
         if (hook) {
             hook();
@@ -4051,11 +3896,12 @@ private:
         }
     }
 
-    void run_slew_body_hook(std::unique_lock<std::mutex>& lock, const util::OperationContext& ctx) const {
+    void run_slew_body_hook(std::unique_lock<std::mutex>& lock, const util::OperationContext& ctx,
+                            SlewBodyStep step = SlewBodyStep::Dispatched) const {
         SlewBodyHook hook;
         {
             std::lock_guard<std::mutex> hook_lock(status_poll_hook_mutex_);
-            hook = slew_body_hook_;
+            if (step == slew_body_step_) hook = slew_body_hook_;
         }
         if (hook) {
             without_lock(lock, [&] { hook([&ctx] { return ctx.stop_reason(); }); });
@@ -4119,8 +3965,9 @@ public:
         return !link_lost();
     }
 
-    void set_slewing_read_hook_for_testing(std::function<void()> hook) {
+    void set_slewing_read_hook_for_testing(std::function<void()> hook, SlewingReadStep step) {
         std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
+        slewing_read_step_ = step;
         slewing_read_hook_ = std::move(hook);
     }
 
@@ -4129,9 +3976,10 @@ public:
         pulse_chunk_hook_ = std::move(hook);
     }
 
-    void set_failure_stop_hook_for_testing(std::function<void()> hook) {
+    void set_failure_stop_hook_for_testing(std::function<void()> hook, FailureStopStep step) {
         std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
         failure_stop_hook_ = std::move(hook);
+        failure_stop_step_ = step;
     }
 
     void set_slew_dispatch_hook_for_testing(std::function<void()> hook) {
@@ -4139,9 +3987,10 @@ public:
         slew_dispatch_hook_ = std::move(hook);
     }
 
-    void set_slew_body_hook_for_testing(SlewBodyHook hook) {
+    void set_slew_body_hook_for_testing(SlewBodyHook hook, SlewBodyStep step) {
         std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
         slew_body_hook_ = std::move(hook);
+        slew_body_step_ = step;
     }
 
     void set_status_poll_after_sample_hook_for_testing(std::function<void()> hook) {
@@ -4174,13 +4023,8 @@ private:
         }
     }
 
-    // What the control path alone decides about Slewing, or nothing when the mount's own flag decides.
-    // `hold_counts` false: the blocking slew's landing poll, which asks the mount while the 8 s hold is still armed
-    // (decision 0022 rule 3, #2692).
-    std::optional<bool> slewing_from_control_path_locked(bool hold_counts = true) const {
-        if (!last_slew_error_.empty()) {
-            throw AlpacaException(last_slew_error_);
-        }
+    // The getter serves in-flight command state or the polled snapshot under mutex_.
+    bool get_slewing_locked() const {
         // A park in flight reports Slewing until the park task flips AtPark
         // (same locked step) — never Slewing false with AtPark false.
         if (parking_) {
@@ -4196,16 +4040,8 @@ private:
         if (slew_.running() || abort_verify_.running()) {  // abort_verify_: Slewing holds until the stop verifies
             return slewing_cached_;
         }
-        if ((hold_counts && slew_hold_.active(clock_.now())) || homing_) {
+        if (slew_hold_.active(clock_.now()) || homing_) {
             return true;  // homing: the status poll checks for completion
-        }
-        return std::nullopt;
-    }
-
-    // The getter: serves the snapshot, never asks the mount.
-    bool get_slewing_locked() const {
-        if (const auto decided = slewing_from_control_path_locked()) {
-            return *decided;
         }
         const auto reading = served_frame_locked();
         if (!reading.value.slewing_known) {
@@ -4216,37 +4052,16 @@ private:
         return reading.value.slewing;
     }
 
-    // The control path (the slew-complete loops): asks the mount, with mutex_ free for the exchange.
-    // `claim` is the slew's own motion claim (see poll_hardware_slewing()).
-    // Never reads the hold window: landing detection polls the mount (decision 0022 rule 3, #2692).
-    bool get_slewing_fresh(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim) const {
-        if (const auto decided = slewing_from_control_path_locked(/*hold_counts=*/false)) {
-            return *decided;
-        }
-        return poll_hardware_slewing(lock, claim, /*hold_counts=*/false);
-    }
-
     // `claim` is the slew or Park this read serves: the blocking slew's wait passes its own, the Park hook its own, so
     // the read knows it owns the mount from what it was given, not from a comment. It is compared with the owner after
     // the read (lost_locked()), which stays lost for good after any later claim or cancel: never call this from the
     // status poll with a stale claim, or slewing_cached_ freezes.
-    bool poll_hardware_slewing(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim,
-                               bool hold_counts = true) const {
-        if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
-            return true;
-        }
-        if (hold_counts && slew_hold_.active(clock_.now())) {
-            return true;
-        }
-        if (homing_) {
-            // The status poll completes a FindHome with mutex_ free; this caller asks no exchange.
-            if (!last_slew_error_.empty()) {
-                throw AlpacaException(last_slew_error_);
-            }
-            return true;  // still homing = still slewing
-        }
+    bool poll_hardware_slewing(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim) const {
+        // A successful GOTO dispatch cleared the manual-axis and home flags. Only a newer claim can set them
+        // again. Check that claim before touching the wire; the caller drops any superseded result.
+        if (lost_locked(claim)) return slewing_cached_;
         bool was_slewing = slewing_cached_;
-        const bool hc_slewing = hc_available_ && !flip_in_progress_;
+        const bool hc_slewing = hc_available_;
         std::optional<Measurement> landed;
         bool hardware_slewing = false;
         // The read runs with mutex_ free: a newer motion command (AbortSlew, MoveAxis, Park, a new slew) may take the
@@ -4294,7 +4109,6 @@ private:
             throw AlpacaException(last_slew_error_.empty() ? message : last_slew_error_, AlpacaError::DriverException);
         }
         if (was_slewing && !slewing_cached_) {
-            flip_in_progress_ = false;
             if (landed) {
                 publish_measurement_locked(*landed);
             }
@@ -4430,67 +4244,24 @@ private:
                 throw AlpacaException("Celestron handset firmware is unavailable; cannot select EQ tracking mode",
                                       AlpacaError::DriverException);
             }
-            const std::string_view firmware = mount_firmware_version_;
-            const auto separator = firmware.find('.');
-            if (separator == std::string_view::npos) {
-                throw AlpacaException("Cannot parse Celestron handset firmware; cannot select EQ tracking mode",
-                                      AlpacaError::DriverException);
-            }
-            int major = 0;
-            int minor = 0;
-            const auto major_text = firmware.substr(0, separator);
-            const auto minor_text = firmware.substr(separator + 1);
-            const auto major_result = std::from_chars(major_text.data(), major_text.data() + major_text.size(), major);
-            const auto minor_result = std::from_chars(minor_text.data(), minor_text.data() + minor_text.size(), minor);
-            if (major_result.ec != std::errc{} || major_result.ptr != major_text.data() + major_text.size() ||
-                minor_result.ec != std::errc{} || minor_result.ptr != minor_text.data() + minor_text.size()) {
-                throw AlpacaException("Cannot parse Celestron handset firmware; cannot select EQ tracking mode",
-                                      AlpacaError::DriverException);
-            }
-            if (major == 3 && minor >= 1 && minor <= 4) {
+            // The wrapper formats two unsigned wire bytes as decimal major.minor.
+            const auto& firmware = mount_firmware_version_;
+            if (firmware == "3.1" || firmware == "3.2" || firmware == "3.3" || firmware == "3.4") {
                 return south ? 2 : 1;
             }
         }
         return south ? 3 : 2;
     }
 
-    // True when a control-path site read is due (connected, and past kSiteInfoRetryDelay since the last try); stamps
-    // the try.
-    bool site_info_attempt_due_locked() const {
-        if (!connected_) {
-            return false;
-        }
-        auto now = clock_.now();
-        if (!site_info_valid_ && last_site_info_attempt_ != util::TaskClock::clock::time_point::min() &&
-            (now - last_site_info_attempt_) < kSiteInfoRetryDelay) {
-            return false;
-        }
-        last_site_info_attempt_ = now;
-        return true;
-    }
-
-    // The site read for a caller with mutex_ free: the exchange runs unlocked, the result is published under it,
-    // and a client's SiteLatitude/SiteLongitude write that landed meanwhile wins.
-    void read_site_info_unlocked() {
-        std::optional<LocationInfo> info;
-        try {
-            info = CelestronProtocolWrapper::instance().get_location();
-        } catch (...) {  // NOLINT(bugprone-empty-catch): the caller reports the missing site
-        }
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (connected_ && info && !site_info_valid_) {
-            site_latitude_cached_ = info->latitude_degrees;
-            site_longitude_cached_ = info->longitude_degrees;
-            site_info_valid_ = true;
-        }
-    }
-
-    // The control path's site read (a flip decision needs the longitude): one attempt per kSiteInfoRetryDelay, with
-    // mutex_ free for the exchange; a client's SiteLatitude/SiteLongitude write that landed meanwhile wins.
+    // Callers hold mutex_, have checked the connection and need an unread site. Retry at most once per
+    // interval with mutex_ free for the exchange. A client site write during that read wins.
     void ensure_site_info_cached(std::unique_lock<std::mutex>& lock) const {
-        if (!site_info_attempt_due_locked()) {
+        const auto now = clock_.now();
+        if (last_site_info_attempt_ != util::TaskClock::clock::time_point::min() &&
+            (now - last_site_info_attempt_) < kSiteInfoRetryDelay) {
             return;
         }
+        last_site_info_attempt_ = now;
         const auto info = without_lock(lock, [] {
             try {
                 return std::optional<LocationInfo>(CelestronProtocolWrapper::instance().get_location());
@@ -4498,7 +4269,7 @@ private:
                 return std::optional<LocationInfo>();
             }
         });
-        if (info && !site_info_valid_) {
+        if (connected_ && info && !site_info_valid_) {
             site_latitude_cached_ = info->latitude_degrees;
             site_longitude_cached_ = info->longitude_degrees;
             site_info_valid_ = true;
@@ -4558,12 +4329,9 @@ private:
     // The tracking write goes through the send gate, so a slew that lost the mount before the gate sends no `T`. The
     // cache follows a committed send: the mount was told, whoever owns the slot by now.
     void restore_tracking_after_slew(std::unique_lock<std::mutex>& lock, const std::function<bool()>& owns) {
-        int mode = tracking_mode_for_control(lock);
+        const int mode = tracking_mode_for_control(lock);
         if (mode == 0) {
             return;
-        }
-        if (mode < 0) {
-            mode = 2;  // EQ-North default
         }
         if (send_motion_locked(lock, owns, [mode] { CelestronProtocolWrapper::instance().set_tracking_mode(mode); })) {
             set_tracking_mode_cached_locked(mode);
@@ -4574,10 +4342,6 @@ private:
     // that lost the mount meanwhile is dropped (decision 0006 rule 6).
     void learn_ra_offset(std::unique_lock<std::mutex>& lock, double target_ra, const std::function<bool()>& owns) {
         if (!owns()) {
-            return;
-        }
-        if (slew_aborted_) {
-            ALPACA_LOG_WARN("Celestron", "RA offset learning skipped (slew was aborted)");
             return;
         }
         if (skip_next_ra_learn_) {
@@ -4623,10 +4387,8 @@ private:
     }
 
     // Determines whether the mount needs a forced meridian flip to reach
-    // the target.  Returns true if mc_goto_fast should be used with flipped
-    // encoder coordinates; fills ra_raw/dec_raw accordingly (24-bit).
-    bool compute_flip(std::unique_lock<std::mutex>& lock, double ra, double dec, double ra_biased, uint32_t& ra_raw_out,
-                      uint32_t& dec_raw_out) const {
+    // the target. The encoder coordinates belong in the refusal diagnostic only.
+    bool compute_flip(std::unique_lock<std::mutex>& lock, double ra, double dec, double ra_biased) const {
         if (!hc_available_) return false;
         if (!site_info_valid_) {
             ensure_site_info_cached(lock);
@@ -4644,6 +4406,7 @@ private:
         int dest = util::pier_side_for_hour_angle(ha);  // 0=pierEast, 1=pierWest
         if (dest == curr) return false;
 
+        uint32_t ra_raw_out = 0, dec_raw_out = 0;
         if (dest == 0) {
             // Flip to pierEast: RA encoder = RA+12h, DEC encoder = 180°-DEC
             double ra_flip = std::fmod(ra_biased + 12.0, 24.0);
@@ -4666,32 +4429,29 @@ private:
         return true;
     }
 
+    void check_forced_flip(std::unique_lock<std::mutex>& lock, double ra, double dec, const char* member) {
+        double ra_biased = std::fmod(ra + ra_slew_offset_hours_, 24.0);
+        if (ra_biased < 0.0) ra_biased += 24.0;
+        const bool flip = compute_flip(lock, ra, dec, ra_biased);
+        check_connected();
+        if (flip) refuse_forced_flip(member);
+    }
+
     // The blocking slew's and the park's dispatch. The blocking slew's caller holds the initiator lock. The park
     // body runs on the slot thread without it; that is safe because every initiator that replaces motion claims the
     // slot first (claim_slew_slot_locked()), so a park body that was taken over finds `still_mine` false after each
     // exchange and writes nothing, and its goto passes the send gate only while it still owns the mount.
     // `still_mine` is tested under mutex_ in code order: after the J read, after the pier read, at the gate, and after
-    // the goto. Returns false, writing nothing further, when it was false: the slew was taken over. The publish
+    // the goto. A superseded body returns without writing further. The publish
     // block sits between the two reads, so the first test is what keeps a claim that landed during the J read from
     // having its Slewing overwritten; a pier read that throws puts the stored errors back.
-    // The forced-flip decision compute_flip() made: whether the GOTO goes to the flipped encoder pair, and that pair.
-    struct FlipDecision {
-        bool flip = false;
-        uint32_t ra_raw = 0;
-        uint32_t dec_raw = 0;
-    };
-
-    // `decided` is a flip decision the caller made before it claimed the mount (the blocking slew); null makes this
-    // call read the pier itself, after the claim (the Park body).
-    bool do_slew_to_coordinates(std::unique_lock<std::mutex>& lock, double ra, double dec,
-                                const util::OperationContext* body_ctx, const std::function<bool()>& still_mine,
-                                const FlipDecision* decided = nullptr) {
+    void do_slew_to_coordinates(std::unique_lock<std::mutex>& lock, double ra, double dec,
+                                const util::OperationContext* body_ctx, const std::function<bool()>& still_mine) {
         util::validate_ra_dec(ra, dec, "SlewToCoordinates");
         check_slew_safety(lock, "SlewToCoordinates");
         if (!still_mine()) {
-            return false;
+            return;
         }
-        slew_aborted_ = false;
 
         double ra_biased = std::fmod(ra + ra_slew_offset_hours_, 24.0);
         if (ra_biased < 0.0) ra_biased += 24.0;
@@ -4751,24 +4511,18 @@ private:
         clear_motion_errors_locked();
         slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
 
-        uint32_t flip_ra = 0, flip_dec = 0;
-        bool flip = false;
-        if (decided != nullptr) {
-            flip = decided->flip;
-            flip_ra = decided->ra_raw;
-            flip_dec = decided->dec_raw;
-        } else {
+        if (body_ctx != nullptr) {
+            // A hand-pad motion can change pier side after Park returned and before its worker sends the GOTO.
             try {
-                flip = compute_flip(lock, ra, dec, ra_biased, flip_ra, flip_dec);
+                check_forced_flip(lock, ra, dec, "Park");
             } catch (...) {
                 roll_back_locked();
                 throw;
             }
         }
         if (!still_mine()) {
-            return false;
+            return;
         }
-        flip_in_progress_ = flip;
         const bool hc = hc_available_;
         const bool precise = use_precise_commands_;
         run_slew_dispatch_hook(lock);  // test seam: an initiator lands between the flip decision and the GOTO
@@ -4776,10 +4530,7 @@ private:
         try {
             sent = send_motion_locked(lock, still_mine, [&] {
                 auto& protocol = CelestronProtocolWrapper::instance();
-                if (flip) {
-                    protocol.mc_goto_fast(0, flip_ra);
-                    protocol.mc_goto_fast(1, flip_dec);
-                } else if (hc) {
+                if (hc) {
                     protocol.goto_ra_dec_raw(ra_raw_target, dec_raw_target, precise);
                 } else {
                     protocol.mc_goto_fast(0, ra_raw_target);
@@ -4788,19 +4539,18 @@ private:
             });
         } catch (const std::exception& ex) {
             if (body_ctx == nullptr) {  // the Park body's fail_park stops the mount itself
-                stop_after_failed_goto_locked(lock, still_mine,
-                                              std::string("SlewToCoordinates GOTO failed: ") + ex.what());
+                stop_after_failed_goto_locked(lock, std::string("SlewToCoordinates GOTO failed: ") + ex.what());
             }
             throw;
         }
         if (!sent) {
-            return false;
+            return;
         }
         if (body_ctx != nullptr) {
             run_slew_body_hook(lock, *body_ctx);  // test seam: the GOTO is out, mutex_ is free (Park body only)
         }
         if (!still_mine()) {
-            return false;
+            return;
         }
         target_ra_hours_ = ra;
         target_dec_degrees_ = dec;
@@ -4811,7 +4561,6 @@ private:
         parked_ = false;
         at_home_ = false;
         homing_ = false;
-        return true;
     }
 
     // #2409, the shared landing gate (util::LandingGate): after the mount reports a GOTO done, its position is read
@@ -4862,9 +4611,7 @@ private:
         const auto start_grace = std::chrono::seconds(2);
         bool saw_slewing = false;
         auto sleep_unlocked = [&](std::chrono::milliseconds d) {
-            lock.unlock();
-            clock_.sleep_for(d);
-            lock.lock();
+            without_lock(lock, [&] { clock_.sleep_for(d); });
             // The mount may have been disconnected while the lock was released.
             check_connected();
         };
@@ -4872,7 +4619,7 @@ private:
             if (lost_locked(mine)) {
                 return false;
             }
-            bool slewing = get_slewing_fresh(lock, mine);
+            bool slewing = poll_hardware_slewing(lock, mine);
             // cppcheck-suppress identicalConditionAfterEarlyExit
             if (lost_locked(mine)) {
                 return false;  // the read released mutex_: a concurrent motion command took the mount meanwhile
@@ -4913,7 +4660,12 @@ private:
             throw AlpacaException(*landing, AlpacaError::DriverException);
         }
         // The position is read first; Slewing then flips beside it in one locked step.
-        const Measurement landed = measure_full(lock);
+        const SamplePlan plan = sample_plan_locked(true);
+        const Measurement landed = without_lock(lock, [&] {
+            const auto reading = take_measurement(plan);
+            run_slewing_read_hook(SlewingReadStep::BlockingLanding);
+            return reading;
+        });
         if (lost_locked(mine)) {
             return false;
         }
@@ -4952,7 +4704,6 @@ private:
     mutable bool dst_observed_;
     // The client's UTCDate (or the mount/host seed) and the task-clock time since (decision 0014); guarded by mutex_.
     mutable util::UtcOffset utc_offset_;
-    mutable bool mount_clock_unreadable_ = false;  // the connect-time clock read failed; guarded by mutex_
     // open-astro#346 (the shape #304 fixed on the Sky-Watcher driver): ASCOM
     // treats the two target properties as independent, so each must throw
     // ValueNotSet until that property itself has been written. One shared flag
@@ -5047,7 +4798,6 @@ private:
     double park_dec_degrees_ = 0.0;
     double ra_slew_offset_hours_ = 0.0005; // ~27" initial seed for CGX-L fw 7.18 goto tracking deficit
     int ra_offset_samples_ = 0;
-    bool slew_aborted_ = false;
     // The per-axis motion owner (#2263): under mutex_ every motion command claims the axes it moves (a slew, Park or
     // FindHome both, a moving MoveAxis or a PulseGuide its own) and every stop cancels its axes. A body or a waiting
     // initiator holds a util::MotionClaim and has lost the mount once lost_locked() says so.
@@ -5064,7 +4814,6 @@ private:
     mutable std::condition_variable send_cv_;
     mutable std::optional<PendingStop> pending_stop_;  // a failure stop that found an initiator busy; mutex_
     bool skip_next_ra_learn_ = false;
-    mutable bool flip_in_progress_ = false;
 
     // Serializes motion handoffs: sync/async slews, park, FindHome, PulseGuide,
     // MoveAxis, AbortSlew, Unpark, and disconnect. Never taken under mutex_; a
@@ -5094,10 +4843,13 @@ private:
     std::function<void()> status_poll_before_tick_hook_;  // guarded by status_poll_hook_mutex_
     std::atomic<bool> poll_paused_{false};                // test seam: see probe()
     std::atomic<std::thread::id> direct_tick_thread_{};   // the thread inside poll_status_now_for_testing, if any
+    SlewingReadStep slewing_read_step_ = SlewingReadStep::Status;
     std::function<void()> slewing_read_hook_;   // guarded by status_poll_hook_mutex_
+    FailureStopStep failure_stop_step_ = FailureStopStep::BeforeSend;
     std::function<void()> failure_stop_hook_;   // guarded by status_poll_hook_mutex_
     std::function<void()> pulse_chunk_hook_;    // guarded by status_poll_hook_mutex_
     std::function<void()> slew_dispatch_hook_;  // guarded by status_poll_hook_mutex_
+    SlewBodyStep slew_body_step_ = SlewBodyStep::Dispatched;
     SlewBodyHook slew_body_hook_;               // guarded by status_poll_hook_mutex_
     std::function<void(ClockResyncStep)> clock_resync_hook_;  // guarded by status_poll_hook_mutex_
     // open-astro#2419, the host clock re-sync. Bumped under mutex_ by each client UTCDate write inside its own
@@ -5126,12 +4878,7 @@ private:
         poll_generation_,
         {kStatusPollPeriod, kLinkFailureThreshold, kSnapshotMaxAge, "Celestron mount"},
         [this] { return probe(); },
-        [] {
-            try {
-                CelestronProtocolWrapper::instance().disconnect();
-            } catch (...) {  // NOLINT(bugprone-empty-catch): best effort, the link is lost already
-            }
-        }};
+        [] { CelestronProtocolWrapper::instance().disconnect(); }};
     // A change seen while set_connected() held the gate (owed), and the connect's untrusted-clock warning (#2480).
     util::HostClockWriteGate host_clock_gate_{"Celestron"};
     // Declared last, so it is destroyed (and joins) first: its body touches the members above.
@@ -5176,6 +4923,20 @@ void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
                                        std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
         celestron->set_status_poll_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
+                                        std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
+        celestron->set_clock_resync_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_stop_verify_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
+        celestron->set_stop_verify_spawn_for_testing(std::move(spawn));
     }
 }
 
@@ -5229,21 +4990,21 @@ void set_pulse_chunk_hook_for_testing(TelescopeDriver& driver, std::function<voi
     }
 }
 
-void set_slewing_read_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+void set_slewing_read_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook, SlewingReadStep step) {
     if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_slewing_read_hook_for_testing(std::move(hook));
+        celestron->set_slewing_read_hook_for_testing(std::move(hook), step);
     }
 }
 
-void set_failure_stop_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+void set_failure_stop_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook, FailureStopStep step) {
     if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_failure_stop_hook_for_testing(std::move(hook));
+        celestron->set_failure_stop_hook_for_testing(std::move(hook), step);
     }
 }
 
-void set_slew_body_hook_for_testing(TelescopeDriver& driver, SlewBodyHook hook) {
+void set_slew_body_hook_for_testing(TelescopeDriver& driver, SlewBodyHook hook, SlewBodyStep step) {
     if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_slew_body_hook_for_testing(std::move(hook));
+        celestron->set_slew_body_hook_for_testing(std::move(hook), step);
     }
 }
 

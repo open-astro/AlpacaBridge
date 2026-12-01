@@ -194,15 +194,15 @@ std::vector<CelestronPortInfo> enumerate_celestron_ports() {
             if (canon_ec) continue;
             probed.insert(resolved);
             if (!celestron_candidate_free(resolved, name, results)) continue;
-            std::string probe_message = "Probing ";
-            probe_message.append(resolved).append(" (").append(name).append(")...");
-            ALPACA_LOG_INFO("Celestron", probe_message);
+            std::string message = "Probing ";
+            message.append(resolved).append(" (").append(name).append(")...");
+            ALPACA_LOG_INFO("Celestron", message);
 
             std::string fw = probe_nexstar_port(resolved);
             if (!fw.empty()) {
-                std::string found_message = "Found NexStar mount on ";
-                found_message.append(resolved).append(" (HC firmware ").append(fw).append(")");
-                ALPACA_LOG_INFO("Celestron", found_message);
+                message = "Found NexStar mount on ";
+                message.append(resolved).append(" (HC firmware ").append(fw).append(")");
+                ALPACA_LOG_INFO("Celestron", message);
                 results.push_back({resolved, name, fw});
             }
         }
@@ -230,14 +230,14 @@ std::vector<CelestronPortInfo> enumerate_celestron_ports() {
         probed.insert(resolved);
         if (!celestron_candidate_free(resolved, "", results)) continue;
 
-        std::string probe_message = "Probing ";
-        probe_message.append(resolved).append("...");
-        ALPACA_LOG_INFO("Celestron", probe_message);
+        std::string message = "Probing ";
+        message.append(resolved).append("...");
+        ALPACA_LOG_INFO("Celestron", message);
         std::string fw = probe_nexstar_port(resolved);
         if (!fw.empty()) {
-            std::string found_message = "Found NexStar mount on ";
-            found_message.append(resolved).append(" (HC firmware ").append(fw).append(")");
-            ALPACA_LOG_INFO("Celestron", found_message);
+            message = "Found NexStar mount on ";
+            message.append(resolved).append(" (HC firmware ").append(fw).append(")");
+            ALPACA_LOG_INFO("Celestron", message);
             results.push_back({resolved, "", fw});
         }
     }
@@ -333,7 +333,7 @@ public:
         return success;
     }
 
-    void disconnect() {
+    void disconnect() noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
         disconnect_locked();
         // An explicit Disconnect forgets the link's verdict (decision 0009 rule 5); fail_link_locked(), the port
@@ -343,7 +343,7 @@ public:
 
     // Tear down the connection. Caller MUST already hold mutex_ (so connect()
     // can reuse it without the non-recursive mutex deadlocking on re-lock).
-    void disconnect_locked() {
+    void disconnect_locked() noexcept {
         if (!connected_) {
             return;
         }
@@ -441,10 +441,14 @@ public:
         return model_id_to_name(id);
     }
 
-    // Aligned is chr(1) on most firmware, ASCII '1' on some. Anything else
-    // (chr(0), ASCII '0', garbage) means NOT aligned; treating ASCII '0'
-    // (0x30) as "non-zero → aligned" would bypass the slew-safety gate.
-    static bool aligned_reply(unsigned char ch) { return ch == 1 || ch == '1'; }
+    // A malformed byte is unknown. Only a confirmed unaligned answer permits the first Sync to set a reference.
+    static bool aligned_reply(unsigned char ch) {
+        if (ch == 1 || ch == '1') return true;
+        if (ch == 0 || ch == '0') return false;
+        char buf[48];
+        std::snprintf(buf, sizeof(buf), "unexpected reply byte 0x%02X to J", ch);
+        throw AlpacaException(buf, AlpacaError::DriverException);
+    }
 
     bool is_aligned() {
         // NexStar "J" command: chr(1) if aligned, chr(0) if not
@@ -1129,17 +1133,9 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         CelestronProtocolWrapper::AlignmentAnswer answer;
         try {
-            // Strict, unlike is_aligned(): only 0/1 (binary or ASCII) is an answer; any other byte is unknown.
             const std::string response = send_command_locked("J", true, 0, 1);
-            const unsigned char ch = static_cast<unsigned char>(response[0]);
-            if (ch == 0 || ch == 1 || ch == '0' || ch == '1') {
-                answer.answered = true;
-                answer.aligned = aligned_reply(ch);
-            } else {
-                char buf[48];
-                std::snprintf(buf, sizeof(buf), "unexpected reply byte 0x%02X to J", ch);
-                answer.error = buf;
-            }
+            answer.aligned = aligned_reply(static_cast<unsigned char>(response[0]));
+            answer.answered = true;
         } catch (const std::exception& e) {
             answer.error = e.what();
         }
@@ -1213,9 +1209,9 @@ private:
         return true;
     }
 
-    void disconnect_serial() { link_.close(); }
+    void disconnect_serial() noexcept { link_.close(); }
 
-    void disconnect_network() {
+    void disconnect_network() noexcept {
         if (socket_fd_ >= 0) {
             close(socket_fd_);
             socket_fd_ = -1;
@@ -1415,9 +1411,7 @@ bool CelestronProtocolWrapper::link_alive() const noexcept { return pimpl_->link
 
 std::string CelestronProtocolWrapper::link_fault() const { return pimpl_->link_fault(); }
 
-void CelestronProtocolWrapper::disconnect() {
-    pimpl_->disconnect();
-}
+void CelestronProtocolWrapper::disconnect() noexcept { pimpl_->disconnect(); }
 
 bool CelestronProtocolWrapper::is_connected() const {
     return pimpl_->is_connected();

@@ -168,6 +168,31 @@ TEST_CASE("Celestron Focuser Driver - an asynchronous connect failure exposes th
     CHECK(driver->get_last_connect_error().find(missing) != std::string::npos);
 }
 
+TEST_CASE("Celestron Focuser Driver - a synchronous disconnect before the connect body leaves the USB port unopened",
+          "[celestron][focuser][unit][fake]") {
+    namespace logging = alpacacore::logging;
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    alpacacore::test::ConnectHoldGate gate;
+    RestoreLogSink sink_guard;
+    logging::set_log_level(logging::LogLevel::Trace);
+    logging::set_log_sink([](logging::LogLevel, std::string_view component, std::string_view message) {
+        if (component == "Celestron Focuser" && message == "run_connection_task: entry connect=true")
+            alpacacore::test::connect_hold(1ms);
+    });
+    rig.driver().connect();
+    REQUIRE(gate.wait_entered(kBound));
+    rig.driver().set_connected(false);
+    gate.release();
+    REQUIRE(alpacacore::test::wait_connect_task_done(rig.driver(), kBound));
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK(rig.fake().count(0x2C) == 0);
+    CHECK(rig.driver().get_last_connect_error().empty());
+
+    REQUIRE(rig.connect());
+    CHECK(rig.fake().count(0x2C) > 0);
+}
+
 TEST_CASE("Celestron Focuser Driver - destruction reports a disconnect logging error and releases the port",
           "[celestron][focuser][unit][fake]") {
     namespace logging = alpacacore::logging;

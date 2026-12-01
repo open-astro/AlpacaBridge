@@ -51,6 +51,14 @@ namespace alpacacore::vendor::celestron {
 
 namespace {
 
+std::string motor_version(const std::vector<std::uint8_t>& bytes) {
+    const auto major_minor = std::to_string(bytes[0]) + "." + std::to_string(bytes[1]);
+    if (bytes.size() == 4) {
+        return major_minor + "." + std::to_string((static_cast<std::uint16_t>(bytes[2]) << 8) | bytes[3]);
+    }
+    return major_minor;
+}
+
 constexpr double kSiderealDegreesPerSecond = 15.0411 / 3600.0;
 // The CGX's argument limits for the command gate (#2258). The state checks (interleaved with site, motor-model and
 // motion checks) and MoveAxis (rate ignored, not implemented) stay the driver's own.
@@ -131,10 +139,16 @@ struct CgxFrame {
     std::uint64_t poll_sequence = 0;  // the poll that read the pair; a control path's write_frame() keeps it
 };
 
-double configured_site_coordinate(const std::optional<double>& coordinate, const char* name) {
+util::PolledState<CgxFrame>::Config cgx_poll_config() {
+    return {kStatePollPeriod, kStatePollFaultThreshold, kStatePollMaxAge, "Celestron CGX"};
+}
+
+constexpr char kMissingLatitude[] = "Celestron CGX SiteLatitude is not configured";
+constexpr char kMissingLongitude[] = "Celestron CGX SiteLongitude is not configured";
+
+double configured_site_coordinate(const std::optional<double>& coordinate, const char* missing_message) {
     if (!coordinate) {
-        throw AlpacaException(std::string("Celestron CGX ") + name + " is not configured",
-                              AlpacaError::InvalidOperation);
+        throw AlpacaException(missing_message, AlpacaError::InvalidOperation);
     }
     return coordinate.value();
 }
@@ -187,8 +201,8 @@ public:
           aperture_area_m2_(std::numbers::pi * info_.aperture_diameter_meters * info_.aperture_diameter_meters / 4.0),
           focal_length_m_(info_.focal_length_meters),
           polled_(
-              clock_, poll_generation_, {kStatePollPeriod, kStatePollFaultThreshold, kStatePollMaxAge, "Celestron CGX"},
-              [this] { return probe(); }, [this] { release_lost_link(); }) {
+              clock_, poll_generation_, cgx_poll_config(), [this] { return probe(); },
+              [this] { release_lost_link(); }) {
         if (!system_now_) system_now_ = [] { return std::chrono::system_clock::now(); };
         guide_rate_ = {kSiderealDegreesPerSecond * 0.5, kSiderealDegreesPerSecond * 0.5};
     }
@@ -334,25 +348,19 @@ public:
     double get_site_elevation() const override {
         require_connected();
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!info_.site_elevation_meters)
-            throw AlpacaException("SiteElevation has not been set", AlpacaError::InvalidOperation);
-        return *info_.site_elevation_meters;
+        return configured_site_coordinate(info_.site_elevation_meters, "SiteElevation has not been set");
     }
     void set_site_elevation(double elevation) override;
     double get_site_latitude() const override {
         require_connected();
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!info_.site_latitude_degrees)
-            throw AlpacaException("SiteLatitude has not been set", AlpacaError::InvalidOperation);
-        return *info_.site_latitude_degrees;
+        return configured_site_coordinate(info_.site_latitude_degrees, "SiteLatitude has not been set");
     }
     void set_site_latitude(double latitude) override;
     double get_site_longitude() const override {
         require_connected();
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!info_.site_longitude_degrees)
-            throw AlpacaException("SiteLongitude has not been set", AlpacaError::InvalidOperation);
-        return *info_.site_longitude_degrees;
+        return configured_site_coordinate(info_.site_longitude_degrees, "SiteLongitude has not been set");
     }
     void set_site_longitude(double longitude) override;
     bool get_slewing() const override;
@@ -400,9 +408,16 @@ public:
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_lost_at_.consume();
     }
+    void set_stop_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        stop_slot_.set_spawn_for_testing(std::move(spawn));
+    }
     void set_stop_worker_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(mutex_);
         stop_worker_hook_for_testing_ = std::move(hook);
+    }
+    void set_coordinate_read_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        coordinate_read_hook_for_testing_ = std::move(hook);
     }
     void set_stop_completion_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -518,7 +533,7 @@ private:
     void require_connected() const;
     void require_healthy_transport() const;
     // The decision 0011 guards every coordinate read passes, in order. Caller holds mutex_.
-    void require_readable_locked() const;
+    void require_readable_locked(std::optional<std::uint64_t> sample_session = std::nullopt) const;
     // The sky position of a raw encoder pair at the current UTC, site and mechanical hemisphere. Caller holds mutex_.
     // `age` shifts the sidereal time back: the sky position when a pair read `age` ago was measured.
     CgxSkyPosition sky_position_locked(std::uint32_t ra_encoder, std::uint32_t dec_encoder,
@@ -583,13 +598,12 @@ private:
     private:
         std::unique_lock<std::mutex>& lock_;
     };
-    double current_utc_locked() const;
     std::chrono::system_clock::time_point utc_now_locked() const;
     bool client_utc_offset_survives_locked(std::chrono::system_clock::time_point system_now) const;
     void require_site_locked() const;
     void start_home_operation(bool park_after);
     void run_home_operation(util::OperationContext& context, const util::MotionClaim& claim, bool park_after);
-    std::string home_axes_status();
+    std::string home_axes_status(std::string status = {});
     void log_home_wait(std::chrono::steady_clock::time_point& next_log);
     void start_slew_operation(double ra, double dec);
     // `axes_may_coast`: the GOTO was sent while a slew, Park or FindHome still drove the axes (#2640).
@@ -647,6 +661,8 @@ private:
     void run_stop_operation(util::OperationContext& context);
     // `lock` is the caller's held mutex_ lock: the tracking exchanges run with it dropped.
     void set_tracking_locked(bool tracking, std::unique_lock<std::mutex>& lock);
+    std::exception_ptr send_tracking_commands(CgxHemisphere hemisphere, bool enabled, int selected_rate,
+                                              const char* operation, std::exception_ptr failure = {});
     void write_tracking_state_locked(bool tracking, int rate, std::unique_lock<std::mutex>& lock);
     // A GOTO leg's encoder target per axis (RA, Dec); nullopt for an axis the leg sent no GOTO.
     using GotoTargets = std::array<std::optional<std::uint32_t>, 2>;
@@ -710,6 +726,7 @@ private:
     // Test seam (set_stop_worker_hook_for_testing): runs at the top of stop_motion_worker_checked(), before it takes
     // motion_start_mutex_. Guarded by mutex_.
     std::function<void()> stop_worker_hook_for_testing_;
+    std::function<void()> coordinate_read_hook_for_testing_;  // guarded by mutex_
     std::function<void()> stop_completion_hook_for_testing_;  // guarded by mutex_
     // Test seam (set_drain_hook_for_testing): runs in MotionTransition's guide handoff (the join of the pulse
     // bodies, or a slew, Park or FindHome's wait on the mount), with motion_start_mutex_ released. Guarded by mutex_.
@@ -949,10 +966,6 @@ std::chrono::system_clock::time_point CelestronCgxTelescopeDriver::utc_now_locke
                : system_now;
 }
 
-double CelestronCgxTelescopeDriver::current_utc_locked() const {
-    return std::chrono::duration<double>(utc_now_locked().time_since_epoch()).count();
-}
-
 bool CelestronCgxTelescopeDriver::client_utc_offset_survives_locked(
     std::chrono::system_clock::time_point system_now) const {
     if (!has_utc_offset_) return false;
@@ -978,7 +991,7 @@ void CelestronCgxTelescopeDriver::require_site_locked() const {
 
 CgxHemisphere CelestronCgxTelescopeDriver::hemisphere_locked() const { return mechanical_hemisphere_; }
 
-void CelestronCgxTelescopeDriver::require_readable_locked() const {
+void CelestronCgxTelescopeDriver::require_readable_locked(std::optional<std::uint64_t> sample_session) const {
     require_connected();
     require_site_locked();
     require_healthy_transport();  // A known fault refuses even a frame measured before it.
@@ -987,6 +1000,9 @@ void CelestronCgxTelescopeDriver::require_readable_locked() const {
     if (motion_state_unverified_)
         throw AlpacaException("Celestron CGX motion may still be active; confirm a stop before reading coordinates",
                               AlpacaError::DriverException);
+    if (sample_session && *sample_session != protocol_.session_generation()) {
+        throw AlpacaException("Celestron CGX session changed while reading coordinates", AlpacaError::DriverException);
+    }
     if (!reference_valid_locked()) {
         throw AlpacaException(needs_sync_ ? "Celestron CGX pointing reference needs SyncToCoordinates"
                                           : "Celestron CGX encoder reference is unknown; run FindHome",
@@ -996,11 +1012,8 @@ void CelestronCgxTelescopeDriver::require_readable_locked() const {
 
 CgxSkyPosition CelestronCgxTelescopeDriver::sky_position_locked(std::uint32_t ra_encoder, std::uint32_t dec_encoder,
                                                                 std::chrono::system_clock::duration age) const {
-    const double longitude = configured_site_coordinate(info_.site_longitude_degrees, "SiteLongitude");
-    const auto utc =
-        std::chrono::system_clock::time_point{std::chrono::duration_cast<std::chrono::system_clock::duration>(
-            std::chrono::duration<double>(current_utc_locked()))} -
-        age;
+    const double longitude = configured_site_coordinate(info_.site_longitude_degrees, kMissingLongitude);
+    const auto utc = utc_now_locked() - age;
     return cgx_encoder_position_to_sky(ra_encoder, dec_encoder, cgx_local_sidereal_time_hours(utc, longitude),
                                        hemisphere_locked());
 }
@@ -1021,6 +1034,7 @@ CgxSkyPosition CelestronCgxTelescopeDriver::read_sky_position(std::unique_lock<s
                                                               std::uint32_t* dec_encoder) const {
     require_readable_locked();
     const auto session = protocol_.session_generation();
+    const auto after_read = coordinate_read_hook_for_testing_;
     std::uint32_t ra;
     std::uint32_t dec;
     {
@@ -1029,11 +1043,10 @@ CgxSkyPosition CelestronCgxTelescopeDriver::read_sky_position(std::unique_lock<s
         // UTC the position is computed at. Read first, it lagged by the Dec exchange: ~0.3" at 21 ms over WiFi.
         dec = protocol_.get_axis_position(CgxAxis::Declination);
         ra = protocol_.get_axis_position(CgxAxis::RightAscension);
+        if (after_read) after_read();
     }
-    // The pair may be from a session that no longer exists: re-validate.
-    require_readable_locked();
-    if (session != protocol_.session_generation())
-        throw AlpacaException("Celestron CGX session changed while reading coordinates", AlpacaError::DriverException);
+    // The pair may be from a session that no longer exists: re-validate before publishing either coordinate.
+    require_readable_locked(session);
     write_frame(ra, dec);
     if (ra_encoder != nullptr) *ra_encoder = ra;
     if (dec_encoder != nullptr) *dec_encoder = dec;
@@ -1173,15 +1186,8 @@ void CelestronCgxTelescopeDriver::set_connected(bool connected) {
         // Over TCP the adapter may have served another client (the SkyPortal app) since this driver last saw the
         // mount, so every Connect takes it over with a verified stop; USB stops only after unverified motion.
         if (motion_state_unverified || tcp_) stop_axes_checked();
-        const auto format_version = [](const auto& bytes) {
-            std::string version = std::to_string(bytes[0]) + "." + std::to_string(bytes[1]);
-            if (bytes.size() == 4) {
-                version += "." + std::to_string((static_cast<std::uint16_t>(bytes[2]) << 8) | bytes[3]);
-            }
-            return version;
-        };
         const std::string firmware =
-            "RA " + format_version(ra_version.payload) + ", Dec " + format_version(dec_version.payload);
+            "RA " + motor_version(ra_version.payload) + ", Dec " + motor_version(dec_version.payload);
         {
             std::lock_guard<std::mutex> motion_lock(motion_start_mutex_);
             motion_transition_ = false;
@@ -1373,12 +1379,10 @@ AlignmentMode CelestronCgxTelescopeDriver::get_alignment_mode() const {
 double CelestronCgxTelescopeDriver::get_altitude() const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto sky = served_sky_position_locked();
-    const double latitude = configured_site_coordinate(info_.site_latitude_degrees, "SiteLatitude");
-    const auto utc =
-        std::chrono::system_clock::time_point{std::chrono::duration_cast<std::chrono::system_clock::duration>(
-            std::chrono::duration<double>(current_utc_locked()))};
+    const double latitude = configured_site_coordinate(info_.site_latitude_degrees, kMissingLatitude);
+    const auto utc = utc_now_locked();
     const double lst =
-        cgx_local_sidereal_time_hours(utc, configured_site_coordinate(info_.site_longitude_degrees, "SiteLongitude"));
+        cgx_local_sidereal_time_hours(utc, configured_site_coordinate(info_.site_longitude_degrees, kMissingLongitude));
     const double ha = (lst - sky.right_ascension_hours) * std::numbers::pi / 12.0;
     const double dec = sky.declination_degrees * std::numbers::pi / 180.0;
     const double lat = latitude * std::numbers::pi / 180.0;
@@ -1422,12 +1426,10 @@ double CelestronCgxTelescopeDriver::get_azimuth() const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto sky = served_sky_position_locked();
     const double latitude =
-        configured_site_coordinate(info_.site_latitude_degrees, "SiteLatitude") * std::numbers::pi / 180.0;
-    const auto utc =
-        std::chrono::system_clock::time_point{std::chrono::duration_cast<std::chrono::system_clock::duration>(
-            std::chrono::duration<double>(current_utc_locked()))};
+        configured_site_coordinate(info_.site_latitude_degrees, kMissingLatitude) * std::numbers::pi / 180.0;
+    const auto utc = utc_now_locked();
     const double lst =
-        cgx_local_sidereal_time_hours(utc, configured_site_coordinate(info_.site_longitude_degrees, "SiteLongitude"));
+        cgx_local_sidereal_time_hours(utc, configured_site_coordinate(info_.site_longitude_degrees, kMissingLongitude));
     const double ha = (lst - sky.right_ascension_hours) * std::numbers::pi / 12.0;
     const double dec = sky.declination_degrees * std::numbers::pi / 180.0;
     const double east = -std::cos(dec) * std::sin(ha);
@@ -1546,11 +1548,9 @@ int CelestronCgxTelescopeDriver::get_destination_side_of_pier(double ra, double 
     require_connected();
     std::lock_guard<std::mutex> lock(mutex_);
     require_site_locked();
-    const auto utc =
-        std::chrono::system_clock::time_point{std::chrono::duration_cast<std::chrono::system_clock::duration>(
-            std::chrono::duration<double>(current_utc_locked()))};
+    const auto utc = utc_now_locked();
     const double lst =
-        cgx_local_sidereal_time_hours(utc, configured_site_coordinate(info_.site_longitude_degrees, "SiteLongitude"));
+        cgx_local_sidereal_time_hours(utc, configured_site_coordinate(info_.site_longitude_degrees, kMissingLongitude));
     const double ha = util::wrap_hour_angle(lst - ra);
     return util::pier_side_for_hour_angle(ha);
 }
@@ -1704,12 +1704,9 @@ bool CelestronCgxTelescopeDriver::finish_slew_operation(util::OperationContext& 
                 }
                 aimed_at = clock_.now();
                 const auto utc =
-                    std::chrono::system_clock::time_point{
-                        std::chrono::duration_cast<std::chrono::system_clock::duration>(
-                            std::chrono::duration<double>(current_utc_locked()))} +
-                    std::chrono::duration_cast<std::chrono::system_clock::duration>(lead);
+                    utc_now_locked() + std::chrono::duration_cast<std::chrono::system_clock::duration>(lead);
                 const double lst = cgx_local_sidereal_time_hours(
-                    utc, configured_site_coordinate(info_.site_longitude_degrees, "SiteLongitude"));
+                    utc, configured_site_coordinate(info_.site_longitude_degrees, kMissingLongitude));
                 const auto target = cgx_sky_position_to_encoders(right_ascension_hours, declination_degrees, lst,
                                                                  hemisphere_locked(), pointing_side);
                 lock.unlock();  // The corrections run with mutex_ free (decision 0016).
@@ -1743,11 +1740,9 @@ double CelestronCgxTelescopeDriver::get_sidereal_time() const {
     require_connected();
     std::lock_guard<std::mutex> lock(mutex_);
     require_site_locked();
-    const auto utc =
-        std::chrono::system_clock::time_point{std::chrono::duration_cast<std::chrono::system_clock::duration>(
-            std::chrono::duration<double>(current_utc_locked()))};
+    const auto utc = utc_now_locked();
     return cgx_local_sidereal_time_hours(utc,
-                                         configured_site_coordinate(info_.site_longitude_degrees, "SiteLongitude"));
+                                         configured_site_coordinate(info_.site_longitude_degrees, kMissingLongitude));
 }
 
 // set_tracking_rate(), the only caller, refused a rate outside 0 .. 2 (kCommandLimits.tracking_rate_max).
@@ -1759,6 +1754,29 @@ void CelestronCgxTelescopeDriver::set_tracking_rate_locked(int rate, std::unique
     tracking_rate_ = rate;
 }
 
+std::exception_ptr CelestronCgxTelescopeDriver::send_tracking_commands(CgxHemisphere hemisphere, bool enabled,
+                                                                       int selected_rate, const char* operation,
+                                                                       std::exception_ptr failure) {
+    const auto send = [&](CgxAxis axis, std::uint8_t command, std::vector<std::uint8_t> payload) {
+        try {
+            const AuxFrame request{0x00, static_cast<std::uint8_t>(axis), command, std::move(payload)};
+            require_cgx_ack(protocol_.exchange(request), operation);
+        } catch (...) {
+            if (!failure) failure = std::current_exception();
+        }
+    };
+    if (enabled) {
+        send(CgxAxis::Declination, 0x06, {0, 0, 0});
+        const auto command = hemisphere == CgxHemisphere::South ? 0x07 : 0x06;
+        const std::uint8_t rate_code = selected_rate == 0 ? 0xff : (selected_rate == 1 ? 0xfd : 0xfe);
+        send(CgxAxis::RightAscension, static_cast<std::uint8_t>(command), {0xff, rate_code});
+    } else {
+        send(CgxAxis::RightAscension, 0x06, {0, 0, 0});
+        send(CgxAxis::Declination, 0x06, {0, 0, 0});
+    }
+    return failure;
+}
+
 void CelestronCgxTelescopeDriver::write_tracking_state_locked(bool tracking, int rate,
                                                               std::unique_lock<std::mutex>& lock) {
     // Every nonzero rate path, including TrackingRate, needs the same reference.
@@ -1767,30 +1785,6 @@ void CelestronCgxTelescopeDriver::write_tracking_state_locked(bool tracking, int
         throw AlpacaException("Run FindHome before enabling Celestron CGX tracking", AlpacaError::InvalidOperation);
     const auto hemisphere = hemisphere_locked();  // Read before the exchanges may drop mutex_.
     const auto previous_rate = tracking_rate_;
-    const auto write = [this, hemisphere](bool enabled, int selected_rate, const char* operation) {
-        std::exception_ptr failure;
-        const auto send = [&](CgxAxis axis, std::uint8_t command, std::vector<std::uint8_t> payload) {
-            try {
-                const AuxFrame request{0x00, static_cast<std::uint8_t>(axis), command, std::move(payload)};
-                require_cgx_ack(protocol_.exchange(request), operation);
-            } catch (...) {
-                if (!failure) failure = std::current_exception();
-            }
-        };
-        if (enabled) {
-            send(CgxAxis::Declination, 0x06, {0, 0, 0});
-            const auto command = hemisphere == CgxHemisphere::South ? 0x07 : 0x06;
-            const auto payload = selected_rate == 0   ? std::vector<std::uint8_t>{0xff, 0xff}
-                                 : selected_rate == 1 ? std::vector<std::uint8_t>{0xff, 0xfd}
-                                                      : std::vector<std::uint8_t>{0xff, 0xfe};
-            send(CgxAxis::RightAscension, static_cast<std::uint8_t>(command), payload);
-        } else {
-            send(CgxAxis::RightAscension, 0x06, {0, 0, 0});
-            send(CgxAxis::Declination, 0x06, {0, 0, 0});
-        }
-        return failure;
-    };
-
     // The exchanges run with the caller's mutex_ dropped, so the I/O lock is never taken under it (decision 0016).
     // Read before the release; safe because every caller holds motion_start_mutex_ and either transition_mutex_ or
     // the motion slot the stop worker joins before its stop writes, so no other writer changes tracking_state_valid_
@@ -1801,7 +1795,7 @@ void CelestronCgxTelescopeDriver::write_tracking_state_locked(bool tracking, int
     bool rolled_back = false;
     {
         const MutexRelease unlocked(lock);
-        failure = write(tracking, rate, "tracking command");
+        failure = send_tracking_commands(hemisphere, tracking, rate, "tracking command");
         if (failure) {
             try {
                 // Lost matching invalidates the reference. Recover on the owned fd
@@ -1809,7 +1803,7 @@ void CelestronCgxTelescopeDriver::write_tracking_state_locked(bool tracking, int
                 // resync() only flushes the fd already held: a closed (lost) link throws NotConnected and is never
                 // reopened here (decision 0009 rule 4), so no probe wait either (#1457).
                 protocol_.resync();
-                rollback_succeeded = !write(false, previous_rate, "tracking rollback");
+                rollback_succeeded = !send_tracking_commands(hemisphere, false, previous_rate, "tracking rollback");
                 rolled_back = rollback_succeeded;
             } catch (...) {
                 rollback_succeeded = false;
@@ -2151,11 +2145,9 @@ void CelestronCgxTelescopeDriver::sync_to_coordinates(double ra, double dec) {
         std::uint32_t current_ra_encoder;
         std::uint32_t current_dec_encoder;
         const CgxSkyPosition current = read_sky_position(lock, &current_ra_encoder, &current_dec_encoder);
-        const auto utc =
-            std::chrono::system_clock::time_point{std::chrono::duration_cast<std::chrono::system_clock::duration>(
-                std::chrono::duration<double>(current_utc_locked()))};
+        const auto utc = utc_now_locked();
         const double lst = cgx_local_sidereal_time_hours(
-            utc, configured_site_coordinate(info_.site_longitude_degrees, "SiteLongitude"));
+            utc, configured_site_coordinate(info_.site_longitude_degrees, kMissingLongitude));
         const auto positions = cgx_sky_position_to_encoders(ra, dec, lst, hemisphere_locked(), current.pointing_side);
         const std::uint32_t next_ra_rehome_label =
             offset_encoder_label(ra_rehome_label_, signed_cgx_encoder_delta(positions.first, current_ra_encoder));
@@ -2529,8 +2521,7 @@ void CelestronCgxTelescopeDriver::start_home_operation(bool park_after) {
 }
 
 // #2213: which axis a home is waiting on, and whether it is still moving.
-std::string CelestronCgxTelescopeDriver::home_axes_status() {
-    std::string status;
+std::string CelestronCgxTelescopeDriver::home_axes_status(std::string status) {
     for (const auto axis : {CgxAxis::RightAscension, CgxAxis::Declination}) {
         status += status.empty() ? "" : "; ";
         status += axis == CgxAxis::RightAscension ? "RA" : "Dec";
@@ -2783,16 +2774,14 @@ void CelestronCgxTelescopeDriver::start_slew_operation(double ra, double dec) {
                                   AlpacaError::DriverException);
         const CgxSkyPosition current = read_sky_position(lock);
         sync_correction_active = sync_correction_active_;
-        const auto utc =
-            std::chrono::system_clock::time_point{std::chrono::duration_cast<std::chrono::system_clock::duration>(
-                std::chrono::duration<double>(current_utc_locked()))};
-        lst = cgx_local_sidereal_time_hours(utc,
-                                            configured_site_coordinate(info_.site_longitude_degrees, "SiteLongitude"));
+        const auto utc = utc_now_locked();
+        lst = cgx_local_sidereal_time_hours(
+            utc, configured_site_coordinate(info_.site_longitude_degrees, kMissingLongitude));
         const double hour_angle = util::wrap_hour_angle(lst - ra);
         side = hour_angle >= 0.0 ? CgxPointingSide::Normal : CgxPointingSide::BeyondPole;
         needs_home_route = side != current.pointing_side;
         hemisphere = hemisphere_locked();
-        latitude = configured_site_coordinate(info_.site_latitude_degrees, "SiteLatitude");
+        latitude = configured_site_coordinate(info_.site_latitude_degrees, kMissingLatitude);
     }
     const auto positions = cgx_sky_position_to_encoders(ra, dec, lst, hemisphere, side);
     // #2640: the pose guard, before the tracking-off write and the claim, so a refusal sends nothing and leaves a slew
@@ -2968,12 +2957,10 @@ void CelestronCgxTelescopeDriver::run_flip_slew_operation(util::OperationContext
                             at_home_ = true;
                             write_frame(ra_rehome_label, dec_rehome_label);
                             lst = cgx_local_sidereal_time_hours(
-                                std::chrono::system_clock::time_point{
-                                    std::chrono::duration_cast<std::chrono::system_clock::duration>(
-                                        std::chrono::duration<double>(current_utc_locked()))},
-                                configured_site_coordinate(info_.site_longitude_degrees, "SiteLongitude"));
+                                utc_now_locked(),
+                                configured_site_coordinate(info_.site_longitude_degrees, kMissingLongitude));
                             hemisphere = hemisphere_locked();
-                            latitude = configured_site_coordinate(info_.site_latitude_degrees, "SiteLatitude");
+                            latitude = configured_site_coordinate(info_.site_latitude_degrees, kMissingLatitude);
                         }
                         const auto target = cgx_sky_position_to_encoders(ra, dec, lst, hemisphere, destination_side);
                         // #2640: the target, at the sidereal time after the route, passes the pose guard again.
@@ -3104,6 +3091,7 @@ void CelestronCgxTelescopeDriver::run_pulse_guide(util::OperationContext& contex
             return;
         }
         current_chunk = std::min(255, remaining_centiseconds);
+        run_hook_for_testing(pulse_pre_lock_hook_for_testing_, CgxPulsePreLockPoint::GuideNextChunk);
         if (!run_motion_stage(context, claim, [this, axis, velocity_percent, current_chunk] {
                 protocol_.pulse_guide_axis(axis, velocity_percent, current_chunk);
             })) {
@@ -3161,9 +3149,21 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return std::nullopt;
 }
 
+void set_cgx_stop_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
+        cgx->set_stop_spawn_for_testing(std::move(spawn));
+    }
+}
+
 void set_stop_worker_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
         cgx->set_stop_worker_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_coordinate_read_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
+        cgx->set_coordinate_read_hook_for_testing(std::move(hook));
     }
 }
 

@@ -50,6 +50,14 @@ void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thre
 void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
                                        std::function<std::thread(std::function<void()>)> spawn);
 
+/// Same for the host-clock re-sync worker, so refusal can be observed before the next clock event.
+void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
+                                        std::function<std::thread(std::function<void()>)> spawn);
+
+/// Same for the verified-stop worker, so a case can refuse its start after the handset acknowledged a stop.
+void set_stop_verify_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+
 /// Same for both pulse-guide slots (one per axis), so a case can make a chain start fail.
 void set_pulse_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 
@@ -72,22 +80,25 @@ void set_status_poll_before_tick_hook_for_testing(TelescopeDriver& driver, std::
 /// Runs once a poll tick has planned its sample (whether it reads Slewing), before its site read and sample exchanges,
 /// without any driver lock held; null clears it.
 void set_status_poll_after_plan_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-/// Runs after a slewing read (the slew-complete wait, the park poll), before its result is applied, without any
-/// driver lock held; null clears it.
-void set_slewing_read_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+enum class SlewingReadStep { Status, BlockingLanding };
+/// Runs after a slew status or final blocking landing read, before publication and with no driver lock held.
+void set_slewing_read_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook,
+                                       SlewingReadStep step = SlewingReadStep::Status);
 /// Runs in a PulseGuide's chunk chain after the wait for the previous chunk and before the chunk takes mutex_ and the
 /// send gate, on the chain's thread with no driver lock held; a newer command that lands here must stop the chunk.
 /// Null clears it.
 void set_pulse_chunk_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-/// Runs when the poll or the slew-complete wait has found a failure, before its stops are sent, without any driver
-/// lock held; null clears it.
-void set_failure_stop_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+enum class FailureStopStep { BeforeSend, BeforePublish, AxisCapPublish };
+/// Runs without a driver lock before the failed motion's stop attempt or before publishing its result.
+void set_failure_stop_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook,
+                                       FailureStopStep step = FailureStopStep::BeforeSend);
 /// What a slew-slot body passes its test hook: reads the body's own stop reason (None, Cancelled or Superseded).
 using SlewBodyStopReason = std::function<util::StopReason()>;
 using SlewBodyHook = std::function<void(const SlewBodyStopReason&)>;
-/// Runs in the async slew body and in the Park body right after the GOTO exchange returned, with mutex_ released and
-/// before the body takes it again; a hook that blocks holds the body there. Null clears it.
-void set_slew_body_hook_for_testing(TelescopeDriver& driver, SlewBodyHook hook);
+enum class SlewBodyStep { Dispatched, BeforeLanding, Landed, TrackingRestored, Measured };
+/// Runs without the driver mutex after dispatch, or at the selected boundary in async GOTO completion.
+void set_slew_body_hook_for_testing(TelescopeDriver& driver, SlewBodyHook hook,
+                                    SlewBodyStep step = SlewBodyStep::Dispatched);
 /// Runs in the park's and the blocking slew's dispatch, after the flip decision and before the GOTO, with mutex_
 /// released (a blocking slew still holds its initiator lock); null clears it.
 void set_slew_dispatch_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
