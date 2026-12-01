@@ -487,12 +487,10 @@ public:
         try {
             connect_session(protocol);
         } catch (...) {
-            // A throw after the open closes it again and leaves nothing of the half-built session.
+            // Drain the poll, clear the half-built session and rethrow the connect failure. Teardown only
+            // resets local state and closes the transport (SerialLink::close or POSIX close).
             polled_.stop_and_join();
-            try {
-                teardown_session();
-            } catch (...) {  // NOLINT(bugprone-empty-catch): the connect's own error is the one to report
-            }
+            teardown_session();
             throw;
         }
     }
