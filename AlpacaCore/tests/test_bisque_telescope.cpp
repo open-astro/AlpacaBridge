@@ -4713,6 +4713,16 @@ TEST_CASE("Bisque Telescope Driver - a slew settle time of 0 s is accepted", "[b
     CHECK(rig.driver->get_slew_settle_time() == 0);
 }
 
+// Mull #2959: ASCOM SlewToCoordinates sets TargetRightAscension and TargetDeclination, with no target written before.
+TEST_CASE("Bisque Telescope Driver - SlewToCoordinates sets the target to the slew coordinates",
+          "[bisque][telescope][unit][slew][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.land_on_target = true;
+    slew_to_coordinates_landing(rig, 6.0, 25.0);  // TheSkyX reports it complete at the first poll
+    CHECK(rig.driver->get_target_right_ascension() == 6.0);
+    CHECK(rig.driver->get_target_declination() == 25.0);
+}
+
 TEST_CASE("Bisque a position read that fails after a Sync leaves the position and Alt/Az unknown until a poll answers",
           "[bisque][telescope][sync]") {
     ClockedBisque rig;
@@ -5256,6 +5266,70 @@ TEST_CASE("Bisque PulseGuide - a guide AbortSlew retired during its position rea
     rig.set_edit(nullptr);
     // The retired body published nothing, so the failed read did not mark the position unknown.
     CHECK(std::fabs(rig.driver->get_right_ascension() - 5.5) < 1e-6);
+}
+
+// Mull #2959: AbortSlew retires a guide whose DirectGuide is still on the wire, and a new PulseGuide starts at once.
+// The retired guide's late reply must leave the new guide's IsPulseGuiding true; it is read while the new guide's
+// DirectGuide is on the wire, 300 ms after the retired guide's body ran.
+TEST_CASE("Bisque Telescope Driver - a retired guide's late DirectGuide reply leaves the new guide pulse guiding",
+          "[bisque][telescope][unit][pulseguiding]") {
+    ClockedBisque rig;
+    std::atomic<int> guides{0};
+    std::atomic<int> guiding_on_second{-1};
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (!has_text(command, "MoveTelescope(")) return reply;
+        if (++guides == 1) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            guiding_on_second = rig.driver->get_is_pulse_guiding() ? 1 : 0;
+        }
+        return reply;
+    });
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(2, 5000));
+    REQUIRE(wait_real([&] { return guides.load() == 1; }, std::chrono::seconds(5)));
+    auto aborted = std::async(std::launch::async, [&] { rig.driver->abort_slew(); });
+    REQUIRE(pulse_guiding_cleared(*rig.driver));
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(0, 100));
+    REQUIRE_NOTHROW(aborted.get());
+    REQUIRE(wait_for_pulse_guide_end(*rig.driver, std::chrono::steady_clock::now() + std::chrono::seconds(5)) == 0);
+    rig.set_edit(nullptr);
+    CHECK(guides.load() == 2);
+    CHECK(guiding_on_second.load() == 1);
+}
+
+// Mull #2959: AbortSlew retires a guide during the last exchange of its position read (Pier Side) and a new PulseGuide
+// starts. The retired guide's read then returns; it must leave the new guide's IsPulseGuiding true, read while the
+// new guide's DirectGuide is on the wire.
+TEST_CASE("Bisque Telescope Driver - a guide retired during its position read leaves the new guide pulse guiding",
+          "[bisque][telescope][unit][pulseguiding]") {
+    ClockedBisque rig;
+    AbortFromReply aborter;
+    std::atomic<int> guides{0};
+    std::atomic<bool> measuring{false};
+    std::atomic<int> guiding_on_second{-1};
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (has_text(command, "MoveTelescope(")) {
+            if (++guides == 1) {
+                measuring = true;
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                guiding_on_second = rig.driver->get_is_pulse_guiding() ? 1 : 0;
+            }
+            return reply;
+        }
+        if (!has_text(command, "Pier Side") || !measuring.exchange(false)) return reply;
+        aborter.start(*rig.driver);
+        CHECK(pulse_guiding_cleared(*rig.driver));
+        CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+        return reply;
+    });
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(2, 100));
+    aborter.finish();
+    REQUIRE(wait_real([&] { return guides.load() == 2; }, std::chrono::seconds(5)));
+    REQUIRE(wait_for_pulse_guide_end(*rig.driver, std::chrono::steady_clock::now() + std::chrono::seconds(5)) == 0);
+    rig.set_edit(nullptr);
+    CHECK(guiding_on_second.load() == 1);
 }
 
 TEST_CASE("Bisque an unconfirmed slew that keeps moving through refused Aborts retains the verification failure",
