@@ -550,6 +550,14 @@ TEST_CASE("iOptron polled state - a fault that stands for the staleness bound dr
     auto& clock = rig.clock();
     age_past_connect_grace(clock);
 
+    const bool notification_throws = GENERATE(false, true);
+    std::atomic<bool> saw_release_warning{false};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (notification_throws && message.starts_with("Mount link lost on ")) {
+            throw std::runtime_error("the sink refused the lost-link notification");
+        }
+        if (message.starts_with("The mount link-loss handler reported an error")) saw_release_warning = true;
+    });
     mount.set_fail_reads(true);
     for (int i = 0; i < 3; ++i) tick(clock);
     REQUIRE_FALSE(driver.get_link_fault().empty());
@@ -560,6 +568,7 @@ TEST_CASE("iOptron polled state - a fault that stands for the staleness bound dr
         step(clock, seconds(5));  // the fault now stands past the bound, no client call
     CHECK_FALSE(driver.get_connected());
     CHECK_FALSE(ioptron::iOptronProtocolWrapper::instance().is_connected());  // the port is released
+    CHECK(saw_release_warning.load() == notification_throws);
     require_all_members_not_connected(driver);
     CHECK_FALSE(driver.get_link_fault().empty());  // the reason is kept until the next Connect
 
