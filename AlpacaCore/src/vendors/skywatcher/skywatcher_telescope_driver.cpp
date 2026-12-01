@@ -1586,7 +1586,7 @@ public:
             }
         }
         stop_pulse_ops();
-        bool displaced = false;
+        std::optional<uint64_t> displaced;
         uint64_t home_error_epoch = 0;
         {
             StateLock lock(lock_gate_);
@@ -1676,11 +1676,7 @@ public:
                     }
                 }
             },
-            displaced,
-            [this] {
-                homing_ = false;
-                set_slewing_cached_false_locked();
-            });
+            displaced, [this] { set_slewing_cached_false_locked(); });
     }
 
     // Park is an asynchronous initiator (ITelescopeV4): dispatch the park slew
@@ -1706,7 +1702,7 @@ public:
         stop_pulse_ops();
         double target_ra_axis = 0.0;
         double target_dec_axis = 0.0;
-        bool displaced = false;
+        std::optional<uint64_t> displaced;
         uint64_t park_error_epoch = 0;
         {
             StateLock lock(lock_gate_);
@@ -1777,11 +1773,7 @@ public:
                     }
                 }
             },
-            displaced,
-            [this] {
-                parking_ = false;
-                set_slewing_cached_false_locked();
-            });
+            displaced, [this] { set_slewing_cached_false_locked(); });
     }
 
     void pulse_guide(int direction, int duration) override {
@@ -6640,19 +6632,20 @@ private:
     // Caller holds mutex_, immediately before it sets the new operation's flags.
     // The body being replaced is Superseded from here on, so it will not clear
     // its own phase flag; clear both here (the initiator sets its own after).
-    // Returns whether a body was in flight (now superseded): only then is there
-    // a motion nobody will stop if the start is refused.
-    bool claim_slew_slot_locked() {
-        const bool displaced = slew_.running();
+    // Returns the claim's motion_generation_ when a body was in flight (now
+    // superseded): only then is there a motion nobody will stop if the start
+    // is refused.
+    std::optional<uint64_t> claim_slew_slot_locked() {
+        const bool running = slew_.running();
         slew_generation_.bump();
-        ++motion_generation_;
+        const uint64_t gen = ++motion_generation_;
         parking_ = false;
         homing_ = false;
         // The replaced goto's 8 s Slewing window is not the new operation's
         // (FindHome never passes wait_for_slew_complete, which would end it);
         // an initiator that wants a window sets its own after the claim.
         slew_hold_.clear();
-        return displaced;
+        return running ? std::optional<uint64_t>(gen) : std::nullopt;
     }
 
     // Call without mutex_ held. Starts the body on the slew slot; when the slot
@@ -6660,15 +6653,23 @@ private:
     // the initiator published and the AlpacaException goes to the caller.
     // `displaced` is claim_slew_slot_locked()'s result: a refused start that
     // replaced nothing cancels nothing (a tracking mount keeps tracking).
+    // start() can wait for room with no lock held. The flags roll back
+    // regardless: only this initiator can have set them, as it holds
+    // initiator_mutex_ until it returns. The displaced motion is stopped only
+    // while no motion command or reconnect has moved motion_generation_ on
+    // since the claim; a MoveAxis(axis, 0) that commands nothing does not
+    // (open-astro#3071).
     template <typename Rollback>
-    void start_slew_body(std::function<void(util::OperationContext&)> body, bool displaced,
+    void start_slew_body(std::function<void(util::OperationContext&)> body, std::optional<uint64_t> displaced,
                          Rollback&& rollback_locked) {
         try {
             slew_.start(std::move(body));
         } catch (...) {
             StateLock lock(lock_gate_);
+            parking_ = false;
+            homing_ = false;
             rollback_locked();
-            if (displaced) {
+            if (displaced && motion_generation_ == *displaced) {
                 stop_axes_after_refused_start_locked();
             }
             throw;
@@ -6896,7 +6897,7 @@ private:
         if (!body) {
             return lock;
         }
-        const bool displaced = claim_slew_slot_locked();
+        const std::optional<uint64_t> displaced = claim_slew_slot_locked();
         invalidate_position_cache_locked(false);
         slewing_cached_ = true;
         // open-astro#575: a fresh initiator is a clean start -- a client
