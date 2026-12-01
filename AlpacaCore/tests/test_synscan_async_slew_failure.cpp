@@ -3265,43 +3265,6 @@ bool is_stop_command(const std::string& command) {
 
 }  // namespace
 
-TEST_CASE("SynScan - lost transport during an unstarted or timed-out GOTO stop stays NotConnected",
-          "[synscan][telescope][goto-safety][send-fault]") {
-    const bool never_started = GENERATE(false, true);
-    alpacacore::test::FakeTaskClock clock;
-    auto handset = make_handset(clock);
-    handset->no_motion = never_started;
-    handset->goto_never_ends = !never_started;
-    handset->land_on_goto = !never_started;
-    alpacacore::test::FakeMountServer server(handset->responder());
-    REQUIRE(server.ok());
-    std::atomic<std::thread::id> calling_thread{};
-    SynScanSendFault lost(EPIPE, [&](const std::string& command) {
-        return std::this_thread::get_id() == calling_thread.load() && command == "L" && handset->command_count('M') > 0;
-    });
-    auto driver = make_driver(server.port(), clock);
-    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
-    lost.arm();
-    std::string message;
-    const int code = alpacacore::test::error_code_of(
-        [&] {
-            alpacacore::test::call_stepping(
-                clock,
-                [&] {
-                    calling_thread = std::this_thread::get_id();
-                    driver->slew_to_coordinates(5.5, 20.0);
-                },
-                1s);
-        },
-        &message);
-    CAPTURE(never_started, message);
-    CHECK(lost.failed() == 1);
-    CHECK(code == alpacacore::AlpacaError::NotConnected);
-    CHECK_FALSE(driver->get_connected());
-    CHECK(handset->command_count('M') == 1);
-    driver->set_connected(false);
-}
-
 // #2263: a MoveAxis whose rate command fails on a live link still keeps the slew error a refused GOTO stored.
 TEST_CASE("SynScan MoveAxis - a dispatch whose send fails on a live link preserves a stored slew error",
           "[synscan][telescope][async][slewfailure][send-fault]") {
@@ -3652,5 +3615,42 @@ TEST_CASE("SynScan Command* - with Allow raw motion commands on a GOTO and a mov
     require_alpaca_error([&] { (void)driver->command_blind(kRawGoto, true); },
                          alpacacore::AlpacaError::InvalidOperation);
     CHECK(st->goto_count.load() == gotos + 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan - lost transport during an unstarted or timed-out GOTO stop stays NotConnected",
+          "[synscan][telescope][goto-safety][send-fault]") {
+    const bool never_started = GENERATE(false, true);
+    alpacacore::test::FakeTaskClock clock;
+    auto handset = make_handset(clock);
+    handset->no_motion = never_started;
+    handset->goto_never_ends = !never_started;
+    handset->land_on_goto = !never_started;
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    std::atomic<std::thread::id> calling_thread{};
+    SynScanSendFault lost(EPIPE, [&](const std::string& command) {
+        return std::this_thread::get_id() == calling_thread.load() && command == "L" && handset->command_count('M') > 0;
+    });
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    lost.arm();
+    std::string message;
+    const int code = alpacacore::test::error_code_of(
+        [&] {
+            alpacacore::test::call_stepping(
+                clock,
+                [&] {
+                    calling_thread = std::this_thread::get_id();
+                    driver->slew_to_coordinates(5.5, 20.0);
+                },
+                1s);
+        },
+        &message);
+    CAPTURE(never_started, message);
+    CHECK(lost.failed() == 1);
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(handset->command_count('M') == 1);
     driver->set_connected(false);
 }

@@ -2493,26 +2493,6 @@ struct HuntOnTheLine {
     }
 };
 
-TEST_CASE("SynScan GOTO landing - MoveAxis takes over while the completed GOTO measures its position",
-          "[synscan][telescope][goto-landing]") {
-    HuntOnTheLine h(1);  // the slew-end position sample, before any landing hunt or correction
-    std::atomic<bool> move_claimed{false};
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*h.driver, [&] {
-        if (h.st->e_held.load()) move_claimed = true;
-        h.st->hold_e = false;
-    });
-    h.driver->move_axis(1, 1.0);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*h.driver, {});
-    REQUIRE(move_claimed.load());
-    CHECK(h.driver->get_slewing());
-    const auto wire = h.st->wire_log();
-    CHECK(std::count_if(wire.begin(), wire.end(),
-                        [](const auto& command) { return is_dec_rate(command) && !is_dec_rate_stop(command); }) == 1);
-    CHECK(h.st->nudge_starts.load() == 1);  // the newly requested Dec motion only
-    run_virtual_on_own_thread(h.clock, [&] { h.driver->abort_slew(); });
-    CHECK_FALSE(h.driver->get_slewing());
-}
-
 TEST_CASE("SynScan GOTO landing - a status tick waits out the hunt and makes no exchange while it holds the line",
           "[synscan][telescope][goto-landing]") {
     HuntOnTheLine h;
@@ -2576,4 +2556,24 @@ TEST_CASE("SynScan GOTO landing - set_connected(false) ends a tick waiting on th
     release_until(h.clock, disconnected);
     closer.join();
     CHECK(in_budget);
+}
+
+TEST_CASE("SynScan GOTO landing - MoveAxis takes over while the completed GOTO measures its position",
+          "[synscan][telescope][goto-landing]") {
+    HuntOnTheLine h(1);  // the slew-end position sample, before any landing hunt or correction
+    std::atomic<bool> move_claimed{false};
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*h.driver, [&] {
+        if (h.st->e_held.load()) move_claimed = true;
+        h.st->hold_e = false;
+    });
+    h.driver->move_axis(1, 1.0);
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*h.driver, {});
+    REQUIRE(move_claimed.load());
+    CHECK(h.driver->get_slewing());
+    const auto wire = h.st->wire_log();
+    CHECK(std::count_if(wire.begin(), wire.end(),
+                        [](const auto& command) { return is_dec_rate(command) && !is_dec_rate_stop(command); }) == 1);
+    CHECK(h.st->nudge_starts.load() == 1);  // the newly requested Dec motion only
+    run_virtual_on_own_thread(h.clock, [&] { h.driver->abort_slew(); });
+    CHECK_FALSE(h.driver->get_slewing());
 }
