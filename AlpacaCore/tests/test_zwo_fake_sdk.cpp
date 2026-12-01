@@ -1371,6 +1371,39 @@ TEST_CASE("ZWO fake SDK - ImageReady is false from StartExposure until the new f
     CHECK(camera->get_last_exposure_duration() == 0.002);
 }
 
+TEST_CASE("ZWO ASI camera - padding a full-width SDK dimension fits the last aligned pixel",
+          "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    sdk.camera.max_width = std::numeric_limits<int>::max();
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    REQUIRE_NOTHROW(camera->set_bin_x(1));
+    const auto roi = sdk.get_roi_format(sdk.camera.camera_id);
+    CHECK(roi.width == sdk.camera.max_width - sdk.camera.max_width % 8);
+    CHECK(camera->get_num_x() == sdk.camera.max_width);
+}
+
+TEST_CASE("ZWO ASI camera - an RGB frame exceeding the SDK buffer length fails before download",
+          "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    sdk.camera.max_width = std::numeric_limits<int>::max() - 7;
+    sdk.camera.max_height = std::numeric_limits<int>::max() - 1;
+    sdk.camera.is_color = true;
+    sdk.camera.supported_formats = {FakeZWOSDK::ImageType::Rgb24};
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    camera->start_exposure(0.001, true);
+    std::string message;
+    int code = 0;
+    REQUIRE(alpacacore::test::zwo_eventually([&] {
+        code = error_code_of([&] { (void)camera->get_image_ready(); }, &message);
+        return code != 0;
+    }));
+    CHECK(code == AlpacaError::DriverException);
+    CHECK(message.find("frame size exceeds the SDK buffer limit") != std::string::npos);
+    CHECK(sdk.call_count("get_data_after_exposure") == 0);
+}
+
 TEST_CASE("ZWO fake SDK - RGB24 download converts BGR bytes to RGB channels", "[zwo][camera][unit]") {
     FakeZWOSDK sdk;
     sdk.camera.is_color = true;
