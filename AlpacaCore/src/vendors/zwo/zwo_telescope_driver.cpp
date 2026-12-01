@@ -236,16 +236,22 @@ public:
           pending_site_elevation_(site_elevation_m),
           sync_time_on_connect_(sync_time_on_connect.value_or(true)) {}
 
+    // Both the driver's destructor and the deferred transport close are best effort, with the original cause logged.
+    template <typename Close>
+    static void close_and_warn(const char* context, Close&& close) {
+        try {
+            close();
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN("ZWO", std::string(context) + e.what());
+        }
+    }
+
     ~ZWOTelescopeDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
         if (connected_.load()) {
-            try {
-                set_connected(false);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("ZWO", "Error while disconnecting ZWO mount driver: " + std::string(e.what()));
-            }
+            close_and_warn("Error while disconnecting ZWO mount driver: ", [this] { set_connected(false); });
         }
         // Join EVERY background body before members are destroyed, under
         // transition_mutex_ like the other reapers (failure 0011): the GOTO
@@ -410,11 +416,7 @@ public:
                 stop_poll_thread();
                 stop_verify_slot_.cancel_all_and_join();  // after the poll, whose bounds may start it (#2966)
                 stop_pulse_drain();
-                try {
-                    protocol_.disconnect();
-                } catch (const std::exception& e) {
-                    ALPACA_LOG_WARN("ZWO", "Disconnect failed: " + std::string(e.what()));
-                }
+                close_and_warn("Disconnect failed: ", [this] { protocol_.disconnect(); });
             });
             return;
         }
@@ -3771,8 +3773,8 @@ private:
     }
 
     // #2408 (#2396 AB-4, AB-8): run by the poll loop after each poll, so each bound holds while no client polls.
-    // It decides under mutex_, then acts under initiator_mutex_ (try_lock: a held lock waits for the next poll), the
-    // lock every motion initiator holds, after deciding again: a command that came in between owns the motion.
+    // Decide once while holding initiator_mutex_ (try_lock: a held lock waits for the next poll) and mutex_.
+    // The initiator lock keeps a newer command out between the decision and its stop.
     enum class BoundAction : std::uint8_t { None, GotoOverdue, ParkOverdue, HomeOverdue };
 
     BoundAction decide_bound_locked() {
@@ -3795,10 +3797,6 @@ private:
     void enforce_motion_bounds() {
         // A bound's stop is checked (#2966) once the locks below are released: declared first, destroyed last.
         const StopVerifyStarter start_stop_verify_after{*this};
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (decide_bound_locked() == BoundAction::None) return;
-        }
         // try_lock, as the host clock re-sync body does: a Park or another initiator holding it across its wire time
         // keeps the poll running, and the bound is decided again on the next poll.
         std::unique_lock<std::mutex> initiator_lock(initiator_mutex_, std::try_to_lock);

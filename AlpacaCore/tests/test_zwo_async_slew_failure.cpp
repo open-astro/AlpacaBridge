@@ -2973,12 +2973,17 @@ TEST_CASE("ZWO telescope - SlewToTargetAsync with no target set is ValueNotSet a
 
 // #2895: the destructor disconnects a connected driver; a teardown that cannot start is logged there, not thrown.
 TEST_CASE("ZWO telescope - a teardown the destructor cannot start is logged, not thrown", "[zwo][telescope][async]") {
+    std::string warning;
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with("Error while disconnecting ZWO mount driver: ")) warning = message;
+    });
     Rig rig;
     rig.connect();
     alpacacore::vendor::zwo::set_teardown_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK_NOTHROW(rig.driver.reset());
+    CHECK(warning.find("Error while disconnecting ZWO mount driver: ") == 0);
 }
 
 // #2895: a driver with no configured site whose mount answers no readable site has no SiteLatitude or SiteLongitude.
