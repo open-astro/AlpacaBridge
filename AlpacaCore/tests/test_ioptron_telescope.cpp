@@ -14,6 +14,7 @@
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/lock_gate.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/pointing.h>
@@ -28,6 +29,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -37,6 +39,7 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -3652,17 +3655,38 @@ TEST_CASE("iOptron zero search - the poll's status read past the bound stops the
     REQUIRE(mount.ok());
     mount.set_system_status(7);
     FakeTaskClock clock;
+    const bool refuse_worker_lock = GENERATE(false, true);
+    std::atomic<bool> reported_refusal{};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with("Zero search watchdog failed:") && message.find("lock table full") != message.npos) {
+            reported_refusal = true;
+        }
+    });
     auto driver = hold_driver(mount, clock);
     HeldSlewBody watchdog;  // released before the driver joins its slot
-    io::set_zero_search_watchdog_spawn_for_testing(*driver, [gate = watchdog.gate](std::function<void()> body) {
-        return std::thread([body = std::move(body), gate] {
-            gate.wait();
-            body();
+    io::set_zero_search_watchdog_spawn_for_testing(*driver, [gate = watchdog.gate, refuse_worker_lock](auto body) {
+        return std::thread([body = std::move(body), gate, refuse_worker_lock] {
+            if (refuse_worker_lock) {
+                // Decision 0016 rule 6 refuses the ninth gate on this thread. The state poll on its own thread
+                // still owns the search bound when its watchdog reports this worker failure.
+                struct HeldGate {
+                    std::mutex io;
+                    std::mutex state;
+                    alpacacore::util::LockGate gate{io, state, "filler"};
+                    alpacacore::util::StateLock lock{gate};
+                };
+                std::array<HeldGate, alpacacore::util::kLockGateTableSize> held;
+                body();
+            } else {
+                gate.wait();
+                body();
+            }
         });
     });
     age_past_connect_grace(clock);
 
     driver->find_home();
+    if (refuse_worker_lock) REQUIRE(wait_until([&] { return reported_refusal.load(); }));
     mount.set_system_status(2);
     advance_polling(clock, std::chrono::seconds(121));
     CHECK(mount.count(":Q#") == 1);  // the poll's tick past the 120 s bound, with no client read
