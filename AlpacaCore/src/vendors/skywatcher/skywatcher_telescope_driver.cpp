@@ -793,7 +793,25 @@ public:
             // One poll body for the life of the connection (decision 0010),
             // started with no mutex held (AsyncOperation rule 10).
             lock.unlock();
-            start_status_poller();
+            try {
+                start_status_poller();
+            } catch (...) {
+                // open-astro#3011: the poll is the only silence detector while idle, so the connect fails and
+                // closes the link, as Bisque and Celestron do. Undone as the disconnect branch does: tasks a
+                // client started since the unlock are joined and the axes get a best-effort stop.
+                cancel_async_tasks();
+                StateLock relock(lock_gate_);
+                try {
+                    protocol.stop_motion(kAxisRa);
+                    protocol.stop_motion(kAxisDec);
+                } catch (...) {  // NOLINT(bugprone-empty-catch): the connect fails either way
+                }
+                session_open_.store(false);
+                connected_ = false;  // before the close, as in the disconnect branch
+                protocol.disconnect();
+                reset_runtime_state_locked();
+                throw;
+            }
         }
     }
 
@@ -4291,11 +4309,14 @@ private:
     }
 
     // Call without mutex_ held (AsyncOperation rule 10), after a connect.
+    // Throws DriverException when the poll cannot start (open-astro#3011).
     void start_status_poller() {
         try {
             status_poll_.start([this](util::OperationContext& ctx) { run_status_poller(ctx); });
         } catch (const std::exception& e) {
-            ALPACA_LOG_ERROR("SkyWatcher", std::string("Status poll did not start: ") + e.what());
+            const std::string why = std::string("Status poll did not start: ") + e.what();
+            ALPACA_LOG_ERROR("SkyWatcher", why);
+            throw AlpacaException(why, AlpacaError::DriverException);
         }
     }
 
@@ -6130,11 +6151,44 @@ private:
         if (!motion_limits_.enabled()) {
             return;
         }
+        std::string why;
         try {
             limit_guard_.start([this](util::OperationContext& ctx) { run_limit_guard(ctx); });
+            return;
         } catch (const std::exception& e) {
-            ALPACA_LOG_ERROR("SkyWatcher", std::string("Motion limit guard did not start: ") + e.what());
+            why = std::string("Motion limit guard did not start: ") + e.what();
         }
+        // open-astro#3011: fail closed. No guard watches the motion just commanded, so stop what runs as a
+        // crossing would (best effort, same order and entry points as run_limit_guard), keep the error on Slewing
+        // and refuse the call.
+        ALPACA_LOG_ERROR("SkyWatcher", why + "; stopping the motion");
+        bool stop_ra = false;
+        bool stop_dec = false;
+        bool stop_tracking = false;
+        {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            stop_ra = manual_axis_slewing_[0];
+            stop_dec = manual_axis_slewing_[1];
+            stop_tracking = tracking_;
+        }
+        const auto stop = [](bool wanted, const auto& command) {
+            if (!wanted) {
+                return;
+            }
+            try {
+                command();
+            } catch (const std::exception& e) {
+                ALPACA_LOG_ERROR("SkyWatcher", std::string("Motion limit guard: stop failed: ") + e.what());
+            }
+        };
+        stop(stop_dec, [this] { move_axis(1, 0.0); });
+        stop(stop_tracking, [this] { set_tracking(false); });
+        stop(stop_ra, [this] { move_axis(0, 0.0); });
+        {
+            StateLock lock(lock_gate_);
+            last_slew_error_ = why;  // after the stops: each MoveAxis clears it
+        }
+        throw AlpacaException(why, AlpacaError::DriverException);
     }
 
     // The guard's position source (open-astro#436, decision 0010): the polled
