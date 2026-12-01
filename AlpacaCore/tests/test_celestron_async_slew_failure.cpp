@@ -48,6 +48,7 @@
 #include "fake_celestron_handset.h"
 #include "fake_mount_server.h"
 #include "fake_task_clock.h"
+#include "nexstar_hc_wire.h"
 
 namespace {
 
@@ -3718,7 +3719,11 @@ TEST_CASE("Celestron NexStar - the deferred factory refuses an empty connection 
 TEST_CASE("Celestron NexStar - Park refuses the same forced flip as a slew to its saved target",
           "[celestron][telescope][park][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;
+    const int expected_side = GENERATE(0, 1);
     auto st = make_handset(clock);
+    // Put the saved target on each side of the meridian independently of the wall time.
+    const double target_ra = std::fmod(no_flip_ra_hours() + (expected_side == 0 ? 0.0 : 12.0), 24.0);
+    st->set_position(alpacacore::test::hc_wire::axis_pair(target_ra * 15.0, 45.0, true));
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
@@ -3728,7 +3733,7 @@ TEST_CASE("Celestron NexStar - Park refuses the same forced flip as a slew to it
     const double ra = driver->get_right_ascension();
     const double dec = driver->get_declination();
     const int side = driver->get_destination_side_of_pier(ra, dec);
-    REQUIRE((side == 0 || side == 1));
+    REQUIRE(side == expected_side);
     st->pier_side = side == 0 ? 'E' : 'W';
     std::string reason;
     CHECK(alpacacore::test::error_code_of([&] { driver->slew_to_coordinates_async(ra, dec); }, &reason) ==
