@@ -1738,6 +1738,32 @@ TEST_CASE("SkyWatcher async - a MoveAxis whose limit guard cannot start is stopp
     driver->set_connected(false);
 }
 
+TEST_CASE("SkyWatcher async - a limit guard startup failure reports a refused stop and still stops tracking",
+          "[skywatcher][async][limits]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = limited_driver(mount);
+    driver->set_tracking(true);
+    sw::set_limit_guard_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        mount.reject_ramped_stops(2, 1);
+        return refuse_guard_thread(std::move(body));
+    });
+    std::atomic<int> stop_failures{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.starts_with("Motion limit guard: stop failed: ")) ++stop_failures;
+                                       });
+    std::string error;
+    CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, 1.0); }, &error) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(error.starts_with("Motion limit guard did not start: "));
+    CHECK(stop_failures.load() == 1);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK(mount.axis_running(2));
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - an AbortSlew whose restored tracking has no limit guard stops it and throws",
           "[skywatcher][async][limits]") {
     FakeSkyWatcherMount mount;
