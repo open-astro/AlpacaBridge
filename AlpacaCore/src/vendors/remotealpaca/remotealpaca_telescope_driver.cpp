@@ -625,7 +625,7 @@ public:
         if (stop) {
             run(
                 [this, axis, index](util::OperationContext&) {
-                    proxy_.client().put("moveaxis", {{"Axis", std::to_string(axis)}, {"Rate", "0"}});
+                    put_axis_stop(axis);
                     move_axis_cap_[index]->cancel();
                     proxy_.with_state([this, index](Proxy::State&) {
                         axis_moving_[index] = false;
@@ -1086,11 +1086,15 @@ private:
         }
     }
 
+    void put_axis_stop(int axis) {
+        proxy_.client().put("moveaxis", {{"Axis", std::to_string(axis)}, {"Rate", "0"}});
+    }
+
     // MoveAxis(axis, 0) with no lock held, best effort: true when the upstream answered (an error answer included),
     // false when the call got no usable reply. Logged either way; it never throws.
     bool send_axis_stop(int axis, const char* why) {
         try {
-            proxy_.client().put("moveaxis", {{"Axis", std::to_string(axis)}, {"Rate", "0"}});
+            put_axis_stop(axis);
             return true;
         } catch (const RemoteTransportError& e) {
             ALPACA_LOG_WARN(detail::kComponent,
@@ -1198,7 +1202,14 @@ private:
             } else {
                 ALPACA_LOG_WARN(detail::kComponent, "MoveAxis cap could not start: " + std::string(e.what()));
             }
-            (void)send_axis_stop(axis, "after the refused cap");
+            try {
+                put_axis_stop(axis);
+            } catch (const std::exception& stop_error) {
+                ALPACA_LOG_WARN(detail::kComponent, "MoveAxis emergency stop failed: " + std::string(stop_error.what()));
+                throw AlpacaException(std::string("MoveAxis: the cap on the move could not start: ") + e.what() +
+                                          "; the emergency stop failed: " + stop_error.what(),
+                                      code);
+            }
             throw AlpacaException(
                 std::string("MoveAxis: the cap on the move could not start, so the axis was stopped: ") + e.what(),
                 code);
@@ -1256,7 +1267,7 @@ private:
                     proxy_.run_command([this, axis, &cap](util::OperationContext&) {
                         // Ended by a renewal, a stop, AbortSlew or a disconnect: send nothing (decision 0006 rule 6).
                         if (cap.stop_reason() != util::StopReason::None || !axis_moving(axis)) return;
-                        proxy_.client().put("moveaxis", {{"Axis", std::to_string(axis)}, {"Rate", "0"}});
+                        put_axis_stop(axis);
                     });
                 },
             .read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
