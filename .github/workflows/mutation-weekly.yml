@@ -48,6 +48,9 @@ jobs:
           - vendor: astroasis
             option: ASTROASIS
             packages: libhidapi-dev
+          - vendor: gphoto
+            option: GPHOTO
+            packages: libraw-dev libltdl-dev libexif-dev libjpeg-dev
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.
@@ -78,6 +81,11 @@ jobs:
             cmake ninja-build pkg-config catch2 \
             libusb-1.0-0-dev libudev-dev libsystemd-dev libgpiod-dev \
             nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev ${PACKAGES}
+
+      - name: Build the bundled libgphoto2
+        # The gphoto driver links the vendored libgphoto2, never the distro's (as nightly-build.yml does).
+        if: matrix.vendor == 'gphoto'
+        run: sudo scripts/build_bundled_gphoto.sh --build-dir "${RUNNER_TEMP}/gphoto-src" --jobs "$(nproc)"
 
       - name: Build the test binary with the Mull plugin
         env:

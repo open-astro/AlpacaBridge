@@ -324,6 +324,11 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
       --ld-search-path $D/usr/lib/x86_64-linux-gnu --reporters IDE --reporters Elements \
       --report-dir mull-report --report-name astroasis ./alpacacore_tests
   ```
+- gphoto links the bundled libgphoto2: build it with `scripts/build_bundled_gphoto.sh --destdir <dir>`, pass
+  `-DALPACACORE_GPHOTO_STAGE=<dir>` to cmake and put `<dir>/usr/lib/alpacabridge/libgphoto2/lib` on
+  `LD_LIBRARY_PATH` (the weekly job installs it into the real prefix instead). Its SDK wrapper's own cases are
+  in a second binary, `alpacacore_gphoto_c_api_tests`, which the Mull run of `alpacacore_tests` does not
+  run: the wrapper mutants those cases kill survive in that run, and the baseline lists them as `misreport`.
 
 ## Writing tests
 
