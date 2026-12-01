@@ -809,8 +809,8 @@ int64_t parse_int64_field(const std::string& text, const char* context) {
     try {
         std::size_t consumed = 0;
         int64_t value = std::stoll(text, &consumed);
-        if (consumed == 0) {
-            throw std::invalid_argument("empty");
+        if (consumed != text.size()) {
+            throw std::invalid_argument("unexpected trailing byte");
         }
         return value;
     } catch (const std::exception&) {
@@ -1937,7 +1937,7 @@ void iOptronProtocolWrapper::set_custom_tracking_rate(double rate_multiplier) {
 // Guiding rate commands
 std::pair<double, double> iOptronProtocolWrapper::get_guide_rates() {
     std::string response = send_command(":AG");
-    if (response.length() < 4) {
+    if (response.length() != 4) {
         throw AlpacaException("Invalid guide rate response");
     }
     
