@@ -5952,6 +5952,43 @@ std::function<bool(const std::string&)> starts_with(std::string prefix) {
 
 }  // namespace
 
+TEST_CASE("iOptron unconfirmed GOTO reports a failed status read and whether its stop reached the mount",
+          "[ioptron][telescope][unit][fake][send-fault]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    mount.set_goto_tracks_off(true);
+    mount.set_goto_reply("x", /*moves=*/true);  // it starts moving despite the unexpected reply
+
+    bool fail_before = false;
+    bool fail_stop = false;
+    SECTION("a missing status before the GOTO prevents its later motion from confirming it") { fail_before = true; }
+    SECTION("a missing status after the GOTO requires a stop") {}
+    SECTION("a stop write that fails is reported to the client") { fail_stop = true; }
+    IoptronSendFault fault(EHOSTUNREACH, [&](const std::string& command) {
+        if (command == ":Q#") return fail_stop;
+        if (command != ":GLS#") return false;
+        const bool dispatched = mount.count(":MS1#") > 0;
+        return fail_before ? !dispatched : dispatched;
+    });
+    fault.arm();
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    std::string failure;
+    REQUIRE(wait_until([&] {
+        failure = slewing_failure(*driver);
+        return contains(failure, "its status does not confirm the slew");
+    }));
+    CHECK(contains(failure, fail_stop ? "the stop could not be sent" : "the mount was sent a stop"));
+    CHECK(mount.count(":MS1#") == 1);
+    CHECK(mount.count(":MS2#") == 0);
+    CHECK(mount.count(":Q#") == (fail_stop ? 0 : 1));
+    CHECK(fault.failed() == (fail_stop ? 2 : 1));
+    CHECK(driver->get_connected());
+    fault.disarm();
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron Telescope Driver - AbortSlew whose stop fails on a latched fault keeps the latch (#728)",
           "[ioptron][telescope][unit][fake][fault][send-fault]") {
     alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
