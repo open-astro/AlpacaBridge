@@ -130,11 +130,11 @@ NormalizeResult normalize_celestron_dew_heater(const DeviceConfig& in, Source so
     NormalizeResult result;
     result.config = in;
     if (in.get(kCelestronDewHeaterConnectionType) == "serial" && in.get(kCelestronDewHeaterPortPath).empty()) {
-        const char* message = "Serial port path is required when Connection is Manual";
         if (source == Source::Api) {
-            result.rejection = message;
+            result.rejection = "Serial port path is required when Connection is Manual";
         } else {
-            result.warnings.emplace_back(message);
+            result.warnings.emplace_back(
+                "Connection is Manual but no serial port path is set; the controller will be auto-detected");
         }
     }
     return result;

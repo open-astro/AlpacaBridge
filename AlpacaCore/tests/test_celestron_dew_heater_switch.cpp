@@ -13,6 +13,8 @@
 // Celestron Smart DewHeater Controller 2x Switch driver against a PTY fake of AUX devices 0xBB and 0x17. The
 // driver runs on a FakeTaskClock, so a poll tick is an advance(), not a sleep.
 
+#include <alpacacore/catalog/builtin_catalog.h>
+#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
@@ -844,4 +846,23 @@ TEST_CASE("Celestron Dew Heater Switch Driver - auto-detect with nothing found r
 
 TEST_CASE("Celestron Dew Heater scan - USB tokens", "[celestron][dewheater][autodetect][unit]") {
     CHECK(celestron::celestron_dew_heater_usb_tokens() == std::vector<std::string>{"15a2", "Celestron"});
+}
+
+TEST_CASE("Celestron catalog - a Manual dew heater with no port is refused from the API and auto-detects when saved",
+          "[celestron][dewheater][catalog]") {
+    using namespace alpacacore::catalog;
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const DeviceKey key{"celestron", alpacacore::DeviceType::Switch};
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    config.set("portPath", std::string{});
+    const auto api = catalog.normalize(key, config, Source::Api);
+    REQUIRE(api.rejection.has_value());
+    CHECK(*api.rejection == "Serial port path is required when Connection is Manual");
+    const auto saved = catalog.normalize(key, config, Source::Persisted);
+    CHECK_FALSE(saved.rejection.has_value());
+    REQUIRE(saved.warnings.size() == 1);
+    CHECK(saved.warnings[0] ==
+          "Connection is Manual but no serial port path is set; the controller will be auto-detected");
 }

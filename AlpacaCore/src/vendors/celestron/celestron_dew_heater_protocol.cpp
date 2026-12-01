@@ -25,9 +25,7 @@ void require(std::span<const std::uint8_t> p, std::size_t n, const char* what) {
     }
 }
 
-int u16(std::span<const std::uint8_t> p, std::size_t i) {
-    return (p[i] << 8) | p[i + 1];
-}
+int u16(std::span<const std::uint8_t> p, std::size_t i) { return (p[i] << 8) | p[i + 1]; }
 
 double s32_milli(std::span<const std::uint8_t> p, std::size_t i) {
     const std::uint32_t v = (static_cast<std::uint32_t>(p[i]) << 24) | (static_cast<std::uint32_t>(p[i + 1]) << 16) |

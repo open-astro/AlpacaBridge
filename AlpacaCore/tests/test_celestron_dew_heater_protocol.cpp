@@ -36,8 +36,7 @@ TEST_CASE("dew heater: heater status decodes the 10-byte capture", "[celestron][
     CHECK(*s.ring_c == Catch::Approx(47.73));
 }
 
-TEST_CASE("dew heater: heater status without a thermistor has no ring temperature",
-          "[celestron][dewheater][unit]") {
+TEST_CASE("dew heater: heater status without a thermistor has no ring temperature", "[celestron][dewheater][unit]") {
     const Bytes p{0x02, 0x01, 0x00, 0x00, 0x00, 0x01};
     const auto s = decode_heater_status(p);
     CHECK(s.number == 2);

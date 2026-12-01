@@ -170,7 +170,7 @@ private:
         std::uint8_t level = 0;
         bool thermistor = false;
         bool shorted = false;
-        bool attached = false;      // a heater is plugged in, so the port draws power
+        bool attached = false;       // a heater is plugged in, so the port draws power
         bool captured_draw = false;  // still the captured 17.64 W, until the first set command on the port
         bool enabled = true;         // power port
     };
@@ -185,7 +185,7 @@ private:
     void run() {
         std::vector<std::uint8_t> buffer;
         while (!stop_.load()) {
-            struct pollfd descriptor {};
+            struct pollfd descriptor{};
             descriptor.fd = pty_.master_fd();
             descriptor.events = POLLIN;
             if (::poll(&descriptor, 1, 20) <= 0 || (descriptor.revents & POLLIN) == 0) continue;
@@ -292,9 +292,10 @@ private:
     std::optional<std::vector<std::uint8_t>> respond(const alpacacore::vendor::celestron::AuxFrame& request) {
         std::lock_guard<std::mutex> lock(mutex_);
         requests_.push_back(request);
-        if (cgx_.load()) return request.command == 0xFE ? std::optional(std::vector<std::uint8_t>{7, 11, 0x0b, 0xb8})
-                                                        : std::nullopt;
-        const auto key = std::make_pair(request.command, request.payload.empty() ? std::uint8_t{0} : request.payload[0]);
+        if (cgx_.load())
+            return request.command == 0xFE ? std::optional(std::vector<std::uint8_t>{7, 11, 0x0b, 0xb8}) : std::nullopt;
+        const auto key =
+            std::make_pair(request.command, request.payload.empty() ? std::uint8_t{0} : request.payload[0]);
         if (held_ && is_poll(request.command)) {
             if (const auto found = frozen_.find(key); found != frozen_.end()) return found->second;
         }
@@ -383,7 +384,11 @@ private:
     mutable std::mutex mutex_;
     std::array<Port, 8> ports_ = [] {
         std::array<Port, 8> ports{};
-        ports[0] = {.automatic = true, .aggression = 3, .level = 255, .thermistor = true, .attached = true,
+        ports[0] = {.automatic = true,
+                    .aggression = 3,
+                    .level = 255,
+                    .thermistor = true,
+                    .attached = true,
                     .captured_draw = true};
         ports[1] = {.automatic = true, .aggression = 1, .level = 0};
         return ports;
