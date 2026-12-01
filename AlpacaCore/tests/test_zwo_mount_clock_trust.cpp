@@ -608,6 +608,43 @@ TEST_CASE("ZWO host clock - a change seen during a disconnect is not inherited b
     CHECK(rig.time_writes() == 2);
 }
 
+TEST_CASE("ZWO host clock - exceptions while deferring or releasing a transition leave the timer usable",
+          "[zwo][telescope][clock][issue2895]") {
+    HostClockTrustGuard trusted(true);
+    Gate gate;
+    Rig rig;
+    rig.connect();
+    std::atomic<int> deferred{0}, released{0};
+    rig.on_stage = [&](std::string_view stage) {
+        if (stage == "deferred") {
+            ++deferred;
+            throw std::bad_alloc{};
+        }
+        if (stage == "released") {
+            ++released;
+            throw std::bad_alloc{};
+        }
+    };
+    alpacacore::vendor::zwo::set_teardown_spawn_for_testing(*rig.driver, [&](std::function<void()> fn) {
+        gate.block();
+        return std::thread(std::move(fn));
+    });
+    auto disconnecting = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    const bool teardown_held = gate.wait_entered();
+    if (teardown_held) rig.driver->on_host_clock_changed(kStepped);
+    gate.release();
+    disconnecting.get();
+    rig.on_stage = nullptr;
+    REQUIRE(teardown_held);
+    CHECK(deferred.load() == 1);
+    CHECK(released.load() == 1);
+    CHECK_FALSE(rig.driver->get_connected());
+    rig.connect();
+    rig.driver->on_host_clock_changed(kStepped);
+    REQUIRE(rig.wait_for_stage("done"));
+    CHECK(rig.time_writes() == 3);
+}
+
 TEST_CASE("ZWO host clock - a change the hook defers just as a connect returns still re-syncs",
           "[zwo][telescope][clock][issue2419]") {
     HostClockTrustGuard untrusted(false);
