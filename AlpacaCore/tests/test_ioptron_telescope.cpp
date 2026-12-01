@@ -2039,10 +2039,21 @@ TEST_CASE("iOptron refuses a status exchange without the operation lock before w
     REQUIRE(driver->get_connected());
     const auto status_reads = mount.model().count(":GLS#");
     std::string message;
-    CHECK(alpacacore::test::error_code_of([&] { io::read_status_without_operation_lock_for_testing(*driver); },
+    CHECK(alpacacore::test::error_code_of([&] { io::read_status_on_calling_thread_for_testing(*driver); },
                                           &message) == AlpacaError::DriverException);
     CHECK(message.find("without the operation lock") != std::string::npos);
     CHECK(mount.model().count(":GLS#") == status_reads);
+    // The redundant connect holds the operation lock when it reports the current state. The very same
+    // exchange is legal on that thread, so a guard that rejects every call also fails the case.
+    {
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+            if (message == "Already in requested state, returning") {
+                io::read_status_on_calling_thread_for_testing(*driver);
+            }
+        });
+        REQUIRE_NOTHROW(driver->set_connected(true));
+    }
+    CHECK(mount.model().count(":GLS#") == status_reads + 1);
     driver->set_connected(false);
 }
 
