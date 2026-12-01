@@ -3186,17 +3186,14 @@ public:
         // is to stop NOW, and the ramp-down from an 800x slew otherwise leaves
         // the axes reporting a GOTO in progress for over a second, which the
         // next ConformU test observes as Slewing stuck true.
-        // On a faulted link both stops are tried and a failure ends the call with the fault, the state
-        // untouched (open-astro#2068); otherwise the first failure ends it as before.
+        // An RA refusal leaves Dec independently reachable. Try both axes before propagating the first refusal.
+        // An already faulted link keeps its latched diagnostic (open-astro#2068).
         const bool faulted = link_faulted_locked();
         std::exception_ptr stop_error;
         for (const int channel : {kAxisRa, kAxisDec}) {
             try {
                 protocol.instant_stop(channel);
             } catch (...) {
-                if (!faulted) {
-                    throw;
-                }
                 stop_error = stop_error ? stop_error : std::current_exception();
             }
         }
@@ -3205,7 +3202,7 @@ public:
                 std::rethrow_exception(stop_error);
             } catch (const AlpacaException& e) {
                 // As faulted_stop_locked(): a lost link (NotConnected) passes through, anything else is the fault.
-                if (e.error_code() != AlpacaError::NotConnected) {
+                if (faulted && e.error_code() != AlpacaError::NotConnected) {
                     throw_if_link_faulted_locked();
                 }
                 throw;
