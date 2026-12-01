@@ -91,7 +91,6 @@ private:
     util::SendFn previous_;
 };
 
-
 class FakeZwoMount {
 public:
     using virtual_duration = std::chrono::nanoseconds;

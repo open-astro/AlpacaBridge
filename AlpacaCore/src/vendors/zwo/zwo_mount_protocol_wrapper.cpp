@@ -643,7 +643,7 @@ public:
         identity_verified_ = false;
         if (!closing_.load()) {
             connected_ = info.type == ConnectionType::Serial ? connect_serial(info.port_path, info.baud_rate)
-                                                              : connect_network(info.host, info.tcp_port, automatic);
+                                                             : connect_network(info.host, info.tcp_port, automatic);
         }
         if (closing_.load()) {
             disconnect_locked();
