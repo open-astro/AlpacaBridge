@@ -921,7 +921,7 @@ public:
             util::RawCommandProtocol::Ioptron, util::kCommandBoolMember, command, allow_raw_motion_commands());
         return wire().send_command(checked) == "1";
     }
-    
+
     std::string command_string(std::string_view command, bool /*raw*/) override {
         StateLock lock(lock_gate_);
         check_connected();
@@ -930,7 +930,7 @@ public:
 
         return wire().send_command(checked);
     }
-    
+
     // TelescopeDriver interface
     
     AlignmentMode get_alignment_mode() const override {

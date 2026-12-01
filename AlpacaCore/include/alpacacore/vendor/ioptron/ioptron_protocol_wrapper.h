@@ -526,7 +526,7 @@ public:
      * @param rate 0=sidereal, 1=lunar, 2=solar, 3=King, 4=custom
      */
     void set_tracking_rate(int rate);
-    
+
     /**
      * @brief Set custom tracking rate.
      *

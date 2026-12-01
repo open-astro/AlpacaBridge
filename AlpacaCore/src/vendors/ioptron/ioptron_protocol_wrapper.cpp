@@ -1938,7 +1938,7 @@ std::pair<double, double> iOptronProtocolWrapper::get_guide_rates() {
     if (response.length() != 4) {
         throw AlpacaException("Invalid guide rate response");
     }
-    
+
     // Response is nnnn#: first 2 digits = RA rate (0.nn), last 2 = Dec rate (0.nn)
     std::string ra_str = response.substr(0, 2);
     std::string dec_str = response.substr(2, 2);
