@@ -1378,7 +1378,7 @@ TEST_CASE("ZWO ASI camera - padding a full-width SDK dimension fits the last ali
     auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
     connect_camera(*camera);
     REQUIRE_NOTHROW(camera->set_bin_x(1));
-    const auto roi = sdk.get_roi_format(sdk.camera.camera_id);
+    const auto roi = sdk.raw_get_roi_format(sdk.camera.camera_id);
     CHECK(roi.width == sdk.camera.max_width - sdk.camera.max_width % 8);
     CHECK(camera->get_num_x() == sdk.camera.max_width);
 }
