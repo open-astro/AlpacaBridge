@@ -3110,3 +3110,104 @@ TEST_CASE("Player One Camera Driver - an empty camera name at connect keeps the 
     CHECK(driver->get_name() == "Player One Ceres-M");
     driver->set_connected(false);
 }
+
+// Falsified by: playerone_camera_driver.cpp:461 `camera_id >= 0` becomes `>` (also :467 `close_id >= 0`): a camera
+// whose SDK id is 0 stays open after Disconnect.
+TEST_CASE("Player One Camera Driver - a camera with SDK id 0 is closed on Disconnect", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_camera_id(0);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_connected(false);
+    CHECK(sdk.open_count() == 1);
+    CHECK(sdk.close_count() == 1);
+    CHECK(sdk.open_refs(0) == 0);
+}
+
+// Falsified by: playerone_camera_driver.cpp:576 get_ccd_temperature()'s ensure_connected() is removed (also :665 in
+// get_gain()): a disconnected read says "Camera ID not available".
+TEST_CASE("Player One Camera Driver - a disconnected CCDTemperature or Gain read says Camera not connected",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    CHECK(message_of([&] { (void)driver->get_ccd_temperature(); }) == "Camera not connected");
+    CHECK(message_of([&] { (void)driver->get_gain(); }) == "Camera not connected");
+}
+
+// Falsified by: playerone_camera_driver.cpp:577 the SDK temperature read is replaced by 42 (also by 0); :635
+// `exposure_max_us / 1'000'000.0` becomes `*` (also :644 for exposure_min_us); :852 `sensor_model.empty()` reads
+// true (SensorName reads "").
+TEST_CASE("Player One Camera Driver - a connected camera reads CCDTemperature and SensorName and the exposure range",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    CHECK(driver->get_ccd_temperature() == -5.0);
+    CHECK(driver->get_sensor_name() == "FakeSensor");
+    CHECK(driver->get_exposure_max() == Catch::Approx(10.0));
+    CHECK(driver->get_exposure_min() == Catch::Approx(1e-6));
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:606 `pct < 0` becomes `>=` (50 % reads 0); :606 the low clamp assigns 1
+// (-3 % reads 1); :607 the high clamp assigns 101 (150 % reads 101).
+TEST_CASE("Player One Camera Driver - CoolerPower is the SDK percent clamped to 0..100", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_temperature_control_available(true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    sdk.set_cooler_power(50);
+    CHECK(driver->get_cooler_power() == 50.0);
+    sdk.set_cooler_power(-3);
+    CHECK(driver->get_cooler_power() == 0.0);
+    sdk.set_cooler_power(150);
+    CHECK(driver->get_cooler_power() == 100.0);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:680 `gain < gain_min` becomes `<=` (Gain 0 is refused); :680 `gain >
+// gain_max` becomes `>=` (Gain 100 is refused); :798 `offset < offset_min` becomes `<=` (Offset 0 is refused).
+TEST_CASE("Player One Camera Driver - Gain and Offset accept the ends of their range", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_gain(0);
+    CHECK(driver->get_gain() == 0);
+    driver->set_gain(100);
+    CHECK(driver->get_gain() == 100);
+    CHECK_NOTHROW(driver->set_offset(0));
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:763 `supported_bins.empty()` reads false (MaxBinX dereferences the end of
+// an empty bin list).
+TEST_CASE("Player One Camera Driver - MaxBinX is 1 when no camera is found", "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_no_cameras(true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    CHECK(driver->get_max_bin_x() == 1);
+    CHECK(driver->get_max_bin_y() == 1);
+}
+
+// Falsified by: playerone_camera_driver.cpp:879 `temperature < target_temp_min` becomes `<=` (-50 is refused); :880
+// `temperature > target_temp_max` becomes `>=` (20 is refused); :881 `temperature < INT_MIN` becomes `<=` (with caps
+// past the int range, INT_MIN is refused).
+TEST_CASE("Player One Camera Driver - SetCCDTemperature accepts the ends of the camera's range",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_temperature_control_available(true);  // -50..20
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_set_ccd_temperature(-50.0);
+    CHECK(driver->get_set_ccd_temperature() == -50.0);
+    driver->set_set_ccd_temperature(20.0);
+    CHECK(driver->get_set_ccd_temperature() == 20.0);
+    driver->set_connected(false);
+
+    sdk.update_caps([](FakePlayerOneSDK::ConfigCaps& caps) { caps.target_temp_min = -3'000'000'000L; });
+    driver->set_connected(true);
+    const auto int_min = std::numeric_limits<int>::min();
+    driver->set_set_ccd_temperature(static_cast<double>(int_min));
+    CHECK(driver->get_set_ccd_temperature() == static_cast<double>(int_min));
+    driver->set_connected(false);
+}

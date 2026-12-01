@@ -405,7 +405,7 @@ public:
             throw alpacacore::AlpacaException("scripted cooler-power read failure",
                                               alpacacore::AlpacaError::DriverException);
         }
-        return 0;
+        return cooler_power_;
     }
     double get_egain(int) override {
         if (before_call) before_call("get_egain");
@@ -589,6 +589,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         cooler_power_failure_ = fail;
     }
+    // What POA_COOLER_POWER answers, unclamped as the SDK hands it over.
+    void set_cooler_power(int percent) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cooler_power_ = percent;
+    }
     // Advertise POA_EGAIN (read by connect through probe_config_caps) and the e-/ADU it answers.
     void set_egain(double e_per_adu) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -714,6 +719,7 @@ private:
     bool init_failure_{false};
     bool download_failure_{false};
     bool cooler_power_failure_{false};
+    int cooler_power_ = 0;
     bool egain_failure_{false};
     double egain_{1.0};
     bool hold_image_data_{false};
