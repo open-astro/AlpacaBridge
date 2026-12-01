@@ -477,7 +477,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      actions: read  # the coverage ratchet reads main's coverage artifact
+      actions: read  # the coverage ratchet reads the base commit's coverage artifact
     steps:
       - name: Require every shard to pass
         env:
@@ -492,7 +492,7 @@ jobs:
       # "Collect this shard's coverage data"); there the job only checks the shards.
       - name: Checkout
         # gcovr reads the sources for the HTML report; the coverage ratchet walks
-        # up to 20 first parents back from the base for a main run's artifact.
+        # up to 20 first parents back from the base for a push run's artifact.
         if: github.event_name != 'merge_group'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -578,7 +578,7 @@ jobs:
 
       - name: Coverage ratchet
         # scripts/coverage_ratchet.py (#2906): each file whose missed lines grew
-        # against the nearest main push run with a coverage artifact goes to the
+        # against the nearest base-branch push run with a coverage artifact goes to the
         # job summary and an annotation. Line coverage is not deterministic yet,
         # so `report` never fails the job; `fail` makes a drop fail it.
         if: github.event_name == 'pull_request'
