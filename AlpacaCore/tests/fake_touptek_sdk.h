@@ -190,6 +190,8 @@ public:
     std::map<int, std::function<void()>> aaf_get_fault;
     // What AAF ISMOVING answers; set before the driver reads it (the AAF registers are not synchronised).
     void set_aaf_moving(bool moving) { aaf_values_[vendor::touptek::ToupAAF::IsMoving] = moving ? 1 : 0; }
+    // What AAF GETTEMP answers, in 0.1 degrees C; set before the driver reads it.
+    void set_aaf_temperature_deciC(int deciC) { aaf_values_[vendor::touptek::ToupAAF::GetTemp] = deciC; }
 
     // --- observability -----------------------------------------------------
     std::map<std::string, int> calls;
