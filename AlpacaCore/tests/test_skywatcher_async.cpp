@@ -9792,6 +9792,7 @@ TEST_CASE("SkyWatcher slot - a refused Park after a disconnect leaves the next c
     REQUIRE(mount.ok());
     auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, {}, clock);
     driver->set_connected(true);
+    driver->set_tracking(true);
     SlotGate gate;
     gate.close();
     sw::set_slew_spawn_for_testing(*driver, gate.spawn());
