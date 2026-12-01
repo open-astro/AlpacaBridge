@@ -62,6 +62,15 @@ void set_stop_sent_hook_for_testing(TelescopeDriver& driver, std::function<void(
 /// a cap body's start fail. Call only while no start is in flight. A driver not from the factories is ignored.
 void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
                                          std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams (#2880): replace the thread factory of the status poll slot (its start at the end of a Connect), of the
+/// Park and FindHome slot, and of the PulseGuide slot, so a case can make that start fail. Call only while the slot
+/// has no start in flight. A driver not from the factories is ignored.
+void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+void set_motion_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+void set_pulse_guide_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+
 /// Test seam (issue #2699): replaces the thread factory of the slew stop slot, so a case can make the slew stop's
 /// start fail. Call only while no start is in flight. A driver not from the factories is ignored.
 void set_slew_stop_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);

@@ -15,12 +15,15 @@
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_protocol.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -78,6 +81,34 @@ TEST_CASE("Celestron CGX AUX TCP - exchanges from source 0x20 on the wire", "[ce
     REQUIRE(frames.size() == 2);
     CHECK(frames[0].source == 0x20);
     CHECK(frames[1].source == 0x20);
+}
+
+TEST_CASE("Celestron CGX AUX TCP - a failed send closes the session and frees the endpoint",
+          "[celestron][cgx][protocol][tcp]") {
+    FakeCelestronAuxTcpAdapter adapter;
+    adapter.set_position(kRa, 0x123456);
+    CelestronCgxProtocol first;
+    connect(first, adapter);
+    {
+        // The send buffer is exhausted on an otherwise live connection. The AUX frame never reached the adapter.
+        struct RestoreSend {
+            alpacacore::util::SendFn original;
+            ~RestoreSend() { alpacacore::util::send_syscall_for_testing().store(original); }
+        } restore{
+            alpacacore::util::send_syscall_for_testing().exchange([](int, const void*, std::size_t, int) -> ssize_t {
+                errno = ENOBUFS;
+                return -1;
+            })};
+        require_alpaca_error([&] { first.get_axis_position(CgxAxis::RightAscension); }, AlpacaError::DriverException);
+    }
+    CHECK_FALSE(first.is_connected());
+    CHECK(first.link_alive());
+    CHECK(adapter.count(kRa, 0x01) == 0);
+    require_alpaca_error([&] { first.get_axis_position(CgxAxis::RightAscension); }, AlpacaError::NotConnected);
+
+    CelestronCgxProtocol second;
+    connect(second, adapter);
+    CHECK(second.get_axis_position(CgxAxis::RightAscension) == 0x123456);
 }
 
 // A host name is looked up since #2712 (util::connect_tcp), so it is no longer refused here.
@@ -674,6 +705,107 @@ TEST_CASE("Celestron CGX AUX TCP - the adapter closing the connection is a lost 
     CHECK(adapter.connections() == 2);
 }
 
+TEST_CASE("Fake Celestron AUX TCP adapter - answers and then closes or resets an idle connection",
+          "[celestron][cgx][fake][tcp]") {
+    Fault fault = Fault::ReplyThenClose;
+    SECTION("close") {}
+    SECTION("reset") { fault = Fault::ReplyThenReset; }
+    FakeCelestronAuxTcpAdapter adapter;
+    REQUIRE(adapter.ok());
+    adapter.set_position(kRa, 0x000042);
+    adapter.script(kRa, 0x01, 1, fault);
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(fd >= 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<std::uint16_t>(adapter.port()));
+    REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+    const auto query = FakeCelestronAuxTcpAdapter::frame(0x20, kRa, 0x01);
+    REQUIRE(::send(fd, query.data(), query.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(query.size()));
+    const auto reply = FakeCelestronAuxTcpAdapter::frame(kRa, 0x20, 0x01, {0x00, 0x00, 0x42});
+    std::vector<std::uint8_t> got(reply.size());
+    REQUIRE(::recv(fd, got.data(), got.size(), MSG_WAITALL) == static_cast<ssize_t>(reply.size()));
+    CHECK(got == reply);
+    REQUIRE(alpacacore::test::wait_until([&] { return !adapter.serving(); }));
+    std::uint8_t byte = 0;
+    const ssize_t after = ::recv(fd, &byte, 1, 0);
+    if (fault == Fault::ReplyThenClose) {
+        CHECK(after == 0);
+    } else {
+        CHECK(after < 0);
+        CHECK(errno == ECONNRESET);
+    }
+    ::close(fd);
+}
+
+TEST_CASE("Fake Celestron AUX TCP adapter - closes a connection at accept when told to",
+          "[celestron][cgx][fake][tcp]") {
+    FakeCelestronAuxTcpAdapter adapter;
+    REQUIRE(adapter.ok());
+    adapter.set_close_on_accept(true);
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(fd >= 0);
+    const timeval bound{2, 0};  // a fake that kept the connection would leave the read below waiting
+    REQUIRE(::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &bound, sizeof(bound)) == 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<std::uint16_t>(adapter.port()));
+    REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+    std::uint8_t byte = 0;
+    CHECK(::recv(fd, &byte, 1, 0) == 0);
+    CHECK(adapter.connections() == 1);
+    ::close(fd);
+}
+
+TEST_CASE("Celestron CGX AUX TCP - refuses a connect timeout outside 1 to 5000 ms", "[celestron][cgx][protocol][tcp]") {
+    CelestronCgxProtocol protocol;
+    require_alpaca_error([&] { protocol.connect_tcp("127.0.0.1", 2000, milliseconds(0)); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { protocol.connect_tcp("127.0.0.1", 2000, milliseconds(5001)); },
+                         AlpacaError::InvalidValue);
+    CHECK_FALSE(protocol.is_connected());
+}
+
+TEST_CASE("Celestron CGX AUX TCP - an adapter that closes the connection during the backlog drain fails the connect",
+          "[celestron][cgx][protocol][tcp]") {
+    FakeCelestronAuxTcpAdapter adapter;
+    REQUIRE(adapter.ok());
+    adapter.set_close_on_accept(true);
+    CelestronCgxProtocol protocol;
+    require_alpaca_error([&] { protocol.connect_tcp("127.0.0.1", adapter.port()); }, AlpacaError::NotConnected);
+    CHECK_FALSE(protocol.is_connected());
+    CHECK_FALSE(protocol.link_alive());
+    CHECK(protocol.link_fault().find("the adapter closed the connection") != std::string::npos);
+
+    adapter.set_close_on_accept(false);  // the failed connect released the endpoint claim
+    connect(protocol, adapter);
+    CHECK(protocol.is_connected());
+}
+
+TEST_CASE("Celestron CGX AUX TCP - a connection closed or reset while idle is a lost link at the next exchange",
+          "[celestron][cgx][protocol][tcp]") {
+    Fault fault = Fault::ReplyThenClose;
+    std::string reason = "the adapter closed the connection";
+    SECTION("close") {}
+    SECTION("reset") {
+        fault = Fault::ReplyThenReset;
+        reason = "recv: ";
+    }
+    FakeCelestronAuxTcpAdapter adapter;
+    adapter.set_position(kRa, 0x000042);
+    adapter.script(kRa, 0x01, 1, fault);
+    CelestronCgxProtocol protocol;
+    connect(protocol, adapter);
+    CHECK(protocol.get_axis_position(CgxAxis::RightAscension) == 0x000042);
+    REQUIRE(alpacacore::test::wait_until([&] { return !adapter.serving(); }));  // its FIN or RST is on the wire
+
+    require_alpaca_error([&] { (void)protocol.get_axis_position(CgxAxis::RightAscension); }, AlpacaError::NotConnected);
+    CHECK_FALSE(protocol.link_alive());
+    CHECK(protocol.link_fault().find(reason) != std::string::npos);
+    CHECK(adapter.count(kRa, 0x01) == 1);  // the drain before the send met the loss: nothing more was sent
+}
+
 TEST_CASE("Celestron CGX AUX TCP - discards the adapter's startup backlog", "[celestron][cgx][protocol][tcp]") {
     FakeCelestronAuxTcpAdapter adapter;
     adapter.set_position(kRa, 0x0c0ffe);
@@ -971,4 +1103,118 @@ TEST_CASE("Celestron CGX AUX TCP - a send-only stop goes out on a desynchronized
     }
     protocol.disconnect();
     require_alpaca_error([&] { protocol.send_stop(CgxAxis::Declination); }, AlpacaError::NotConnected);
+}
+
+TEST_CASE("Celestron CGX AUX TCP - setup failures release the reserved adapter endpoint",
+          "[celestron][cgx][protocol][tcp]") {
+    using alpacacore::vendor::celestron::detail::cgx_posix_io;
+    FakeCelestronAuxTcpAdapter adapter;
+    REQUIRE(adapter.ok());
+    auto io = cgx_posix_io();
+    SECTION("the connected socket cannot be made nonblocking") {
+        io.set_nonblocking = [](int) {
+            errno = EINVAL;
+            return false;
+        };
+    }
+    SECTION("the startup backlog cannot be polled") {
+        io.poll = [](pollfd*, nfds_t, int) {
+            errno = ENOMEM;
+            return -1;
+        };
+    }
+    CelestronCgxProtocol first("first CGX", io);
+    require_alpaca_error([&] { first.connect_tcp("127.0.0.1", adapter.port()); }, AlpacaError::DriverException);
+    CHECK_FALSE(first.is_connected());
+    CelestronCgxProtocol second;
+    connect(second, adapter);
+    CHECK(second.is_connected());
+}
+
+TEST_CASE("Celestron CGX AUX TCP - a reset detected before the request or on its reply releases the socket",
+          "[celestron][cgx][protocol][tcp]") {
+    FakeCelestronAuxTcpAdapter adapter;
+    REQUIRE(adapter.ok());
+    auto io = alpacacore::vendor::celestron::detail::cgx_posix_io();
+    bool armed = false;
+    bool before_request = false;
+    SECTION("the next request drains any stale input") { before_request = true; }
+    SECTION("the request went out and the reply read detected the reset") {}
+    io.receive = [&](int fd, void* data, std::size_t size, int flags) -> ssize_t {
+        if (armed && before_request == ((flags & MSG_DONTWAIT) != 0)) {
+            errno = ECONNRESET;
+            return -1;
+        }
+        return ::recv(fd, data, size, flags);
+    };
+    CelestronCgxProtocol first("first CGX", io);
+    connect(first, adapter);
+    armed = true;
+    require_alpaca_error([&] { (void)first.get_axis_position(CgxAxis::RightAscension); }, AlpacaError::NotConnected);
+    CHECK_FALSE(first.is_connected());
+    CHECK_FALSE(first.link_alive());
+    CHECK(adapter.count(kRa, 0x01) == (before_request ? 0 : 1));
+    CelestronCgxProtocol second;
+    connect(second, adapter);
+    CHECK(second.is_connected());
+}
+
+TEST_CASE("Celestron CGX AUX TCP - interrupted startup and reply reads retry the same request",
+          "[celestron][cgx][protocol][tcp]") {
+    FakeCelestronAuxTcpAdapter adapter;
+    REQUIRE(adapter.ok());
+    auto io = alpacacore::vendor::celestron::detail::cgx_posix_io();
+    int polls = 0;
+    int reads = 0;
+    io.poll = [&](pollfd* fd, nfds_t count, int timeout) {
+        if (++polls == 1) {
+            errno = EINTR;
+            return -1;
+        }
+        return ::poll(fd, count, timeout);
+    };
+    io.receive = [&](int fd, void* data, std::size_t size, int flags) -> ssize_t {
+        if (!(flags & MSG_DONTWAIT) && ++reads < 3) {
+            errno = reads == 1 ? EINTR : EAGAIN;
+            return -1;
+        }
+        return ::recv(fd, data, size, flags);
+    };
+    CelestronCgxProtocol protocol("first CGX", io);
+    connect(protocol, adapter);
+    CHECK(protocol.get_axis_position(CgxAxis::RightAscension) == 0);
+    CHECK(reads >= 3);
+    CHECK(adapter.count(kRa, 0x01) == 1);
+    CHECK(protocol.is_healthy());
+}
+
+TEST_CASE("Celestron CGX AUX TCP - an unsent request or unreadable reply releases the socket",
+          "[celestron][cgx][protocol][tcp]") {
+    FakeCelestronAuxTcpAdapter adapter;
+    REQUIRE(adapter.ok());
+    auto io = alpacacore::vendor::celestron::detail::cgx_posix_io();
+    const bool shut_write = GENERATE(true, false);
+    if (shut_write) {
+        io.poll = [](pollfd* fd, nfds_t count, int timeout) {
+            const int result = ::poll(fd, count, timeout);
+            if (result > 0 && (fd->revents & POLLOUT)) (void)::shutdown(fd->fd, SHUT_WR);
+            return result;
+        };
+    } else {
+        io.receive = [](int fd, void* data, std::size_t size, int flags) -> ssize_t {
+            if (flags & MSG_DONTWAIT) return ::recv(fd, data, size, flags);
+            errno = ENOMEM;
+            return -1;
+        };
+    }
+    CelestronCgxProtocol protocol("first CGX", io);
+    connect(protocol, adapter);
+    require_alpaca_error([&] { (void)protocol.get_axis_position(CgxAxis::RightAscension); },
+                         shut_write ? AlpacaError::NotConnected : AlpacaError::DriverException);
+    CHECK_FALSE(protocol.is_connected());
+    CHECK(protocol.link_alive() == !shut_write);
+    CHECK(adapter.count(kRa, 0x01) == (shut_write ? 0 : 1));
+    CelestronCgxProtocol replacement;
+    connect(replacement, adapter);
+    CHECK(replacement.is_connected());
 }

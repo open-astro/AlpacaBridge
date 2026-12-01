@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coverage ratchet: report each file whose missed lines grew against main (#2906).
+"""Coverage ratchet: report each file whose missed lines grew against the PR base (#2906).
 
 Compares two gcovr JSON files, the ones the coverage job writes
 (`coverage/combined-raw.json` in the `coverage` artifact) or that
@@ -12,10 +12,11 @@ is the same line; the report lists the base-covered lines that no longer run
 and the new lines that never ran.
 
 In CI (`--find-base`) the base is the nearest first-parent ancestor of the
-given commit, at most MAX_WALK commits back, with a successful `main` push run
-of ci.yml that still has its `coverage` artifact: many main commits have none
+given commit, at most MAX_WALK commits back, with a successful push run of ci.yml
+that still has its `coverage` artifact: many commits have none
 (a newer push cancels the run, and a merge-queue group pushes once). The
-script names the commit it used.
+script names the commit it used. Older stable branches publish per-file counts
+without per-line hashes, so their existing files have counts-only findings.
 
 --mode report (CI's setting today) writes the findings to the job summary and
 as ::warning:: annotations and exits 0, because line coverage is not yet
@@ -83,8 +84,10 @@ def missed(lines):
     return sum(1 for _, count in lines.values() if count == 0)
 
 
-def compare(base, pr, only=None):
+def compare(base, pr, only=None, base_counts=None):
     """Findings, one dict per file whose missed lines grew or which is new below 100%."""
+    if base_counts is None:
+        base_counts = {path: (len(lines) - missed(lines), len(lines)) for path, lines in base.items()}
     findings = []
     for path in sorted(pr):
         if only and not re.search(only, path):
@@ -92,28 +95,29 @@ def compare(base, pr, only=None):
         now = pr[path]
         total = len(now)
         now_missed = missed(now)
-        if path not in base:
+        if path not in base_counts:
             if now_missed:
                 findings.append({"file": path, "new": True, "before": None,
                                  "after": (total - now_missed, total),
                                  "lost": [], "new_uncovered": sorted(n for n, (_, c) in now.items() if c == 0)})
             continue
-        was = base[path]
-        was_missed = missed(was)
+        before = base_counts[path]
+        was_missed = before[1] - before[0]
         if now_missed <= was_missed:
             continue
-        was_keyed = keyed(was)
         lost = []
         new_uncovered = []
-        for key, (number, count) in keyed(now).items():
-            if count:
-                continue
-            if key not in was_keyed:
-                new_uncovered.append(number)
-            elif was_keyed[key][1]:
-                lost.append(number)
+        if path in base:
+            was_keyed = keyed(base[path])
+            for key, (number, count) in keyed(now).items():
+                if count:
+                    continue
+                if key not in was_keyed:
+                    new_uncovered.append(number)
+                elif was_keyed[key][1]:
+                    lost.append(number)
         findings.append({"file": path, "new": False,
-                         "before": (len(was) - was_missed, len(was)),
+                         "before": before,
                          "after": (total - now_missed, total),
                          "lost": sorted(lost), "new_uncovered": sorted(new_uncovered)})
     return findings
@@ -158,8 +162,11 @@ def summary(findings, base_label, mode):
 
 
 def annotation(f, level):
-    first = (f["lost"] or f["new_uncovered"] or [1])[0]
-    return "::%s file=%s,line=%d,title=Coverage ratchet::%s %s" % (level, f["file"], first, f["file"], describe(f))
+    lines = f["lost"] or f["new_uncovered"]
+    location = "file=%s" % f["file"]
+    if lines:
+        location += ",line=%d" % lines[0]
+    return "::%s %s,title=Coverage ratchet::%s %s" % (level, location, f["file"], describe(f))
 
 
 # --- base lookup -------------------------------------------------------------
@@ -176,8 +183,8 @@ def first_parents(sha, count):
 
 
 def coverage_run(repo, sha):
-    """The id of a successful main push run of ci.yml at sha with an unexpired coverage artifact, or None."""
-    runs = gh_json(["repos/%s/actions/workflows/%s/runs?head_sha=%s&event=push&branch=main&status=success"
+    """The id of a successful push run of ci.yml at sha with an unexpired coverage artifact, or None."""
+    runs = gh_json(["repos/%s/actions/workflows/%s/runs?head_sha=%s&event=push&status=success"
                     % (repo, WORKFLOW, sha)])
     for run in runs.get("workflow_runs", []):
         arts = gh_json(["repos/%s/actions/runs/%d/artifacts?name=%s" % (repo, run["id"], ARTIFACT)])
@@ -195,6 +202,19 @@ def pick_base(shas, lookup):
     return None
 
 
+def read_base_artifact(directory):
+    raw = os.path.join(directory, ARTIFACT_FILE)
+    if os.path.isfile(raw):
+        with open(raw) as fh:
+            return json.load(fh)
+    # stable/5.0 push runs predate combined-raw.json. Their gcovr summary preserves exact per-file counts.
+    with open(os.path.join(directory, "combined.json")) as fh:
+        summary_doc = json.load(fh)
+    if "gcovr/summary_format_version" not in summary_doc:
+        raise ValueError("combined.json is not a gcovr per-file summary")
+    return summary_doc
+
+
 def fetch_base(repo, sha):
     """(label, parsed base report), or (reason, None) when no ancestor has an artifact."""
     shas = first_parents(sha, MAX_WALK + 1)
@@ -205,10 +225,9 @@ def fetch_base(repo, sha):
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["gh", "run", "download", str(run), "--repo", repo, "-n", ARTIFACT, "-D", tmp],
                        check=True, capture_output=True)
-        with open(os.path.join(tmp, ARTIFACT_FILE)) as fh:
-            doc = json.load(fh)
+        doc = read_base_artifact(tmp)
     steps = shas.index(base_sha)
-    label = "`%s` (main push run %d%s)" % (
+    label = "`%s` (push run %d%s)" % (
         base_sha[:12], run,
         "" if steps == 0 else ", %d first-parent commit%s before the base" % (steps, "" if steps == 1 else "s"))
     return label, doc
@@ -222,7 +241,12 @@ def run(pr_doc, base_doc, base_label, mode, only=None, out=sys.stdout, summary_p
         level = "error" if mode == "fail" else "warning"
         print("::%s title=Coverage ratchet::no base coverage to compare with: %s" % (level, base_label), file=out)
         return 1 if mode == "fail" else 0
-    findings = compare(load(base_doc), load(pr_doc), only)
+    if "gcovr/summary_format_version" in base_doc:
+        counts = {f["filename"]: (f["line_covered"], f["line_total"]) for f in base_doc["files"]}
+        findings = compare({}, load(pr_doc), only, counts)
+        base_label += " (per-file counts only)"
+    else:
+        findings = compare(load(base_doc), load(pr_doc), only)
     level = "error" if mode == "fail" else "warning"
     for f in findings:
         print(annotation(f, level), file=out)
@@ -329,6 +353,41 @@ def self_test():
     loaded = load(noise)
     check("non-code and excluded lines are dropped", loaded["a.cpp"] == {1: ("x", 5)})
 
+    # Older stable pushes only contain a gcovr per-file summary. Preserve the same threshold and flag new files.
+    legacy = {"gcovr/summary_format_version": "0.6", "files": [
+        {"filename": path, "line_covered": len(lines) - missed(lines), "line_total": len(lines)}
+        for path, lines in load(base).items()]}
+    out = io.StringIO()
+    check("an old stable summary catches a dropped line by its exact counts",
+          run(dropped, legacy, "stable", "fail", out=out) == 1
+          and "missed lines grew from 1 to 2 (3/4 covered before, 2/4 now)" in out.getvalue()
+          and "::error file=a.cpp,title=Coverage ratchet" in out.getvalue()
+          and "no longer run: lines" not in out.getvalue())
+    check("a raise against an old stable summary passes", run(raised, legacy, "stable", "fail", out=io.StringIO()) == 0)
+    out = io.StringIO()
+    check("a new uncovered file is located even against an old stable summary",
+          run(new_part, legacy, "stable", "fail", out=out) == 1 and "::error file=c.cpp,line=2" in out.getvalue())
+    with tempfile.TemporaryDirectory() as directory:
+        with open(os.path.join(directory, "combined.json"), "w") as fh:
+            json.dump(legacy, fh)
+        check("stable/5.0 aggregate artifact is read", read_base_artifact(directory) == legacy)
+        with open(os.path.join(directory, ARTIFACT_FILE), "w") as fh:
+            json.dump(base, fh)
+        check("an available per-line artifact takes precedence", read_base_artifact(directory) == base)
+
+    # The workflow asks for a successful push at the base SHA. A main-only query would exclude stable pushes.
+    from unittest import mock
+    from urllib.parse import parse_qs, urlsplit
+    with mock.patch(__name__ + ".gh_json", side_effect=[
+        {"workflow_runs": [{"id": 4}, {"id": 7}]},
+        {"artifacts": [{"expired": True}]},
+        {"artifacts": [{"expired": False}]},
+    ]) as api:
+        check("the first unexpired push artifact wins", coverage_run("owner/repo", "abc") == 7)
+        query = parse_qs(urlsplit(api.call_args_list[0].args[0][0]).query)
+        check("lookup accepts stable pushes but excludes pull request and incomplete runs",
+              query == {"head_sha": ["abc"], "event": ["push"], "status": ["success"]})
+
     # Base lookup: the first commit with a run wins, and none found is reported.
     check("the walk skips a commit with no run", pick_base(["s0", "s1", "s2"], {"s1": 7, "s2": 9}.get) == ("s1", 7))
     check("the walk returns None when no commit has a run", pick_base(["s0"], {}.get) is None)
@@ -354,7 +413,7 @@ def main(argv):
     p.add_argument("--self-test", action="store_true")
     p.add_argument("--pr", help="the PR's gcovr JSON (coverage/combined-raw.json)")
     p.add_argument("--base", help="the base's gcovr JSON")
-    p.add_argument("--find-base", metavar="SHA", help="walk first parents from SHA to a main run's artifact")
+    p.add_argument("--find-base", metavar="SHA", help="walk first parents from SHA to a push run's artifact")
     p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"), help="OWNER/NAME for --find-base")
     p.add_argument("--only", metavar="REGEX", help="compare only files whose path matches")
     p.add_argument("--mode", choices=("report", "fail"), default="fail")

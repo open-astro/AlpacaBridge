@@ -14,16 +14,22 @@
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/lock_gate.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #include <alpacacore/version.h>
+
+#ifdef ALPACACORE_ENABLE_BISQUE
+#include <alpacacore/vendor/bisque/bisque_telescope_driver.h>
+#endif
 #include <fcntl.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -33,6 +39,7 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -43,6 +50,7 @@
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
 #include "connect_hold_gate.h"
+#include "device_location_test_dir.h"
 #include "driver_rig.h"
 #include "fake_ioptron_mount.h"
 #include "fake_mount_server.h"
@@ -61,6 +69,20 @@ using alpacacore::test::age_past_connect_grace;
 using alpacacore::test::require_alpaca_error;
 
 } // namespace
+
+#ifdef ALPACACORE_ENABLE_BISQUE
+TEST_CASE("iOptron mount settings and active-operation queries ignore a telescope from a different vendor",
+          "[ioptron][telescope][unit]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    auto other = alpacacore::vendor::bisque::create_bisque_telescope(0, {});
+    ioptron::set_accept_low_altitude_limit(*other, true);
+    CHECK_FALSE(ioptron::accept_low_altitude_limit(*other));
+    CHECK_FALSE(ioptron::motion_bound_watchdog_running_for_testing(*other));
+    CHECK_FALSE(ioptron::clock_sync_running_for_testing(*other));
+    CHECK_FALSE(ioptron::clock_sync_failure_for_testing(*other).has_value());
+    CHECK_FALSE(other->get_connected());
+}
+#endif
 
 TEST_CASE("iOptron Telescope Driver - Defaults", "[ioptron][telescope][unit]") {
     alpacacore::vendor::ioptron::ConnectionInfo conn;
@@ -157,6 +179,7 @@ TEST_CASE("iOptron Telescope Driver - Target Range Validation", "[ioptron][teles
     require_alpaca_error([&]() { driver->pulse_guide(0, -1); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->pulse_guide(0, 100000); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("iOptron Telescope Driver - Axis Rate Ranges", "[ioptron][telescope][unit]") {
@@ -476,6 +499,10 @@ TEST_CASE("iOptron Telescope Driver - HAE16 EQ (0012) GOTO settle is closed by t
           "[ioptron][telescope][unit][fake]") {
     alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/12.0);
     REQUIRE(mount.ok());
+    // At 75% of sidereal the 12 arcsec trim takes 1063 ms; a missing or unusably low rate falls back to 50%.
+    const auto rate = GENERATE(std::string("7570#"), std::string("0#"), std::string("0570#"));
+    CAPTURE(rate);
+    mount.set_guide_rate_reply(rate);
     alpacacore::test::FakeTaskClock clock;
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
     driver->set_connected(true);
@@ -487,6 +514,7 @@ TEST_CASE("iOptron Telescope Driver - HAE16 EQ (0012) GOTO settle is closed by t
     // One westward (RA-) trim pulse closed the 12 arcsec east residual;
     // the fake then reports the target exactly, so no further trims.
     CHECK(mount.count(":ZQ") == 1);
+    CHECK(mount.count(rate == "7570#" ? ":ZQ01063#" : ":ZQ01595#") == 1);
     CHECK(mount.count(":ZS") == 0);
     CHECK(std::abs(driver->get_right_ascension() - 12.0) * 15.0 * 3600.0 < 1.0);
 
@@ -498,6 +526,60 @@ TEST_CASE("iOptron Telescope Driver - HAE16 EQ (0012) GOTO settle is closed by t
     REQUIRE(driver->get_connected());
     CHECK_FALSE(driver->get_slewing());
 
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron lands an on-target GOTO when its optional settle trim cannot be sent on a healthy link",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/12.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    alpacacore::test::SendFaultGuard<alpacacore::vendor::ioptron::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command.starts_with(":ZQ"); });
+    fault.arm();
+    REQUIRE(slew_and_settle(*driver, clock, mount));
+    CHECK(fault.failed() == 1);
+    CHECK(mount.count(":ZQ") == 0);
+    CHECK(mount.count(":MS1#") == 1);
+    CHECK(driver->get_connected());
+    CHECK(std::abs(driver->get_right_ascension() - 12.0) * 15.0 * 3600.0 == Catch::Approx(12.0).margin(0.02));
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron Park reads the current parked status before sending a park", "[ioptron][telescope][park][fake]") {
+    alpacacore::test::FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    mount.set_system_status(6);
+    const auto parks = mount.count(":MP1#");
+    CHECK_NOTHROW(driver->park());
+    CHECK(mount.count(":MP1#") == parks);
+    mount.set_system_status(0);
+    CHECK_NOTHROW(driver->park());
+    CHECK(mount.count(":MP1#") == parks + 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron GOTO trims across zero right ascension in both directions", "[ioptron][telescope][goto][fake]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope_with_site(
+        0, loopback_endpoint(mount.port()), std::nullopt, std::nullopt, std::nullopt, false, clock);
+    driver->set_connected(true);
+    const bool west = GENERATE(false, true);
+    const double target = west ? 23.9999 : 0.0001;
+    driver->slew_to_coordinates_async(target, 20.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    // A 10.8 arcsec residual on the opposite side of zero is a small trim on the sky.
+    mount.set_position(west ? 0.0001 : 23.9999, 20.0);
+    advance_polling(clock, std::chrono::seconds(6));
+    CHECK(mount.count(west ? ":ZQ" : ":ZS") == 1);
+    CHECK(mount.count(west ? ":ZS" : ":ZQ") == 0);
     driver->set_connected(false);
 }
 
@@ -963,9 +1045,16 @@ TEST_CASE("iOptron Link - a hangup in the wedged-park finalizer loses the link i
     wait_for_ioptron_connect_parked(clock);  // a tick taken before the poll parks is lost to it
     REQUIRE_NOTHROW(driver->park());
 
+    mount.model().set_system_status(2);
+    mount.model().set_alt_az(4.0, 0.0);
+    const int stops_before = mount.model().count(":ST0#");
+    poll_ticks(clock, 1);
+    CHECK(mount.model().count(":ST0#") == stops_before);
+    CHECK(driver->get_slewing());
+
     // The park slew is over but the firmware still says slewing; the poll's next tick runs the finalizer, whose
     // tracking-off meets the pull. The status the tick read just before it must not be served as AtPark false.
-    mount.model().set_system_status(2);
+    mount.model().set_alt_az(0.0, 0.0);
     mount.unplug_on(on_command(":ST0#"));
     poll_ticks(clock, 1);
     REQUIRE(mount.unplugged());
@@ -1921,6 +2010,155 @@ std::string first_command(PtyIoptronMount& mount) {
 
 }  // namespace
 
+TEST_CASE("iOptron synchronous disconnect overtakes an async connect before the mount opens",
+          "[ioptron][telescope][unit][fake][connect]") {
+    FakeTaskClock clock;
+    PtyIoptronMount mount;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view message) {
+        if (message == "run_connection_task: entry connect=true") held.block();
+    });
+    auto driver = link_driver(serial_endpoint(mount.slave_path()), clock);
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);
+    held.release();
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(mount.model().commands().empty());
+}
+
+TEST_CASE("iOptron refuses a status exchange without the operation lock before writing to the mount",
+          "[ioptron][telescope][unit][fake][lock-gate]") {
+    FakeTaskClock clock;
+    PtyIoptronMount mount;
+    auto driver = link_driver(serial_endpoint(mount.slave_path()), clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const auto status_reads = mount.model().count(":GLS#");
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { io::read_status_on_calling_thread_for_testing(*driver); }, &message) ==
+          AlpacaError::DriverException);
+    CHECK(message.find("without the operation lock") != std::string::npos);
+    CHECK(mount.model().count(":GLS#") == status_reads);
+    // The redundant connect holds the operation lock when it reports the current state. The very same
+    // exchange is legal on that thread, so a guard that rejects every call also fails the case.
+    {
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+            if (message == "Already in requested state, returning") {
+                io::read_status_on_calling_thread_for_testing(*driver);
+            }
+        });
+        REQUIRE_NOTHROW(driver->set_connected(true));
+    }
+    CHECK(mount.model().count(":GLS#") == status_reads + 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron teardown releases the mount and warns when its disconnect notification throws",
+          "[ioptron][telescope][unit][fake][disconnect]") {
+    FakeTaskClock clock;
+    PtyIoptronMount mount;
+    auto driver = link_driver(serial_endpoint(mount.slave_path()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    int warnings = 0;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto level, std::string_view message) {
+        if (message == "Disconnected from mount") {
+            throw std::runtime_error("the sink refused the disconnect notification");
+        }
+        if (level == alpacacore::logging::LogLevel::Warn && message == "Error disconnecting mount during destruction") {
+            ++warnings;
+        }
+    });
+    driver.reset();
+    CHECK(warnings == 1);
+    CHECK_FALSE(io::iOptronProtocolWrapper::instance().is_connected());
+}
+
+TEST_CASE("iOptron reconnect stops a GOTO that may have been accepted before the cable was pulled",
+          "[ioptron][telescope][unit][fake][goto-reply-relink]") {
+    enum class Pull { Target, Goto, Confirmation };
+    Pull pull{};
+    SECTION("only the target register was written") { pull = Pull::Target; }
+    SECTION("the GOTO reached the mount and its reply was lost") { pull = Pull::Goto; }
+    SECTION("the GOTO answered ambiguously and its confirming status was lost") { pull = Pull::Confirmation; }
+    for (const bool asynchronous : {false, true}) {
+        CAPTURE(asynchronous);
+        std::atomic<bool> dispatch_ended{false};
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+            if (message.find("SlewToCoordinatesAsync dispatch failed") != std::string_view::npos) dispatch_ended = true;
+        });
+        FakeTaskClock clock;
+        MovablePort port;
+        PtyIoptronMount first;
+        port.point_at(first.slave_path());
+        auto driver = link_driver(serial_endpoint(port.path()), clock);
+        io::set_state_poll_paused_for_testing(*driver, true);
+        driver->set_connected(true);
+        first.model().set_goto_reply("x", true);
+        first.unplug_on([&](const std::string& command) {
+            if (pull == Pull::Target) return command.starts_with(":SRA");
+            if (pull == Pull::Goto) return command == ":MS1#";
+            return command == ":GLS#" && first.model().count(":MS1#") == 1;
+        });
+        if (asynchronous) {
+            driver->slew_to_coordinates_async(5.5, 20.0);
+            REQUIRE(wait_until([&] { return dispatch_ended.load(); }));
+        } else {
+            REQUIRE_THROWS_AS(driver->slew_to_coordinates(5.5, 20.0), alpacacore::AlpacaException);
+        }
+        REQUIRE(first.unplugged());
+        REQUIRE_FALSE(driver->get_connected());
+        CHECK(first.model().count(":MS1#") == (pull == Pull::Target ? 0 : 1));
+        PtyIoptronMount replacement;
+        port.point_at(replacement.slave_path());
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        if (pull == Pull::Target) {
+            CHECK(replacement.model().count(":Q#") == 0);
+        } else {
+            CHECK(first_command(replacement) == ":Q#");
+            CHECK(replacement.model().count(":Q#") == 1);
+        }
+        driver->set_connected(false);
+    }
+}
+
+TEST_CASE("iOptron keeps its resolved serial port after the present node refuses terminal configuration",
+          "[ioptron][telescope][unit][fake][serial]") {
+    alpacacore::test::TempLocationDir store;
+    FakeTaskClock clock;
+    PtyIoptronMount mount;
+    MovablePort port;
+    port.point_at(mount.slave_path());
+    int scans = 0;
+    auto driver = io::create_ioptron_telescope_deferred(
+        0,
+        [&] {
+            ++scans;
+            return serial_endpoint(port.path());
+        },
+        std::nullopt, std::nullopt, std::nullopt, false, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->set_connected(false);
+    port.point_at("/dev/null");
+    std::string failure;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &failure) ==
+          AlpacaError::DriverException);
+    CHECK(contains(failure, port.path()));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(scans == 1);
+    port.point_at(mount.slave_path());
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(scans == 1);
+    driver->set_connected(false);
+}
+
 // Issue #2396 (AB-9): the relink stop survives a Connect that failed on the :Q# itself. The cable is pulled on the
 // first reconnect's :Q#; once the mount is back, the next Connect still sends :Q# first.
 TEST_CASE("iOptron Link - a relink stop that could not be sent is sent by the next Connect",
@@ -2670,6 +2908,31 @@ TEST_CASE("iOptron hold window - FindHome, Park and Unpark hold Slewing for 5 s,
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron PulseGuide and Tracking renew the unpark window while firmware still reports parked",
+          "[ioptron][telescope][unit][fake][hold-window]") {
+    FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    mount.set_system_status(6);
+    driver->unpark();
+    advance_polling(clock, std::chrono::seconds(110));
+    REQUIRE_FALSE(driver->get_at_park());
+    REQUIRE_NOTHROW(driver->abort_slew());  // The delayed parked flag must not mask a real safety stop.
+    REQUIRE(mount.count(":Q#") >= 1);
+    if (GENERATE(false, true)) {
+        REQUIRE_NOTHROW(driver->set_tracking(true));
+    } else {
+        REQUIRE_NOTHROW(driver->pulse_guide(2, 100));
+    }
+    mount.set_system_status(6);  // The firmware still echoes its old state after either command.
+    advance_polling(clock, std::chrono::seconds(11));
+    CHECK_FALSE(driver->get_at_park());
+    advance_polling(clock, std::chrono::seconds(110));
+    CHECK(driver->get_at_park());
+    driver->set_connected(false);
+}
+
 // Issue #2562, with the poll (#2491): a Park, FindHome or GOTO right after Connect is followed by the mount's status
 // through the poll's next tick, not by the status the driver wrote or read at its start. These cases do not pass the
 // 30 s grace the site cache keeps first.
@@ -3215,18 +3478,29 @@ TEST_CASE("iOptron zero search - AbortSlew and a reconnect end the search before
     REQUIRE(mount.ok());
     mount.set_system_status(7);
     FakeTaskClock clock;
+    std::thread::id verifier_thread;
+    std::atomic<bool> verified{false};
     auto driver = hold_driver(mount, clock);
+    io::set_stop_verify_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        std::thread thread([&, body = std::move(body)] {
+            body();
+            verified.store(true);
+        });
+        verifier_thread = thread.get_id();
+        return thread;
+    });
     age_past_connect_grace(clock);
 
     driver->find_home();
     mount.set_system_status(2);  // a running search reads status 2 (HAE29C traces, 2026-11-20)
     advance_polling(clock, std::chrono::seconds(10));
     REQUIRE(driver->get_slewing());
+    mount.set_status_on_command(":Q#", 0);
     driver->abort_slew();
     CHECK(mount.count(":Q#") == 1);
-    mount.set_system_status(0);  // the stop
-    // Its stop check verifies (about 1 s of virtual time from when its body started waiting) and ends.
-    CHECK(advance_verify_until(clock, [] { return false; }, std::chrono::seconds(3)) == false);
+    // The 130 s watchdog jump below belongs after the independent stop verifier has finished its actual reads.
+    REQUIRE(clock.wait_for_waiter_thread(verifier_thread, std::chrono::seconds(5)));
+    REQUIRE(advance_verify_until(clock, [&] { return verified.load(); }, std::chrono::seconds(3)));
     CHECK(mount.count(":Q#") == 1);
     CHECK_FALSE(driver->get_slewing());  // status 0 is the mount's own answer again
     advance_polling(clock, std::chrono::seconds(130));
@@ -3418,17 +3692,38 @@ TEST_CASE("iOptron zero search - the poll's status read past the bound stops the
     REQUIRE(mount.ok());
     mount.set_system_status(7);
     FakeTaskClock clock;
+    const bool refuse_worker_lock = GENERATE(false, true);
+    std::atomic<bool> reported_refusal{};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with("Zero search watchdog failed:") && message.find("lock table full") != message.npos) {
+            reported_refusal = true;
+        }
+    });
     auto driver = hold_driver(mount, clock);
     HeldSlewBody watchdog;  // released before the driver joins its slot
-    io::set_zero_search_watchdog_spawn_for_testing(*driver, [gate = watchdog.gate](std::function<void()> body) {
-        return std::thread([body = std::move(body), gate] {
-            gate.wait();
-            body();
+    io::set_zero_search_watchdog_spawn_for_testing(*driver, [gate = watchdog.gate, refuse_worker_lock](auto body) {
+        return std::thread([body = std::move(body), gate, refuse_worker_lock] {
+            if (refuse_worker_lock) {
+                // Decision 0016 rule 6 refuses the ninth gate on this thread. The state poll on its own thread
+                // still owns the search bound when its watchdog reports this worker failure.
+                struct HeldGate {
+                    std::mutex io;
+                    std::mutex state;
+                    alpacacore::util::LockGate gate{io, state, "filler"};
+                    alpacacore::util::StateLock lock{gate};
+                };
+                std::array<HeldGate, alpacacore::util::kLockGateTableSize> held;
+                body();
+            } else {
+                gate.wait();
+                body();
+            }
         });
     });
     age_past_connect_grace(clock);
 
     driver->find_home();
+    if (refuse_worker_lock) REQUIRE(wait_until([&] { return reported_refusal.load(); }));
     mount.set_system_status(2);
     advance_polling(clock, std::chrono::seconds(121));
     CHECK(mount.count(":Q#") == 1);  // the poll's tick past the 120 s bound, with no client read
@@ -3472,6 +3767,8 @@ TEST_CASE("iOptron hold window - a pulse keeps its axis while virtual time has n
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
     mount.set_position(10.0, 20.0);
+    // An unavailable :AG# leaves the public rate unknown but the pulse prediction still uses half sidereal.
+    if (GENERATE(false, true)) mount.set_guide_rate_reply("0#");
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     age_past_connect_grace(clock);
@@ -3593,6 +3890,7 @@ TEST_CASE("iOptron hold window - each pulse holds the other axis and ends the ea
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
     mount.set_position(10.0, 20.0);
+    if (GENERATE(false, true)) mount.set_guide_rate_reply("0#");
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     age_past_connect_grace(clock);
@@ -4001,6 +4299,13 @@ TEST_CASE("iOptron Telescope Driver - connected site and pointing getters read t
     // ":RTn#" is sent blind (its ack is drained for at most 50 ms), so the count is read only after the ":GLS"
     // refill above: the fake answers in wire order, so the write was recorded before that reply went out.
     CHECK(mount.count(":RT1#") == 1);
+    CHECK(mount.count(":RR") == 0);  // the lunar rate sends no custom multiplier
+    driver->set_tracking_rate(4);
+    CHECK(driver->get_tracking_rate() == 4);
+    advance_polling(clock, std::chrono::seconds(3));
+    CHECK(driver->get_tracking_rate() == 4);
+    CHECK(mount.count(":RT4#") == 1);
+    CHECK(mount.count(":RR10000#") == 1);  // 1.0000 times sidereal for the custom rate
     driver->set_connected(false);
 }
 
@@ -4381,22 +4686,30 @@ TEST_CASE("iOptron Telescope Driver - Slewing stays true for a PulseGuide after 
 // declination jump with the mount still. The next command now drains the late reply first.
 TEST_CASE("iOptron mount wrapper - a reply that arrives after its timeout is not read as the next command's reply",
           "[ioptron][telescope][unit][fake][late-reply]") {
-    alpacacore::test::FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
-    REQUIRE(mount.ok());
-    auto& protocol = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
-    alpacacore::vendor::ioptron::ConnectionInfo info = loopback_endpoint(mount.port());
-    info.response_timeout_ms = 1000;
-    REQUIRE(protocol.connect(info));
-
-    // Past the 1000 ms timeout and its 200 ms late-byte grace (1200 ms), inside the next command's 1000 ms drain
-    // window (until 2000 ms at the earliest): about 400 ms of slack each side.
-    mount.hold_next_reply(std::chrono::milliseconds(1600));
-    CHECK_THROWS_AS((void)protocol.get_status(), alpacacore::AlpacaException);
-    // The late :GLS# reply is drained, not read as this one.
-    const auto pos = protocol.get_position();
-    CHECK(std::abs(pos.dec_degrees) <= 90.0);
-    CHECK_NOTHROW((void)protocol.get_status());  // and the link is back in step
-    protocol.disconnect();
+    auto& protocol = io::iOptronProtocolWrapper::instance();
+    const auto check_exchange = [&](FakeIoptronMount& mount, io::ConnectionInfo info) {
+        info.response_timeout_ms = 1000;
+        REQUIRE(protocol.connect(info));
+        mount.set_position(5.0, -23.0);
+        // Past the first timeout and its late-byte grace (100 ms serial, 200 ms TCP), within the next 1 s drain.
+        mount.hold_next_reply(std::chrono::milliseconds(1600));
+        CHECK_THROWS_AS((void)protocol.get_status(), alpacacore::AlpacaException);
+        const auto position = protocol.get_position();
+        CHECK(std::abs(position.dec_degrees + 23.0) < 1e-5);
+        CHECK(std::abs(position.ra_hours - 5.0) < 1e-5);
+        CHECK_NOTHROW((void)protocol.get_status());
+        protocol.disconnect();
+        CHECK_NOTHROW(protocol.flush_input());
+    };
+    SECTION("TCP") {
+        FakeIoptronMount mount("0036", 0.0);
+        REQUIRE(mount.ok());
+        check_exchange(mount, loopback_endpoint(mount.port()));
+    }
+    SECTION("serial") {
+        PtyIoptronMount mount("0036");
+        check_exchange(mount.model(), serial_endpoint(mount.slave_path()));
+    }
 }
 
 TEST_CASE("iOptron mount wrapper - a position reply of the wrong shape is refused, not parsed",
@@ -4415,6 +4728,81 @@ TEST_CASE("iOptron mount wrapper - a position reply of the wrong shape is refuse
     CHECK_THROWS_AS((void)protocol.get_position(), alpacacore::AlpacaException);
     mount.set_position_reply("");
     CHECK_NOTHROW((void)protocol.get_position());
+    protocol.disconnect();
+}
+
+TEST_CASE("iOptron mount wrapper only removes acknowledgment bytes before a signed position",
+          "[ioptron][telescope][unit][fake]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    auto& protocol = io::iOptronProtocolWrapper::instance();
+    REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
+
+    const std::string payload = "+0846720000000000001#";
+    mount.set_position_reply("101" + payload);
+    const auto pos = protocol.get_position();
+    CHECK(pos.dec_degrees == Catch::Approx(23.52));
+    CHECK(pos.ra_hours == Catch::Approx(0.0));
+    CHECK(pos.pointing_state == 1);
+    mount.set_position_reply("10x" + payload);
+    CHECK_THROWS_AS((void)protocol.get_position(), alpacacore::AlpacaException);
+    protocol.disconnect();
+}
+
+TEST_CASE("iOptron mount wrapper refuses missing endpoints and preserves the first connected mount",
+          "[ioptron][telescope][unit][fake]") {
+    auto& protocol = io::iOptronProtocolWrapper::instance();
+    io::ConnectionInfo missing;
+    CHECK_FALSE(protocol.connect(missing));
+    missing.type = io::ConnectionType::Network;
+    CHECK_FALSE(protocol.connect(missing));
+
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    const auto endpoint = loopback_endpoint(mount.port());
+    REQUIRE(protocol.connect(endpoint));
+    std::string failure;
+    CHECK(alpacacore::test::error_code_of([&] { (void)protocol.connect(endpoint); }, &failure) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(failure.find("Only one iOptron mount") != std::string::npos);
+    CHECK(protocol.get_mount_info().model_code == "0036");
+    protocol.disconnect();
+}
+
+TEST_CASE("iOptron mount wrapper rejects a partial numeric field in either park coordinate",
+          "[ioptron][telescope][unit][fake]") {
+    FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    auto& protocol = io::iOptronProtocolWrapper::instance();
+    REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
+
+    mount.set_park_position_reply("0360000x072000000#");
+    require_alpaca_error([&] { (void)protocol.get_park_position(); }, alpacacore::AlpacaError::DriverException);
+    mount.set_park_position_reply("0360000007200000x#");
+    require_alpaca_error([&] { (void)protocol.get_park_position(); }, alpacacore::AlpacaError::DriverException);
+    mount.set_park_position_reply("03600000072000000#");
+    const auto park = protocol.get_park_position();
+    CHECK(park.altitude_degrees == Catch::Approx(10.0));
+    CHECK(park.azimuth_degrees == Catch::Approx(200.0));
+    protocol.disconnect();
+}
+
+TEST_CASE("iOptron mount wrapper rejects a guide-rate field containing trailing junk",
+          "[ioptron][telescope][unit][fake]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    auto& protocol = io::iOptronProtocolWrapper::instance();
+    REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
+
+    for (const char* reply : {"5x70#", "507x#", "5070x#", "+570#", "50-7#", " 570#"}) {
+        CAPTURE(reply);
+        mount.set_guide_rate_reply(reply);
+        require_alpaca_error([&] { (void)protocol.get_guide_rates(); }, alpacacore::AlpacaError::DriverException);
+    }
+    mount.set_guide_rate_reply("5070#");
+    const auto rates = protocol.get_guide_rates();
+    CHECK(rates.first == Catch::Approx(0.50));
+    CHECK(rates.second == Catch::Approx(0.70));
     protocol.disconnect();
 }
 
@@ -4511,6 +4899,93 @@ std::string slewing_failure(alpacacore::TelescopeDriver& driver) {
 }
 
 }  // namespace
+
+TEST_CASE("iOptron reports a failed Unpark or post-abort tracking write while keeping a healthy link",
+          "[ioptron][telescope][unit][fake][command-write-error]") {
+    FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = io::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    std::string message;
+    SECTION("an Unpark write reaches no mount") {
+        alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& cmd) { return cmd == ":MP0#"; });
+        fault.arm();
+        CHECK(alpacacore::test::error_code_of([&] { driver->unpark(); }, &message) == AlpacaError::DriverException);
+        CHECK(message.find("Failed to unpark mount") != std::string::npos);
+        CHECK(fault.failed() == 1);
+        CHECK(mount.count(":MP0#") == 0);
+    }
+    SECTION("AbortSlew stops a jog then fails to restore the tracking state written during it") {
+        driver->move_axis(0, driver->get_axis_rate_range(0).first);
+        driver->set_tracking(false);
+        const int writes = mount.count(":ST0#");
+        alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& cmd) { return cmd == ":ST0#"; });
+        fault.arm();
+        CHECK(alpacacore::test::error_code_of([&] { driver->abort_slew(); }, &message) == AlpacaError::DriverException);
+        CHECK(message.find("stopped the mount but could not restore Tracking") != std::string::npos);
+        CHECK(fault.failed() == 1);
+        CHECK(mount.count(":Q#") == 1);
+        CHECK(mount.count(":ST0#") == writes);
+    }
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron Slewing keeps an unknown asynchronous dispatch failure until a replacement GOTO succeeds",
+          "[ioptron][telescope][unit][fake][async-motion]") {
+    FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(0, [](const std::string& command) {
+        if (command.starts_with(":SRA")) throw 7;
+        return false;
+    });
+    fault.arm();
+    driver->slew_to_coordinates_async(12.0, 20.0);
+    const std::string expected = "SlewToCoordinatesAsync failed with an unknown error";
+    REQUIRE(wait_until([&] { return contains(slewing_failure(*driver), expected); }));
+    CHECK(contains(slewing_failure(*driver), expected));
+    CHECK(mount.count(":MS1#") == 0);
+    CHECK(driver->get_connected());
+    fault.disarm();
+    driver->slew_to_coordinates_async(12.0, 20.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    CHECK(slewing_failure(*driver).empty());
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron AbortSlew keeps a refused stop verifier visible to Slewing until reconnect",
+          "[ioptron][telescope][unit][fake][stop-verify-spawn]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = io::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    std::string reason;
+    SECTION("the OS refuses a worker") {
+        reason = "could not start a background thread";
+        io::set_stop_verify_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    }
+    SECTION("the worker factory reports an unknown failure") {
+        reason = "unknown exception";
+        io::set_stop_verify_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread { throw 7; });
+    }
+    driver->abort_slew();
+    CHECK(mount.count(":Q#") == 1);
+    const auto failure = slewing_failure(*driver);
+    CHECK(failure.find("The stop could not be verified") != std::string::npos);
+    CHECK(failure.find(reason) != std::string::npos);
+    CHECK(slewing_failure(*driver) == failure);
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(slewing_failure(*driver).empty());
+}
 
 TEST_CASE("iOptron motion bound - a MoveAxis left running past its dead-man is stopped",
           "[ioptron][telescope][unit][fake][goto-safety]") {
@@ -4767,6 +5242,34 @@ TEST_CASE("iOptron motion bound - a MoveAxis whose cap cannot start is stopped a
     CHECK(mount.count(":qR#") == 1);
     CHECK(slewing_failure(*driver).empty());
     CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron refuses to confirm an emergency MoveAxis stop that never reached the mount",
+          "[ioptron][telescope][unit][fake][cap-fallback-refused]") {
+    FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    io::set_move_axis_cap_spawn_for_testing(
+        *driver, [](std::function<void()>) -> std::thread { throw std::runtime_error("cap worker unavailable"); });
+    alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command == ":qR#"; });
+    fault.arm();
+    std::string message;
+    const auto result =
+        alpacacore::test::error_code_of([&] { driver->move_axis(0, driver->get_axis_rate_range(0).second); }, &message);
+    CHECK(result == alpacacore::AlpacaError::DriverException);
+    CHECK(fault.failed() == 1);
+    CHECK(mount.count(":mw#") == 1);
+    CHECK(mount.count(":qR#") == 0);
+    CHECK(contains(message, "cap worker unavailable"));
+    CHECK_FALSE(contains(message, "the axis was stopped"));
+    CHECK(contains(message, "stop failed"));
+    fault.disarm();
+    driver->move_axis(0, 0.0);
+    CHECK(mount.count(":qR#") == 1);
     driver->set_connected(false);
 }
 
@@ -5194,6 +5697,79 @@ TEST_CASE("iOptron async landing gate - a deadline stop the mount ignored once i
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron replays the relink stop after the RA deadline verifier loses the serial mount",
+          "[ioptron][telescope][unit][fake][cap-relink]") {
+    FakeTaskClock clock;
+    MovablePort port;
+    PtyIoptronMount first("0025");
+    port.point_at(first.slave_path());
+    std::atomic<bool> finished{};
+    std::thread::id cap_thread;
+    auto driver = link_driver(serial_endpoint(port.path()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    io::set_move_axis_cap_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        std::thread worker([&finished, body = std::move(body)] {
+            body();
+            finished = true;
+        });
+        cap_thread = worker.get_id();
+        return worker;
+    });
+    driver->move_axis(0, driver->get_axis_rate_range(0).first);
+    REQUIRE(clock.wait_for_waiter_thread(cap_thread, std::chrono::seconds(5)));
+    first.unplug_on(on_command(":qR#"));
+    for (int i = 0; i < 12; ++i) advance_polling(clock, std::chrono::seconds(5));
+    REQUIRE(wait_until([&] { return first.unplugged(); }));
+    REQUIRE(advance_verify_until(clock, [&] { return finished.load(); }, std::chrono::seconds(20)));
+    CHECK_FALSE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_slewing(); }, AlpacaError::NotConnected);
+
+    PtyIoptronMount replacement("0025");
+    port.point_at(replacement.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(first_command(replacement) == ":Q#");
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron landing deadline replays a stop lost on the serial cable before the next handshake",
+          "[ioptron][telescope][unit][fake][landing-stop-relink]") {
+    FakeTaskClock clock;
+    MovablePort port;
+    PtyIoptronMount first("0025");
+    first.model().status_lies_until_stable();
+    port.point_at(first.slave_path());
+    auto driver = link_driver(serial_endpoint(port.path()), clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    io::set_motion_bound_watchdog_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    driver->slew_to_coordinates_async(12.0, 20.0);
+    REQUIRE(wait_for_goto_dispatch(first.model()));
+    first.unplug_on(on_command(":Q#"));
+    clock.advance(std::chrono::seconds(6));
+    io::poll_state_now_for_testing(*driver);
+    REQUIRE(driver->get_slewing());
+    REQUIRE(first.model().count(":Q#") == 0);
+
+    clock.advance(std::chrono::seconds(301));
+    io::poll_state_now_for_testing(*driver);
+    REQUIRE(first.unplugged());
+    REQUIRE_FALSE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_slewing(); }, AlpacaError::NotConnected);
+
+    PtyIoptronMount replacement("0025");
+    port.point_at(replacement.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(first_command(replacement) == ":Q#");
+    driver->set_connected(false);
+}
+
 // Issue #2769: Alt 45, Az 90 at this site is Dec -23.2, so the Dec axis over the south pole turns 156.8 degrees from
 // Dec 0, the longest turn: 2 x 156.8 / 6 degree/s + 10 s = 62.3 s.
 TEST_CASE("iOptron motion bound - an async Alt/Az GOTO still slewing at its deadline is stopped with no client polling",
@@ -5252,6 +5828,92 @@ TEST_CASE("iOptron motion bound - a Park still moving at the 300 s slew budget i
     CHECK(contains(slewing_failure(*driver), "The park did not end within 300 s"));
     CHECK_FALSE(driver->get_at_park());
     driver->set_connected(false);
+}
+
+TEST_CASE("iOptron Park watchdog leaves a mount that arrived while the status poll was paused alone",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+    driver->park();
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    mount.set_system_status(6);
+    const int status_reads = mount.count(":GLS#");
+    clock.advance(std::chrono::seconds(300));
+    REQUIRE(wait_until([&] { return !io::motion_bound_watchdog_running_for_testing(*driver); }));
+    CHECK(mount.count(":GLS#") > status_reads);
+    CHECK(mount.count(":Q#") == 0);
+    io::poll_state_now_for_testing(*driver);
+    CHECK(driver->get_at_park());
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulled on the stop",
+          "[ioptron][telescope][unit][fake][park-deadline-write]") {
+    FakeTaskClock clock;
+    MotionBoundThread watchdog;
+    SECTION("the mount is reachable but the stop write fails") {
+        FakeIoptronMount mount("0012", 0.0);
+        auto driver = hold_driver(mount, clock);
+        HeldSlewBody verifier;
+        io::set_stop_verify_spawn_for_testing(*driver, [gate = verifier.gate](std::function<void()> body) {
+            return std::thread([gate, body = std::move(body)] {
+                gate.wait();
+                body();
+            });
+        });
+        watchdog.attach(*driver);
+        driver->park();
+        mount.set_system_status(2);
+        alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command == ":Q#"; });
+        fault.arm();
+        REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+        advance_polling(clock, std::chrono::seconds(301));
+        REQUIRE(wait_until([&] { return fault.failed() == 1; }));
+        REQUIRE(wait_until([&] { return contains(slewing_failure(*driver), "stopping the mount failed"); }));
+        CHECK(mount.count(":Q#") == 0);
+        CHECK(driver->get_connected());
+        fault.disarm();
+        verifier.release();  // the verifier may now retry the stop the watchdog failed to send
+        driver->set_connected(false);
+    }
+    SECTION("a cable pull reports the unconfirmed stop and preserves Park's reconnect policy") {
+        std::atomic<bool> unconfirmed{false};
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view text) {
+            if (text.find("the link was lost before the stop could be confirmed") != std::string_view::npos) {
+                unconfirmed.store(true);
+            }
+        });
+        MovablePort port;
+        PtyIoptronMount mount("0012");
+        mount.model().set_system_status(1);
+        port.point_at(mount.slave_path());
+        auto driver = link_driver(serial_endpoint(port.path()), clock);
+        io::set_state_poll_paused_for_testing(*driver, false);
+        driver->set_connected(true);
+        wait_for_ioptron_connect_parked(clock);
+        watchdog.attach(*driver);
+        driver->park();
+        mount.model().set_system_status(2);
+        mount.unplug_on(on_command(":Q#"));
+        REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+        advance_polling(clock, std::chrono::seconds(301));
+        REQUIRE(wait_until([&] { return mount.unplugged() && !driver->get_connected(); }));
+        REQUIRE(wait_until([&] { return unconfirmed.load(); }));
+        require_alpaca_error([&] { (void)driver->get_slewing(); }, AlpacaError::NotConnected);
+        PtyIoptronMount replacement("0012");
+        port.point_at(replacement.slave_path());
+        driver->set_connected(true);
+        // Park and FindHome are autonomous firmware motions; only client GOTO and MoveAxis replay the stop.
+        CHECK(replacement.model().count(":Q#") == 0);
+        driver->set_connected(false);
+    }
 }
 
 // #2823: a :MH# go-to-home gets the shared home-search bound (util::kMaxHomeSearchDuration, 300 s) on the motion
@@ -5362,7 +6024,7 @@ TEST_CASE("iOptron motion bound - a deadline stop the mount ignored once is sent
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(12.0, 20.0));
     REQUIRE(wait_for_goto_dispatch(mount));
-    REQUIRE(mount.moving());
+    REQUIRE(wait_until([&] { return mount.moving(); }, std::chrono::seconds(5)));
     REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
     clock.advance(std::chrono::seconds(77));
     REQUIRE(wait_until([&] { return mount.count(":Q#") == 1; }));
@@ -5444,6 +6106,50 @@ TEST_CASE("iOptron motion bound - a slew-bound stop of an equatorial GOTO leaves
     CHECK(contains(slewing_failure(*driver), "did not end within 77 s"));
     driver->abort_slew();
     CHECK(driver->get_tracking());
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron keeps a verified deadline stop and its failed Tracking restore visible to the client",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    mount.set_goto_tracks_off(true);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+    driver->set_tracking(true);
+    std::string expected_bound;
+    std::string stop_command;
+    std::chrono::seconds budget{};
+    SECTION("the equatorial GOTO bound") {
+        driver->slew_to_coordinates_async(12.0, 20.0);
+        REQUIRE(wait_for_goto_dispatch(mount));
+        expected_bound = "did not end within 77 s";
+        stop_command = ":Q#";
+        budget = std::chrono::seconds(77);
+    }
+    SECTION("the primary axis manual motion cap") {
+        driver->move_axis(0, driver->get_axis_rate_range(0).second);
+        expected_bound = "MoveAxis ran for 60 s";
+        stop_command = ":qR#";
+        budget = std::chrono::seconds(60);
+    }
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    const int tracking_writes = mount.count(":ST1#");
+    alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command == ":ST1#"; });
+    fault.arm();
+    advance_polling(clock, budget);
+    REQUIRE(wait_until([&] { return mount.count(stop_command) == 1; }));
+    REQUIRE(advance_verify_until(clock,
+                                 [&] { return contains(slewing_failure(*driver), "Tracking could not be restored"); }));
+    CHECK(contains(slewing_failure(*driver), expected_bound));
+    CHECK(fault.failed() == 1);
+    CHECK(mount.count(":ST1#") == tracking_writes);
+    CHECK(driver->get_connected());
     driver->set_connected(false);
 }
 
@@ -5887,6 +6593,160 @@ std::function<bool(const std::string&)> starts_with(std::string prefix) {
 
 }  // namespace
 
+TEST_CASE("iOptron zero search stops when the second start cannot reach a healthy mount",
+          "[ioptron][telescope][unit][fake][send-fault]") {
+    FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(7);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    age_past_connect_grace(clock);
+    driver->find_home();
+    REQUIRE(mount.count(":MSH#") == 1);
+    mount.set_system_status(0);
+    advance_polling(clock, std::chrono::milliseconds(5100));
+    IoptronSendFault fault(EHOSTUNREACH, starts_with(":MSH#"));
+    fault.arm();
+    io::poll_state_now_for_testing(*driver);
+    fault.disarm();
+    REQUIRE(fault.failed() == 1);
+    CHECK(mount.count(":MSH#") == 1);
+    CHECK(mount.count(":Q#") == 1);
+    const std::string failure = slewing_failure(*driver);
+    CHECK(contains(failure, "sending :MSH# again failed"));
+    CHECK(contains(failure, "the mount was stopped"));
+    CHECK_FALSE(driver->get_at_home());
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron zero search reports a failed status read at its bound and the outcome of its stop",
+          "[ioptron][telescope][unit][fake][send-fault]") {
+    const bool refuse_stop = GENERATE(false, true);
+    FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(7);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    age_past_connect_grace(clock);
+    WatchdogThread watchdog;
+    watchdog.install(*driver);
+
+    driver->find_home();
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.id->load(), std::chrono::seconds(5)));
+    IoptronSendFault fault(EHOSTUNREACH, [refuse_stop](const std::string& command) {
+        return command == ":GLS#" || (refuse_stop && command == ":Q#");
+    });
+    fault.arm();
+    advance_polling(clock, std::chrono::seconds(121));
+    REQUIRE(wait_until([&] { return refuse_stop ? fault.failed() == 2 : mount.count(":Q#") == 1; }));
+    fault.disarm();
+    io::poll_state_now_for_testing(*driver);
+    const std::string failure = slewing_failure(*driver);
+    CHECK(contains(failure, "no zero sensor search status could be read at its 120 s bound"));
+    CHECK(contains(failure, refuse_stop ? "stopping the mount failed" : "the mount was stopped"));
+    CHECK(mount.count(":Q#") == (refuse_stop ? 0 : 1));
+    CHECK_FALSE(driver->get_at_home());
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron Connect releases the mount when the state poll thread cannot start",
+          "[ioptron][telescope][unit][fake][connect]") {
+    FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = io::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    const bool unexpected_failure = GENERATE(false, true);
+    bool refuse = true;
+    io::set_state_poll_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        if (std::exchange(refuse, false)) {
+            if (unexpected_failure) throw 7;
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        }
+        return std::thread(std::move(body));
+    });
+    if (unexpected_failure) {
+        CHECK_THROWS_AS(driver->set_connected(true), int);
+    } else {
+        const auto failure = alpacacore::test::alpaca_error_message([&] { driver->set_connected(true); },
+                                                                    alpacacore::AlpacaError::DriverException);
+        CHECK(contains(failure, "the state poll did not start"));
+    }
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(io::iOptronProtocolWrapper::instance().is_connected());
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_name() != "iOptron Telescope");
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron connect survives an unavailable mount identity, UTC and meridian treatment",
+          "[ioptron][telescope][unit][fake][send-fault]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    const std::string name = driver->get_name();
+    REQUIRE(name != "iOptron Telescope");
+    driver->set_connected(false);
+
+    IoptronSendFault fault(EHOSTUNREACH, [](const std::string& command) {
+        return command == ":MountInfo#" || command == ":GUT#" || command == ":GMT#";
+    });
+    fault.arm();
+    REQUIRE_NOTHROW(driver->set_connected(true));
+    CHECK(driver->get_connected());
+    CHECK(driver->get_name() == "iOptron Telescope");
+    require_alpaca_error([&] { (void)driver->get_utc_date(); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(fault.failed() >= 3);
+    driver->set_connected(false);
+    fault.disarm();
+    driver->set_connected(true);
+    CHECK(driver->get_name() == name);
+    CHECK_NOTHROW((void)driver->get_utc_date());
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron unconfirmed GOTO reports a failed status read and whether its stop reached the mount",
+          "[ioptron][telescope][unit][fake][send-fault]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    mount.set_goto_tracks_off(true);
+    mount.set_goto_reply("x", /*moves=*/true);  // it starts moving despite the unexpected reply
+
+    bool fail_before = false;
+    bool fail_stop = false;
+    SECTION("a missing status before the GOTO prevents its later motion from confirming it") { fail_before = true; }
+    SECTION("a missing status after the GOTO requires a stop") {}
+    SECTION("a stop write that fails is reported to the client") { fail_stop = true; }
+    IoptronSendFault fault(EHOSTUNREACH, [&](const std::string& command) {
+        if (command == ":Q#") return fail_stop;
+        if (command != ":GLS#") return false;
+        const bool dispatched = mount.count(":MS1#") > 0;
+        return fail_before ? !dispatched : dispatched;
+    });
+    fault.arm();
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    std::string failure;
+    REQUIRE(wait_until([&] {
+        failure = slewing_failure(*driver);
+        return contains(failure, "its status does not confirm the slew");
+    }));
+    CHECK(contains(failure, fail_stop ? "the stop could not be sent" : "the mount was sent a stop"));
+    CHECK(mount.count(":MS1#") == 1);
+    CHECK(mount.count(":MS2#") == 0);
+    REQUIRE(wait_until([&] { return mount.count(":Q#") == (fail_stop ? 0 : 1); }));
+    CHECK(fault.failed() == (fail_stop ? 2 : 1));
+    CHECK(driver->get_connected());
+    fault.disarm();
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron Telescope Driver - AbortSlew whose stop fails on a latched fault keeps the latch (#728)",
           "[ioptron][telescope][unit][fake][fault][send-fault]") {
     alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
@@ -6062,6 +6922,8 @@ TEST_CASE("iOptron CommandString still answers a read", "[ioptron][telescope][un
     CHECK(mount.count(":GLS#") == reads_before + 1);
     // :GLS# is sign, 8 + 8 digits of longitude and latitude, then the status digits and '#'.
     CHECK(reply.size() >= 20);
+    CHECK(driver->command_string(":GLS#", false) == reply);
+    CHECK(mount.count(":GLS#") == reads_before + 2);
     driver->set_connected(false);
 }
 
@@ -6230,10 +7092,12 @@ TEST_CASE("iOptron altitude limit - with Accept a low altitude limit on, the sam
     CHECK(contains(driver->get_description(), "the mount's altitude limit is -89"));  // still warned
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
-    REQUIRE(wait_for_goto_dispatch(mount));
+    // The fake records :MS1# before applying the target coordinates.
+    REQUIRE(wait_until([&] {
+        return mount.ra_hours() == Catch::Approx(5.5).margin(1e-4) &&
+               mount.dec_degrees() == Catch::Approx(20.0).margin(1e-4);
+    }));
     CHECK(mount.count(":MS1#") == 1);
-    CHECK(mount.ra_hours() == Catch::Approx(5.5).margin(1e-4));
-    CHECK(mount.dec_degrees() == Catch::Approx(20.0).margin(1e-4));
     REQUIRE_NOTHROW(driver->abort_slew());
     driver->set_connected(false);
     CHECK(mount.count(":SAL") == 0);
@@ -6244,7 +7108,10 @@ TEST_CASE("iOptron altitude limit - a malformed :GAL# reply is not verified and 
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
-    mount.set_altitude_limit_reply("0#");  // what a firmware that does not know the command answers
+    // Unsupported command, or a correctly framed angle outside the signed -89 to +89 degree range.
+    const std::string reply = GENERATE(std::string("0#"), std::string("+90#"), std::string("-90#"));
+    CAPTURE(reply);
+    mount.set_altitude_limit_reply(reply);
     mount.set_position(2.0, 10.0);
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
@@ -6266,6 +7133,32 @@ TEST_CASE("iOptron altitude limit - a malformed :GAL# reply is not verified and 
     CHECK_FALSE(driver->get_slewing());
     CHECK(mount.ra_hours() == Catch::Approx(2.0).margin(1e-6));
     CHECK(mount.dec_degrees() == Catch::Approx(10.0).margin(1e-6));
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron stops an RA jog when a fresh status still has no position to check its altitude",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_altitude_limit_reply("+10#");
+    at_north_pole(mount, 15.0);
+    mount.fail_next_position_reads(1);  // The connect seed has status, but no position.
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    MotionBoundThread cap;
+    cap.attach(*driver);
+    const double rate = driver->get_axis_rate_range(0).second;
+
+    jog(*driver, clock, cap, 0, rate);
+    poll_ticks(clock, 6);
+    const auto reads = mount.count(":GLS#");
+    jog(*driver, clock, cap, 0, rate);  // The renewal refreshes the stale status but does not need a pier-side read.
+    REQUIRE(mount.count(":GLS#") > reads);
+    poll_until_sent(clock, mount, ":qR#");
+    REQUIRE(mount.count(":qR#") == 1);
+    poll_ticks(clock, 4);
+    CHECK(contains(slewing_failure(*driver), "altitude of the move can no longer be checked"));
     driver->set_connected(false);
 }
 
@@ -6532,6 +7425,22 @@ int sync_slew_code(FakeTaskClock& clock, const std::function<void()>& slew) {
 }
 
 }  // namespace
+
+TEST_CASE("iOptron synchronous GOTO waits the configured settling time after landing",
+          "[ioptron][telescope][unit][fake][settling]") {
+    FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_slew_settle_time(60);
+    const auto started = clock.now();
+    REQUIRE(sync_slew_code(clock, [&] { driver->slew_to_coordinates(5.5, 20.0); }) == 0);
+    CHECK(clock.now() - started >= std::chrono::seconds(60));
+    CHECK(mount.count(":MS1#") == 1);
+    CHECK(mount.count(":Q#") == 0);
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
 
 TEST_CASE("iOptron altitude limit - SlewToAltAz is refused for a -89 degree or an unread :GAL# limit",
           "[ioptron][telescope][unit][fake][goto-safety]") {

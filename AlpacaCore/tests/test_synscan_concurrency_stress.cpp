@@ -35,6 +35,7 @@
 #include "concurrency_stress.h"
 #include "fake_mount_server.h"
 #include "fake_task_clock.h"
+#include "telescope_settle_time_stress.h"
 
 using alpacacore::AlpacaDriver;
 
@@ -173,6 +174,7 @@ TEST_CASE("SynScan telescope - concurrent connect/disconnect/slew/pulse stress",
     // driver - which is exactly what happened when the echo-gated connect
     // landed against a fake that did not answer the echo (PR #3 review).
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    CHECK(alpacacore::test::concurrent_slew_settle_time_reads_are_valid(*driver));
     driver->set_connected(false);
 
     // open-astro#326: one guard per call, replacing no isolation at all --

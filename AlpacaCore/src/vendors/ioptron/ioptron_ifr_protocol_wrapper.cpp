@@ -162,14 +162,14 @@ bool probe_ifr_port(const std::string& port_path, IfrDeviceInfo& info) {
 namespace {
 // The raw /dev/ttyUSBn fallback has no by-id name to filter on; keep it to the Prolific PL2303-class bridge the
 // iFR carries (067b:23a3, like the iAFS2/3), so the scan does not open every serial device on the box.
-bool raw_port_looks_like_ifr_candidate(const std::string& port_path) {
-    auto descriptor = util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_ifr_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
+    auto descriptor = util::read_raw_tty_usb_descriptor(port_path, tty_class);
     if (!descriptor) return false;
     return util::usb_tty_descriptor_matches(*descriptor, ifr_usb_tokens());
 }
 }  // namespace
 
-std::vector<IfrPortInfo> enumerate_ifr_ports() {
+std::vector<IfrPortInfo> enumerate_ifr_ports(const catalog::AttachedDeviceRoots& roots) {
     std::vector<IfrPortInfo> results;
     std::set<std::string> seen;
     struct Candidate {
@@ -195,9 +195,8 @@ std::vector<IfrPortInfo> enumerate_ifr_ports() {
     // The iFR's two Type-C ports are two Prolific chips with ONE serial number, so udev gives both the same
     // by-id name and only one symlink survives. The raw-node pass below finds the other; the dedupe set keeps
     // a port from being probed twice.
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
-    if (util::path_exists(serial_by_id)) {
-        for (const auto& sym : util::list_serial_by_id(serial_by_id)) {
+    if (util::path_exists(roots.serial_by_id)) {
+        for (const auto& sym : util::list_serial_by_id(roots.serial_by_id)) {
             const std::string& name = sym.name;
             const bool is_candidate =
                 name.find("Prolific") != std::string::npos || name.find("PL2303") != std::string::npos ||
@@ -211,12 +210,12 @@ std::vector<IfrPortInfo> enumerate_ifr_ports() {
         }
     }
     for (int i = 0; i < 10; ++i) {
-        const std::string port = "/dev/ttyUSB" + std::to_string(i);
+        const std::filesystem::path port = roots.dev / ("ttyUSB" + std::to_string(i));
         if (!util::path_exists(port)) continue;
         std::error_code ec;
         const std::string resolved = std::filesystem::canonical(port, ec).string();
         if (ec || seen.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_ifr_candidate(resolved)) continue;
+        if (!raw_port_looks_like_ifr_candidate(resolved, roots.tty_class)) continue;
         seen.insert(resolved);
         add_candidate(resolved, "");
     }

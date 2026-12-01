@@ -95,7 +95,7 @@ public:
         return true;
     }
 
-    void disconnect() {
+    void disconnect() noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
         disconnect_locked();
     }
@@ -376,7 +376,7 @@ public:
     }
 
 private:
-    void disconnect_locked() {
+    void disconnect_locked() noexcept {
         if (socket_fd_ >= 0) {
             close(socket_fd_);
             socket_fd_ = -1;
@@ -508,7 +508,7 @@ bool BisqueProtocolWrapper::connect(const ConnectionInfo& info, const std::atomi
     return pimpl_->connect(info, cancel);
 }
 std::string BisqueProtocolWrapper::last_connect_error() const { return pimpl_->last_connect_error(); }
-void BisqueProtocolWrapper::disconnect() { pimpl_->disconnect(); }
+void BisqueProtocolWrapper::disconnect() noexcept { pimpl_->disconnect(); }
 bool BisqueProtocolWrapper::is_connected() const { return pimpl_->is_connected(); }
 bool BisqueProtocolWrapper::handshake() { return pimpl_->handshake(); }
 Position BisqueProtocolWrapper::get_ra_dec() { return pimpl_->get_ra_dec(); }

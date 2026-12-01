@@ -455,14 +455,15 @@ jobs:
 
       - name: Upload this shard's coverage data
         if: github.event_name != 'merge_group'
-        # Kept a week: re-running one failed shard re-runs build-vendors, which
-        # reads the other shards' files from the earlier attempt.
+        # Kept a day: re-running one failed shard re-runs build-vendors, which
+        # reads the other shards' files from the earlier attempt, so re-run a
+        # failed shard the same day. Stored artifacts are billed.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: coverage-raw-${{ matrix.shard }}
           path: coverage-raw/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   build-vendors:
     # The required check and the review bot's CI wait both name this job, so
@@ -477,7 +478,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      actions: read  # the coverage ratchet reads main's coverage artifact
+      actions: read  # the coverage ratchet reads the base commit's coverage artifact
     steps:
       - name: Require every shard to pass
         env:
@@ -492,7 +493,7 @@ jobs:
       # "Collect this shard's coverage data"); there the job only checks the shards.
       - name: Checkout
         # gcovr reads the sources for the HTML report; the coverage ratchet walks
-        # up to 20 first parents back from the base for a main run's artifact.
+        # up to 20 first parents back from the base for a push run's artifact.
         if: github.event_name != 'merge_group'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -569,16 +570,20 @@ jobs:
           PY
 
       - name: Upload coverage report
-        if: github.event_name != 'merge_group'
+        # Only main pushes keep the report: the coverage ratchet reads main's
+        # artifact as its base (at most 20 commits back). A PR's numbers are in
+        # the job summary. Stored artifacts are billed, so a week is enough.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: coverage
           path: coverage/
           if-no-files-found: error
+          retention-days: 7
 
       - name: Coverage ratchet
         # scripts/coverage_ratchet.py (#2906): each file whose missed lines grew
-        # against the nearest main push run with a coverage artifact goes to the
+        # against the nearest base-branch push run with a coverage artifact goes to the
         # job summary and an annotation. Line coverage is not deterministic yet,
         # so `report` never fails the job; `fail` makes a drop fail it.
         if: github.event_name == 'pull_request'
@@ -1545,7 +1550,7 @@ jobs:
           rm -rf "${CPPCHECK_PREFIX}"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake g++
-          curl -fsSL "https://github.com/danmar/cppcheck/archive/refs/tags/${ver}.tar.gz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/danmar/cppcheck/archive/refs/tags/${ver}.tar.gz" \
             -o /tmp/cppcheck.tar.gz
           echo "${sha256}  /tmp/cppcheck.tar.gz" | sha256sum --check --strict -
           mkdir -p /tmp/cppcheck
@@ -1621,6 +1626,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore the zizmor tarball
+        # A failed release download failed the job with nothing audited (PR
+        # #3044). The key holds the next step's ver and sha256: change all three
+        # together. A stale key only misses: the next step re-downloads when the
+        # restored file fails the checksum.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/tool-dl/zizmor
+          key: zizmor-1.33.1-aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install zizmor
         # Prebuilt arm64 release binary — no Rust toolchain / pip build needed.
         # The tarball is checksum-verified before it runs: a security-audit job
@@ -1632,10 +1647,15 @@ jobs:
           set -euo pipefail
           ver=1.33.1
           sha256=aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35
-          curl -fsSL "https://github.com/zizmorcore/zizmor/releases/download/v${ver}/zizmor-aarch64-unknown-linux-gnu.tar.gz" \
-            -o /tmp/zizmor.tgz
-          echo "${sha256}  /tmp/zizmor.tgz" | sha256sum --check --strict -
-          tar -xzf /tmp/zizmor.tgz -C /tmp
+          tgz="${HOME}/tool-dl/zizmor/zizmor.tgz"
+          mkdir -p "${HOME}/tool-dl/zizmor"
+          # The restored file runs only if it matches the pin; otherwise download.
+          if ! echo "${sha256}  ${tgz}" | sha256sum --check --strict --status - 2>/dev/null; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/zizmorcore/zizmor/releases/download/v${ver}/zizmor-aarch64-unknown-linux-gnu.tar.gz" \
+              -o "${tgz}"
+            echo "${sha256}  ${tgz}" | sha256sum --check --strict -
+          fi
+          tar -xzf "${tgz}" -C /tmp
           # Fail explicitly if a future release changes the archive layout,
           # rather than relying on `install` to error on a missing path.
           if [ ! -x /tmp/zizmor ]; then
@@ -1669,6 +1689,14 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Restore the PMD zip
+        # As the zizmor tarball: the key holds the next step's ver and sha256,
+        # and a stale key only misses.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/tool-dl/pmd
+          key: pmd-7.30.0-14fbf34dbcb51e895e27c33898cd6d7e9d028b1cc22ae23a5e8b100f7538446e-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install PMD
         # Checksum-verified before it runs. scripts/ci_preflight.sh mirrors this
         # install (PMD_VER / PMD_SHA256); docs-drift check 2 keeps the pins equal.
@@ -1676,10 +1704,14 @@ jobs:
           set -euo pipefail
           ver=7.30.0
           sha256=14fbf34dbcb51e895e27c33898cd6d7e9d028b1cc22ae23a5e8b100f7538446e
-          curl -fsSL "https://github.com/pmd/pmd/releases/download/pmd_releases%2F${ver}/pmd-dist-${ver}-bin.zip" \
-            -o /tmp/pmd.zip
-          echo "${sha256}  /tmp/pmd.zip" | sha256sum --check --strict -
-          unzip -q /tmp/pmd.zip -d /tmp
+          zip="${HOME}/tool-dl/pmd/pmd.zip"
+          mkdir -p "${HOME}/tool-dl/pmd"
+          if ! echo "${sha256}  ${zip}" | sha256sum --check --strict --status - 2>/dev/null; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/pmd/pmd/releases/download/pmd_releases%2F${ver}/pmd-dist-${ver}-bin.zip" \
+              -o "${zip}"
+            echo "${sha256}  ${zip}" | sha256sum --check --strict -
+          fi
+          unzip -q "${zip}" -d /tmp
           /tmp/pmd-bin-${ver}/bin/pmd --version
 
       - name: Self-test the duplication check

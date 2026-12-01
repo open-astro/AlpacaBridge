@@ -30,6 +30,7 @@
 #include <variant>
 #include <vector>
 
+#include "../src/vendors/zwo/pwm_gpio_misc_backend.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_zwo_asiair_plus_ioctl.h"
@@ -868,4 +869,54 @@ TEST_CASE("ZWO ASIAIR Plus Switch Driver - a character device with no sysfs driv
 TEST_CASE("ZWO ASIAIR Plus Switch Driver - a driver name that only begins with pwm_gpio_compat keeps the legacy one",
           "[zwo][switch][asiair-plus][unit][compat]") {
     CHECK(calls_of_one_write(legacy_device(true, "pwm_gpio_compat_old"), 0, true) == kLegacyFirstOnPort1);
+}
+
+// ---- #2895: the pwm_gpio backend's failure paths, at its own seam ----
+
+namespace {
+
+// One write through a backend opened on @p device for line 0, with @p failing answered -1 by the module.
+bool write_with_failing(const alpacacore::test::StubDeviceOptions& device, unsigned long failing) {
+    StubDeviceFile dev(device);
+    alpacacore::vendor::zwo::PwmGpioMiscBackend backend(dev.sysfs_root());
+    (void)backend.open(dev.path, {0});
+    {
+        std::lock_guard<std::mutex> lock(ioctl_stub().m);
+        ioctl_stub().fail_request = failing;
+    }
+    const bool failed_write = backend.write(0, true);
+    {
+        std::lock_guard<std::mutex> lock(ioctl_stub().m);
+        ioctl_stub().fail_request = 0;
+    }
+    // A line whose setup failed is set up again on the next write.
+    const bool next = backend.write(0, true);
+    CHECK(next);
+    return failed_write;
+}
+
+}  // namespace
+
+TEST_CASE("ZWO ASIAIR Plus pwm_gpio backend - a refused SET_MODE, ENABLE or SET_LEVEL fails the write",
+          "[zwo][switch][asiair-plus][unit]") {
+    const alpacacore::test::StubDeviceOptions legacy;
+    CHECK_FALSE(write_with_failing(legacy, alpacacore::test::kLegacySetMode));
+    CHECK_FALSE(write_with_failing(legacy, alpacacore::test::kLegacyEnable));
+    CHECK_FALSE(write_with_failing(legacy, alpacacore::test::kLegacySetLevel));
+    CHECK_FALSE(write_with_failing(alpacacore::test::compat_device(), alpacacore::test::kAbiSetMode));
+    CHECK_FALSE(write_with_failing(alpacacore::test::compat_device(), alpacacore::test::kAbiSetLevel));
+}
+
+TEST_CASE("ZWO ASIAIR Plus pwm_gpio backend - an unknown line, a closed backend and a missing device",
+          "[zwo][switch][asiair-plus][unit]") {
+    StubDeviceFile dev;
+    alpacacore::vendor::zwo::PwmGpioMiscBackend backend(dev.sysfs_root());
+    CHECK_FALSE(backend.write(0, true));  // never opened
+    (void)backend.open(dev.path, {0});
+    CHECK_FALSE(backend.write(1, true));  // one line was opened
+    CHECK(backend.write(0, true));
+
+    alpacacore::vendor::zwo::PwmGpioMiscBackend missing(dev.sysfs_root());
+    require_alpaca_error([&] { (void)missing.open(std::string(dev.path) + "-missing", {0}); },
+                         alpacacore::AlpacaError::NotConnected);
 }

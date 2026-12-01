@@ -1579,6 +1579,29 @@ TEST_CASE("ZWO async - a redundant Connected=true during a refused GOTO start ke
     driver->set_connected(false);
 }
 
+TEST_CASE("ZWO async - disconnect during a refused GOTO start reports NotConnected",
+          "[zwo][telescope][async][operation-slot]") {
+    Latch spawning;
+    Rig rig;
+    alpacacore::vendor::zwo::set_goto_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+        spawning.block();
+        return refuse_thread(std::move(body));
+    });
+    rig.connect();
+
+    auto slew = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); });
+    const bool spawn_held = spawning.wait_entered();
+    auto disconnecting = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    const bool disconnected = wait_until([&] { return !rig.driver->get_connected(); }, 5s);
+    spawning.release();
+    disconnecting.get();
+    REQUIRE(spawn_held);
+    REQUIRE(disconnected);
+    alpacacore::test::require_alpaca_error([&] { slew.get(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(rig.mount.count(":Sr") == 0);
+    CHECK(rig.mount.count(":MS") == 0);
+}
+
 // A GOTO fenced before ":MS" leaves no paused poll behind: the fence releases the pause the slew set, because the
 // fenced body no longer owns the driver state and writes none of it.
 // Falsified by: zwo_telescope_driver.cpp fence_goto(): removing poll_pause_.store(false), so ":GU" never grows.
@@ -1883,6 +1906,32 @@ TEST_CASE("ZWO goto-safety - a FindHome still running at the 300 s home-search b
     CHECK(count_exact(rig.mount, ":Q") == 1);  // verified: no resend
 }
 
+TEST_CASE("ZWO goto-safety - a failed home deadline stop is reported and retried on the next poll",
+          "[zwo][telescope][async][goto-safety]") {
+    std::atomic<int> failures{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Error, [&](auto, std::string_view message) {
+        if (message.starts_with("Could not stop the mount for a motion bound:")) ++failures;
+    });
+    Rig rig;
+    rig.connect();
+    rig.mount.hold_running(true);
+    rig.driver->find_home();
+    REQUIRE(rig.mount.wait_for_count(":hC", 1, 5s));
+    run_polls(rig, 296s);
+    {
+        alpacacore::test::FailedZwoSend fail(":Q#");
+        rig.tick(4s);
+        CHECK(failures.load() == 1);
+        CHECK(count_exact(rig.mount, ":Q") == 0);
+        CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    }
+    rig.tick();
+    REQUIRE(wait_until([&] { return count_exact(rig.mount, ":Q") == 1; }, 5s));
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("FindHome did not end within 300 s") != std::string::npos);
+}
+
 TEST_CASE("ZWO goto-safety - a GOTO that comes to rest far from its target fails",
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
@@ -1940,20 +1989,23 @@ TEST_CASE("ZWO goto-safety - a Park or FindHome after a jog is not stopped by th
     Rig rig;
     rig.connect();
     const bool home = GENERATE(false, true);
-    CAPTURE(home);
+    const int axis = GENERATE(0, 1);
+    CAPTURE(home, axis);
     rig.mount.set_slew_duration(std::chrono::seconds(30));
-    REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));  // left running: the client never sends MoveAxis(0, 0)
+    REQUIRE_NOTHROW(rig.driver->move_axis(axis, 1.0));  // left running: the client never sends MoveAxis(0, 0)
     if (home) {
         REQUIRE_NOTHROW(rig.driver->find_home());
     } else {
         REQUIRE_NOTHROW(rig.driver->park());
     }
-    CHECK(rig.mount.count(":Qe") == 1);  // the command stopped the jog's axis before it started
+    CHECK(rig.mount.count(axis == 0 ? ":Qe" : ":Qn") == 1);
+    CHECK(rig.mount.count(axis == 0 ? ":Qw" : ":Qs") == 1);  // the command stopped the jog's axis before it started
     CHECK_FALSE(rig.mount.jogging());
     const int stops_before = count_exact(rig.mount, ":Q");
     run_polls(rig, std::chrono::seconds(64));             // past the jog's 60 s dead-man
     CHECK(count_exact(rig.mount, ":Q") == stops_before);  // nothing stopped the Park or the home search
-    CHECK(rig.mount.count(":Qe") == 1);
+    CHECK(rig.mount.count(axis == 0 ? ":Qe" : ":Qn") == 1);
+    CHECK(rig.mount.count(axis == 0 ? ":Qw" : ":Qs") == 1);
     CHECK(read_slewing(*rig.driver) == SlewingRead::False);
     if (home) {
         CHECK(rig.driver->get_at_home());
@@ -2079,6 +2131,66 @@ TEST_CASE("ZWO goto-safety - a MoveAxis whose cap cannot start stops the axis an
     CHECK_FALSE(rig.mount.jogging());
     run_polls(rig, std::chrono::seconds(1), std::chrono::milliseconds(250));  // a poll reads the stopped mount
     CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+}
+
+// #2895: the Dec axis has the same cap refusal as the RA axis: its stops are ":Qn" and ":Qs".
+TEST_CASE("ZWO goto-safety - a Dec MoveAxis whose cap cannot start stops north and south and throws",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    std::string message;
+    try {
+        rig.driver->move_axis(1, -1.0);
+        FAIL("Expected the MoveAxis to fail");
+    } catch (const alpacacore::AlpacaException& ex) {
+        message = ex.what();
+    }
+    CHECK(message.find("could not start its time limit") != std::string::npos);
+    CHECK(message.find("; the axis was stopped") != std::string::npos);
+    CHECK(rig.mount.count(":Ms") == 1);  // a negative Dec rate jogs south
+    CHECK(rig.mount.count(":Qn") == 1);
+    CHECK(rig.mount.count(":Qs") == 1);
+    CHECK_FALSE(rig.mount.jogging());
+}
+
+// #2895: a cap refusal whose stop cannot reach the mount says so in the error, and the axis is not marked stopped.
+TEST_CASE("ZWO goto-safety - a MoveAxis whose cap cannot start on a dropped link names the failed stop",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(
+        *rig.driver, [&](std::function<void()>) -> std::thread {
+            REQUIRE(rig.mount.drop_link());
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    std::string message;
+    try {
+        rig.driver->move_axis(0, -1.0);
+        FAIL("Expected the MoveAxis to fail");
+    } catch (const alpacacore::AlpacaException& ex) {
+        message = ex.what();
+    }
+    CHECK(rig.mount.count(":Mw") == 1);  // a negative RA rate jogs west
+    CHECK(message.find("could not start its time limit") != std::string::npos);
+    CHECK(message.find("; stopping the axis failed: ") != std::string::npos);
+}
+
+// #2895: the 60 s dead-man stops a Dec jog with ":Qn" and ":Qs".
+TEST_CASE("ZWO goto-safety - a Dec MoveAxis that is not renewed is stopped north and south after 60 s",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 1.0));
+    run_polls(rig, std::chrono::seconds(56));
+    CHECK(rig.mount.count(":Qn") == 0);
+    run_polls(rig, std::chrono::seconds(8), std::chrono::milliseconds(250));
+    REQUIRE(wait_until([&] { return rig.mount.count(":Qn") == 1 && rig.mount.count(":Qs") == 1; }, 5s));
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("MoveAxis on axis 1 ran 60 s") != std::string::npos);
 }
 
 // #2651: a cap stop on one axis verifies while the other axis keeps jogging: the status is the mount's, so it reads
@@ -2244,6 +2356,30 @@ TEST_CASE("ZWO goto-safety - an AbortSlew whose status reads stopped while the p
     rig.mount.ignore_stops(0);
     rig.mount.override_reply(":GU", "", 0);
     rig.driver->abort_slew();
+}
+
+TEST_CASE("ZWO goto-safety - AbortSlew warns when its post-stop check cannot start",
+          "[zwo][telescope][async][goto-safety]") {
+    const bool untyped = GENERATE(false, true);
+    const std::string expected = untyped ? "unknown exception" : "thread allocation refused";
+    std::atomic<bool> warned{false};
+    alpacacore::test::CaseLogSink log(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn && message == "The stop check did not start: " + expected)
+                warned = true;
+        });
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*rig.driver, [&](std::string_view where) {
+        if (where != "before_start") return;
+        if (untyped) throw 7;
+        throw std::runtime_error("thread allocation refused");
+    });
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    CHECK(warned.load());
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+    CHECK(rig.driver->get_connected());
 }
 
 // #2966 (the #2698 review of OnStep): a second AbortSlew lands while the first stop check waits to read. Its own check
@@ -2756,6 +2892,152 @@ TEST_CASE("ZWO motionsafety reports no raw motion filter while raw motion comman
     driver->set_connected(false);
 }
 
+// ---- #2895: Park refusals and the no-op Park ---------------------------------------------------------------
+
+TEST_CASE("ZWO telescope - Park on a parked mount sends nothing", "[zwo][telescope][async]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->park());
+    run_polls(rig, std::chrono::seconds(64));
+    REQUIRE(rig.driver->get_at_park());
+    const int parks = rig.mount.count(":hP");
+    const int tracking_offs = rig.mount.count(":Td");
+    REQUIRE_NOTHROW(rig.driver->park());
+    CHECK(rig.mount.count(":hP") == parks);
+    CHECK(rig.mount.count(":Td") == tracking_offs);
+}
+
+TEST_CASE("ZWO telescope - Park is refused on a mount in alt-az mode", "[zwo][telescope][async]") {
+    Rig rig;
+    rig.mount.set_alt_az(true);
+    rig.connect();
+    std::string message;
+    try {
+        rig.driver->park();
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::InvalidOperation);
+        message = ex.what();
+    }
+    CHECK(message == "Park is only supported by the mount in equatorial (GEM) mode");
+    CHECK(rig.mount.count(":hP") == 0);
+}
+
+TEST_CASE("ZWO telescope - Park fails without a park command when the mode read fails", "[zwo][telescope][async]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.override_reply(":GU", "e2#");  // every status read from here fails
+    CHECK_THROWS_AS(rig.driver->park(), alpacacore::AlpacaException);
+    CHECK(rig.mount.count(":hP") == 0);
+    CHECK(rig.mount.count(":Td") == 0);
+}
+
+TEST_CASE("ZWO telescope - Park keeps legacy mode-less replies but a failed mode read sends no motion",
+          "[zwo][telescope][async]") {
+    Rig rig;
+    rig.connect();
+    SECTION("older firmware reports no mode flag") {
+        rig.mount.override_reply(":GU", "N#");
+        rig.driver->park();
+        CHECK(rig.mount.wait_for_count(":hP", 1, 5s));
+    }
+    SECTION("a local failure while receiving the mode prevents the park command") {
+        const auto caller = std::this_thread::get_id();
+        bool failed_read = false;
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view message) {
+            if (std::this_thread::get_id() == caller && !failed_read && message.starts_with("CMD :GU# RESP ")) {
+                failed_read = true;
+                throw std::bad_alloc{};
+            }
+        });
+        CHECK_THROWS_AS(rig.driver->park(), std::bad_alloc);
+        CHECK(failed_read);
+        CHECK(rig.mount.count(":Td") == 0);
+        CHECK(rig.mount.count(":hP") == 0);
+    }
+}
+
+TEST_CASE("ZWO telescope - SlewToTargetAsync with no target set is ValueNotSet and sends no GOTO",
+          "[zwo][telescope][async]") {
+    Rig rig;
+    rig.connect();
+    int code = 0;
+    try {
+        rig.driver->slew_to_target_async();
+    } catch (const alpacacore::AlpacaException& ex) {
+        code = ex.error_code();
+    }
+    CHECK(code == alpacacore::AlpacaError::ValueNotSet);
+    CHECK(rig.mount.count(":MS") == 0);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+}
+
+// #2895: the destructor disconnects a connected driver; a teardown that cannot start is logged there, not thrown.
+TEST_CASE("ZWO telescope - a teardown the destructor cannot start is logged, not thrown", "[zwo][telescope][async]") {
+    std::string warning;
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with("Error while disconnecting ZWO mount driver: ")) warning = message;
+    });
+    Rig rig;
+    rig.connect();
+    alpacacore::vendor::zwo::set_teardown_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK_NOTHROW(rig.driver.reset());
+    CHECK(warning.find("Error while disconnecting ZWO mount driver: ") == 0);
+}
+
+// #2895: a driver with no configured site whose mount answers no readable site has no SiteLatitude or SiteLongitude.
+TEST_CASE("ZWO telescope - SiteLatitude and SiteLongitude are ValueNotSet when the mount site cannot be read",
+          "[zwo][telescope][async]") {
+    Rig rig;
+    rig.mount.override_reply(":GMGE", "e2#");
+    rig.connect();
+    int latitude_code = 0;
+    int longitude_code = 0;
+    try {
+        (void)rig.driver->get_site_latitude();
+    } catch (const alpacacore::AlpacaException& ex) {
+        latitude_code = ex.error_code();
+    }
+    try {
+        (void)rig.driver->get_site_longitude();
+    } catch (const alpacacore::AlpacaException& ex) {
+        longitude_code = ex.error_code();
+    }
+    CHECK(latitude_code == alpacacore::AlpacaError::ValueNotSet);
+    CHECK(longitude_code == alpacacore::AlpacaError::ValueNotSet);
+}
+
+TEST_CASE("ZWO GOTO - cancelling before an unknown site is read leaves the mount untouched",
+          "[zwo][telescope][async][goto-safety]") {
+    Latch worker;
+    std::promise<void> returned;
+    auto done = returned.get_future();
+    Rig rig;
+    rig.mount.override_reply(":GMGE", "e7");
+    alpacacore::vendor::zwo::set_goto_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            worker.block();
+            body();
+            returned.set_value();
+        });
+    });
+    rig.connect();
+    const int site_reads = rig.mount.count(":GMGE");
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    const bool held = worker.wait_entered();
+    rig.driver->abort_slew();
+    worker.release();
+    REQUIRE(held);
+    REQUIRE(done.wait_for(5s) == std::future_status::ready);
+    CHECK(rig.mount.count(":GMGE") == site_reads);
+    CHECK(rig.mount.count(":Sr") == 0);
+    CHECK(rig.mount.count(":MS") == 0);
+    rig.await_poll_resumed();
+    rig.tick();  // Slewing now reads a complete controller sample after the abort.
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 TEST_CASE("ZWO GOTO - a disconnect after the slew claim refuses setup before sending a target",
           "[zwo][telescope][async]") {
     Rig rig;
@@ -2790,4 +3072,39 @@ TEST_CASE("ZWO SideOfPier - a failed direction fallback clears the last side whe
                                            alpacacore::AlpacaError::DriverException);
     CHECK(rig.driver->get_connected());
     CHECK_NOTHROW(rig.driver->get_right_ascension());
+}
+
+TEST_CASE("ZWO goto-safety - telemetry loss after an unconfirmed GOTO transfers its stop to reconnect",
+          "[zwo][telescope][async][goto-safety]") {
+    alpacacore::test::Latch unconfirmed;
+    std::promise<void> finished;
+    auto body_done = finished.get_future();
+    alpacacore::test::CaseLogSink log(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn && message.ends_with("; stopping the mount"))
+                unconfirmed.block();
+        });
+    Rig rig;
+    alpacacore::vendor::zwo::set_goto_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+        return std::thread([&finished, body = std::move(body)] {
+            body();
+            finished.set_value();
+        });
+    });
+    rig.connect();
+    rig.mount.override_reply(":MS", "N/A", 1);
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(unconfirmed.wait_entered());
+    // Dispatch paused the poll. Expire its mandatory frame after the mount replied, before the stop send.
+    rig.clock.advance(31s);
+    const auto loss = rig.driver->get_link_fault();
+    unconfirmed.release();
+    REQUIRE(loss.find("telemetry stalled") != std::string::npos);
+    REQUIRE_FALSE(rig.driver->get_connected());
+    REQUIRE(body_done.wait_for(5s) == std::future_status::ready);
+    CHECK(count_exact(rig.mount, ":Q") == 0);
+    CHECK(rig.mount.count(":MS") == 1);
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+    CHECK_FALSE(rig.driver->get_slewing());
 }

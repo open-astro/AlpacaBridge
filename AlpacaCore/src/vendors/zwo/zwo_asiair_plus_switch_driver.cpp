@@ -27,8 +27,7 @@ namespace {
 
 constexpr const char* kLogCategory = "ZWO_ASIAIR_PLUS";
 
-util::PowerPortProfile asiair_plus_profile(const AsiairPlusSwitchConfig& config) {
-    util::PowerPortProfile profile;
+util::PowerPortProfile asiair_plus_profile(const AsiairPlusSwitchConfig& config, util::PowerPortProfile profile = {}) {
     profile.name = "ZWO ASIAIR Plus Switch";
     profile.description = "ZWO ASIAIR Plus (RK3568) 12V power switch (" + config.device_path + ")";
     profile.driver_info = "AlpacaCore ZWO ASIAIR Plus Switch";
@@ -52,11 +51,7 @@ util::PowerPortProfile asiair_plus_profile(const AsiairPlusSwitchConfig& config)
     return profile;
 }
 
-} // namespace
-
-AsiairPlusSwitchConfig default_asiair_plus_rk3568_config() {
-    AsiairPlusSwitchConfig cfg;
-    cfg.device_path = "/dev/pwm-gpio-misc";
+AsiairPlusSwitchConfig rk3568_ports(AsiairPlusSwitchConfig cfg) {
     // Userspace soft-PWM frequency. Set to 50 Hz to match what ZWO's
     // stock `zwoair_imager` daemon actually drives the kernel module
     // with — confirmed by booting back to stock firmware and reading
@@ -93,14 +88,17 @@ AsiairPlusSwitchConfig default_asiair_plus_rk3568_config() {
     // on GPIO bank 4, so a true-hardware-PWM path isn't an option
     // either way.
     cfg.pwm_frequency_hz = 50;
-    cfg.ports = {
-        {"Port 1", false},
-        {"Port 2", false},
-        {"Port 3", false},
-        {"Port 4", false},
-    };
+    cfg.ports.resize(4);
+    for (std::size_t i = 0; i < cfg.ports.size(); ++i) {
+        cfg.ports[i].name = "Port " + std::to_string(i + 1);
+        cfg.ports[i].pwm_enabled = false;
+    }
     return cfg;
 }
+
+}  // namespace
+
+AsiairPlusSwitchConfig default_asiair_plus_rk3568_config() { return rk3568_ports({}); }
 
 std::unique_ptr<SwitchDriver> create_zwo_asiair_plus_switch(int device_number, const AsiairPlusSwitchConfig& config) {
     return create_zwo_asiair_plus_switch(device_number, config, kSysfsDevChar);

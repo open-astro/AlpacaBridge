@@ -42,11 +42,12 @@ public:
     ALPACA_EXPOSE_CONNECT_ERROR()
 
     IefwFilterWheelDriver(int device_number, std::optional<std::string> serial_port, std::optional<int> wheel_index,
-                          const std::string& model, util::TaskClock& clock)
+                          const std::string& model, util::TaskClock& clock, catalog::AttachedDeviceRoots roots = {})
         : AsyncConnectable("iOptron"),
           device_number_(device_number),
           serial_port_(std::move(serial_port)),
           wheel_index_(wheel_index),
+          roots_(std::move(roots)),
           connected_(false),
           protocol_(),
           model_name_(model == "iefw18" ? "iEFW-18" : "iEFW-15"),
@@ -241,13 +242,10 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             // Under mutex_ (issue #2553): a Disconnect clears the slot count and connected_ together under this
-            // lock, so a move racing one is NotConnected here, never a missing slot count.
+            // lock, so a move racing one is NotConnected here, never a missing slot count. The connect publishes the
+            // count before it sets connected_, so a connected wheel always has one.
             ensure_connected();
-            const std::optional<int> slot_count = slots_.slot_count();
-            if (!slot_count) {
-                throw AlpacaException("Filter wheel slot count unavailable", AlpacaError::DriverException);
-            }
-            if (position >= *slot_count) {
+            if (position >= slots_.slot_count().value_or(0)) {
                 throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
             }
         }
@@ -346,9 +344,8 @@ private:
     }
 
     // Disconnect body shared by the explicit disconnect and the connect. Caller holds transition_mutex_ and no other
-    // driver lock. Driver state first, port close second (driver-lifecycle.instructions.md, issue #387): if the close
-    // throws the driver must not stay half-connected. The wrapper's disconnect() also clears the kept loss reason;
-    // after a lost link the port is already released and the close is a no-op.
+    // driver lock. Driver state first, port close second (driver-lifecycle.instructions.md, issue #387). The wrapper
+    // releases the serial claim and clears its loss text. After a lost link the port is already closed.
     void teardown_locked() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -357,13 +354,9 @@ private:
             connected_.store(false);
         }
         status_cache_.reset();
-        try {
-            // Waits for an exchange in flight: the port is never closed under one.
-            std::lock_guard<std::mutex> io(io_mutex_);
-            protocol_.disconnect();
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", "iEFW disconnect error: " + std::string(e.what()));
-        }
+        // Serialize with the last exchange before the wrapper releases its SerialLink.
+        std::lock_guard<std::mutex> io(io_mutex_);
+        protocol_.disconnect();
     }
 
     // Serial mode uses the configured port; auto mode scans at connect so a
@@ -372,7 +365,7 @@ private:
         if (serial_port_.has_value() && !serial_port_->empty()) {
             return *serial_port_;
         }
-        auto ports = enumerate_iefw_ports();
+        auto ports = enumerate_iefw_ports(roots_);
         if (ports.empty()) {
             throw AlpacaException(util::serial_auto_detect_failed_message("iOptron iEFW filter wheel"),
                                   AlpacaError::NotConnected);
@@ -425,7 +418,7 @@ private:
         }
         std::vector<int> stored;
         if (!offsets_configured) {
-            stored = read_stored_offsets(slots);
+            read_stored_offsets(slots, stored);
         }
         // The two reads above log and carry on when they fail; a cable pulled during them lost the link (the
         // wrapper released the port), so this Connect fails rather than publishing a wheel that is gone.
@@ -444,9 +437,10 @@ private:
         moving_ = false;
     }
 
-    // A failed read stops the loop; the remaining slots stay 0.
-    std::vector<int> read_stored_offsets(std::int32_t slots) {
-        std::vector<int> offsets(static_cast<std::size_t>(std::max<std::int32_t>(slots, 0)), 0);
+    // A failed read stops the loop; the remaining slots stay 0. Fills the caller's vector, so no local of this
+    // function is left for an exception to clean up.
+    void read_stored_offsets(std::int32_t slots, std::vector<int>& offsets) {
+        offsets.assign(static_cast<std::size_t>(std::max<std::int32_t>(slots, 0)), 0);
         for (std::int32_t slot = 0; slot < slots; ++slot) {
             try {
                 offsets[static_cast<std::size_t>(slot)] = protocol_.get_stored_offset(slot);
@@ -456,7 +450,6 @@ private:
                 break;
             }
         }
-        return offsets;
     }
 
     // One refill is one :WP#. `wire` is the raw reply (-1 while moving); the moving_/target_ latch is
@@ -472,6 +465,7 @@ private:
     int device_number_;
     std::optional<std::string> serial_port_;
     std::optional<int> wheel_index_;
+    const catalog::AttachedDeviceRoots roots_;  // where the auto-detect scan looks
     std::atomic<bool> connected_;
     mutable IefwProtocolWrapper protocol_;  // its own mutex serialises one exchange (SDK-wrapper leaf)
 
@@ -508,8 +502,9 @@ std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel(int device_number, co
 }
 
 std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(int device_number, int wheel_index,
-                                                                    const std::string& model, util::TaskClock& clock) {
-    return std::make_unique<IefwFilterWheelDriver>(device_number, std::nullopt, wheel_index, model, clock);
+                                                                    const std::string& model, util::TaskClock& clock,
+                                                                    const catalog::AttachedDeviceRoots& roots) {
+    return std::make_unique<IefwFilterWheelDriver>(device_number, std::nullopt, wheel_index, model, clock, roots);
 }
 
 }  // namespace alpacacore::vendor::ioptron

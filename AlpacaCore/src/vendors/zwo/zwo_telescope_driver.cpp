@@ -37,7 +37,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -151,10 +150,7 @@ TimeInfo from_utc_time_point(std::chrono::system_clock::time_point utc, int time
     const std::int64_t local_seconds = seconds_since_epoch + static_cast<std::int64_t>(timezone_offset_minutes) * 60;
 
     const std::int64_t day_count = floor_div(local_seconds, 86400);
-    std::int64_t second_of_day = local_seconds - day_count * 86400;
-    if (second_of_day < 0) {
-        second_of_day += 86400;
-    }
+    const std::int64_t second_of_day = local_seconds - day_count * 86400;  // floor_div keeps this in [0, 86400)
 
     int year = 1970;
     unsigned month = 1;
@@ -170,15 +166,6 @@ TimeInfo from_utc_time_point(std::chrono::system_clock::time_point utc, int time
     out.second = static_cast<int>(second_of_day % 60);
     out.timezone_offset_minutes = timezone_offset_minutes;
     return out;
-}
-
-std::string sanitize_identifier(std::string value) {
-    for (char& ch : value) {
-        if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-')) {
-            ch = '_';
-        }
-    }
-    return value;
 }
 
 } // namespace
@@ -249,16 +236,29 @@ public:
           pending_site_elevation_(site_elevation_m),
           sync_time_on_connect_(sync_time_on_connect.value_or(true)) {}
 
+    enum class CloseTarget : std::uint8_t { Driver, Transport };
+
+    // Both the driver's destructor and the deferred transport close are best effort, with the original cause logged.
+    void close_and_warn(CloseTarget target) {
+        try {
+            if (target == CloseTarget::Driver) {
+                ZWOTelescopeDriver::set_connected(false);
+            } else {
+                protocol_.disconnect();
+            }
+        } catch (const std::exception& e) {
+            const char* context =
+                target == CloseTarget::Driver ? "Error while disconnecting ZWO mount driver: " : "Disconnect failed: ";
+            ALPACA_LOG_WARN("ZWO", std::string(context) + e.what());
+        }
+    }
+
     ~ZWOTelescopeDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
         if (connected_.load()) {
-            try {
-                set_connected(false);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("ZWO", "Error while disconnecting ZWO mount driver: " + std::string(e.what()));
-            }
+            close_and_warn(CloseTarget::Driver);
         }
         // Join EVERY background body before members are destroyed, under
         // transition_mutex_ like the other reapers (failure 0011): the GOTO
@@ -296,7 +296,8 @@ public:
     std::string fallback_unique_id() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!mount_info_.empty()) {
-            return "ZWO_MOUNT_" + sanitize_identifier(mount_info_) + "_" + std::to_string(device_number_);
+            // mount_info_ holds only a model is_zwo_mount_model() accepts (AM3, AM5N, ...), all alphanumeric.
+            return "ZWO_MOUNT_" + mount_info_ + "_" + std::to_string(device_number_);
         }
         return "ZWO_MOUNT_" + std::to_string(device_number_);
     }
@@ -422,11 +423,7 @@ public:
                 stop_poll_thread();
                 stop_verify_slot_.cancel_all_and_join();  // after the poll, whose bounds may start it (#2966)
                 stop_pulse_drain();
-                try {
-                    protocol_.disconnect();
-                } catch (const std::exception& e) {
-                    ALPACA_LOG_WARN("ZWO", "Disconnect failed: " + std::string(e.what()));
-                }
+                close_and_warn(CloseTarget::Transport);
             });
             return;
         }
@@ -659,11 +656,8 @@ public:
             timezone_valid_ = true;
         };
 
-        if (connected == connected_.load()) {
-            if (!connected) {
-                return;
-            }
-
+        // A disconnect returned above, so `connected` is true from here.
+        if (connected_.load()) {
             // No-op reconnect (client sends Connected=true while already
             // connected, e.g. the Platform 7 async /connect handshake). The
             // mount never went away, so keep the telemetry caches warm —
@@ -879,11 +873,8 @@ public:
             return util::format_findhome_sensor_search(sensor_search, util::kFindHomeGotoStoredHome, "");
         }
         if (util::is_motion_safety_action(action_name)) {
-            // #2819: SideOfPier is the hour-angle model with a site. driver_limits is false: the firmware's horizon and
-            // height limits hold on GoTo, but its meridian limit (:STa, read by :GTa) is documented for tracking only
-            // (error 8, protocol v2.1) and the driver does not read it.
-            // TODO(#2819): check on an AM5 whether GoTo respects the :STa meridian setting; if it does, read :GTa at
-            // connect and report true while a limit is set.
+            // The bare AM5 accepted a same-side GoTo and a westward RA jog past its -5 degree meridian limit
+            // (#2943). The firmware's GoTo height limit alone does not qualify as driver_limits.
             if (!get_connected()) throw AlpacaException("Telescope is not connected", AlpacaError::NotConnected);
             return util::format_motion_safety(!allow_raw_motion_commands(), util::PierSideSource::HaModel, false);
         }
@@ -1109,13 +1100,8 @@ public:
             return;
         }
 
-        if (last_error.has_value()) {
-            throw last_error.value();
-        }
-
-        throw AlpacaException(
-            std::string("Failed to ") + (tracking ? "enable" : "disable") + " tracking",
-            AlpacaError::InvalidOperation);
+        // command_ok is false only when the write threw, which set last_error.
+        throw last_error.value();
     }
 
     double get_focal_length() const override {
@@ -1674,15 +1660,6 @@ public:
         }
     }
 
-    void run_move_axis_cap(int axis, util::HoldWindow window, util::OperationContext& ctx) {
-        const std::string expired = move_axis_cap_ran_text(axis) + "; the driver stopped it";
-        try {
-            util::run_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(axis, ctx), expired);
-        } catch (const AlpacaException& ex) {
-            keep_move_axis_cap_outcome(axis, ctx, expired, ex);
-        }
-    }
-
     // True while the cap body of `axis` still owns its move: not cancelled or superseded, connected and the axis still
     // jogging. Caller holds mutex_.
     bool move_axis_cap_owns_locked(int axis, const util::OperationContext& ctx) const {
@@ -1726,10 +1703,9 @@ public:
     // status is the mount's (":GU" reports the whole mount), so it reads stopped while the other axis jogs or has a
     // MoveAxis pending and the axis's own position decides; the position is the axis's own coordinate with the other
     // field pinned (RA and Dec, or azimuth and altitude on an alt-az mount).
-    util::StopVerifyHooks move_axis_cap_hooks(int axis, const util::OperationContext& ctx) {
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, &ctx] { send_move_axis_cap_stop(axis, ctx); };
-        hooks.read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
+    void run_move_axis_cap(int axis, util::HoldWindow window, util::OperationContext& ctx) {
+        const auto send_stop = [this, axis, &ctx] { send_move_axis_cap_stop(axis, ctx); };
+        const auto read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!connected_.load()) return std::nullopt;
@@ -1740,7 +1716,7 @@ public:
             const StatusInfo status = protocol_.get_status();
             return util::MotionStatusReading{!status.stop_or_tracking, clock_.now()};
         };
-        hooks.read_position = [this, axis]() -> std::optional<util::PositionReading> {
+        const auto read_position = [this, axis]() -> std::optional<util::PositionReading> {
             bool alt_az = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -1764,7 +1740,14 @@ public:
             const util::MountPosition position{axis == 0 ? first : 0.0, axis == 0 ? 0.0 : second};
             return util::PositionReading{position, clock_.now()};
         };
-        return hooks;
+        // The synchronous verifier uses these captures for the lifetime of this worker only.
+        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
+        const std::string expired = move_axis_cap_ran_text(axis) + "; the driver stopped it";
+        try {
+            util::run_motion_deadline(ctx, clock_, window, hooks, expired);
+        } catch (const AlpacaException& ex) {
+            keep_move_axis_cap_outcome(axis, ctx, expired, ex);
+        }
     }
 
     // What the cap kept, only while the body still owns its move. The stop verified: the axis is at rest and Slewing
@@ -2018,16 +2001,11 @@ public:
             return;
         }
         auto& protocol = protocol_;
-        try {
-            if (protocol.get_status().mode == MountMode::AltAzimuth) {
-                throw AlpacaException(
-                    "Park is only supported by the mount in equatorial (GEM) mode",
-                    AlpacaError::InvalidOperation);
-            }
-        } catch (const AlpacaException&) {
-            throw;
-        } catch (const std::exception&) {
-            // Continue: older firmware may not expose mode flags consistently.
+        // Older firmware can omit both mode flags: get_status() returns Unknown in that case.
+        // An exception means there was no usable read on which to authorize this motion.
+        if (protocol.get_status().mode == MountMode::AltAzimuth) {
+            throw AlpacaException("Park is only supported by the mount in equatorial (GEM) mode",
+                                  AlpacaError::InvalidOperation);
         }
         bump_motion_epoch();  // open-astro#1925: before ":Td" and ":hP", after the no-op and AltAz returns
         // open-astro#2097: an AM5 on firmware 1.8.8 ignores ":hP#" while tracking is on (rig: no motion for 30 s, then
@@ -2754,12 +2732,10 @@ private:
         Parked
     };
 
-    ParkEvaluation evaluate_park_state_locked(const std::optional<ParkStatus>& park_status,
-                                              const std::optional<StatusInfo>& mount_status,
+    ParkEvaluation evaluate_park_state_locked(ParkStatus park_status, const StatusInfo& mount_status,
                                               std::chrono::steady_clock::time_point now) const {
         // AM5 can omit GU's N even after Gps explicitly reports Park completed.
-        if (park_command_active_ && mount_status && !mount_status->stop_or_tracking &&
-            park_status != ParkStatus::Completed) {
+        if (park_command_active_ && !mount_status.stop_or_tracking && park_status != ParkStatus::Completed) {
             park_motion_seen_ = true;
             return ParkEvaluation::InProgress;
         }
@@ -2767,30 +2743,9 @@ private:
         if (park_command_active_ && slew_hold_.active(now) && park_status != ParkStatus::Error) {
             return ParkEvaluation::InProgress;
         }
-        auto infer_with_unavailable_park_status = [&]() -> ParkEvaluation {
-            if (!park_command_active_) {
-                return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::Unknown;
-            }
-
-            // Some firmware revisions do not implement :Gps; infer completion from motion state after :hP.
-            if (!mount_status.has_value()) {
-                return ParkEvaluation::InProgress;
-            }
-            if (!mount_status->stop_or_tracking) {
-                park_motion_seen_ = true;
-                return ParkEvaluation::InProgress;
-            }
-            if (park_motion_seen_ || now - park_command_started_ >= kParkMotionSettle) {
-                ALPACA_LOG_WARN(
-                    "ZWO",
-                    ":Gps unavailable after park command; mount is stationary, inferring park complete");
-                park_command_active_ = false;
-                park_motion_seen_ = false;
-                parked_cached_ = true;
-                return ParkEvaluation::Parked;
-            }
-            return ParkEvaluation::InProgress;
-        };
+        // Every active park reaching the switch below has a stationary mandatory
+        // status, except Completed, which the mount may report before GU shows N.
+        const auto settled = [&] { return park_motion_seen_ || now - park_command_started_ >= kParkMotionSettle; };
 
         // A stopped mount after a park command whose ":Gps#" answers not-parked or in-progress. Motion seen since
         // ":hP#" and then a stop is a finished park. Stillness alone proves one only on the AM5N, whose ":hP#" does
@@ -2811,69 +2766,45 @@ private:
             return ParkEvaluation::NotParked;
         };
 
-        if (!park_status.has_value()) {
-            return infer_with_unavailable_park_status();
-        }
-
-        switch (park_status.value()) {
-        case ParkStatus::Unknown:
-            return infer_with_unavailable_park_status();
-        case ParkStatus::Completed:
-            park_command_active_ = false;
-            park_motion_seen_ = false;
-            parked_cached_ = true;
-            return ParkEvaluation::Parked;
-        case ParkStatus::NotParked:
-            if (!park_command_active_) {
+        switch (park_status) {
+            case ParkStatus::Unknown:
+                // Some firmware does not implement :Gps. Infer completion from the mandatory motion sample after :hP.
+                if (!park_command_active_) return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::Unknown;
+                if (!settled()) return ParkEvaluation::InProgress;
+                ALPACA_LOG_WARN("ZWO",
+                                ":Gps unavailable after park command; mount is stationary, inferring park complete");
+                park_command_active_ = false;
                 park_motion_seen_ = false;
-                if (parked_cached_) {
-                    return ParkEvaluation::Parked;
+                parked_cached_ = true;
+                return ParkEvaluation::Parked;
+            case ParkStatus::Completed:
+                park_command_active_ = false;
+                park_motion_seen_ = false;
+                parked_cached_ = true;
+                return ParkEvaluation::Parked;
+            case ParkStatus::NotParked:
+                if (!park_command_active_) {
+                    park_motion_seen_ = false;
+                    return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::NotParked;
                 }
+                if (!settled()) return ParkEvaluation::InProgress;
+                return stationary_after_park_command(
+                    ":Gps reported not-parked after park command, but mount is stationary; inferring park complete");
+            case ParkStatus::Error:
+                park_command_active_ = false;
+                park_motion_seen_ = false;
                 parked_cached_ = false;
                 return ParkEvaluation::NotParked;
-            }
-
-            if (mount_status.has_value()) {
-                if (!mount_status->stop_or_tracking) {
-                    park_motion_seen_ = true;
-                    return ParkEvaluation::InProgress;
-                }
-
-                if (park_motion_seen_ || now - park_command_started_ >= kParkMotionSettle) {
-                    return stationary_after_park_command(
-                        ":Gps reported not-parked after park command, but mount is stationary; inferring park "
-                        "complete");
-                }
-            }
-
-            return ParkEvaluation::InProgress;
-        case ParkStatus::Error:
-            park_command_active_ = false;
-            park_motion_seen_ = false;
-            parked_cached_ = false;
-            return ParkEvaluation::NotParked;
-        case ParkStatus::InProgress:
-            if (!park_command_active_) {
-                // :Gps can report stale in-progress when no park command is active.
-                return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::Unknown;
-            }
-
-            if (mount_status.has_value()) {
-                if (!mount_status->stop_or_tracking) {
-                    park_motion_seen_ = true;
-                    return ParkEvaluation::InProgress;
-                }
-
-                if (park_motion_seen_ || now - park_command_started_ >= kParkMotionSettle) {
+            case ParkStatus::InProgress:
+                if (park_command_active_) {
+                    if (!settled()) return ParkEvaluation::InProgress;
                     return stationary_after_park_command(
                         ":Gps remained in-progress but mount is stationary; inferring park complete");
                 }
-            }
-
-            return ParkEvaluation::InProgress;
-        default:
-            return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::Unknown;
+                break;
         }
+        // Firmware that reports stale in-progress without an active Park, or any unrecognized status.
+        return parked_cached_ ? ParkEvaluation::Parked : ParkEvaluation::Unknown;
     }
 
     bool is_ms_time_site_not_synchronized_error(const AlpacaException& ex) const {
@@ -3071,30 +3002,16 @@ private:
     }
 
     void ensure_not_parked(const char* operation) const {
-        if (!connected_.load()) {
-            return;
-        }
-
-        // Park transitions are always driven by our own park()/unpark() code,
-        // which updates parked_cached_ immediately.  Use the cached value to
-        // avoid mount round-trips that add ~500ms+ latency on Wi-Fi links.
-        // If the frame's mandatory sample is fresh, prefer its parked flag; otherwise
-        // fall back to parked_cached_ rather than querying the mount.
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (const auto frame = fresh_frame_locked(); frame && frame->parked.has_value()) {
-                if (*frame->parked) {
-                    throw AlpacaException(std::string(operation) + " is not allowed while parked",
-                                          AlpacaError::InvalidWhileParked);
-                }
-                return;
-            }
-            // No fresh park query cache — trust parked_cached_ which is kept
-            // in sync by park(), unpark(), and evaluate_park_state().
-            if (parked_cached_) {
-                throw AlpacaException(std::string(operation) + " is not allowed while parked",
-                                      AlpacaError::InvalidWhileParked);
-            }
+        std::lock_guard<std::mutex> lock(mutex_);
+        // A Disconnect can publish after the command's initial connection check.
+        check_connected_locked(/*skip_fault=*/true);
+        // A fresh mandatory sample reports the measured park state. Without one, park(), unpark() and the
+        // park evaluator maintain the cached result, so this gate never waits on another mount exchange.
+        const auto frame = fresh_frame_locked();
+        const bool parked = frame && frame->parked.has_value() ? *frame->parked : parked_cached_;
+        if (parked) {
+            throw AlpacaException(std::string(operation) + " is not allowed while parked",
+                                  AlpacaError::InvalidWhileParked);
         }
     }
 
@@ -3452,9 +3369,10 @@ private:
             park_failed_ = true;
             last_slew_error_ = "Park failed: mount reported a park error";
         }
-        const auto evaluation = unpark_in_progress_
-                                    ? ParkEvaluation::NotParked
-                                    : evaluate_park_state_locked(park_status, status, *frame.mandatory_at);
+        const auto evaluation =
+            unpark_in_progress_
+                ? ParkEvaluation::NotParked
+                : evaluate_park_state_locked(park_status.value_or(ParkStatus::Unknown), *status, *frame.mandatory_at);
         frame.parked = evaluation == ParkEvaluation::Parked || (!unpark_in_progress_ && parked_cached_);
         if (!snapshot_.publish(token, frame)) return;
         park_state_cached_ = frame.parked;
@@ -3462,15 +3380,18 @@ private:
 
     void refresh_mount_time(bool only_if_unset = false) {
         std::uint64_t session;
+        std::uint64_t client_writes;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (only_if_unset && utc_offset_.valid()) return;
             session = utc_session_;
+            client_writes = utc_client_writes_;
         }
         const auto mount_time = protocol_.get_time_info();
         const auto utc = to_utc_time_point(mount_time);
+        if (!only_if_unset && time_sampled_hook_) time_sampled_hook_();
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_.load() || poll_stop_.load() || session != utc_session_ ||
+        if (!connected_.load() || poll_stop_.load() || session != utc_session_ || client_writes != utc_client_writes_ ||
             (only_if_unset && utc_offset_.valid()))
             return;
         utc_offset_.set(utc, clock_.now());
@@ -3848,8 +3769,8 @@ private:
     }
 
     // #2408 (#2396 AB-4, AB-8): run by the poll loop after each poll, so each bound holds while no client polls.
-    // It decides under mutex_, then acts under initiator_mutex_ (try_lock: a held lock waits for the next poll), the
-    // lock every motion initiator holds, after deciding again: a command that came in between owns the motion.
+    // Decide once while holding initiator_mutex_ (try_lock: a held lock waits for the next poll) and mutex_.
+    // The initiator lock keeps a newer command out between the decision and its stop.
     enum class BoundAction : std::uint8_t { None, GotoOverdue, ParkOverdue, HomeOverdue };
 
     BoundAction decide_bound_locked() {
@@ -3872,10 +3793,6 @@ private:
     void enforce_motion_bounds() {
         // A bound's stop is checked (#2966) once the locks below are released: declared first, destroyed last.
         const StopVerifyStarter start_stop_verify_after{*this};
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (decide_bound_locked() == BoundAction::None) return;
-        }
         // try_lock, as the host clock re-sync body does: a Park or another initiator holding it across its wire time
         // keeps the poll running, and the bound is decided again on the next poll.
         std::unique_lock<std::mutex> initiator_lock(initiator_mutex_, std::try_to_lock);
@@ -3950,12 +3867,12 @@ private:
     // of the stored failure (clear_last_slew_error_locked(): a new initiator, AbortSlew, a connect or a disconnect)
     // ends it. A stop alone (Sync, SetPark, MoveAxis(axis, 0)) does not: a ":Q" after it stops nothing new.
 
-    void request_stop_verify_locked() { stop_verify_pending_ = stop_verify_epoch_; }
+    void request_stop_verify_locked() { stop_verify_pending_ = true; }
 
     // The epoch a body owns moves on, so a body started late owns nothing. cancel() never blocks, so mutex_ may be
     // held.
     void end_stop_verify_locked() {
-        stop_verify_pending_.reset();
+        stop_verify_pending_ = false;
         ++stop_verify_epoch_;
         stop_verify_slot_.cancel();
     }
@@ -3969,9 +3886,8 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!stop_verify_pending_ || !connected_.load()) return;
-                epoch = *stop_verify_pending_;
-                stop_verify_pending_.reset();
-                if (epoch != stop_verify_epoch_) return;
+                epoch = stop_verify_epoch_;
+                stop_verify_pending_ = false;
             }
             if (stop_verify_hook_) stop_verify_hook_("before_start");  // test seam, no lock held
             stop_verify_slot_.start([this, epoch](util::OperationContext& ctx) { run_stop_verify(ctx, epoch); });
@@ -4002,8 +3918,7 @@ private:
             return connected_.load() && ctx.stop_reason() == util::StopReason::None && stop_verify_epoch_ == epoch;
         };
         bool first_stop_already_sent = true;
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [&] {
+        const auto send_stop = [&] {
             if (std::exchange(first_stop_already_sent, false)) return;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -4021,7 +3936,7 @@ private:
             ALPACA_LOG_WARN("ZWO", "The mount still reports motion after a stop; sending :Q again");
             protocol_.abort_motion();
         };
-        hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
+        const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
             if (stop_verify_hook_) stop_verify_hook_("read_status");  // test seam, no lock held
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -4030,7 +3945,7 @@ private:
             const StatusInfo status = protocol_.get_status();
             return util::MotionStatusReading{!status.stop_or_tracking, clock_.now()};
         };
-        hooks.read_position = [&]() -> std::optional<util::PositionReading> {
+        const auto read_position = [&]() -> std::optional<util::PositionReading> {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!owns_locked()) return std::nullopt;
@@ -4038,6 +3953,7 @@ private:
             const EquatorialCoordinates equatorial = protocol_.get_current_equatorial();
             return util::PositionReading{{equatorial.ra_hours, equatorial.dec_degrees}, clock_.now()};
         };
+        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) ALPACA_LOG_DEBUG("ZWO", "The stop is verified");
         } catch (const AlpacaException& ex) {
@@ -4228,6 +4144,11 @@ private:
     }
 
 public:
+    void set_clock_resync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        clock_resync_slot_.set_spawn_for_testing(std::move(spawn));
+    }
+    void set_time_sampled_hook_for_testing(std::function<void()> hook) { time_sampled_hook_ = std::move(hook); }
+
     void set_clock_resync_hook_for_testing(std::function<void(std::string_view)> hook) {
         clock_resync_hook_ = std::move(hook);
     }
@@ -4360,9 +4281,9 @@ private:
     mutable std::optional<std::chrono::steady_clock::time_point> goto_accepted_at_;
     double goto_bound_ra_ = 0.0;
     double goto_bound_dec_ = 0.0;
-    // #2966: the motion epoch of a stop whose check was asked for and not yet started (request_stop_verify_locked()),
-    // and the epoch a stop check owns; every claim, stop and clear of the stored failure moves it on. Under mutex_.
-    std::optional<std::uint64_t> stop_verify_pending_;
+    // #2966: a pending stop check belongs to the current epoch. Ending the epoch clears the request under the
+    // same mutex. A started worker keeps its captured epoch and checks it before each exchange.
+    bool stop_verify_pending_ = false;
     std::uint64_t stop_verify_epoch_ = 0;
     // A link that dropped while a GOTO or a MoveAxis ran: the next connect stops the mount first (#2396 AB-9).
     mutable bool relink_stop_pending_ = false;
@@ -4453,6 +4374,7 @@ private:
     // open-astro#2419: a host clock change on_host_clock_changed() saw while transition_mutex_ was held (owed), and
     // the connect's untrusted-clock warning (#2480).
     util::HostClockWriteGate host_clock_gate_{"ZWO"};
+    std::function<void()> time_sampled_hook_;                  // after the periodic clock read, without the I/O lock
     std::function<void(std::string_view)> clock_resync_hook_;  // test seam; set before connecting
     std::function<void(std::string_view)> stop_verify_hook_;   // test seam (#2966); set before connecting
     // start_pending_stop_verify() holds it from its epoch check across stop_verify_slot_.start(), so a start with an
@@ -4514,6 +4436,17 @@ void set_initiator_hook_for_testing(TelescopeDriver& driver, std::function<void(
     if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
         zwo->set_initiator_hook_for_testing(std::move(hook));
     }
+}
+
+void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
+                                        std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
+        zwo->set_clock_resync_spawn_for_testing(std::move(spawn));
+    }
+}
+
+void set_time_sampled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) zwo->set_time_sampled_hook_for_testing(std::move(hook));
 }
 
 void set_clock_resync_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook) {

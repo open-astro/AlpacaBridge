@@ -650,3 +650,48 @@ TEST_CASE("ZWO shared open table - A generic unserialised failure on an unlisted
     CHECK(error_code_of([&] { table.with_link(3, y.link, [&] { table.call(3, [] {}); }); }) ==
           AlpacaError::NotConnected);
 }
+
+TEST_CASE("ZWO shared open table - A second open of a held unit with no serial shares it without a serial read",
+          "[zwo][link]") {
+    RawUnits units;
+    units.serial_at = {{3, ""}};  // a unit that reports no serial
+    SharedOpenTable table(units.ops());
+
+    const auto y = table.open(3);
+    const auto x = table.open(3);
+    CHECK(y.serial.empty());
+    CHECK(x.serial.empty());
+    CHECK(x.link == y.link);
+    CHECK(units.opens == 1);
+    CHECK(units.reads == 1);  // only the first open read it: nothing could prove the unit again
+    CHECK(table.open_count(3) == 2);
+    table.close(3, x.link);
+    table.close(3, y.link);
+    CHECK(units.closes == 1);
+}
+
+TEST_CASE("ZWO shared open table - Another unit behind an id an unserialised call holds is refused until it closes",
+          "[zwo][link]") {
+    RawUnits units;
+    units.serial_at = {{3, "EAF-SN-1"}};
+    SharedOpenTable table(units.ops());
+    const auto y = table.open(3);
+
+    int code = 0;
+    table.with_link(3, y.link, [&] {
+        table.call_unserialised(3, [&] {
+            // The unserialised body holds no table lock: a replug behind the id is seen by this open, which retires
+            // the held entry but cannot close it under the running call.
+            units.serial_at[3] = "EAF-SN-2";
+            code = error_code_of([&] { (void)table.open(3); });
+            CHECK(units.closes == 0);
+        });
+    });
+    CHECK(code == AlpacaError::InvalidOperation);
+    CHECK(units.opens == 1);
+    CHECK(units.closes == 1);  // the call's guard closed the retired handle once it returned
+    const auto fresh = table.open(3);
+    CHECK(fresh.serial == "EAF-SN-2");
+    CHECK(fresh.link != y.link);
+    table.close(3, fresh.link);
+}

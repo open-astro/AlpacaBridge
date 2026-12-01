@@ -78,7 +78,7 @@ Runs ConformU against a connected AlpacaBridge device and processes the results:
 - Auto-detects direct contributor vs fork and handles both flows
 - Runs the pre-submission checklist (tests, ConformU, changelog fragment, SUPPORTED-DRIVERS, instruction files, license headers, SDK cleanup)
 - Runs the quick pre-flight (`scripts/ci_preflight.sh`, every gate that needs no build) before pushing; CI runs the build and test gates, and the review waits for them
-- Builds the PR title and a body that follows `.github/PULL_REQUEST_TEMPLATE.md` (thinking path, linked issues, what changed, verification, risks, model used, checklist), then creates the PR via `gh`; the `pr-template` job in `.github/workflows/pr-body.yml` (`scripts/check_pr_template.py`) fails a PR whose body drops a template section or leaves one unfilled
+- Builds the PR title and a body that follows `.github/PULL_REQUEST_TEMPLATE.md` (thinking path, linked issues, what changed, verification, risks, model used), then creates the PR via `gh`; the `pr-template` job in `.github/workflows/pr-body.yml` (`scripts/check_pr_template.py`) fails a PR whose body drops a template section or leaves one unfilled, links no issue with `Fixes`/`Closes`/`Resolves`/`Refs #N` (or the bold labels of an in-PR issue description), or gives no command under Verification
 - Watches for the automated review verdict and batches fixes into single pushes (every push restarts a full fresh review)
 
 ### AGENTS.md — the knowledge base
@@ -208,7 +208,7 @@ The build and test gates are reported `[SKIP]` in that run, because CI runs them
 Line coverage says a line ran; a mutation run says whether a test fails when the line is wrong.
 [Mull](https://github.com/mull-project/mull) mutates one driver's sources, runs the whole test binary
 against each mutant and reports the mutants that no test killed (the survivors). Issue #2959 tried it on
-WeeWX and Astroasis and made it a weekly job. It is not a pull request check.
+WeeWX and Astroasis and made it a weekly job; gphoto and SVBONY followed. It is not a pull request check.
 
 #### The weekly job
 
@@ -266,8 +266,9 @@ survivor on the same line.
    It writes every survivor with an empty `classification` and `reason`. Fill in both for each entry;
    the script refuses an entry without them.
 4. Add a matrix row to `mutation-weekly.yml`: `vendor` (the directory under `AlpacaCore/src/vendors/`
-   and the baseline name), `option` (the `ALPACACORE_ENABLE_` suffix) and `packages` (its extra `-dev`
-   libraries from the Ubuntu archive).
+   and the baseline name), `option` (the `ALPACACORE_ENABLE_` suffix), `packages` (its extra `-dev`
+   libraries from the Ubuntu archive), `mutant_timeout_ms` (Mull's bound for one mutant; above the
+   binary's own run time, which Mull prints as its warm-up run) and `minutes` (the job bound).
 5. Check that the compare passes:
    `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --baseline scripts/mutation_baselines/<vendor>.json`.
 
@@ -310,7 +311,14 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
 - Run the whole test binary, not one tag: catalog and stress cases outside `[weewx]` kill WeeWX
   mutants too. With `[weewx]` alone the trial scored lower (205 killed of 268).
 - Cost on a 12-core x86_64 VM: build about 2 minutes; run about 14 minutes for WeeWX's 268 mutants
-  and about 9 minutes for Astroasis's 212 (one baseline run of the binary is about 25 s).
+  and about 9 minutes for Astroasis's 212 (one baseline run of the binary is about 25 s). SVBONY's
+  binary runs about a minute, so pass `--timeout` above that (the trial used 187800 ms); its 680 mutants
+  took 47 minutes on 20 workers and 166 minutes on 6.
+- SVBONY's SDK is an arm64 static library. On x86_64 the trial linked a stub archive with one empty
+  function per `SVB*` name in `SVBCameraSDK.h` and turned the architecture check in its
+  `CMakeLists.txt` into a message; the tests use the fake SDK, so the stub is never called. Keep both
+  out of the tree. As with gphoto, the wrapper's own cases are in a second binary,
+  `alpacacore_svbony_c_api_tests`, and the baseline lists the wrapper mutants they kill as `misreport`.
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 
@@ -324,6 +332,11 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
       --ld-search-path $D/usr/lib/x86_64-linux-gnu --reporters IDE --reporters Elements \
       --report-dir mull-report --report-name astroasis ./alpacacore_tests
   ```
+- gphoto links the bundled libgphoto2: build it with `scripts/build_bundled_gphoto.sh --destdir <dir>`, pass
+  `-DALPACACORE_GPHOTO_STAGE=<dir>` to cmake and put `<dir>/usr/lib/alpacabridge/libgphoto2/lib` on
+  `LD_LIBRARY_PATH` (the weekly job installs it into the real prefix instead). Its SDK wrapper's own cases are
+  in a second binary, `alpacacore_gphoto_c_api_tests`, which the Mull run of `alpacacore_tests` does not
+  run: the wrapper mutants those cases kill survive in that run, and the baseline lists them as `misreport`.
 
 ## Writing tests
 
@@ -536,7 +549,7 @@ Every update or document issue ends with a `## Changelog` section when the sourc
 
 Each newer version opens one issue, "Update <name> <current> -> <latest>" (`dependencies`, `enhancement`, `P4`); a changed document opens "Upstream document changed: <name> <baseline> -> <upstream>" (`dependencies`, `documentation`, `P4`), which closes once a pull request sets its `baseline` to the upstream value after reviewing the change against the driver. A still newer release retitles that issue with a comment instead of opening a second one, and the issue closes itself on the first run that finds the repository at that version. Closing an update issue by hand means "not this version": the check opens no new issue for it until upstream releases a later version or the repository moves to a different version (for example a `Closes #N` pull request that bumped only part of the way). Closing a broken-source issue by hand means "known": no new copy opens while the source stays unreadable, and once it reads again a later break is reported as usual. An open issue for a dependency that leaves the inventory closes on the next run. If an issue call fails (a missing label, a rate limit), the run still handles the other dependencies, lists the failure and exits non-zero. Each page or API request times out after 30 s and a hashed document after 300 s; a timeout, a refused or dropped connection or a corrupt body is a broken source for that entry, never a crash of the run. Issues are found by their `dependencies` label: removing that label from one makes the next run open a duplicate. A large OSV result lists at most 100 findings per summary issue, so the body stays under GitHub's size limit; the rest open the next day's issue. A source that cannot be read (a page that changed, a repository that moved) opens "Update check broken: <name>" (`dependencies`, `bug`, `P4`), so a broken checker is never mistaken for "no update"; it closes when the source reads again. Each issue keeps its state in a `<!-- dependency-updates: {...} -->` comment in its body, so the workflow never commits. Run `GH_REPO=open-astro/AlpacaBridge python3 scripts/dependency_updates.py --dry-run` to print the table and the issue changes without making them (set `GH_TOKEN`: without one, the GitHub commit and tag lookups run into the unauthenticated rate limit); the `static-checks` CI job runs its `--self-test`.
 
-`.github/workflows/osv-scan.yml` runs daily after the nightly build. It installs the nightly `.deb`'s `Depends` into a `debian:trixie` image with `apt-get satisfy`, so every runtime package is at the exact version a user gets, and scans that image with OSV-Scanner, which reads Debian advisories. (The SBOM is not scanned directly: its runtime versions are those of the build environment, not the versions a user installs, and OSV matches exact installed versions.) The workflow then keeps only what AlpacaBridge can act on: findings in the source packages of the `.deb`'s own runtime dependencies (its `Depends`, mapped to Debian source packages with `dpkg-query` in the scan image), without the C/C++ runtime (glibc, gcc-N: every program links it and no application can replace it) and without anything Debian rates `unimportant`. Only direct dependencies count: a library one of them pulls in (OpenSSL or nghttp2 under libcurl, for example) is outside this scope even though the binary loads it. Of those, a finding goes to Security > Code scanning (category `osv-scanner-nightly-deb`) only when it has a `fixed` version in its Debian trixie entry, or when it is Critical (CVSS 9.0 or more) with no fix, since that may call for dropping the dependency rather than waiting for Debian; an unfixed lower-severity finding is left out until a fix lands (code scanning then closes its alert as fixed, and the same fingerprint reopens it the day Debian ships one). The base trixie system's findings (on the first scan, 255 of 298, none with a trixie fix) never reach code scanning. The full unfiltered result (`osv-all.sarif`, `osv-all.json`) is kept for 14 days as each run's `osv-full-results` artifact. If no SARIF result matches the message format the filter reads, or the JSON names packages by binary rather than Debian source name, the step fails instead of reporting an empty result; the artifact is uploaded before both checks. A finding also opens an issue (`dependencies`, `bug`, `P2`, one per scan, listing every new finding with the version that fixes it) only when it is actionable: CVSS 7.0 or more, a `fixed` version in the advisory's Debian trixie (`Debian:13`) entry, and not rated `unimportant` by Debian. One advisory reported through several binary packages of the same source (glibc as `libc6`, `libc-bin`, ...) is one finding. Lower and unscored findings with a trixie fix stay in code scanning only; unfixed non-Critical findings, `unimportant` ones and the base system's are only in the artifact: the base trixie system alone carries hundreds, and a fix for them reaches users through Debian, not through this project. Summary issues carry an `osv2` marker; the first format (`osv`, #1135, which listed unfixable findings) is ignored. The vendored SDKs have no advisory source and are not covered.
+`.github/workflows/osv-scan.yml` runs daily after the nightly build. It installs the nightly `.deb`'s `Depends` into a `debian:trixie` image with `apt-get satisfy`, so every runtime package is at the exact version a user gets, and scans that image with OSV-Scanner, which reads Debian advisories. (The SBOM is not scanned directly: its runtime versions are those of the build environment, not the versions a user installs, and OSV matches exact installed versions.) The workflow then keeps only what AlpacaBridge can act on: findings in the source packages of the `.deb`'s own runtime dependencies (its `Depends`, mapped to Debian source packages with `dpkg-query` in the scan image), without the C/C++ runtime (glibc, gcc-N: every program links it and no application can replace it) and without anything Debian rates `unimportant`. Only direct dependencies count: a library one of them pulls in (OpenSSL or nghttp2 under libcurl, for example) is outside this scope even though the binary loads it. Of those, a finding goes to Security > Code scanning (category `osv-scanner-nightly-deb`) only when it has a `fixed` version in its Debian trixie entry, or when it is Critical (CVSS 9.0 or more) with no fix, since that may call for dropping the dependency rather than waiting for Debian; an unfixed lower-severity finding is left out until a fix lands (code scanning then closes its alert as fixed, and the same fingerprint reopens it the day Debian ships one). The base trixie system's findings (on the first scan, 255 of 298, none with a trixie fix) never reach code scanning. The full unfiltered result (`osv-all.sarif`, `osv-all.json`) is kept for 7 days as each run's `osv-full-results` artifact. If no SARIF result matches the message format the filter reads, or the JSON names packages by binary rather than Debian source name, the step fails instead of reporting an empty result; the artifact is uploaded before both checks. A finding also opens an issue (`dependencies`, `bug`, `P2`, one per scan, listing every new finding with the version that fixes it) only when it is actionable: CVSS 7.0 or more, a `fixed` version in the advisory's Debian trixie (`Debian:13`) entry, and not rated `unimportant` by Debian. One advisory reported through several binary packages of the same source (glibc as `libc6`, `libc-bin`, ...) is one finding. Lower and unscored findings with a trixie fix stay in code scanning only; unfixed non-Critical findings, `unimportant` ones and the base system's are only in the artifact: the base trixie system alone carries hundreds, and a fix for them reaches users through Debian, not through this project. Summary issues carry an `osv2` marker; the first format (`osv`, #1135, which listed unfixable findings) is ignored. The vendored SDKs have no advisory source and are not covered.
 
 ## Actions cache pruning
 

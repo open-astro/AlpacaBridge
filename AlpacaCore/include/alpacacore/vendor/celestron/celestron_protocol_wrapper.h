@@ -12,6 +12,8 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -33,6 +35,13 @@ struct CelestronPortInfo {
 // Scans /dev/serial/by-id/ for Prolific/FTDI/CP210x USB-serial adapters,
 // probes each with NexStar echo command to identify Celestron mounts.
 std::vector<CelestronPortInfo> enumerate_celestron_ports();
+
+/// Test seam for enumerate_celestron_ports(): @p roots is where the scan looks. A default-constructed
+/// value restores the real paths.
+struct CelestronScanHooks {
+    catalog::AttachedDeviceRoots roots;
+};
+void set_celestron_scan_hooks_for_testing(CelestronScanHooks hooks);
 
 /// The USB descriptor tokens of a Celestron mount adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
@@ -82,7 +91,7 @@ public:
     /// Over TCP the lookup and the connect go through util::connect_tcp() (#2712): they end within 7000 ms,
     /// or within 50 ms of @p cancel being set (the driver's AsyncConnectable::connect_cancel()).
     bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel = nullptr);
-    void disconnect();
+    void disconnect() noexcept;
     bool is_connected() const;
     /// Why the last connect() returned false, written for the operator (a port
     /// another device holds, a failed open); empty when no reason is known.
@@ -95,17 +104,14 @@ public:
     /// 0009 rule 5). Takes only a small text mutex that no exchange holds, so it never waits on the wire.
     std::string link_fault() const;
 
-    std::string send_command(const std::string& command,
-                             bool require_hash_terminator = true,
+    std::string send_command(const std::string& command, bool require_hash_terminator = true,
                              int timeout_ms_override = 0);
-    std::string send_raw_command(const std::string& bytes,
-                                 bool require_hash_terminator = true,
-                                 int timeout_ms_override = 0);
     void send_command_blind(const std::string& command);
 
     std::string get_handset_firmware_version();
     int get_model_id();
     std::string get_model_name();
+    /// Accepts binary or ASCII 0/1. A malformed reply is a driver error.
     bool is_aligned();
     bool is_goto_in_progress();
     void cancel_goto();
@@ -117,22 +123,13 @@ public:
     std::pair<uint32_t, uint32_t> get_ra_dec_raw(bool precise);
     std::pair<uint32_t, uint32_t> get_alt_az_raw(bool precise);
     void goto_ra_dec_raw(uint32_t ra_raw, uint32_t dec_raw, bool precise);
-    void goto_alt_az_raw(uint32_t az_raw, uint32_t alt_raw, bool precise);
     void sync_ra_dec_raw(uint32_t ra_raw, uint32_t dec_raw, bool precise);
-
-    // MC_SEEK_INDEX / MC_AT_INDEX — PEC worm gear index mark (RA axis only).
-    void seek_index(int axis);
-    bool is_at_index(int axis);
 
     // MC_LEVEL_START / MC_LEVEL_DONE — hardware home (both axes).
     // Moves each axis to its physical home/index switch position.
     // Supported on mounts with hardware home switches (CGX, CGX-L, CGE Pro).
     void level_start(int axis);
     bool is_level_done(int axis);
-
-    // Bus probing — GET_VER (0xFE) to any device address.
-    // Returns major.minor firmware version string, or empty string if device absent.
-    std::string get_device_firmware(int device_address);
 
     // Known AUX bus device addresses.
     static constexpr int DEV_RA_MC    = 0x10;
@@ -163,23 +160,12 @@ public:
     // velocity: signed percentage of sidereal rate (-100 to +100).
     // duration_cs: time in centiseconds (10ms units, max 255 = 2550ms).
     void pulse_guide_axis(int axis, int velocity, int duration_cs);
-    bool is_aux_guide_active(int axis);
 
     // Pier side via HC 'p' command. Returns 'W' (west/normal) or 'E' (east/through-the-pole).
     char get_pier_side();
 
     // Autoguide rate (percentage of sidereal).
     void set_autoguide_rate(int axis, double percent);
-    double get_autoguide_rate(int axis);
-
-    // PEC (Periodic Error Correction) — RA axis only.
-    void pec_seek_index();
-    bool pec_at_index();
-    void pec_record_start();
-    void pec_record_stop();
-    bool pec_record_done();
-    void pec_playback(bool enable);
-    int  pec_get_bin();
 
     // Slew completion polling via MC pass-through (per-axis, more granular than 'L').
     bool is_slew_done(int axis);
@@ -215,7 +201,7 @@ public:
 
     /// The hand controller's answer to `J`, read inside set_time_if_alignment_checked()'s exchange.
     struct AlignmentAnswer {
-        bool answered = false;  // false: `J` threw or came back empty, and `error` says why
+        bool answered = false;  // false: `J` threw or answered a byte other than 0 or 1, and `error` says why
         bool aligned = false;   // meaningful only when answered
         std::string error;
     };

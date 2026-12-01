@@ -192,7 +192,7 @@ ensure_pmd() {
   mkdir -p "${cache_dir}"
   zip="${cache_dir}/pmd-dist-${PMD_VER}-bin.zip"
   echo ">> Downloading PMD ${PMD_VER}..." >&2
-  if ! curl -fsSL "https://github.com/pmd/pmd/releases/download/pmd_releases%2F${PMD_VER}/pmd-dist-${PMD_VER}-bin.zip" \
+  if ! curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/pmd/pmd/releases/download/pmd_releases%2F${PMD_VER}/pmd-dist-${PMD_VER}-bin.zip" \
       -o "${zip}"; then
     echo ">> PMD download failed." >&2
     return 1
@@ -243,7 +243,7 @@ ensure_zizmor() {
   tgz="${cache_dir}/zizmor-${ZIZMOR_VER}.tar.gz"
   url="https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VER}/zizmor-aarch64-unknown-linux-gnu.tar.gz"
   echo ">> Downloading zizmor ${ZIZMOR_VER}..." >&2
-  if ! curl -fsSL "${url}" -o "${tgz}"; then
+  if ! curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "${url}" -o "${tgz}"; then
     echo ">> zizmor download failed." >&2
     return 1
   fi

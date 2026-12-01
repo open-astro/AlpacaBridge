@@ -46,10 +46,12 @@
 
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
+#include "driver_rig.h"
 #include "fake_ioptron_ieaf.h"
 #include "fake_ioptron_mount.h"
 #include "fake_mount_server.h"
 #include "fake_pty_write.h"
+#include "telescope_settle_time_stress.h"
 
 using alpacacore::AlpacaDriver;
 
@@ -126,6 +128,7 @@ TEST_CASE("iOptron telescope - concurrent connect/disconnect/slew/pulse stress",
     // The storm reaches the slew dispatch (#1859): a connected driver sends one GOTO, and a Disconnect cancels and
     // joins the next dispatch, still held in its slot, before it returns.
     require_slew_dispatch(*driver, mount, slews);
+    CHECK(alpacacore::test::concurrent_slew_settle_time_reads_are_valid(*driver));
     driver->slew_to_coordinates_async(5.5, 20.0);
     driver->set_connected(false);
     CHECK(slews.running() == 0);
@@ -290,12 +293,9 @@ TEST_CASE("iOptron telescope - AbortSlew during a slew races the stop check",
     mount.ignore_stops(1);
     const int gotos_before = mount.count(":MS1#");
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(7.0, 20.0));
-    // The GOTO is on the wire before the AbortSlew, so the mount runs and the ignored stop needs the check.
-    const auto sent_by = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (mount.count(":MS1#") == gotos_before && std::chrono::steady_clock::now() < sent_by) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    REQUIRE(mount.moving());
+    // The fake records the wire command before publishing motion. Wait for both before aborting.
+    REQUIRE(alpacacore::test::wait_until([&] { return mount.count(":MS1#") > gotos_before && mount.moving(); },
+                                         std::chrono::seconds(5)));
     REQUIRE_NOTHROW(driver->abort_slew());
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
     while (mount.moving() && std::chrono::steady_clock::now() < deadline) {

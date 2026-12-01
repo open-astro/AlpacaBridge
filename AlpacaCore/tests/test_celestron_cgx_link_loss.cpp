@@ -21,6 +21,7 @@
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
+#include <alpacacore/vendor/celestron/celestron_telescope_driver.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -353,8 +354,9 @@ TEST_CASE("Celestron CGX link loss - a cable pulled during a command loses the l
     CHECK(took < kAtOnce);
     rig.check_lost();
     const auto reason = rig.driver->get_link_fault();
-    // The pty reports a pull as a hangup or, when the read wins the race, an end of file: both are the cable.
-    CHECK((reason.find("(hangup)") != std::string::npos || reason.find("(end of file)") != std::string::npos));
+    // A pty master closing during a read can report POLLHUP, EOF or EIO.
+    CHECK((reason.ends_with("(hangup)") || reason.ends_with("(end of file)") ||
+           reason.ends_with("(read: " + alpacacore::util::errno_string(EIO) + ")")));
 
     // The next poll tick ends the poll and stamps the loss once (rule 3).
     cgx::poll_state_now_for_testing(*rig.driver);
@@ -414,8 +416,9 @@ TEST_CASE("Celestron CGX link loss - a cable pulled during the state poll ends t
     CHECK(took < kAtOnce);
     rig.check_lost();
     const auto fault = rig.driver->get_link_fault();
-    // The pty reports a pull as a hangup or, when the read wins the race, an end of file: both are the cable.
-    CHECK((fault.find("(hangup)") != std::string::npos || fault.find("(end of file)") != std::string::npos));
+    // A pty master closing during a read can report POLLHUP, EOF or EIO.
+    CHECK((fault.ends_with("(hangup)") || fault.ends_with("(end of file)") ||
+           fault.ends_with("(read: " + alpacacore::util::errno_string(EIO) + ")")));
     // on_lost ran in that tick: the loss is stamped now, not at the 30 s staleness bound.
     CHECK(cgx::consume_link_lost_at_for_testing(*rig.driver) == polled_at);
     // A Disconnect clears the reason (rule 5).
@@ -509,4 +512,14 @@ TEST_CASE("Celestron CGX link loss - a Connect after a loss during a GoTo stops 
     CHECK(rig.mount->count_command(0x11, 0x24) == 1);
     CHECK(rig.mount->axis_physical_position(0x10) == 0);
     CHECK(rig.mount->axis_physical_position(0x11) == 0);
+}
+
+TEST_CASE("Celestron link loss - each vendor probe declines the other mount protocol",
+          "[celestron][cgx][telescope][link-loss]") {
+    auto handset = cgx::create_celestron_telescope(0, {});
+    auto aux = cgx::create_celestron_cgx_telescope(1, {});
+    CHECK_FALSE(cgx::consume_link_lost_at_for_testing(*handset).has_value());
+    CHECK_FALSE(cgx::poll_status_now_for_testing(*aux));
+    CHECK_FALSE(handset->get_connected());
+    CHECK_FALSE(aux->get_connected());
 }
