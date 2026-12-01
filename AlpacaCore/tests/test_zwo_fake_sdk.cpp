@@ -2160,9 +2160,9 @@ TEST_CASE("ZWO ASI camera - Bayer offsets identify the red pixel for each SDK pa
         int x;
         int y;
     };
-    for (const Pattern pattern : {Pattern{ZWOBayerPattern::RG, 0, 0}, Pattern{ZWOBayerPattern::BG, 1, 1},
-                                  Pattern{ZWOBayerPattern::GR, 1, 0}, Pattern{ZWOBayerPattern::GB, 0, 1},
-                                  Pattern{ZWOBayerPattern::None, 0, 0}}) {
+    for (const Pattern pattern :
+         {Pattern{ZWOBayerPattern::RG, 0, 0}, Pattern{ZWOBayerPattern::BG, 1, 1}, Pattern{ZWOBayerPattern::GR, 1, 0},
+          Pattern{ZWOBayerPattern::GB, 0, 1}, Pattern{ZWOBayerPattern::None, 0, 0}}) {
         CAPTURE(static_cast<int>(pattern.sdk_pattern));
         FakeZWOSDK sdk;
         sdk.camera.is_color = true;
