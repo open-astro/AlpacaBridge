@@ -4436,6 +4436,8 @@ TEST_CASE("iOptron mount wrapper rejects a guide-rate field containing trailing 
     CHECK_THROWS_AS((void)protocol.get_guide_rates(), alpacacore::AlpacaException);
     mount.set_guide_rate_reply("507x#");
     CHECK_THROWS_AS((void)protocol.get_guide_rates(), alpacacore::AlpacaException);
+    mount.set_guide_rate_reply("5070x#");
+    CHECK_THROWS_AS((void)protocol.get_guide_rates(), alpacacore::AlpacaException);
     mount.set_guide_rate_reply("5070#");
     const auto rates = protocol.get_guide_rates();
     CHECK(rates.first == Catch::Approx(0.50));
