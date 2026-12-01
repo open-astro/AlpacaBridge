@@ -219,6 +219,19 @@ TEST_CASE("ZWO mount Auto - failed discovery probes release endpoint reservation
     CHECK(enumerate_zwo_mounts(candidates(server), 150).size() == 1);
 }
 
+TEST_CASE("ZWO mount Auto - a failed identity query write releases the endpoint for fresh discovery",
+          "[zwo][network][auto]") {
+    FakeMountServer server([](const std::string& chunk) { return mount_reply(chunk, "AM5"); });
+    REQUIRE(server.ok());
+    {
+        alpacacore::test::FailedZwoSend fail(":GVP#");
+        CHECK(enumerate_zwo_mounts(candidates(server), 500).empty());
+    }
+    const auto devices = enumerate_zwo_mounts(candidates(server), 500);
+    REQUIRE(devices.size() == 1);
+    CHECK(devices.front().model_name == "AM5");
+}
+
 TEST_CASE("ZWO mount Auto - repeated empty and held-only refusals log at DEBUG", "[zwo][network][auto][issue1619]") {
     using namespace alpacacore::logging;
     std::atomic<int> summaries{0}, warnings{0};
@@ -731,6 +744,21 @@ TEST_CASE("ZWO mount network - a cancel ends an explicit Connect to a mount that
     CHECK_FALSE(connected.get());
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
     CHECK(wrapper.last_connect_error().find("cancelled") != std::string::npos);
+}
+
+TEST_CASE("ZWO mount network - a spent connect budget releases the unused endpoint before opening a socket",
+          "[zwo][network]") {
+    FakeMountServer server([](const std::string& chunk) { return mount_reply(chunk, "AM5"); });
+    REQUIRE(server.ok());
+    const auto info = network_info("127.0.0.1", server.port());
+    ZWOMountProtocolWrapper expired(false, std::nullopt, {}, 0);
+    CHECK_FALSE(expired.connect(info));
+    CHECK(expired.last_connect_error().find("deadline passed before the TCP connect started") != std::string::npos);
+
+    ZWOMountProtocolWrapper next;
+    REQUIRE(next.connect(info));
+    CHECK(next.get_mount_info() == "AM5");
+    CHECK(server.accepted_connections() == 1);
 }
 
 TEST_CASE("ZWO mount network - cancelling pending I/O during lookup avoids opening the endpoint", "[zwo][network]") {

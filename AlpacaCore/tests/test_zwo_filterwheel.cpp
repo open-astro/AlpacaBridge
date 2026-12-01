@@ -240,3 +240,14 @@ TEST_CASE("ZWO EFW Filter Wheel Driver - A wheel opened by id accepts any names 
     CHECK(driver->get_names() == std::vector<std::string>{"L", "R"});
     CHECK(driver->get_focus_offsets() == std::vector<int>{1, 2, 3});
 }
+
+TEST_CASE("ZWO EFW - a position equal to the connected wheel slot count never reaches the SDK",
+          "[zwo][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakeZWOEFWSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_efw_filterwheel(0, sdk.id, sdk);
+    driver->set_connected(true);
+    driver->set_position(sdk.slot_count - 1);
+    REQUIRE(sdk.last_set_position == sdk.slot_count - 1);
+    require_alpaca_error([&] { driver->set_position(sdk.slot_count); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sdk.last_set_position == sdk.slot_count - 1);
+}

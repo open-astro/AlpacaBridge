@@ -58,12 +58,16 @@ struct Rig {
     std::unique_ptr<TelescopeDriver> driver;
     std::list<std::future<void>> calls;  // callers started with call(); finished before the driver is destroyed
 
-    explicit Rig(std::string model = "AM5N") : mount(clock, std::move(model)) {
+    explicit Rig(std::string model = "AM5N", bool configured_site = true) : mount(clock, std::move(model)) {
         alpacacore::vendor::zwo::ConnectionInfo info;
         info.type = alpacacore::vendor::zwo::ConnectionType::Network;
         info.host = "127.0.0.1";
         info.tcp_port = mount.port();
         info.response_timeout_ms = 500;
+        if (!configured_site) {
+            driver = alpacacore::vendor::zwo::create_zwo_telescope(0, info, clock);
+            return;
+        }
         driver = alpacacore::vendor::zwo::create_zwo_telescope_with_site(0, info, -33.856784, 151.215297, 42.0, false,
                                                                          clock);
     }
@@ -1063,6 +1067,47 @@ TEST_CASE("ZWO telescope clock - FindHome publishes completion only when the for
 // mount. Until #1834 this case pinned Slewing true for the rest of the 2 s window after the stop.
 // Falsified by: zwo_telescope_driver.cpp move_axis(): removing the slew_hold_.clear() in the stop branch, so Slewing
 // stays true for 2 s after the jog stops.
+TEST_CASE("ZWO telescope - DestinationSideOfPier uses the sampled direction while the site is unavailable",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig("AM5N", false);
+    rig.mount.override_reply(":GMGE", "e1#");
+    const std::string direction = GENERATE(as<std::string>{}, "E#", "W#", "N#", "e1#");
+    CAPTURE(direction);
+    rig.mount.override_reply(":Gm", direction);
+    rig.connect();
+    rig.advance(250ms);
+    require_alpaca_error([&] { (void)rig.driver->get_site_longitude(); }, AlpacaError::ValueNotSet);
+    if (direction == "e1#") {
+        require_alpaca_error([&] { (void)rig.driver->get_destination_side_of_pier(6.0, 10.0); },
+                             AlpacaError::DriverException);
+    } else {
+        const int side = direction == "E#" ? 1 : direction == "W#" ? 0 : -1;
+        CHECK(rig.driver->get_destination_side_of_pier(6.0, 10.0) == side);
+    }
+}
+
+TEST_CASE("ZWO telescope - GOTO retries the missing mount site and uses only a successful reply",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig("AM5N", false);
+    rig.mount.override_reply(":GMGE", "e1#");
+    rig.connect();
+    require_alpaca_error([&] { (void)rig.driver->get_site_latitude(); }, AlpacaError::ValueNotSet);
+    const bool recovered = GENERATE(false, true);
+    if (recovered) rig.mount.override_reply(":GMGE", "+25*30:00&+061*15:00#");
+    const int reads = rig.mount.count(":GMGE");
+    const int writes = rig.mount.count(":SMGE");
+    rig.driver->slew_to_coordinates_async(6.0, 30.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    CHECK(rig.mount.count(":GMGE") == reads + 1);
+    CHECK(rig.mount.count(":SMGE") == writes + (recovered ? 1 : 0));
+    if (recovered) {
+        CHECK(rig.driver->get_site_latitude() == 25.5);
+        CHECK(rig.driver->get_site_longitude() == -61.25);
+    } else {
+        require_alpaca_error([&] { (void)rig.driver->get_site_longitude(); }, AlpacaError::ValueNotSet);
+    }
+}
+
 TEST_CASE("ZWO telescope clock - a MoveAxis stop ends the jog's 2 s forced window",
           "[zwo][telescope][unit][clock][hold-window]") {
     Rig rig;
@@ -1806,6 +1851,67 @@ TEST_CASE("ZWO telescope clock - a GuideRate the mount does not take fails and r
     CHECK(rig.driver->get_guide_rate().dec / kSiderealDegPerSec == Catch::Approx(0.50).margin(0.005));
 }
 
+TEST_CASE("ZWO telescope - configured optics survive connect and SlewSettleTime reads back in seconds",
+          "[zwo][telescope][unit]") {
+    Rig rig;
+    rig.driver->set_aperture_diameter(0.18);
+    rig.driver->set_focal_length(1.26);
+    rig.connect();
+    CHECK(rig.driver->get_aperture_diameter() == Catch::Approx(0.18));
+    CHECK(rig.driver->get_aperture_area() == Catch::Approx(0.025446900494));
+    CHECK(rig.driver->get_focal_length() == Catch::Approx(1.26));
+    rig.driver->set_slew_settle_time(7);
+    CHECK(rig.driver->get_slew_settle_time() == 7);
+}
+
+TEST_CASE("ZWO telescope - AlignmentMode refuses a status frame without either mount mode flag",
+          "[zwo][telescope][unit]") {
+    Rig rig;
+    rig.mount.override_reply(":GU", "nN#", 100);
+    rig.connect();
+    require_alpaca_error([&] { (void)rig.driver->get_alignment_mode(); }, AlpacaError::DriverException);
+}
+
+TEST_CASE("ZWO telescope - a failed position read after Sync drops the old coordinates until a fresh poll",
+          "[zwo][telescope][unit][clock][sync]") {
+    Rig rig;
+    rig.mount.set_sync_applies(true);
+    rig.connect();
+    REQUIRE(rig.driver->get_right_ascension() == Catch::Approx(12.0));
+    rig.mount.hold_reply(":SMMC");
+    auto& sync = rig.call([&] { rig.driver->sync_to_coordinates(11.75, 44.0); });
+    REQUIRE(rig.mount.wait_until_held(kReal));  // the pre-command position read succeeded
+    rig.mount.override_reply(":GR", "bad#", 1);
+    rig.mount.release();
+    REQUIRE(ready(sync, kReal));
+    REQUIRE_NOTHROW(sync.get());
+    require_alpaca_error([&] { (void)rig.driver->get_right_ascension(); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { (void)rig.driver->get_declination(); }, AlpacaError::DriverException);
+    const int reads = rig.mount.count(":GD");
+    rig.advance_until([&] { return rig.mount.count(":GD") > reads + 1; }, 250ms, 5s);
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(11.75));
+    CHECK(rig.driver->get_declination() == Catch::Approx(44.0));
+}
+
+TEST_CASE("ZWO telescope - a refused Unpark consults park status and leaves AtPark consistent",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.mount.set_park_state(2);
+    rig.connect();
+    REQUIRE(rig.driver->get_at_park());
+    rig.mount.override_reply(":Spu", "0#", 1);
+    const std::string park_reply = GENERATE("0#", "x#", "e2#", "1#", "2#", "3#");
+    CAPTURE(park_reply);
+    rig.mount.override_reply(":Gps", park_reply, 1);
+    if (park_reply == "0#" || park_reply == "x#" || park_reply == "e2#") {
+        REQUIRE_NOTHROW(rig.driver->unpark());
+        CHECK_FALSE(rig.driver->get_at_park());
+    } else {
+        require_alpaca_error([&] { rig.driver->unpark(); }, AlpacaError::InvalidOperation);
+        CHECK(rig.driver->get_at_park());
+    }
+}
+
 // open-astro#2492: Sync takes its offset from a position read after the sync command, not from the poll's sample
 // taken before it. On a mount that applies ":SMMC" to its own coordinates, RA/Dec read the sync position after the
 // next poll instead of the sync correction counted twice.
@@ -1874,6 +1980,21 @@ TEST_CASE("ZWO telescope clock - a slew after Unpark is allowed at once and refu
         require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(6.0, 30.0); },
                              AlpacaError::InvalidWhileParked);
     }
+    SECTION("parked while the next status poll is late") {
+        Rig rig;
+        rig.mount.set_park_state(2);
+        rig.connect();
+        rig.advance(250ms);
+        REQUIRE(rig.driver->get_at_park());
+        rig.mount.hold_reply(":GU");
+        rig.clock.advance(250ms);
+        REQUIRE(rig.mount.wait_until_held(kReal));
+        rig.clock.advance(2100ms);
+        require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(6.0, 30.0); },
+                             AlpacaError::InvalidWhileParked);
+        CHECK(rig.mount.count(":MS") == 0);
+        rig.mount.release();
+    }
 }
 
 // ---- #2895: reply, refusal and argument paths of the driver ----------------------------------------------------
@@ -1890,6 +2011,17 @@ TEST_CASE("ZWO telescope - CommandBool reads 1, T and Y as true and an empty or 
     CHECK_FALSE(rig.driver->command_bool(":GTa", false));
     rig.mount.override_reply(":GTa", "#", 1);
     CHECK_FALSE(rig.driver->command_bool(":GTa", false));
+}
+
+TEST_CASE("ZWO telescope - a firmware refusal of coordinate sync is returned without programming a fallback target",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.override_reply(":SMMC", "e7#", 1);
+    require_alpaca_error([&] { rig.driver->sync_to_coordinates(12.0, 45.0); }, AlpacaError::InvalidOperation);
+    CHECK(rig.mount.count(":SMMC") == 1);
+    CHECK(rig.mount.count(":Sr") == 0);
+    CHECK(rig.mount.count(":CM") == 0);
 }
 
 TEST_CASE("ZWO telescope - AlignmentMode reads AltAz on a mount in alt-az mode", "[zwo][telescope][unit]") {
@@ -1957,4 +2089,148 @@ TEST_CASE("ZWO telescope - the single axis rate range is the MoveAxis maximum on
     CHECK(secondary == primary);
     CHECK(primary == rig.driver->get_axis_rate_ranges(0).front());
     CHECK(tertiary == std::pair<double, double>{0.0, 0.0});
+}
+
+TEST_CASE("ZWO telescope - a west guide pulse crossing zero reports right ascension on the previous hour",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.mount.set_position(0.0, 45.0);
+    rig.connect();
+    rig.advance(250ms);
+    REQUIRE(rig.driver->get_right_ascension() == 0.0);
+    const double expected = 24.0 - rig.driver->get_guide_rate().ra / 15.0;
+    REQUIRE(expected < 24.0);
+    rig.driver->pulse_guide(3, 1000);
+    REQUIRE(rig.mount.wait_for_count(":Mgw", 1, kReal));
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(expected).margin(1e-8));
+    rig.wait_for_blocked_caller();
+    const int pairs = rig.mount.count(":GR");
+    rig.advance(1000ms);
+    REQUIRE(rig.mount.wait_for_count(":GR", pairs + 1, kReal));
+    rig.advance(500ms);
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(expected).margin(1e-8));
+}
+
+TEST_CASE("ZWO telescope - a zero guide rate read from the mount leaves a requested pulse idle",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.mount.override_reply(":Ggr", "0");
+    rig.connect();
+    REQUIRE(rig.driver->get_guide_rate().ra == 0.0);
+    const double ra = rig.driver->get_right_ascension();
+    rig.driver->pulse_guide(2, 1000);
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.driver->get_right_ascension() == ra);
+    rig.advance(1500ms);
+    CHECK(rig.mount.count(":Mg") == 0);
+}
+
+TEST_CASE("ZWO telescope - a repeated time and site refusal reaches the synchronous slew caller",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.reject_goto("e7");
+    auto& slew = rig.call([&] { rig.driver->slew_to_coordinates(6.0, 30.0); });
+    REQUIRE(rig.mount.wait_for_count(":MS", 2, kReal));
+    rig.advance_until([&] { return ready(slew, 2ms); }, 200ms, 5s);
+    REQUIRE(ready(slew, kReal));
+    std::string reason;
+    CHECK(alpacacore::test::error_code_of([&] { slew.get(); }, &reason) == AlpacaError::DriverException);
+    CHECK(reason.find("e7") != std::string::npos);
+    CHECK(rig.mount.count(":MS") == 2);
+}
+
+TEST_CASE("ZWO telescope - a synchronous slew whose dispatch stays pending observes its own deadline",
+          "[zwo][telescope][unit][clock]") {
+    alpacacore::test::Latch latch;
+    Rig rig;
+    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+        if (name == ":Sr") latch.block();
+    });
+    rig.connect();
+    auto& slew = rig.call([&] { rig.driver->slew_to_coordinates(6.0, 30.0); });
+    REQUIRE(latch.wait_entered());
+    rig.wait_for_blocked_caller();  // the synchronous 200 ms wait is armed alongside the paused poll
+    rig.clock.advance(15min + 5s);
+    const bool returned = ready(slew, 1000ms);
+    latch.release();
+    REQUIRE(returned);
+    std::string reason;
+    CHECK(alpacacore::test::error_code_of([&] { slew.get(); }, &reason) == AlpacaError::DriverException);
+    CHECK(reason == "Slew operation timed out");
+}
+
+TEST_CASE("ZWO telescope - a westward Sync on a mount that keeps raw coordinates carries across zero RA",
+          "[zwo][telescope][unit][clock][sync]") {
+    Rig rig;
+    rig.mount.set_sync_applies(false);
+    rig.mount.set_position(0.05, 45.0);
+    rig.connect();
+    rig.driver->sync_to_coordinates(23.95, 45.0);
+    CHECK(rig.mount.ra_hours() == Catch::Approx(0.05).margin(1e-3));
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(23.95).margin(1e-3));
+}
+
+TEST_CASE("ZWO telescope - a failed tracking restore after a manual stop warns and leaves the axis stopped",
+          "[zwo][telescope][unit][clock]") {
+    using alpacacore::logging::LogLevel;
+    std::string warning;
+    alpacacore::test::CaseLogSink sink(LogLevel::Warn, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Warn && message.starts_with("Unable to restore tracking state after MoveAxis stop")) {
+            warning = message;
+        }
+    });
+    Rig rig;
+    rig.mount.set_tracking(true);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    rig.mount.set_tracking(false);
+    rig.advance(2500ms);  // a mandatory sample now shows tracking off
+    rig.mount.override_reply(":Te", "e2#", 1);
+    rig.driver->move_axis(0, 0.0);
+    CHECK_FALSE(rig.mount.jogging());
+    CHECK_FALSE(rig.mount.tracking());
+    CHECK(warning.find("e2") != std::string::npos);
+}
+
+TEST_CASE("ZWO telescope - the last jogging axis restores tracking learned after its own start",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.mount.override_reply(":GU", "e2#");
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);  // no tracking sample was available when RA began
+    rig.mount.override_reply(":GU", "", 0);
+    rig.driver->set_tracking(true);
+    rig.driver->move_axis(1, 1.0);
+    rig.driver->move_axis(1, 0.0);
+    REQUIRE(rig.mount.jogging_axes() == 1);
+
+    rig.mount.set_tracking(false);
+    rig.advance(2500ms);
+    REQUIRE_FALSE(rig.driver->get_tracking());
+    const int enables = rig.mount.count(":Te");
+    rig.driver->move_axis(0, 0.0);
+    CHECK(rig.mount.count(":Te") == enables + 1);
+    CHECK(rig.mount.tracking());
+    CHECK_FALSE(rig.mount.jogging());
+}
+
+TEST_CASE("ZWO telescope - a guide read from before the next pulse cannot publish a new declination",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.mount.set_position(12.0, 45.0);
+    rig.connect();
+    REQUIRE(rig.driver->get_declination() == Catch::Approx(45.0));
+    rig.driver->pulse_guide(2, 250);
+    REQUIRE(rig.mount.wait_for_count(":Mg", 1, kReal));
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));
+    rig.mount.set_position(12.0, 5.0);
+    rig.mount.hold_reply(":GD");
+    rig.clock.advance(250ms);
+    REQUIRE(rig.mount.wait_until_held(kReal));
+    rig.driver->pulse_guide(2, 1000);
+    rig.mount.release();
+    REQUIRE(rig.mount.wait_for_count(":Mg", 2, kReal));
+    CHECK(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.driver->get_declination() == Catch::Approx(45.0));
 }
