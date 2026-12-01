@@ -114,6 +114,7 @@ class ParkBodyThread {
 public:
     void install(alpacacore::TelescopeDriver& driver) {
         alpacacore::vendor::synscan::set_slew_spawn_for_testing(driver, [this](std::function<void()> body) {
+            ended_.store(false);
             std::thread thread([this, body = std::move(body)] {
                 body();
                 ended_.store(true);
@@ -126,6 +127,18 @@ public:
     // Whether the body is parked on the clock, or has ended, within 5 s of real time.
     bool parked(alpacacore::test::FakeTaskClock& clock) const {
         return ended_.load() || clock.wait_for_waiter_thread(id_.load(), std::chrono::seconds(5));
+    }
+
+    // A paused status poll still waits on the clock. Step only while Park itself is waiting, so a real socket
+    // timeout does not advance the mount's virtual time or age its last status frame.
+    bool finish(alpacacore::test::FakeTaskClock& clock) const {
+        return wait_until([&] {
+            if (clock.wait_for_waiter_thread(id_.load(), 10ms)) {
+                clock.advance(100ms);
+                clock.wait_for_woken_settled(100ms);
+            }
+            return ended_.load();
+        });
     }
 
     bool on_body_thread() const { return std::this_thread::get_id() == id_.load(); }
@@ -426,43 +439,50 @@ TEST_CASE("SynScan async - Park survives dropped status replies below the thresh
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread body;
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
         std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    body.install(*driver);
     driver->park();
     REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
     st->drop_slew_status.store(2);
-    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
+    REQUIRE(body.finish(clock));
+    CHECK(driver->get_at_park());
     CHECK(st->drop_slew_status.load() == 0);  // both drops were consumed by Park polls
     driver->set_connected(false);
 }
 
 TEST_CASE("SynScan async - Park failure count resets on a good status reply", "[synscan][telescope][async]") {
     alpacacore::test::FakeTaskClock clock;
+    std::atomic<int> status_reads{0};
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread body;
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
         std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    body.install(*driver);
+    // Only Park reads L now. Choose each answer on the server thread, before the fake consumes this command.
+    // The third reply reports still moving. The fourth and fifth disappear; the sixth reports the landing.
+    {
+        std::lock_guard<std::mutex> lock(st->before_reply_mutex);
+        st->before_reply = [state = st.get(), &status_reads](const std::string& command) {
+            if (command != "L" || !state->goto_seen.load()) return;
+            const int read = ++status_reads;
+            state->drop_slew_status = read == 1 || read == 2 || read == 4 || read == 5 ? 1 : 0;
+            state->goto_never_ends = read == 3;
+        };
+    }
     driver->park();
-    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
-    st->goto_never_ends.store(true);
-    st->drop_slew_status.store(2);
-    REQUIRE(advance_until(clock, [&] { return st->drop_slew_status.load() == 0; }));
-    // A good reply that still reports the slew in progress: the failure count must go back to zero here.
-    const int polls_after_drops = st->slew_status_polls.load();
-    REQUIRE(advance_until(clock, [&] { return st->slew_status_polls.load() > polls_after_drops; }));
-    REQUIRE_FALSE(driver->get_at_park());
-    st->drop_slew_status.store(2);
-    const int polls_before_second_drops = st->slew_status_polls.load();
-    REQUIRE(advance_until(clock, [&] { return st->drop_slew_status.load() == 0; }));
-    CHECK(st->slew_status_polls.load() >= polls_before_second_drops + 2);
-    // Two failures on each side of the good reply: four in all, never three in a row.
-    st->goto_never_ends.store(false);
-    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
+    REQUIRE(body.finish(clock));
+    CHECK(status_reads.load() >= 6);
+    CHECK(driver->get_at_park());
     driver->set_connected(false);
 }
 
@@ -471,39 +491,27 @@ TEST_CASE("SynScan async - a new Park starts its failure count at zero", "[synsc
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread body;
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
         std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    body.install(*driver);
     driver->park();
     REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
-    st->drop_slew_status.store(1000);
-    bool park_failed = false;
-    REQUIRE(advance_until(clock, [&] {
-        try {
-            return !driver->get_slewing();
-        } catch (const alpacacore::AlpacaException& ex) {
-            // The poll's fault may precede the park body's own error; the failure is the stored one.
-            if (std::string(ex.what()).find("communications compromised") != std::string::npos) return false;
-            park_failed = true;
-            return true;
-        }
-    }));
-    REQUIRE(park_failed);
+    st->drop_slew_status.store(3);
+    REQUIRE(body.finish(clock));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->get_slewing(); },
+                                           alpacacore::AlpacaError::DriverException);
     st->drop_slew_status.store(0);
     st->goto_seen.store(false);
     // The second Park meets one dropped reply; a count left at three would fail it at once.
     driver->park();
     REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
     st->drop_slew_status.store(1);
-    // The first Park's fault stays latched until a poll is answered, and AtPark refuses meanwhile.
-    REQUIRE(advance_until(clock, [&] {
-        try {
-            return driver->get_at_park();
-        } catch (const alpacacore::AlpacaException&) {
-            return false;
-        }
-    }));
+    REQUIRE(body.finish(clock));
+    CHECK(driver->get_at_park());
     driver->set_connected(false);
 }
 
@@ -512,28 +520,21 @@ TEST_CASE("SynScan async - Park fails after three consecutive dropped status rep
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread body;
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
         std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
-    // The dropped-reply count below is the park body's own status polls: the status poll's `L` reads would consume
-    // drops too.
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    body.install(*driver);
     driver->park();
     REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
     // Exactly three: the stop after the failure is verified (#2412), and its reads must answer.
     st->drop_slew_status.store(3);
     // The failed Park surfaces on the next Slewing read as its stored error.
-    bool park_failed = false;
-    REQUIRE(advance_until(clock, [&] {
-        try {
-            return !driver->get_slewing();
-        } catch (const alpacacore::AlpacaException&) {
-            park_failed = true;
-            return true;
-        }
-    }));
-    CHECK(park_failed);
+    REQUIRE(body.finish(clock));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->get_slewing(); },
+                                           alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(driver->get_at_park());
     CHECK(st->drop_slew_status.load() == 0);  // three dropped polls failed it
     driver->set_connected(false);
