@@ -2007,6 +2007,23 @@ std::string first_command(PtyIoptronMount& mount) {
 
 }  // namespace
 
+TEST_CASE("iOptron refuses a status exchange without the operation lock before writing to the mount",
+          "[ioptron][telescope][unit][fake][lock-gate]") {
+    FakeTaskClock clock;
+    PtyIoptronMount mount;
+    auto driver = link_driver(serial_endpoint(mount.slave_path()), clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const auto status_reads = mount.model().count(":GLS#");
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { io::read_status_without_operation_lock_for_testing(*driver); },
+                                          &message) == AlpacaError::DriverException);
+    CHECK(message.find("without the operation lock") != std::string::npos);
+    CHECK(mount.model().count(":GLS#") == status_reads);
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron teardown releases the mount and warns when its disconnect notification throws",
           "[ioptron][telescope][unit][fake][disconnect]") {
     FakeTaskClock clock;

@@ -4719,6 +4719,8 @@ public:
     }
 
     void set_state_poll_paused_for_testing(bool paused) { polled_.pause_for_testing(paused); }
+    void read_status_without_operation_lock_for_testing() const { (void)wire().get_status(); }
+
     void poll_state_now_for_testing() { polled_.poll_now_for_testing(); }
     void set_clock_sync_hook_for_testing(std::function<void()> hook) { clock_sync_test_hook_ = std::move(hook); }
     void set_clock_sync_utc_hook_for_testing(std::function<void(bool)> hook) { clock_sync_utc_hook_ = std::move(hook); }
@@ -5376,6 +5378,10 @@ void set_state_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_state_poll_paused_for_testing(paused);
     }
+}
+
+void read_status_without_operation_lock_for_testing(TelescopeDriver& driver) {
+    dynamic_cast<iOptronTelescopeDriver&>(driver).read_status_without_operation_lock_for_testing();
 }
 
 void poll_state_now_for_testing(TelescopeDriver& driver) {

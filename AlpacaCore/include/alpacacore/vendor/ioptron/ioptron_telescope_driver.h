@@ -148,6 +148,9 @@ void set_clock_sync_spawn_for_testing(TelescopeDriver& driver, std::function<std
 /// Set the status poll thread factory on a disconnected iOptron telescope.
 void set_state_poll_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 
+/// Probe the operation-lock guard of an iOptron telescope with a read-only status request (decision 0016).
+void read_status_without_operation_lock_for_testing(TelescopeDriver& driver);
+
 /// Test seam (decision 0010, #2491): one full poll tick on the calling thread, paused or not, with the effects it
 /// applies. A driver not from the factories is ignored.
 void poll_state_now_for_testing(TelescopeDriver& driver);
