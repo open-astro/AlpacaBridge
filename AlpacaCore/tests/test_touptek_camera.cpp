@@ -1963,3 +1963,138 @@ TEST_CASE("ToupTek Camera Driver - a camera that lists no bins has MaxBinX 1", "
     CHECK(driver->get_max_bin_x() == 1);
     CHECK(driver->get_max_bin_y() == 1);
 }
+
+// Falsified by: touptek_camera_driver.cpp:805 `offset < 0` becomes `<=` (Offset 0 is InvalidValue) or `offset > max`
+// becomes `>=` (OffsetMax is InvalidValue).
+TEST_CASE("ToupTek Camera Driver - Offset accepts both ends of its range", "[touptek][camera][unit]") {
+    auto fake = make_fake_camera();
+    fake.cameras[0].supports_blacklevel = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->set_offset(0);
+    CHECK(driver->get_offset() == 0);
+    const int max = driver->get_offset_max();
+    driver->set_offset(max);
+    CHECK(driver->get_offset() == max);
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp:877 the HFW register read replaced with true (Normal reads back as High
+// Full Well); :882 the mode search starts at 1 (mode 0 is reported through the unmatched-register warning).
+TEST_CASE("ToupTek Camera Driver - a High Full Well only camera reads Normal back after leaving High Full Well",
+          "[touptek][camera][unit]") {
+    auto fake = make_fake_camera();
+    fake.cameras[0].supports_high_fullwell = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    LogCapture capture(alpacacore::logging::LogLevel::Warn, "ToupTek");
+    driver->set_readout_mode(1);
+    CHECK(driver->get_readout_mode() == 1);
+    driver->set_readout_mode(0);
+    CHECK(driver->get_readout_mode() == 0);
+    CHECK_FALSE(capture.has("match no enumerated mode"));
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp:1019 `duration > kDefaultMaxPulseGuideMs` becomes `>=` (the maximum is
+// InvalidValue); :1025 direction 0 sends South; :1026 direction 1 sends North.
+TEST_CASE("ToupTek Camera Driver - PulseGuide sends North and South and accepts the maximum duration",
+          "[touptek][camera][unit][taskclock]") {
+    using alpacacore::vendor::touptek::ToupGuideDirection;
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera(true);
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    driver->pulse_guide(0, alpacacore::kDefaultMaxPulseGuideMs);
+    CHECK(fake.last_guide_direction == ToupGuideDirection::North);
+    driver->pulse_guide(1, 100);
+    CHECK(fake.last_guide_direction == ToupGuideDirection::South);
+    CHECK(fake.call_count("pulse_guide") == 2);
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp:1093 `tec_voltage_max_valid_ = true` assigned 0 (every thermal poll re-reads
+// the TEC voltage maximum).
+TEST_CASE("ToupTek Camera Driver - the TEC voltage maximum is read once per connection",
+          "[touptek][camera][unit][taskclock][cooler]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    REQUIRE(wait_until([&] { return fake.call_count("get_tec_voltage_deciV") >= 1; }));
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    const int primed = fake.call_count("get_tec_voltage_deciV");
+    clock.advance(1000ms);
+    REQUIRE(clock.wait_for_woken_settled(5s));
+    REQUIRE(fake.call_count("get_tec_voltage_deciV") == primed + 1);
+    CHECK(fake.call_count("get_tec_voltage_max_deciV") == 1);
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp:1188 the busy-body stop's `roi_dirty_ = true` assigned 0 (the restarted
+// stream gets no ROI write).
+TEST_CASE("ToupTek Camera Driver - the StartExposure that stops a body the watchdog left sends the ROI again",
+          "[touptek][camera][unit][capture-session][taskclock]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.deliver_frame = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    fake.hold_next_wait_image();
+    driver->start_exposure(1.0, true);
+    REQUIRE(fake.wait_for_held_image(5s));
+    clock.advance(16s);  // past 1 s + the 15 s margin
+    REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    REQUIRE(fake.call_count("put_roi") == 0);
+
+    driver->start_exposure(0.01, true);
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+    CHECK(fake.call_count("put_roi") == 1);
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp:1195 the 16-bit pull assigned true or `bit_depth_max > 8` becomes `>=` (an
+// 8-bit camera's frame is read as 16-bit pixel pairs).
+TEST_CASE("ToupTek Camera Driver - an 8-bit camera's frame is read one byte per pixel", "[touptek][camera][unit]") {
+    auto fake = make_fake_camera();
+    fake.cameras[0].bit_depth_max = 8;
+    fake.raw_format = {0x59595959, 8};
+    fake.deliver_frame = true;
+    fake.frame_bytes = {1, 2, 3, 4};
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->set_num_x(2);
+    driver->set_num_y(2);
+    driver->start_exposure(0.01, true);
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+    CHECK(driver->get_image_array().data == std::vector<std::int32_t>{1, 2, 3, 4});
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp:1197 or :1198 the StartX or StartY snapshot assigned 42, or :1232 the ROI x
+// origin initialised to 42 (the ROI write misses the sub-frame origin); :1202 the ROI dirty snapshot assigned true
+// (an unchanged sub-frame is written again).
+TEST_CASE("ToupTek Camera Driver - a sub-frame ROI is written once at its StartX and StartY",
+          "[touptek][camera][unit]") {
+    auto fake = make_fake_camera();
+    fake.deliver_frame = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->set_num_x(100);
+    driver->set_num_y(100);
+    driver->set_start_x(10);
+    driver->set_start_y(20);
+    driver->start_exposure(0.01, true);
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+    const auto roi = fake.last_roi();
+    CHECK(roi.start_x == 10U);
+    CHECK(roi.start_y == 20U);
+    CHECK(roi.width == 100U);
+    CHECK(roi.height == 100U);
+    CHECK(fake.call_count("put_roi") == 1);
+
+    driver->start_exposure(0.01, true);
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+    CHECK(fake.call_count("put_roi") == 1);
+    driver->set_connected(false);
+}
