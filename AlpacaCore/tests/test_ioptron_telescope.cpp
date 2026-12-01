@@ -5718,6 +5718,49 @@ TEST_CASE("iOptron motion bound - a slew-bound stop of an equatorial GOTO leaves
     driver->set_connected(false);
 }
 
+TEST_CASE("iOptron keeps a verified deadline stop and its failed Tracking restore visible to the client",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    mount.set_goto_tracks_off(true);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+    driver->set_tracking(true);
+    std::string expected_bound;
+    std::string stop_command;
+    std::chrono::seconds budget{};
+    SECTION("the equatorial GOTO bound") {
+        driver->slew_to_coordinates_async(12.0, 20.0);
+        REQUIRE(wait_for_goto_dispatch(mount));
+        expected_bound = "did not end within 77 s";
+        stop_command = ":Q#";
+        budget = std::chrono::seconds(77);
+    }
+    SECTION("the primary axis manual motion cap") {
+        driver->move_axis(0, driver->get_axis_rate_range(0).second);
+        expected_bound = "MoveAxis ran for 60 s";
+        stop_command = ":qR#";
+        budget = std::chrono::seconds(60);
+    }
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    const int tracking_writes = mount.count(":ST1#");
+    alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command == ":ST1#"; });
+    fault.arm();
+    clock.advance(budget);
+    REQUIRE(wait_until([&] { return mount.count(stop_command) == 1; }));
+    REQUIRE(advance_verify_until(clock, [&] { return contains(slewing_failure(*driver), "Tracking could not be restored"); }));
+    CHECK(contains(slewing_failure(*driver), expected_bound));
+    CHECK(fault.failed() == 1);
+    CHECK(mount.count(":ST1#") == tracking_writes);
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
 // Ara trusts AtHome after a FindHome it sent only when FindHome is a real sensor search. On the HAE29C EQ (0036) it
 // is the :MSH# zero sensor search (#2420); every other iOptron model's :MH# slews to the stored home.
 TEST_CASE("iOptron Telescope Driver - findhomeissensorsearch is true only on the HAE29C",
