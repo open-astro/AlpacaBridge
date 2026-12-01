@@ -5974,6 +5974,34 @@ std::function<bool(const std::string&)> starts_with(std::string prefix) {
 
 }  // namespace
 
+TEST_CASE("iOptron zero search stops when the second start cannot reach a healthy mount",
+          "[ioptron][telescope][unit][fake][send-fault]") {
+    FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(7);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    io::set_state_poll_paused_for_testing(*driver, true);
+    age_past_connect_grace(clock);
+    driver->find_home();
+    REQUIRE(mount.count(":MSH#") == 1);
+    mount.set_system_status(0);
+    advance_polling(clock, std::chrono::milliseconds(5100));
+    IoptronSendFault fault(EHOSTUNREACH, starts_with(":MSH#"));
+    fault.arm();
+    io::poll_state_now_for_testing(*driver);
+    fault.disarm();
+    REQUIRE(fault.failed() == 1);
+    CHECK(mount.count(":MSH#") == 1);
+    CHECK(mount.count(":Q#") == 1);
+    const std::string failure = slewing_failure(*driver);
+    CHECK(contains(failure, "sending :MSH# again failed"));
+    CHECK(contains(failure, "the mount was stopped"));
+    CHECK_FALSE(driver->get_at_home());
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron zero search reports a failed status read at its bound and the outcome of its stop",
           "[ioptron][telescope][unit][fake][send-fault]") {
     const bool refuse_stop = GENERATE(false, true);
