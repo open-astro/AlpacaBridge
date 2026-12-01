@@ -2146,11 +2146,10 @@ public:
         refuse_while_goto_running_locked(who);
         // The #2406 Decisions (2026-11-24): an OnStep mount has no reference at power-up, so the first sync
         // after each Connect sets it and is not bounded. Every later one may move the pointing by
-        // util::kMaxSyncOffsetDegrees at most, from the position the frame holds.
+        // max_sync_offset_degrees() at most, from the position the frame holds.
         if (synced_this_session_) {
             const Position current = served_position_locked();
-            util::check_sync_bound(who, {current.ra_hours, current.dec_degrees}, {ra, dec},
-                                   util::kMaxSyncOffsetDegrees);
+            util::check_sync_bound(who, {current.ra_hours, current.dec_degrees}, {ra, dec}, max_sync_offset_degrees());
         }
         const Wire protocol = wire();
         // Use the mount's own sync command — do NOT maintain a driver-level
@@ -2258,7 +2257,7 @@ public:
             // the operation lock this call holds and checks its stop reason there. A move command that threw never
             // gets here, and leaves the cap that was running.
             move_axis_cap_[axis].cancel();
-            move_axis_cap_window_[axis].arm(clock_.now(), util::kMaxMoveAxisDuration);
+            move_axis_cap_window_[axis].arm(clock_.now(), move_axis_time_limit());
             // Decision 0006 rule 3: supersede the running re-send under mutex_
             // before this move's flags change; start() below replaces it. Only
             // once the move went out: a failed send must leave the other
@@ -2996,8 +2995,8 @@ private:
             [this, axis, window](util::OperationContext& ctx) { run_move_axis_cap(axis, window, ctx); });
     }
 
-    static std::string move_axis_cap_ran_text(int axis) {
-        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(util::kMaxMoveAxisDuration).count();
+    std::string move_axis_cap_ran_text(int axis) {
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count();
         return "MoveAxis on axis " + std::to_string(axis) + " ran " + std::to_string(seconds) +
                " s, the longest allowed";
     }

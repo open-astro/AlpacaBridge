@@ -1649,8 +1649,8 @@ public:
         }
     }
 
-    static std::string move_axis_cap_ran_text(int axis) {
-        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(util::kMaxMoveAxisDuration).count();
+    std::string move_axis_cap_ran_text(int axis) {
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count();
         return "MoveAxis on axis " + std::to_string(axis) + " ran " + std::to_string(seconds) +
                " s with no new MoveAxis";
     }
@@ -2479,7 +2479,7 @@ public:
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         std::unique_lock<std::mutex> lock(mutex_);
         util::check_sync_state(kCommandLimits, GateChecks{*this, "SyncToCoordinates"});
-        // #2409: a Sync that would move the pointing more than util::kMaxSyncOffsetDegrees from where the mount reports
+        // #2409: a Sync that would move the pointing more than max_sync_offset_degrees() from where the mount reports
         // it is refused before anything is sent. Exception (the #2409 Decisions (2026-11-24)): a mount with no
         // reference (no hand controller, so arbitrary motor counts, or a hand controller that reports itself unaligned)
         // cannot slew until a Sync opens check_slew_safety(), so its first Sync of the session sets the reference and
@@ -2499,7 +2499,7 @@ public:
             const auto [current_ra, current_dec] = measure_equatorial(lock);
             check_connected();
             util::check_sync_bound("SyncToCoordinates", {current_ra, current_dec}, {ra, dec},
-                                   util::kMaxSyncOffsetDegrees);
+                                   max_sync_offset_degrees());
         }
         const bool hc = hc_available_;
         const bool precise = use_precise_commands_;
@@ -2673,7 +2673,7 @@ public:
             at_home_ = false;
         }
         if (moving) {
-            cap_window.arm(clock_.now(), util::kMaxMoveAxisDuration);
+            cap_window.arm(clock_.now(), move_axis_time_limit());
         }
         if (!stop_goto) {  // the stops above already sent rate 0 to both axes
             try {

@@ -1447,7 +1447,7 @@ public:
     void move_axis(int axis, double rate) override {
         const std::optional<util::HoldWindow> cap = move_axis_under_lock(axis, rate);
         // Issue #2396 (AB-9), #2651: every MoveAxis with a non-zero rate restarts the cap of its own axis
-        // (util::kMaxMoveAxisDuration), once the locks are released (decision 0006 rule 4).
+        // (move_axis_time_limit()), once the locks are released (decision 0006 rule 4).
         if (cap) start_move_axis_cap(axis, *cap);
     }
 
@@ -1535,7 +1535,7 @@ public:
                 tracking_state_before_move_ = known_status_locked().value_or(MountStatus{}).is_tracking;
             }
             cap.emplace();
-            cap->arm(clock_.now(), util::kMaxMoveAxisDuration);
+            cap->arm(clock_.now(), move_axis_time_limit());
         }
         // open-astro#575: a fresh initiator is a clean start -- a client
         // that jogs an axis after a failed GOTO must not be told the OLD
@@ -2301,13 +2301,13 @@ public:
     }
 
     // Issue #2764: a Sync may move the reported pointing (the mount's position plus the current offset, as the
-    // getters serve it) by util::kMaxSyncOffsetDegrees at most, else InvalidValue. The mount keeps its reference
+    // getters serve it) by max_sync_offset_degrees() at most, else InvalidValue. The mount keeps its reference
     // across power-ups, so the first Sync of a session is bounded too.
     void check_sync_bound_locked(const char* label, const Position& mount, double ra, double dec) const {
         util::check_sync_bound(label,
                                {util::wrap_hours(mount.ra_hours + sync_offset_ra_hours_),
                                 std::clamp(mount.dec_degrees + sync_offset_dec_degrees_, -90.0, 90.0)},
-                               {ra, dec}, util::kMaxSyncOffsetDegrees);
+                               {ra, dec}, max_sync_offset_degrees());
     }
 
     // Issue #2995: the Dec a GOTO sends is the target less the Sync offset. One past a pole is refused before any wire
@@ -3800,8 +3800,10 @@ private:
         }
     }
 
-    static std::string move_axis_cap_prefix() {
-        return "MoveAxis ran for " + std::to_string(util::kMaxMoveAxisDuration.count()) + " s with no new MoveAxis";
+    std::string move_axis_cap_prefix() {
+        return "MoveAxis ran for " +
+               std::to_string(std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count()) +
+               " s with no new MoveAxis";
     }
 
     // Issue #2770: the body also checks the jog's altitude every kJogFloorCheckInterval. The firmware's :GAL# limit

@@ -1584,7 +1584,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             manual_axis_slewing_[axis] = true;
             // #2408, #2651: each non-zero MoveAxis restarts the dead-man, from the command's return.
-            cap_window.arm(clock_.now(), util::kMaxMoveAxisDuration);
+            cap_window.arm(clock_.now(), move_axis_time_limit());
             if (tracking_before_move.has_value()) {
                 manual_axis_tracking_restore_[axis] = tracking_before_move;
             }
@@ -1610,9 +1610,9 @@ public:
     // while it is neither cancelled nor superseded (a renewal, a stop, a slew, Park, FindHome, AbortSlew or a
     // disconnect ends it, in end_pulses()), and it takes no initiator_mutex_ (decision 0006).
 
-    static std::string move_axis_cap_ran_text(int axis) {
+    std::string move_axis_cap_ran_text(int axis) {
         return "MoveAxis on axis " + std::to_string(axis) + " ran " +
-               std::to_string(std::chrono::duration_cast<std::chrono::seconds>(util::kMaxMoveAxisDuration).count()) +
+               std::to_string(std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count()) +
                " s with no new MoveAxis";
     }
 
@@ -2533,7 +2533,7 @@ public:
             reported = {before.ra_hours + ra_offset_hours_,
                         std::clamp(before.dec_degrees + dec_offset_deg_, -90.0, 90.0)};
         }
-        util::check_sync_bound(operation, reported, {target_ra, target_dec}, util::kMaxSyncOffsetDegrees);
+        util::check_sync_bound(operation, reported, {target_ra, target_dec}, max_sync_offset_degrees());
         // A pending setup/retry must not consume the target registers replaced by Sync.
         // This clears setup ownership/errors, not an accepted physical slew; moving-response recovery below stops it.
         fence_goto();

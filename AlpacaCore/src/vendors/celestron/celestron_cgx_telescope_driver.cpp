@@ -2110,7 +2110,7 @@ void CelestronCgxTelescopeDriver::sync_to_coordinates(double ra, double dec) {
     // Tracking and the labels stay as they were (decision 0011). The served frame is at most a poll period old.
     const CgxSkyPosition served = served_sky_position_locked();
     util::check_sync_bound("SyncToCoordinates", {served.right_ascension_hours, served.declination_degrees}, {ra, dec},
-                           util::kMaxSyncOffsetDegrees);
+                           max_sync_offset_degrees());
     const bool restore_tracking = tracking_;
     bool reference_write_started = false;
     try {

@@ -8462,6 +8462,43 @@ TEST_CASE("SkyWatcher async - a MoveAxis with no new call is stopped after 60 s"
     driver->set_connected(false);
 }
 
+// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
+TEST_CASE("SkyWatcher async - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s",
+          "[skywatcher][async][moveaxis][goto-safety][motion-limits]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_move_axis_time_limit(std::chrono::seconds(20));
+    const auto poll_steps = [&](int seconds) {
+        for (int i = 0; i < seconds; ++i) {
+            if (!clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous)) return false;
+            clock.advance(std::chrono::seconds(1));
+            if (!clock.wait_for_woken_settled(kRendezvous)) return false;
+        }
+        return true;
+    };
+    driver->move_axis(1, 1.0);  // Dec jog
+    REQUIRE(mount.axis_running(2));
+    REQUIRE(poll_steps(19));
+    CHECK(mount.axis_running(2));
+    CHECK(driver->get_slewing());
+    for (int i = 0; i < 24; ++i) {
+        REQUIRE(clock.wait_for_waiters(kPollerWaiter, kRendezvous));
+        clock.advance(std::chrono::milliseconds(250));
+        REQUIRE(clock.wait_for_woken_settled(kRendezvous));
+    }
+    CHECK_FALSE(mount.axis_running(2));
+    std::string message;
+    try {
+        (void)driver->get_slewing();
+    } catch (const alpacacore::AlpacaException& e) {
+        message = e.what();
+    }
+    CHECK(message.find("MoveAxis ran for 20 s with no new MoveAxis call") != std::string::npos);
+    driver->set_connected(false);
+}
+
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("SkyWatcher async - a MoveAxis cap stop ends that MoveAxis in the lease book",
