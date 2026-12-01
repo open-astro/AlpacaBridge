@@ -304,6 +304,25 @@ TEST_CASE("ZWO host clock - becoming trusted while connected re-syncs the mount 
     CHECK(rig.driver->get_utc_date() <= after);
 }
 
+TEST_CASE("ZWO host clock - a refused re-sync preserves the mount time and a later change retries",
+          "[zwo][telescope][clock][issue2419]") {
+    HostClockTrustGuard untrusted(false);
+    ZwoLog log;
+    Rig rig;
+    rig.connect();
+    trust_host_clock();
+    rig.mount.override_reply(":SMTI", "e7#", 1);
+    rig.driver->on_host_clock_changed(kBecameTrusted);
+    REQUIRE(rig.wait_for_stage("done"));
+    CHECK(rig.seen("sent") == 0);
+    CHECK(rig.driver->get_utc_date() == kMountClock);
+    CHECK(log.count("the mount clock re-sync failed") == 1);
+    rig.driver->on_host_clock_changed(kStepped);
+    REQUIRE(rig.wait_for_stage("done", 2));
+    CHECK(rig.seen("sent") == 1);
+    CHECK(rig.time_writes() == 2);
+}
+
 TEST_CASE("ZWO host clock - a host clock step while connected re-syncs the mount clock",
           "[zwo][telescope][clock][issue2419]") {
     HostClockTrustGuard trusted(true);

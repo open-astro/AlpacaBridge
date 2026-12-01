@@ -2306,6 +2306,31 @@ TEST_CASE("ZWO goto-safety - an AbortSlew whose status reads stopped while the p
     rig.driver->abort_slew();
 }
 
+TEST_CASE("ZWO goto-safety - AbortSlew warns when its post-stop check cannot start",
+          "[zwo][telescope][async][goto-safety]") {
+    const bool untyped = GENERATE(false, true);
+    const std::string expected = untyped ? "unknown exception" : "thread allocation refused";
+    std::atomic<bool> warned{false};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn,
+                                      [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                          if (level == alpacacore::logging::LogLevel::Warn &&
+                                              message == "The stop check did not start: " + expected)
+                                              warned = true;
+                                      });
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*rig.driver, [&](std::string_view where) {
+        if (where != "before_start") return;
+        if (untyped) throw 7;
+        throw std::runtime_error("thread allocation refused");
+    });
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    CHECK(warned.load());
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+    CHECK(rig.driver->get_connected());
+}
+
 // #2966 (the #2698 review of OnStep): a second AbortSlew lands while the first stop check waits to read. Its own check
 // must run: the first body, cancelled by it, must not cancel the second (AsyncOperation::cancel() reaches the slot's
 // current body).

@@ -1998,6 +1998,17 @@ TEST_CASE("ZWO telescope - CommandBool reads 1, T and Y as true and an empty or 
     CHECK_FALSE(rig.driver->command_bool(":GTa", false));
 }
 
+TEST_CASE("ZWO telescope - a firmware refusal of coordinate sync is returned without programming a fallback target",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.override_reply(":SMMC", "e7#", 1);
+    require_alpaca_error([&] { rig.driver->sync_to_coordinates(12.0, 45.0); }, AlpacaError::InvalidOperation);
+    CHECK(rig.mount.count(":SMMC") == 1);
+    CHECK(rig.mount.count(":Sr") == 0);
+    CHECK(rig.mount.count(":CM") == 0);
+}
+
 TEST_CASE("ZWO telescope - AlignmentMode reads AltAz on a mount in alt-az mode", "[zwo][telescope][unit]") {
     Rig rig;
     rig.mount.set_alt_az(true);
