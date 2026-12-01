@@ -2209,3 +2209,59 @@ TEST_CASE("ZWO ASI camera - a camera without high-speed control exposes only nor
     CHECK(error_code_of([&] { (void)camera->get_fast_readout(); }) == AlpacaError::NotImplemented);
     CHECK(error_code_of([&] { camera->set_fast_readout(true); }) == AlpacaError::NotImplemented);
 }
+
+TEST_CASE("ZWO ASI camera - sensor properties follow the connected camera information", "[zwo][camera][unit]") {
+    for (const bool color : {false, true}) {
+        CAPTURE(color);
+        FakeZWOSDK sdk;
+        sdk.camera.is_color = color;
+        sdk.camera.has_shutter = !color;
+        sdk.camera.pixel_size_um = color ? 2.4 : 5.2;
+        sdk.camera.bit_depth = color ? 12 : 16;
+        auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+        connect_camera(*camera);
+
+        CHECK(camera->get_sensor_type() == (color ? alpacacore::SensorType::RGGB : alpacacore::SensorType::Monochrome));
+        CHECK(camera->get_has_shutter() == !color);
+        CHECK(camera->get_pixel_size_x() == sdk.camera.pixel_size_um);
+        CHECK(camera->get_pixel_size_y() == sdk.camera.pixel_size_um);
+        CHECK(camera->get_max_adu() == (color ? 4095 : 65535));
+    }
+}
+
+TEST_CASE("ZWO ASI camera - gain and offset use independent camera registers", "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    camera->set_gain(275);
+    camera->set_offset(18);
+    CHECK(camera->get_gain() == 275);
+    CHECK(camera->get_offset() == 18);
+    CHECK(error_code_of([&] { camera->set_offset(camera->get_offset_max() + 1); }) == AlpacaError::InvalidValue);
+    CHECK(camera->get_offset() == 18);
+    long value = 0;
+    bool automatic = true;
+    REQUIRE(sdk.raw_get_control_value(sdk.camera.camera_id, FakeZWOSDK::ControlType::Gain, value, automatic));
+    CHECK(value == 275);
+    REQUIRE(sdk.raw_get_control_value(sdk.camera.camera_id, FakeZWOSDK::ControlType::Offset, value, automatic));
+    CHECK(value == 18);
+}
+
+TEST_CASE("ZWO ASI camera - invalid guide pulses are refused before checking the camera link or ST4 port",
+          "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    sdk.camera.has_st4_port = false;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    for (const bool connected : {false, true}) {
+        CAPTURE(connected);
+        if (connected) connect_camera(*camera);
+        CHECK(error_code_of([&] { camera->pulse_guide(-1, 10); }) == AlpacaError::InvalidValue);
+        CHECK(error_code_of([&] { camera->pulse_guide(4, 10); }) == AlpacaError::InvalidValue);
+        CHECK(error_code_of([&] { camera->pulse_guide(0, 0); }) == AlpacaError::InvalidValue);
+        CHECK(error_code_of([&] { camera->pulse_guide(0, alpacacore::kDefaultMaxPulseGuideMs + 1); }) ==
+              AlpacaError::InvalidValue);
+        const int expected = connected ? AlpacaError::MethodNotImplemented : AlpacaError::NotConnected;
+        CHECK(error_code_of([&] { camera->pulse_guide(0, 10); }) == expected);
+        CHECK(sdk.call_count("pulse_guide_on") == 0);
+    }
+}
