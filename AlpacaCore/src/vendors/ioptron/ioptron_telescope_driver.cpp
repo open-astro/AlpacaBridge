@@ -1645,9 +1645,15 @@ public:
     }
 
     // What the poll decides once the status reads stopped and no early return applies: the GOTO's settle trim, the
-    // async landing gate and, when neither is pending, the end of the slew. True while the slew goes on. `frame` is the
+    // async landing gate and, when neither is pending, the end of the slew. `frame` is the
     // tick's own sample, `sampled_at` the task-clock time its status exchange began.
-    bool advance_motion_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point sampled_at) const {
+    void advance_motion_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point sampled_at) const {
+        // Only the first probe after a connect may publish a partial position sample. It
+        // supplies neither a trim nor either of the two stable landing measurements.
+        if (!frame.position_known) {
+            landing_prev_valid_ = false;
+            return;
+        }
         // HAE29C/HAE16 firmware quirk (hardware-verified 2026-07-14 / 2026-08-25): GOTO stops
         // compensating sidereal motion during its final ~1 s approach, so
         // slews settle a consistent ~11-16 arcsec east of the RA target
@@ -1662,13 +1668,12 @@ public:
             ++slew_refine_count_;
             try {
                 const Wire protocol = wire();
-                // The tick's own position sample; a tick that has none (the seed's read failed) trims nothing.
+                // Use the tick's own position sample.
                 const double ra_err_hours = util::shortest_ra_delta_hours(frame.ra_hours, slew_target_ra_hours_);
                 const double ra_err_arcsec = ra_err_hours * 15.0 * 3600.0;
                 constexpr double kTrimMinArcsec = 5.0;    // below this: on target
                 constexpr double kTrimMaxArcsec = 120.0;  // above this: not a settle error
-                if (frame.position_known && std::fabs(ra_err_arcsec) > kTrimMinArcsec &&
-                    std::fabs(ra_err_arcsec) < kTrimMaxArcsec) {
+                if (std::fabs(ra_err_arcsec) > kTrimMinArcsec && std::fabs(ra_err_arcsec) < kTrimMaxArcsec) {
                     double guide_fraction = kDefaultGuideRateFraction;
                     try {
                         guide_fraction = protocol.get_guide_rates().first;
@@ -1693,7 +1698,7 @@ public:
                     send_with_slew_hold_locked(std::chrono::milliseconds(duration_ms + 500),
                                                [&] { protocol.pulse_guide(direction, duration_ms); });
                     goto_seen_stopped_ = false;  // the trim pulse is part of the GOTO: Slewing stays true
-                    return true;
+                    return;
                 }
             } catch (const std::exception&) {
                 // Best-effort trim; fall through and report slew complete, unless the link was lost: then
@@ -1705,11 +1710,10 @@ public:
         if (slew_in_progress_ && equatorial_slew_ && landing_gate_claim_.has_value() &&
             owns_locked(*landing_gate_claim_)) {
             if (!async_goto_landed_locked(frame, sampled_at)) {
-                return true;
+                return;
             }
         }
         slew_in_progress_ = false;
-        return false;
     }
 
     // Issue #2396 (AB-7): the async GOTO landing gate, run by the poll once the status reads stopped. The
@@ -1720,10 +1724,6 @@ public:
     // A mount that came to rest more than kSlewFarMissArcsec from the target did not land: the failure is stored and
     // raised (the mount is at rest, so no stop is sent). The gate keeps one sample and its time and never sleeps.
     bool async_goto_landed_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point now) const {
-        if (!frame.position_known) {
-            landing_prev_valid_ = false;
-            return false;
-        }
         const double ra = frame.ra_hours;
         const double dec = frame.dec_degrees;
         const auto target_miss_arcsec = [&](double ra_hours, double dec_degrees) {
