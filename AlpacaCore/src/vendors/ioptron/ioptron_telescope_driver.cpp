@@ -4283,8 +4283,8 @@ private:
                     return;                                              // its holder drains as it lets go
                 }
                 // Construct the message inside the noexcept boundary, before consuming the owed write.
-                const std::string why =
-                    event ? util::HostClockWriteGate::describe(*event) : "Host clock changed during a connect or disconnect";
+                const std::string why = event ? util::HostClockWriteGate::describe(*event)
+                                              : "Host clock changed during a connect or disconnect";
                 if (!host_clock_gate_.take_owed()) return;
                 start_resync_transition_locked(why);
             }
