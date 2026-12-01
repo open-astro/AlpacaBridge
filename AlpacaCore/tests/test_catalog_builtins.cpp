@@ -23,9 +23,11 @@
 #include <alpacacore/catalog/builtin_catalog.h>
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/focuser_driver.h>
+#include <alpacacore/switch_driver.h>
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/power_port_state_store.h>
 
 #include <algorithm>
 #include <atomic>
@@ -45,6 +47,7 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "loopback_http_server.h"
+#include "power_port_test_dir.h"
 
 #ifdef ALPACACORE_ENABLE_IOPTRON
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
@@ -3169,6 +3172,105 @@ TEST_CASE("Builtin catalog - ToupTek stellavita factory refuses a foreign gpioCh
         CHECK(std::string(e.what()).rfind("Hardware config refused: 'gpioChip'", 0) == 0);
     }
 #endif
+}
+
+#ifdef ALPACACORE_ENABLE_TOUPTEK
+// Falsified by: touptek_catalog.cpp:51 pwmFrequencyHz not passed to the switch (a fixed frequency is built).
+TEST_CASE("Builtin catalog - ToupTek stellavita factory refuses a pwmFrequencyHz of 0 or above 100000",
+          "[catalog][touptek][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    for (const std::int64_t bad : {std::int64_t{0}, std::int64_t{100001}}) {
+        DeviceConfig cfg;
+        cfg.set("pwmFrequencyHz", bad);
+        require_alpaca_error([&] { (void)catalog.create(kTouptekSwitchKey, cfg, 8); }, AlpacaError::InvalidValue);
+    }
+    DeviceConfig top;
+    top.set("pwmFrequencyHz", std::int64_t{100000});
+    CHECK(catalog.create(kTouptekSwitchKey, top, 8) != nullptr);
+}
+
+// Falsified by: touptek_catalog.cpp:53-58 the ports overrides dropped, applied from the wrong record or to the wrong
+// port, a missing name or pwm read as set, or pwm false read as true.
+TEST_CASE("Builtin catalog - ToupTek stellavita ports overrides set each port's name and pwm in order",
+          "[catalog][touptek][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig dew;
+    dew.set("name", std::string{"Dew"});
+    dew.set("pwm", true);
+    DeviceConfig fan;
+    fan.set("name", std::string{"Fan"});
+    fan.set("pwm", false);
+    DeviceConfig unnamed;
+    unnamed.set("pwm", true);
+    DeviceConfig cfg;
+    cfg.set("ports", std::vector<DeviceConfig>{dew, fan, unnamed});
+    auto driver = catalog.create(kTouptekSwitchKey, cfg, 8);
+    auto& sw = dynamic_cast<SwitchDriver&>(*driver);
+    REQUIRE(sw.get_max_switch() == 4);
+    CHECK(sw.get_switch_name(0) == "Dew");
+    CHECK(sw.get_switch_name(1) == "Fan");
+    CHECK(sw.get_switch_name(2) == "Port 3");
+    CHECK(sw.get_switch_name(3) == "Port 4");
+    CHECK(sw.get_max_switch_value(0) == 100.0);
+    CHECK(sw.get_max_switch_value(1) == 1.0);
+    CHECK(sw.get_max_switch_value(2) == 100.0);
+    CHECK(sw.get_max_switch_value(3) == 1.0);
+}
+
+// Falsified by: touptek_catalog.cpp:55 the override loop bound past the four ports (the fifth record is written past
+// the port table).
+TEST_CASE("Builtin catalog - ToupTek stellavita takes only the first four ports overrides",
+          "[catalog][touptek][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    std::vector<DeviceConfig> records;
+    for (const char* name : {"A", "B", "C", "D", "E"}) {
+        DeviceConfig record;
+        record.set("name", std::string{name});
+        records.push_back(record);
+    }
+    DeviceConfig cfg;
+    cfg.set("ports", records);
+    auto driver = catalog.create(kTouptekSwitchKey, cfg, 8);
+    auto& sw = dynamic_cast<SwitchDriver&>(*driver);
+    REQUIRE(sw.get_max_switch() == 4);
+    CHECK(sw.get_switch_name(0) == "A");
+    CHECK(sw.get_switch_name(3) == "D");
+}
+
+// Falsified by: touptek_catalog.cpp:61 powerOnState not mapped (leave becomes a policy that restores saved values).
+TEST_CASE("Builtin catalog - ToupTek stellavita with powerOnState leave touches no port at start",
+          "[catalog][touptek][unit]") {
+    alpacacore::test::TempPowerPortDir dir;
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig cfg;
+    cfg.set("powerOnState", std::string{"leave"});
+    auto driver = catalog.create(kTouptekSwitchKey, cfg, 8);
+    REQUIRE(util::PowerPortStateStore::save(driver->get_unique_id(), 0, 100.0));
+
+    // Any log from the board (the INFO of a write, or the WARN of a chip that does not open) means a port was tried.
+    std::vector<std::string> logs;
+    const auto previous = logging::get_log_sink();
+    logging::set_log_sink([&logs](logging::LogLevel, std::string_view component, std::string_view message) {
+        if (component == "TOUPTEK_STELLAVITA") logs.emplace_back(message);
+    });
+    driver->apply_power_on_state(true);
+    logging::set_log_sink(previous);
+    CHECK(logs.empty());
+}
+#endif
+#endif
+
+#ifdef ALPACACORE_ENABLE_TOUPTEK
+// Falsified by: touptek_catalog.cpp:86 and :98 focuserId and filterwheelId ignored (the factory binds by index).
+TEST_CASE("Builtin catalog - a ToupTek focuserId or filterwheelId names the device's UniqueID",
+          "[catalog][touptek][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig focuser;
+    focuser.set("focuserId", std::string{"AAF-TEST-1"});
+    CHECK(catalog.create(kTouptekFocuserKey, focuser, 4)->get_unique_id() == "TOUPTEK_AAF_AAF-TEST-1");
+    DeviceConfig wheel;
+    wheel.set("filterwheelId", std::string{"W-1"});
+    CHECK(catalog.create(kTouptekWheelKey, wheel, 5)->get_unique_id() == "TOUPTEK_AFW_W-1");
 }
 #endif
 
