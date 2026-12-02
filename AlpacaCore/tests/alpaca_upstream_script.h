@@ -91,7 +91,7 @@ public:
     // finish_motion() or AbortSlew. A MoveAxis runs until MoveAxis(axis, 0) or AbortSlew; a pulse until
     // finish_pulse(). While parked a motion command, a sync and AbortSlew answer InvalidWhileParked (0x408).
     // Focuser: an absolute Focuser 4 upstream (Platform 7) named "Alpaca Simulator Focuser" at 25000 of MaxStep 50000,
-    // not moving, StepSize 20, 5.0 degrees, TempComp available and off. A Move runs until finish_move() (or a Halt).
+    // not moving, StepSize 20, 5.0 degrees, TempComp available and off. Without a motion clock, a Move runs until finish_move() or a Halt.
     // Camera: a Camera 4 upstream (Platform 7) named "Alpaca Simulator Camera": an 8 x 6 monochrome sensor
     // ("IMX571"), MaxBin 2 with no asymmetric binning (a BinX write sets BinY too), ExposureMin 0.001 s, ExposureMax
     // 3600 s, Gain 10 in GainMin 0 to GainMax 100 (no Gains list), Offset 5 in 0 to 50, readout modes Normal and
