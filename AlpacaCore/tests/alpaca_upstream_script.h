@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "fake_http_client.h"
+#include "fake_timed_completion.h"
 
 namespace alpacacore::test {
 
@@ -342,6 +343,11 @@ public:
         return connected_;
     }
 
+    // ConformU polls a running focuser until it reaches its target. Other users complete the move explicitly.
+    void set_focuser_motion_clock(util::TaskClock& clock) {
+        focuser_completion_.emplace().set_clock(&clock);
+    }
+
     // Ends the running move at its target, IsMoving false. A Rotator: Position the target, MechanicalPosition the
     // target less the Sync offset. A Focuser: Position the target. A Dome: ends the running slew, FindHome or Park
     // there (Slewing false; AtHome or AtPark true for those two).
@@ -362,8 +368,7 @@ public:
         }
         replies_[{"ismoving", ""}] = {"false", 0, {}};
         if (kind_ == Kind::Focuser) {
-            if (!focuser_target_.empty()) replies_[{"position", ""}] = {focuser_target_, 0, {}};
-            focuser_target_.clear();
+            finish_focuser_locked();
             return;
         }
         if (rotator_target_) set_rotator_locked(*rotator_target_, *rotator_target_ - (position_ - mechanical_));
@@ -491,6 +496,9 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ++calls_[member];
+            if (focuser_completion_ && !focuser_target_.empty() && focuser_completion_->ready()) {
+                finish_focuser_locked();
+            }
             if (request.method == "GET" && member == "imagearray" && camera_) {
                 return image_locked(request.accept == "application/imagebytes" && !image_json_, transaction);
             }
@@ -517,6 +525,12 @@ public:
     }
 
 private:
+    void finish_focuser_locked() {
+        if (!focuser_target_.empty()) replies_[{"position", ""}] = {focuser_target_, 0, {}};
+        focuser_target_.clear();
+        replies_[{"ismoving", ""}] = {"false", 0, {}};
+    }
+
     struct Reply {
         std::string value_json;  // empty with an error or a PUT
         int error_number = 0;
@@ -546,7 +560,7 @@ private:
         } else if (member == "averageperiod") {
             replies_[{"averageperiod", ""}] = {decode(field(params, "AveragePeriod")), 0, {}};
         } else if (kind_ == Kind::Focuser && member == "move") {
-            // The move runs until finish_move() or a Halt.
+            if (focuser_completion_) focuser_completion_->start(std::chrono::milliseconds(250));
             focuser_target_ = decode(field(params, "Position"));
             last_move_ = member + " " + focuser_target_;
             replies_[{"ismoving", ""}] = {"true", 0, {}};
@@ -1106,6 +1120,7 @@ private:
     std::optional<double> target_dec_;
     std::vector<std::string> puts_;
     const Kind kind_;
+    std::optional<FakeTimedCompletion> focuser_completion_;
     std::string focuser_target_;  // a Focuser's running move; empty while none runs
     // A Camera's exposure, its last StartExposure and its image (x-major, NumX x NumY when it finished).
     bool camera_ = false;

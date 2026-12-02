@@ -24,6 +24,7 @@
 
 #ifdef FAKE_CONFORMU_REMOTEALPACA
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/vendor/remotealpaca/remotealpaca_focuser_driver.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_safetymonitor_driver.h>
 
@@ -51,11 +52,22 @@ inline FakeHttpClient& remotealpaca_upstream() {
     static AlpacaUpstreamScript upstream(kind);  // first, so it outlives the client whose responder calls it
     static FakeHttpClient http;
     static const bool installed = [] {
+        if constexpr (kind == AlpacaUpstreamScript::Kind::Focuser) {
+            upstream.set_focuser_motion_clock(util::default_task_clock());
+        }
         upstream.install(http);
         return true;
     }();
     (void)installed;
     return http;
+}
+inline std::unique_ptr<FocuserDriver> make_remotealpaca_focuser(int device_number) {
+    vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 32323;
+    return vendor::remotealpaca::create_remotealpaca_focuser(
+        device_number, config, remotealpaca_upstream<AlpacaUpstreamScript::Kind::Focuser>().client(), {},
+        util::default_task_clock());
 }
 inline std::unique_ptr<ObservingConditionsDriver> make_remotealpaca_observingconditions(int device_number) {
     vendor::remotealpaca::RemoteObservingConditionsConfig config;
