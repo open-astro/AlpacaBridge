@@ -1216,9 +1216,10 @@ TEST_CASE("Celestron Dew Heater Switch Driver - link loss during the manual powe
     REQUIRE(alpacacore::test::connect_and_park(*rig.driver, rig.clock, kBound));
     std::atomic<int> warnings{0};
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
-        [&](alpacacore::logging::LogLevel, std::string_view message) {
-            if (message.find("may still be heating") != std::string_view::npos) ++warnings;
-        });
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.find("may still be heating") != std::string_view::npos)
+                                               ++warnings;
+                                       });
     rig.fake->gate_next(0x17);
     auto off = std::async(std::launch::async, [&] {
         return alpacacore::test::worker_code_of([&] { rig.driver->set_switch_value(1, 0); });
