@@ -519,7 +519,6 @@ public:
         std::function<void()> hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (model_) sample_model_locked();
             hook = call_hook_;
         }
         if (hook) hook();
@@ -537,8 +536,12 @@ public:
             if (request.method == "GET" && member == "imagearray" && camera_) {
                 return image_locked(request.accept == "application/imagebytes" && !image_json_, transaction);
             }
+            if (model_) sample_model_locked();
             if (request.method == "PUT") {
                 reply = put_locked(member, params);
+            } else if (model_ && member == "destinationsideofpier") {
+                const double ra = std::stod(decode(field(params, "RightAscension")));
+                reply = {std::to_string(model_destination_side_locked(ra)), 0, {}};
             } else if (member == "connected") {
                 reply = {connected_ ? "true" : "false", 0, {}};
             } else {
@@ -954,7 +957,6 @@ private:
         replies_[{"siderealtime", ""}] = {number(model_->lst_hours()), 0, {}};
         replies_[{"altitude", ""}] = {number(model_->altitude_degrees()), 0, {}};
         replies_[{"azimuth", ""}] = {number(model_->azimuth_degrees()), 0, {}};
-        replies_[{"sideofpier", ""}] = {std::to_string(state.pier_side), 0, {}};
         const auto seconds = std::chrono::system_clock::to_time_t(model_->now());
         std::tm utc{};
         gmtime_r(&seconds, &utc);
@@ -963,10 +965,19 @@ private:
         replies_[{"utcdate", ""}] = {"\"" + std::string(stamp) + "\"", 0, {}};
     }
 
+    int model_destination_side_locked(double ra) const {
+        return util::pier_side_for_hour_angle(util::wrap_hour_angle(model_->lst_hours() - ra));
+    }
+
+    void select_model_side_locked(double ra) {
+        replies_[{"sideofpier", ""}] = {std::to_string(model_destination_side_locked(ra)), 0, {}};
+    }
+
     void apply_model_command_locked(const std::string& member, const std::string& params) {
         using Axis = FakeMountMotionModel::Axis;
         const auto n = [&](const char* key) { return std::stod(decode(field(params, key))); };
         if (member == "slewtocoordinatesasync" || member == "slewtotargetasync") {
+            select_model_side_locked(*target_ra_);
             model_->goto_radec(*target_ra_, *target_dec_);
         } else if (member == "synctocoordinates" || member == "synctotarget") {
             model_->set_position(*target_ra_, *target_dec_);
@@ -974,8 +985,10 @@ private:
             const auto [ra, dec] = model_radec_locked(n("Altitude"), n("Azimuth"));
             if (member == "synctoaltaz")
                 model_->set_position(ra, dec);
-            else
+            else {
+                select_model_side_locked(ra);
                 model_->goto_radec(ra, dec);
+            }
         } else if (member == "moveaxis") {
             model_->move_axis(n("Axis") == 0 ? Axis::Ra : Axis::Dec, n("Rate"));
         } else if (member == "pulseguide") {
