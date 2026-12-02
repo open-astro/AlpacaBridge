@@ -706,6 +706,25 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a fault past the link-loss bound
     CHECK(rig.driver().get_switch_value(0) == 100);
 }
 
+TEST_CASE("Celestron Dew Heater Switch Driver - a write acknowledged before disconnect reports NotConnected",
+          "[celestron][dewheater][switch][fake]") {
+    FakeCelestronDewHeater fake;
+    FakeTaskClock clock;
+    alpacacore::test::Latch acknowledged;
+    auto driver = create_celestron_dew_heater_switch(0, fake.slave_path(), clock, [&] { acknowledged.block(); });
+    REQUIRE(fake.ok());
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    auto write = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { driver->set_switch_value(0, 50); });
+    });
+    REQUIRE(acknowledged.wait_entered());
+    CHECK(fake.count(0x17) == 1);
+    driver->set_connected(false);
+    acknowledged.release();
+    CHECK(write.get() == AlpacaError::NotConnected);
+    CHECK(driver->get_device_state().empty());
+}
+
 TEST_CASE("Celestron Dew Heater Switch Driver - EBADF on a write loses the link at once",
           "[celestron][dewheater][switch][fake][link-lost]") {
     DewLinkRig rig;
