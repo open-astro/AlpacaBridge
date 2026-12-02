@@ -45,6 +45,7 @@
 
 #include "catch2_compat.h"
 #include "connect_hold_gate.h"
+#include "deferred_connect_cases.h"
 #include "driver_rig.h"
 #include "fake_celestron_dew_heater.h"
 #include "fake_pty_write.h"
@@ -1156,6 +1157,13 @@ TEST_CASE("Celestron Dew Heater Switch Driver - connect distinguishes missing fi
           "[celestron][dewheater][switch][fake]") {
     DewRig rig;
     REQUIRE(rig.fake().ok());
+    SECTION("an asynchronous refusal exposes the opening error") {
+        rig.fake().set_model(13);
+        rig.driver().connect();
+        REQUIRE(alpacacore::test::wait_connect_task_done(rig.driver(), kBound));
+        CHECK(rig.driver().get_last_connect_error().find("model 13") != std::string::npos);
+        CHECK(rig.driver().get_connecting_error().find("model 13") != std::string::npos);
+    }
     SECTION("short firmware is unknown but the live frame is valid") {
         rig.fake().truncate_next_reply(0xfe, 1);
         REQUIRE(rig.connect());

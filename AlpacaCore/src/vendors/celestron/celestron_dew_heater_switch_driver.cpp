@@ -179,7 +179,7 @@ public:
           manual_(manual),
           before_write_publish_(std::move(before_write_publish)),
           state_(
-              clock_, state_poll_generation_, {kStatePollPeriod, kFaultThreshold, kStateMaxAge, kTag},
+              clock_, state_poll_generation_, poll_config(),
               [this] { return probe(); }, [this] { protocol_.disconnect(); }) {
         for (std::size_t id = 0; id < kSwitches.size(); ++id) switch_names_[id] = kSwitches[id].name;
     }
@@ -435,6 +435,10 @@ private:
         double input_volts = 0.0;
         double input_amps = 0.0;
     };
+
+    static util::PolledState<StateFrame>::Config poll_config() {
+        return {kStatePollPeriod, kFaultThreshold, kStateMaxAge, kTag};
+    }
 
     static std::string format_number(double value) {
         char text[32];
