@@ -2301,3 +2301,74 @@ TEST_CASE("ToupTek Camera Driver - a frame taller than the ROI is cut to the row
     }
     driver->set_connected(false);
 }
+
+// Falsified by: touptek_camera_driver.cpp:309 `cameras.empty()` replaced with false (the connect falls through to the
+// index check and answers InvalidValue).
+TEST_CASE("ToupTek Camera Driver - a connect with no camera attached is NotConnected", "[touptek][camera][unit]") {
+    alpacacore::test::FakeToupTekSDK fake;  // no camera attached
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: touptek_camera_driver.cpp:312 `camera_index_ >= cameras.size()` becomes `>`, or `cameras.size()`
+// replaced with 42 (the index one past the last camera is read out of bounds and opened).
+TEST_CASE("ToupTek Camera Driver - a cameraIndex past the last camera is refused without opening one",
+          "[touptek][camera][unit]") {
+    auto fake = make_fake_camera();  // one camera: index 0
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 1, fake);
+    require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.physical_opens == 0);
+}
+
+// Falsified by: touptek_camera_driver.cpp:960 `model_name.empty()` replaced with true (SensorName is always empty).
+TEST_CASE("ToupTek Camera Driver - SensorName is the camera's model name", "[touptek][camera][unit]") {
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    CHECK(driver->get_sensor_name() == "FakeCam Pro");
+    driver->set_connected(true);
+    CHECK(driver->get_sensor_name() == "FakeCam Pro");
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp:1455 the body's `if (!failure) return;` test replaced with true (a body that
+// ends with no failure and no frame falls through to the failure branch: "Exposure body ended after a stop: " with no
+// failure text here, and std::rethrow_exception on a null exception_ptr when no stop is seen).
+TEST_CASE("ToupTek Camera Driver - an AbortExposure during the frame read drops the frame with no failure logged",
+          "[touptek][camera][unit]") {
+    auto fake = make_fake_camera();
+    fake.deliver_frame = true;
+    std::mutex m;
+    std::condition_variable cv;
+    bool in_pull = false;
+    bool stopped = false;
+    fake.before_call = [&](const std::string& fn) {
+        std::unique_lock<std::mutex> lock(m);
+        if (fn == "pull_image") {
+            in_pull = true;
+            cv.notify_all();
+            cv.wait_for(lock, 5s, [&] { return stopped; });  // the abort's SDK stop lands during the read
+        } else if (fn == "stop" && in_pull) {
+            stopped = true;
+            cv.notify_all();
+        }
+    };
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    LogCapture capture(alpacacore::logging::LogLevel::Debug, "ToupTek");
+    driver->start_exposure(0.01, true);
+    {
+        std::unique_lock<std::mutex> lock(m);
+        REQUIRE(cv.wait_for(lock, 5s, [&] { return in_pull; }));
+    }
+    driver->abort_exposure();  // joins the body
+    {
+        std::lock_guard<std::mutex> lock(m);
+        CHECK(stopped);
+    }
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK_FALSE(driver->get_image_ready());
+    CHECK_FALSE(capture.has("Exposure body ended after a stop"));
+    driver->set_connected(false);
+}
