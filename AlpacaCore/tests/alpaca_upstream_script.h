@@ -526,18 +526,6 @@ public:
     }
 
 private:
-    void finish_cover_locked() {
-        if (cover_target_) replies_[{"coverstate", ""}] = {std::to_string(*cover_target_), 0, {}};
-        replies_[{"covermoving", ""}] = {"false", 0, {}};
-        cover_target_.reset();
-    }
-
-    void finish_calibrator_locked() {
-        if (calibrator_target_) replies_[{"calibratorstate", ""}] = {std::to_string(*calibrator_target_), 0, {}};
-        replies_[{"calibratorchanging", ""}] = {"false", 0, {}};
-        calibrator_target_.reset();
-    }
-
     struct Reply {
         std::string value_json;  // empty with an error or a PUT
         int error_number = 0;
@@ -849,6 +837,18 @@ private:
         replies_[{"slewing", ""}] = {moving ? "true" : "false", 0, {}};
         replies_[{"atpark", ""}] = {at_park_ ? "true" : "false", 0, {}};
         if (replies_.find({"sideofpier", ""}) == replies_.end()) replies_[{"sideofpier", ""}] = {"0", 0, {}};
+    }
+
+    void finish_cover_locked() {
+        if (cover_target_) replies_[{"coverstate", ""}] = {std::to_string(*cover_target_), 0, {}};
+        replies_[{"covermoving", ""}] = {"false", 0, {}};
+        cover_target_.reset();
+    }
+
+    void finish_calibrator_locked() {
+        if (calibrator_target_) replies_[{"calibratorstate", ""}] = {std::to_string(*calibrator_target_), 0, {}};
+        replies_[{"calibratorchanging", ""}] = {"false", 0, {}};
+        calibrator_target_.reset();
     }
 
     void set_mount_locked(double ra, double dec) {
