@@ -373,18 +373,6 @@ struct SnapshotMount {
         return "0#";
     }
 
-    std::string receive(const std::string& chunk) {
-        // FakeMountServer serves each connection on one thread. Keep partial commands on that connection.
-        thread_local std::string pending;
-        pending += chunk;
-        std::string response;
-        for (auto end = pending.find('#'); end != std::string::npos; end = pending.find('#')) {
-            response += reply(pending.substr(0, end + 1));
-            pending.erase(0, end + 1);
-        }
-        return response;
-    }
-
     std::string reply(const std::string& chunk) {
         exchanges.fetch_add(1);
         std::function<void(const std::string&)> hook;
@@ -404,7 +392,8 @@ struct SnapshotMount {
 struct Rig {
     std::shared_ptr<SnapshotMount> mount = std::make_shared<SnapshotMount>();
     FakeTaskClock clock;
-    alpacacore::test::FakeMountServer server{[m = mount](const std::string& chunk) { return m->receive(chunk); }};
+    alpacacore::test::FakeMountServer server{alpacacore::test::FakeMountServer::hash_terminated(
+        [m = mount](const std::string& command) { return m->reply(command); })};
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
     onstep::ConnectionInfo info;
 
@@ -4326,7 +4315,8 @@ namespace {
 // #2495: the fake OnStepX of this file behind its loopback server, for alpacacore::test::PolledRig.
 struct PolledOnStep {
     std::shared_ptr<SnapshotMount> mount = std::make_shared<SnapshotMount>();
-    alpacacore::test::FakeMountServer server{[m = mount](const std::string& chunk) { return m->receive(chunk); }};
+    alpacacore::test::FakeMountServer server{alpacacore::test::FakeMountServer::hash_terminated(
+        [m = mount](const std::string& command) { return m->reply(command); })};
 };
 
 // The OnStep telescope on the PolledRig: 1 s poll, a site in the config, replies bounded at 300 ms.
