@@ -1105,6 +1105,34 @@ TEST_CASE("Remote Alpaca client - get_image_array refuses a reply it cannot read
     CHECK(client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10)).data == std::vector<std::int32_t>{1});
 }
 
+TEST_CASE("Remote Alpaca client - get_image_array takes only the ImageBytes Content-Type",
+          "[remotealpaca][client][unit]") {
+    FakeHttpClient http;
+    const std::string good = image_bytes(0, 6, 2, 1, 1, 0, std::string("\x01", 1));
+    std::string type;
+    http.set_responder([&](const FakeHttpClient::Request&) { return alpacacore::util::HttpResponse{200, good, type}; });
+    remote::RemoteAlpacaClient client(http.client(), {"127.0.0.1", kUpstreamPort, "camera", 0}, 7);
+    const auto accepted = [&](const char* content_type) {
+        type = content_type;
+        INFO(content_type);
+        try {
+            return client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10)).data ==
+                   std::vector<std::int32_t>{1};
+        } catch (const alpacacore::AlpacaException&) {
+            return false;
+        }
+    };
+    // Accepted: the exact type in any case, or followed by a parameter after ';', ' ' or a tab.
+    for (const char* ok :
+         {"application/imagebytes", "Application/ImageBytes", "application/imagebytes;q=1",
+          "application/imagebytes; charset=binary", "application/imagebytes x", "application/imagebytes\tx"})
+        CHECK(accepted(ok));
+    // Refused: one character off at the end or at the start, or a longer type that continues the name.
+    for (const char* bad : {"application/imagebytez", "xpplication/imagebytes", "application/imagebytesX",
+                            "application/imagebyte", "application/imagebytes,x"})
+        CHECK_FALSE(accepted(bad));
+}
+
 TEST_CASE("Remote Alpaca client - get_utc_time reads the ASCOM UTC form and refuses any other",
           "[remotealpaca][client][unit]") {
     FakeHttpClient http;

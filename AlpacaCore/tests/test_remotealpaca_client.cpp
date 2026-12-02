@@ -20,6 +20,7 @@
 #include <alpacacore/vendor/remotealpaca/remote_alpaca_client.h>
 
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
@@ -248,6 +249,9 @@ TEST_CASE("Remote Alpaca client - a malformed upstream is refused when the clien
     CHECK(refused({"host", 65536, "observingconditions", 0}));
     CHECK(refused({"host", 11111, "ObservingConditions", 0}));
     CHECK(refused({"host", 11111, "observingconditions", -1}));
+    CHECK(refused({std::string(254, 'a'), 11111, "observingconditions", 0}));  // longer than a DNS name
+    CHECK(refused({"::g", 11111, "observingconditions", 0}));                  // not a hex digit in an IPv6 address
+    CHECK(refused({"::1/x", 11111, "observingconditions", 0}));                // a path in an IPv6 address
     try {
         RemoteAlpacaClient client(nullptr, {"host", 11111, "observingconditions", 0}, 1);
         FAIL("a client with no HTTP client was built");
@@ -259,6 +263,9 @@ TEST_CASE("Remote Alpaca client - a malformed upstream is refused when the clien
     CHECK(ipv6.member_url("issafe") == "http://[::1]:32323/api/v1/safetymonitor/2/issafe");
     RemoteAlpacaClient named(http.client(), {"omnisim.local", 32323, "safetymonitor", 0}, 1);
     CHECK(named.member_url("issafe") == "http://omnisim.local:32323/api/v1/safetymonitor/0/issafe");
+    RemoteAlpacaClient mapped(http.client(), {"::ffff:10.0.0.5", 32323, "safetymonitor", 0}, 1);
+    CHECK(mapped.member_url("issafe") == "http://[::ffff:10.0.0.5]:32323/api/v1/safetymonitor/0/issafe");
+    CHECK_FALSE(refused({std::string(253, 'a'), 11111, "observingconditions", 0}));  // the longest DNS name
 }
 
 TEST_CASE("Remote Alpaca client - a malformed member name is refused before any request", "[remotealpaca][client]") {
@@ -327,12 +334,29 @@ TEST_CASE("Remote Alpaca client - the JSON reader refuses a malformed string or 
              "\"open",              // no closing quote
              "-",                   // a sign with no digits
              "1e",                  // an exponent with no digits
+             "\"\\uDFFF\"",         // the highest low surrogate alone
+             "01",                  // a leading zero
+             "-01",                 // a leading zero after the sign
          }) {
         INFO(bad);
         rig.value = bad;
         const auto failure = thrown_by([&] { (void)rig.client.get_string("description"); });
         CHECK(failure.first);
         CHECK(std::string(failure.second.what()).find("is not an Alpaca JSON object") != std::string::npos);
+    }
+}
+
+TEST_CASE("Remote Alpaca client - an int Value takes the lowest and highest int and refuses one past either",
+          "[remotealpaca][client]") {
+    ValueRig rig;
+    rig.value = "-2147483648";
+    CHECK(rig.client.get_int("interfaceversion") == std::numeric_limits<int>::min());
+    rig.value = "2147483647";
+    CHECK(rig.client.get_int("interfaceversion") == std::numeric_limits<int>::max());
+    for (const char* past : {"-2147483649", "2147483648"}) {
+        INFO(past);
+        rig.value = past;
+        CHECK(thrown_by([&] { (void)rig.client.get_int("interfaceversion"); }).first);
     }
 }
 
