@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace alpacacore::vendor::celestron::dew {
 
@@ -83,7 +84,7 @@ std::string decode_version(std::span<const std::uint8_t> p) {
     if (p.size() >= 4) {
         v += "." + std::to_string(u16(p, 2));
     }
-    return v;
+    return std::string(std::move(v));
 }
 
 int level_from_percent(int percent) {

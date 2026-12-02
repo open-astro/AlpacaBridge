@@ -82,6 +82,11 @@ public:
         pty_.sever();
     }
 
+    // Unsolicited AUX bus traffic ahead of an identity reply, while the request gate holds the controller.
+    bool send_bus_bytes(const std::vector<std::uint8_t>& bytes) {
+        return pty_write_bounded(pty_.master_fd(), reinterpret_cast<const char*>(bytes.data()), bytes.size(), stop_) == bytes.size();
+    }
+
     void set_muted(bool muted) { muted_.store(muted); }
     // The next `times` requests with this command get no reply (lost frames).
     void drop_next_reply(std::uint8_t command, int times = 1) {

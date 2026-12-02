@@ -1084,3 +1084,162 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Manual with an empty or auto por
     CHECK(scans.load() == 0);
     CHECK(probes.empty());
 }
+
+TEST_CASE("Celestron Dew Heater scan - a corrupt bus frame cannot hide a valid identity",
+          "[celestron][dewheater][autodetect][fake]") {
+    FakeCelestronDewHeater fake;
+    REQUIRE(fake.ok());
+    fake.gate_next(0xfe);
+    celestron::CelestronDewHeaterInfo info;
+    auto probe = std::async(std::launch::async, [&] {
+        return celestron::probe_celestron_dew_heater_port(fake.slave_path(), info);
+    });
+    REQUIRE(fake.wait_gate_reached(kBound));
+    // A length below the shortest AUX frame, followed by a complete frame with a bad checksum.
+    CHECK(fake.send_bus_bytes({0x3b, 0x00, 0x3b, 0x03, 0xbb, 0x21, 0xfe, 0xff}));
+    fake.release_gate();
+    REQUIRE(probe.get());
+    CHECK(info.model == 1);
+    CHECK(info.firmware == "1.1.1270");
+}
+
+TEST_CASE("Celestron Dew Heater scan - identity failures release the port", "[celestron][dewheater][autodetect][fake]") {
+    FakeCelestronDewHeater fake;
+    REQUIRE(fake.ok());
+    celestron::CelestronDewHeaterInfo info;
+    SECTION("the serial path does not exist") {
+        CHECK_FALSE(celestron::probe_celestron_dew_heater_port(fake.slave_path() + "-missing", info));
+    }
+    SECTION("GET_VERSION cannot be written") {
+        auto& syscall = alpacacore::util::tty_write_syscall_for_testing();
+        const auto saved = syscall.exchange([](int, const void*, std::size_t) -> ssize_t {
+            errno = EIO;
+            return -1;
+        });
+        struct Restore {
+            alpacacore::util::TtyWriteFn saved;
+            ~Restore() { alpacacore::util::tty_write_syscall_for_testing().store(saved); }
+        } restore{saved};
+        CHECK_FALSE(celestron::probe_celestron_dew_heater_port(fake.slave_path(), info));
+        CHECK(fake.requests().empty());
+    }
+    SECTION("unknown model") {
+        fake.set_model(13);
+        CHECK_FALSE(celestron::probe_celestron_dew_heater_port(fake.slave_path(), info));
+    }
+    SECTION("short firmware still identifies the 2x") {
+        fake.truncate_next_reply(0xfe, 1);
+        REQUIRE(celestron::probe_celestron_dew_heater_port(fake.slave_path(), info));
+        CHECK(info.firmware.empty());
+        CHECK(info.model == 1);
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("Celestron Dew Heater scan - an unaliased raw controller is listed once",
+          "[celestron][dewheater][autodetect][fake]") {
+    FakeCelestronDewHeater fake;
+    REQUIRE(fake.ok());
+    alpacacore::test::FakeUsbSerialTree tree;
+    tree.add_linked_port("ttyACM2", fake.slave_path(), "15a2", "Celestron", "Dew heater");
+    const auto ports = celestron::enumerate_celestron_dew_heater_ports(tree.roots());
+    REQUIRE(ports.size() == 1);
+    CHECK(ports.front() == canonical(fake.slave_path()));
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - connect distinguishes missing firmware and state or layout failures",
+          "[celestron][dewheater][switch][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    SECTION("short firmware is unknown but the live frame is valid") {
+        rig.fake().truncate_next_reply(0xfe, 1);
+        REQUIRE(rig.connect());
+        CHECK_FALSE(rig.driver().get_device_firmware().has_value());
+        CHECK(rig.driver().get_switch_value(11) == Catch::Approx(23.123));
+    }
+    SECTION("one short state reply recovers on the second initial poll") {
+        rig.fake().truncate_next_reply(0x12, 1);
+        REQUIRE(rig.connect());
+        CHECK(rig.fake().count(0x12) == 3);
+        CHECK(rig.driver().get_switch_value(11) == Catch::Approx(23.123));
+    }
+    SECTION("both first state polls go unanswered") {
+        rig.fake().drop_next_reply(0x12, 2);
+        CHECK(alpaca_error_message([&] { rig.driver().set_connected(true); }, AlpacaError::DriverException)
+                  .find("first state poll") != std::string::npos);
+        CHECK_FALSE(rig.driver().get_connected());
+        CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
+    }
+    SECTION("the second port descriptor is silent") {
+        rig.fake().drop_next_reply(0x11);
+        CHECK(alpaca_error_message([&] { rig.driver().set_connected(true); }, AlpacaError::NotConnected)
+                  .find("no answer") != std::string::npos);
+        CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
+    }
+    SECTION("the cable is removed during layout or first sample") {
+        const auto command = GENERATE(0x10, 0x12);
+        rig.fake().gate_next(command);
+        auto connect = std::async(std::launch::async, [&] {
+            return alpacacore::test::worker_code_of([&] { rig.driver().set_connected(true); });
+        });
+        REQUIRE(rig.fake().wait_gate_reached(kBound));
+        rig.fake().sever_link();
+        CHECK(connect.get() == AlpacaError::NotConnected);
+        CHECK_FALSE(rig.driver().get_connected());
+    }
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - auto detect reports a held controller when all are busy",
+          "[celestron][dewheater][switch][fake]") {
+    DewScanReset reset;
+    FakeCelestronDewHeater fake;
+    REQUIRE(fake.ok());
+    celestron::CelestronDewHeaterScanHooks hooks;
+    hooks.enumerate = [&] { return std::vector<std::string>{fake.slave_path()}; };
+    celestron::set_celestron_dew_heater_scan_hooks_for_testing(std::move(hooks));
+    auto first = create_celestron_dew_heater_switch(0, fake.slave_path());
+    first->set_connected(true);
+    auto other = create_celestron_dew_heater_switch(1, "auto");
+    const auto message = alpaca_error_message([&] { other->set_connected(true); }, AlpacaError::NotConnected);
+    CHECK(message.find("Celestron dew heater") != std::string::npos);
+    CHECK(first->get_connected());
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - link loss during the manual power-off is never retried",
+          "[celestron][dewheater][switch][fake]") {
+    DewLinkRig rig;
+    REQUIRE(alpacacore::test::connect_and_park(*rig.driver, rig.clock, kBound));
+    rig.fake->gate_next(0x17);
+    auto off = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { rig.driver->set_switch_value(1, 0); });
+    });
+    REQUIRE(rig.fake->wait_gate_reached(kBound));
+    rig.fake->sever_link();
+    CHECK(off.get() == AlpacaError::NotConnected);
+    CHECK(rig.fake->count(0x16) == 1);
+    CHECK(rig.fake->count(0x17) == 1);
+}
+
+TEST_CASE("Celestron Dew Heater Switch Driver - a failing diagnostic sink cannot keep the port open",
+          "[celestron][dewheater][switch][fake]") {
+    DewLinkRig rig;
+    SECTION("failure to report disconnect in the destructor is contained") {
+        REQUIRE(alpacacore::test::connect_and_park(*rig.driver, rig.clock, kBound));
+        alpacacore::test::ThrowingLogSink sink(alpacacore::test::ThrowingLogSink::Kind::StdException);
+        rig.driver.reset();
+        CHECK(sink.thrown() == 1);
+        const auto messages = sink.messages();
+        REQUIRE(messages.size() == 1);
+        CHECK(messages.front().find("Error during dew heater destruction") != std::string::npos);
+    }
+    SECTION("a nonstandard exception during the first poll releases the link") {
+        rig.fake->set_shorted(0, true);
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+            [](alpacacore::logging::LogLevel, std::string_view message) {
+                if (message.find("is shorted") != std::string_view::npos) throw 3135;
+            });
+        REQUIRE_THROWS_AS(rig.driver->set_connected(true), int);
+        CHECK_FALSE(rig.driver->get_connected());
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.node));
+}
