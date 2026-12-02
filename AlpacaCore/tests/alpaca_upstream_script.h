@@ -1183,8 +1183,8 @@ private:
     int image_width_ = 0;
     int image_height_ = 0;
     bool dome_shutter_moving_locked() const {
-        const auto& status = replies_.at({"shutterstatus", ""}).value_json;
-        return status == "2" || status == "3";
+        const auto status = replies_.find({"shutterstatus", ""});
+        return status != replies_.end() && (status->second.value_json == "2" || status->second.value_json == "3");
     }
 
     void finish_dome_motion_locked() {

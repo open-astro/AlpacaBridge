@@ -337,19 +337,27 @@ TEST_CASE("Remote Alpaca Dome Driver - the shutter commands write the transition
     CHECK_FALSE(d.get_slewing());
     // OpenShutter on a shutter the frame has Open still reads Opening: the frame can be a poll period old (another
     // client may have closed it), so only the upstream's next answer says it is open.
+    d.slew_to_azimuth(25.0);
     d.open_shutter();
     CHECK(d.get_shutter_status() == kOpening);
+    rig.upstream.finish_move();
     rig.poll();
+    CHECK(d.get_slewing());  // azimuth settled first, the shutter is still opening
     CHECK(d.get_shutter_status() == kOpening);
     rig.upstream.finish_shutter();
     rig.poll();
     CHECK(d.get_shutter_status() == kOpen);
     d.close_shutter();
     CHECK(d.get_slewing());
+    d.slew_to_azimuth(50.0);
     CHECK(d.get_shutter_status() == kClosing);
     rig.upstream.finish_shutter();
     rig.poll();
     CHECK(d.get_shutter_status() == kClosed);
+    CHECK(d.get_slewing());  // the shutter settled first, azimuth is still moving
+    rig.upstream.finish_move();
+    rig.poll();
+    CHECK_FALSE(d.get_slewing());
 }
 
 TEST_CASE("Remote Alpaca Dome Driver - AbortSlew writes nothing: Slewing reads true until a poll after the stop",
