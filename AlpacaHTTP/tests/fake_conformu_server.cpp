@@ -116,6 +116,12 @@ const std::vector<ConformuHost> kHosts = {
          return alpacacore::test::make_fake_skywatcher_serial_telescope(device_number, skywatcher_serial_board());
      }},
 #endif
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+    {"remotealpaca", "telescope", "fake_http_client.h", alpacacore::DeviceType::Telescope, "remotealpaca-fake",
+     "Remote Alpaca Telescope (fake upstream, test only)", "ALPACACORE_ENABLE_REMOTEALPACA",
+     "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca Telescope device, in process)",
+     [] { return true; }, driver_of(cu::make_remotealpaca_telescope)},
+#endif
 #ifdef FAKE_CONFORMU_IOPTRON
     {"ioptron", "telescope", "fake_ioptron_mount.h", alpacacore::DeviceType::Telescope, "ioptron-fake",
      "iOptron mount (fake, test only)", "ALPACACORE_ENABLE_IOPTRON",

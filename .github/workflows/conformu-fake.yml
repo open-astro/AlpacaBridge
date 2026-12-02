@@ -257,9 +257,9 @@ jobs:
           # rows only by the row's own fake name.
           VENDOR_FILES = {"AlpacaCore/tests/onstep_controller_model.h": "onstep",
                           "AlpacaCore/tests/conformu_telescope_factories.h": ("ioptron", "synscan", "celestron", "bisque", "zwo",
-                                                                              "onstep"),
+                                                                              "onstep", "remotealpaca"),
                           "AlpacaCore/tests/fake_mount_motion_model.h": ("ioptron", "synscan", "celestron", "bisque", "zwo",
-                                                                         "onstep"),
+                                                                         "onstep", "remotealpaca"),
                           "AlpacaCore/tests/nexstar_hc_wire.h": ("synscan", "celestron"),
                           "AlpacaCore/tests/conformu_skywatcher_factory.h": "skywatcher",
                           "AlpacaCore/tests/skywatcher_fake_clock.h": "skywatcher",
