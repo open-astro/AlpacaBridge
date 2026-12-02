@@ -90,10 +90,9 @@ inline std::unique_ptr<FocuserDriver> make_remotealpaca_focuser(int device_numbe
     config.host = "127.0.0.1";
     config.port = 32323;
     return vendor::remotealpaca::create_remotealpaca_focuser(device_number, config, http.client(), {},
-                                                            util::default_task_clock());
+                                                             util::default_task_clock());
 }
 #endif
-
 
 #ifdef FAKE_CONFORMU_ZWO
 inline FakeZWOEAFSDK& zwo_eaf() {
