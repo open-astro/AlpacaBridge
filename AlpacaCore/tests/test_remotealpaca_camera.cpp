@@ -1131,6 +1131,12 @@ TEST_CASE("Remote Alpaca client - get_image_array takes only the ImageBytes Cont
     for (const char* bad : {"application/imagebytez", "xpplication/imagebytes", "application/imagebytesX",
                             "application/imagebyte", "application/imagebytes,x"})
         CHECK_FALSE(accepted(bad));
+    // A long parameter list: only the character right after the name decides, not one further along.
+    for (const char* ok : {"application/imagebytes;charset=binary;profile=alpaca",
+                           "application/imagebytes ;charset=binary;profile=alpaca",
+                           "application/imagebytes\t;charset=binary;profile=alpaca"})
+        CHECK(accepted(ok));
+    CHECK_FALSE(accepted("application/imagebytesX;charset=binary;profile=alpaca"));
 }
 
 TEST_CASE("Remote Alpaca client - get_utc_time reads the ASCOM UTC form and refuses any other",
@@ -1150,9 +1156,37 @@ TEST_CASE("Remote Alpaca client - get_utc_time reads the ASCOM UTC form and refu
     value = "2026-11-26T12:00:00.25Z";
     CHECK(client.get_utc_time("lastexposurestarttime") - noon == std::chrono::milliseconds(250));
     for (const char* bad : {"2026-11-26 12:00:00", "2026-11-26T1a:00:00", "2026-13-26T12:00:00", "2026-02-30T12:00:00",
-                            "2026-11-26T12:00:00.", "2026-11-26T12:00:00+01:00", "yesterday"}) {
+                            "2026-11-26T12:00:00.", "2026-11-26T12:00:00+01:00", "yesterday",
+                            // a non-digit first or second in a pair that still lands in range
+                            "20:6-11-26T12:00:00", "2026-11-26T1/:00:00"}) {
         INFO(bad);
         value = bad;
         require_alpaca_error([&] { (void)client.get_utc_time("lastexposurestarttime"); }, AlpacaError::DriverException);
     }
+}
+
+TEST_CASE("Remote Alpaca client - get_utc_time takes every field at its edges", "[remotealpaca][client][unit]") {
+    FakeHttpClient http;
+    std::string value;
+    http.set_responder([&](const FakeHttpClient::Request&) {
+        return alpacacore::util::HttpResponse{
+            200,
+            "{\"Value\":\"" + value + "\",\"ClientTransactionID\":1,\"ServerTransactionID\":1,\"ErrorNumber\":0}",
+            {}};
+    });
+    remote::RemoteAlpacaClient client(http.client(), {"127.0.0.1", kUpstreamPort, "camera", 0}, 7);
+    const auto read = [&](const char* text) {
+        value = text;
+        INFO(text);
+        return client.get_utc_time("lastexposurestarttime");
+    };
+    const auto noon = read("2026-11-26T12:00:00");
+    CHECK(read("2026-11-26T12:34:00") - noon == std::chrono::minutes(34));
+    CHECK(read("2026-11-26T12:00:07") - noon == std::chrono::seconds(7));
+    CHECK(read("2026-11-26T23:00:00") - noon == std::chrono::hours(11));
+    CHECK(noon - read("2026-11-26T00:00:00") == std::chrono::hours(12));
+    CHECK(noon - read("2026-11-01T12:00:00") == std::chrono::hours(600));
+    for (const char* edge : {"2026-01-15", "2026-12-01", "2000-06-15"})
+        CHECK(read((std::string(edge) + "T12:00:00").c_str()) ==
+              alpacacore::test::parse_timestamp(std::string(edge) + "T12:00:00.000Z"));
 }
