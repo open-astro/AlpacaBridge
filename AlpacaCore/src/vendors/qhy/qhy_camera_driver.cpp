@@ -1211,8 +1211,7 @@ public:
         }
         ensure_connected();
         if (!get_can_pulse_guide()) {
-            throw AlpacaException("Pulse guide not supported on this camera",
-                                  AlpacaError::NotImplemented);
+            throw AlpacaException("Pulse guide not supported on this camera", AlpacaError::NotImplemented);
         }
 
         uint32_t qhy_dir = alpaca_to_qhy_guide_direction(direction);
