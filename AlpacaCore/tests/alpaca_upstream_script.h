@@ -432,6 +432,12 @@ public:
     }
 
     // A Camera: ends the running exposure with an image (CameraState Idle, ImageReady true, LastExposure* set).
+    void set_camera_clock(util::TaskClock& clock) {
+        camera_clock_enabled_ = true;
+        exposure_completion_.set_clock(&clock);
+        pulse_completion_.set_clock(&clock);
+    }
+
     void finish_exposure() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (exposing_) finish_exposure_locked();
@@ -512,6 +518,10 @@ public:
             ++calls_[member];
             if (wheel_clock_ && !wheel_target_.empty() && wheel_completion_.ready()) {
                 finish_wheel_move_locked();
+            }
+            if (camera_ && camera_clock_enabled_) {
+                if (exposing_ && exposure_completion_.ready()) finish_exposure_locked();
+                if (pulse_completion_.ready()) replies_[{"ispulseguiding", ""}] = {"false", 0, {}};
             }
             if (request.method == "GET" && member == "imagearray" && camera_) {
                 return image_locked(request.accept == "application/imagebytes" && !image_json_, transaction);
@@ -975,6 +985,8 @@ private:
             }
             exposing_ = true;
             exposure_duration_ = duration;
+            exposure_completion_.start(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::duration<double>(std::stod(duration))));
             last_start_ = duration + " " + lower(field(params, "Light"));
             image_.clear();
             replies_[{"camerastate", ""}] = {"2", 0, {}};
@@ -991,6 +1003,7 @@ private:
             return {{}, 0, {}};
         }
         if (member == "pulseguide") {
+            pulse_completion_.start(std::chrono::milliseconds(std::stoi(field(params, "Duration"))));
             replies_[{"ispulseguiding", ""}] = {"true", 0, {}};
             return {{}, 0, {}};
         }
@@ -1002,6 +1015,13 @@ private:
             if (member == "cooleron") value = lower(value);
             if ((member == "binx" || member == "biny") && std::stoi(value) > 2) {
                 return {{}, 0x401, "Bin " + value + " is above MaxBin"};
+            }
+            if ((member == "gain" || member == "offset") &&
+                (std::stoi(value) < 0 || std::stoi(value) > int_locked(member + "max"))) {
+                return {{}, 0x401, "Setting is out of range"};
+            }
+            if (member == "setccdtemperature" && (std::stod(value) < -273.15 || std::stod(value) > 50.0)) {
+                return {{}, 0x401, "Temperature is out of range"};
             }
             replies_[{member, ""}] = {value, 0, {}};
             // No asymmetric binning: one bin sets both.
@@ -1159,6 +1179,9 @@ private:
     std::string focuser_target_;  // a Focuser's running move; empty while none runs
     // A Camera's exposure, its last StartExposure and its image (x-major, NumX x NumY when it finished).
     bool camera_ = false;
+    bool camera_clock_enabled_ = false;
+    FakeTimedCompletion exposure_completion_;
+    FakeTimedCompletion pulse_completion_;
     bool exposing_ = false;
     bool image_json_ = false;
     std::string exposure_duration_;
