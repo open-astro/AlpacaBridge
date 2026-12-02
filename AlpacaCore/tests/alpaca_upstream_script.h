@@ -374,21 +374,25 @@ public:
         rotator_target_.reset();
     }
 
+    // ConformU observes each part moving before it settles. Unit tests retain manual completion.
+    void set_cover_completion_clock(util::TaskClock& clock) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cover_completion_.set_clock(&clock);
+        calibrator_completion_.set_clock(&clock);
+        timed_cover_ = true;
+    }
+
     // A CoverCalibrator: ends the running OpenCover or CloseCover (CoverState Open or Closed, CoverMoving false).
     void finish_cover() {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (cover_target_) replies_[{"coverstate", ""}] = {std::to_string(*cover_target_), 0, {}};
-        replies_[{"covermoving", ""}] = {"false", 0, {}};
-        cover_target_.reset();
+        finish_cover_locked();
     }
 
     // A CoverCalibrator: ends the running CalibratorOn or CalibratorOff (CalibratorState Ready or Off,
     // CalibratorChanging false).
     void finish_calibrator() {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (calibrator_target_) replies_[{"calibratorstate", ""}] = {std::to_string(*calibrator_target_), 0, {}};
-        replies_[{"calibratorchanging", ""}] = {"false", 0, {}};
-        calibrator_target_.reset();
+        finish_calibrator_locked();
     }
 
     // A Dome: ends the shutter's transition (Opening to Open, Closing to Closed).
@@ -511,6 +515,10 @@ public:
                         set_mount_locked(mount_ra_ + 0.01, mount_dec_);
                     if (member == "declination" && axis_rate_[1] != 0.0) set_mount_locked(mount_ra_, mount_dec_ + 0.1);
                 }
+                if (timed_cover_) {
+                    if (cover_target_ && cover_completion_.ready()) finish_cover_locked();
+                    if (calibrator_target_ && calibrator_completion_.ready()) finish_calibrator_locked();
+                }
                 const auto it = replies_.find({member, key_of(params)});
                 if (it != replies_.end()) reply = it->second;
             }
@@ -613,6 +621,7 @@ private:
         } else if (member == "slaved") {
             replies_[{"slaved", ""}] = {lower(field(params, "Slaved")), 0, {}};
         } else if (member == "opencover" || member == "closecover") {
+            cover_completion_.start(std::chrono::seconds(2));
             cover_target_ = member == "opencover" ? 3 : 1;  // Open, Closed
             replies_[{"coverstate", ""}] = {"2", 0, {}};    // Moving
             replies_[{"covermoving", ""}] = {"true", 0, {}};
@@ -622,6 +631,7 @@ private:
             replies_[{"covermoving", ""}] = {"false", 0, {}};
         } else if (member == "calibratoron" || member == "calibratoroff") {
             const bool on = member == "calibratoron";
+            calibrator_completion_.start(std::chrono::seconds(1));
             calibrator_target_ = on ? 3 : 1;                   // Ready, Off
             replies_[{"calibratorstate", ""}] = {"2", 0, {}};  // NotReady
             replies_[{"calibratorchanging", ""}] = {"true", 0, {}};
@@ -839,6 +849,18 @@ private:
         replies_[{"slewing", ""}] = {moving ? "true" : "false", 0, {}};
         replies_[{"atpark", ""}] = {at_park_ ? "true" : "false", 0, {}};
         if (replies_.find({"sideofpier", ""}) == replies_.end()) replies_[{"sideofpier", ""}] = {"0", 0, {}};
+    }
+
+    void finish_cover_locked() {
+        if (cover_target_) replies_[{"coverstate", ""}] = {std::to_string(*cover_target_), 0, {}};
+        replies_[{"covermoving", ""}] = {"false", 0, {}};
+        cover_target_.reset();
+    }
+
+    void finish_calibrator_locked() {
+        if (calibrator_target_) replies_[{"calibratorstate", ""}] = {std::to_string(*calibrator_target_), 0, {}};
+        replies_[{"calibratorchanging", ""}] = {"false", 0, {}};
+        calibrator_target_.reset();
     }
 
     void set_mount_locked(double ra, double dec) {
@@ -1138,6 +1160,9 @@ private:
     std::optional<DomeMotion> dome_motion_;
     double dome_park_ = 180.0;
     // A CoverCalibrator's running cover and calibrator commands: the state each ends in (none while none runs).
+    bool timed_cover_{false};
+    FakeTimedCompletion cover_completion_;
+    FakeTimedCompletion calibrator_completion_;
     std::optional<int> cover_target_;
     std::optional<int> calibrator_target_;
 };

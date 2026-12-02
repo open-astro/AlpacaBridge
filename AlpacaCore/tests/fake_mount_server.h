@@ -50,6 +50,21 @@ class FakeMountServer {
 public:
     using Responder = std::function<std::string(const std::string& chunk)>;
 
+    /// Adapt a command responder for a peer whose commands end with '#'. serve() dedicates one thread to each
+    /// connection, so a partial command belongs to that connection and dies with it.
+    static Responder hash_terminated(Responder respond) {
+        return [respond = std::move(respond)](const std::string& chunk) {
+            thread_local std::string pending;
+            pending += chunk;
+            std::string response;
+            for (auto end = pending.find('#'); end != std::string::npos; end = pending.find('#')) {
+                response += respond(pending.substr(0, end + 1));
+                pending.erase(0, end + 1);
+            }
+            return response;
+        };
+    }
+
     /// Starts listening (port zero is ephemeral); address and port are in host byte order.
     explicit FakeMountServer(Responder responder = default_responder(), std::uint32_t bind_ipv4 = INADDR_LOOPBACK,
                              std::uint16_t bind_port = 0)

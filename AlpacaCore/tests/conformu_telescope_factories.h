@@ -24,8 +24,11 @@
 #include <memory>
 
 #ifdef FAKE_CONFORMU_CELESTRON
+#include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
 #include <alpacacore/vendor/celestron/celestron_telescope_driver.h>
 
+#include "fake_celestron_aux_tcp_adapter.h"
+#include "fake_celestron_cgx_mount.h"
 #include "fake_celestron_handset.h"
 #include "fake_mount_server.h"
 #endif
@@ -82,6 +85,40 @@ inline std::unique_ptr<TelescopeDriver> make_ioptron_telescope(int device_number
 // driver on the real task clock and the made-up Sydney Opera House site (never a real site). The handset is declared
 // first, so it outlives the server that holds its responder.
 #ifdef FAKE_CONFORMU_CELESTRON
+template <typename Transport>
+struct CgxHost {
+    FakeMountMotionModel::Config config;
+    Transport transport;
+    CgxHost() { transport.use_motion_model(config); }
+};
+
+template <typename Transport>
+inline CgxHost<Transport>& cgx_host() {
+    static CgxHost<Transport> host;
+    return host;
+}
+
+inline std::unique_ptr<TelescopeDriver> make_cgx_telescope(int device_number) {
+    auto& host = cgx_host<FakeCelestronCgxMount>();
+    vendor::celestron::CelestronCgxConnectionInfo info;
+    info.port_path = host.transport.slave_path();
+    info.site_latitude_degrees = host.config.latitude_degrees;
+    info.site_longitude_degrees = host.config.longitude_degrees;
+    info.site_elevation_meters = 42.0;
+    return vendor::celestron::create_celestron_cgx_telescope(device_number, info);
+}
+
+inline std::unique_ptr<TelescopeDriver> make_cgx_tcp_telescope(int device_number) {
+    auto& host = cgx_host<FakeCelestronAuxTcpAdapter>();
+    vendor::celestron::CelestronCgxConnectionInfo info;
+    info.host = "127.0.0.1";
+    info.tcp_port = host.transport.port();
+    info.site_latitude_degrees = host.config.latitude_degrees;
+    info.site_longitude_degrees = host.config.longitude_degrees;
+    info.site_elevation_meters = 42.0;
+    return vendor::celestron::create_celestron_cgx_telescope(device_number, info);
+}
+
 struct NexStarHost {
     FakeCelestronHandset handset{util::default_task_clock(), FakeCelestronHandset::conformu_motion_config()};
     FakeMountServer server{handset.responder()};

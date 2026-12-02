@@ -1871,7 +1871,7 @@ HELPER_FAKES = {
     "fake_pty_write.h": "bounded pty-master write and PtyPair, shared by the pty-backed fakes",
     "fake_raw_decoder.h": "fake RawDecoder seam for the gphoto camera, used together with fake_gphoto_sdk.h",
     "fake_task_clock.h": "virtual-time TaskClock for driver wait tests",
-    "fake_timed_completion.h": "TaskClock deadlines shared by the QHY, Player One and SVBONY SDK fakes (#2693) and the scripted Remote Alpaca focuser (#2078); ConformU camera and focuser factories set the clock",
+    "fake_timed_completion.h": "TaskClock deadlines for the QHY, Player One and SVBONY camera SDK fakes (#2693) and timed device operations in the Remote Alpaca test fake, AlpacaUpstreamScript (#2078)",
     "fake_gpio_line_backend.h": "in-memory util::GpioLineBackend recording each write with the shared FakeTaskClock time, for the soft-PWM engine cases (#1757) and the iMate and StellaVita switches, which fake_ioptron_gpio.h and fake_touptek_powerbox_sdk.h bundle with a clock; the ASIAIR drivers connect through their real backends over the libgpiod and ioctl stubs",
     "fake_playerone_camera_c_api.h": "fake Player One camera C API for alpacacore_playerone_c_api_tests (#2901)",
     "fake_playerone_pw_c_api.h": "fake Player One Phoenix wheel C API for alpacacore_playerone_c_api_tests (#2901)",

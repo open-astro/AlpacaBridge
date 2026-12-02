@@ -602,8 +602,8 @@ private:
         std::string sync_to_target() const {
             return call([](auto& p) { return p.sync_to_target(); });
         }
-        void abort_slew() const {
-            call([](auto& p) { p.abort_slew(); });
+        void abort_slew(bool drain_ack = true) const {
+            call([&](auto& p) { p.abort_slew(drain_ack); });
         }
         void start_tracking(bool use_enable_command) const {
             call([&](auto& p) { p.start_tracking(use_enable_command); });
@@ -653,8 +653,8 @@ private:
         void move_axis_start(int direction, double rate_deg_per_sec) const {
             call([&](auto& p) { p.move_axis_start(direction, rate_deg_per_sec); });
         }
-        void move_axis_stop(int direction) const {
-            call([&](auto& p) { p.move_axis_stop(direction); });
+        void move_axis_stop(int direction, bool drain_ack = true) const {
+            call([&](auto& p) { p.move_axis_stop(direction, drain_ack); });
         }
         void pulse_guide(int direction, int duration_ms) const {
             call([&](auto& p) { p.pulse_guide(direction, duration_ms); });
@@ -2340,11 +2340,15 @@ public:
                 on_failure(what, error);
             }
         };
+        // #3062: only the last stop waits for stray acks; over TCP a wait per stop took AbortSlew to 1 s.
+        std::size_t left = directions.size() + (abort_goto ? 1 : 0);
         if (abort_goto) {
-            try_stop(":Q#", [&protocol]() { protocol.abort_slew(); });
+            const bool last = --left == 0;
+            try_stop(":Q#", [&protocol, last]() { protocol.abort_slew(last); });
         }
         for (const int dir : directions) {
-            try_stop("axis stop", [&protocol, dir]() { protocol.move_axis_stop(dir); });
+            const bool last = --left == 0;
+            try_stop("axis stop", [&protocol, dir, last]() { protocol.move_axis_stop(dir, last); });
         }
         return stop_error;
     }
