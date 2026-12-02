@@ -3360,6 +3360,24 @@ TEST_CASE("Player One Camera Driver - a frame size readback past the binned sens
     driver->set_connected(false);
 }
 
+// Falsified by: playerone_camera_driver.cpp:1227 `- sdk_start_y` becomes `+` (a frame past the sensor height from
+// start 2 passes).
+TEST_CASE("Player One Camera Driver - a frame height readback past the sensor from StartY fails the exposure",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_num_y(4);
+    driver->set_start_y(2);
+    driver->start_exposure(0.001, true);
+    REQUIRE(exposure_outcome(*driver).empty());
+    sdk.set_returned_size(16, 7);
+    driver->start_exposure(0.001, true);
+    CHECK(exposure_outcome(*driver) ==
+          "Camera returned invalid image data: frame dimensions exceed the binned sensor bounds");
+    driver->set_connected(false);
+}
+
 // Falsified by: playerone_camera_driver.cpp:1401 `max_width / bin` becomes `*` (at bin 2 StartExposure accepts NumX 12
 // on an 8-wide binned sensor).
 TEST_CASE("Player One Camera Driver - StartExposure refuses a NumX past the binned sensor width",
@@ -3414,6 +3432,24 @@ TEST_CASE("Player One Camera Driver - a reconnect restores a setpoint at the cam
     driver->set_connected(true);
     CHECK(sdk.target_writes() == target_writes + 1);
     CHECK(driver->get_set_ccd_temperature() == Catch::Approx(-30.0));
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_camera_driver.cpp:1430 `*target_c > caps.target_temp_max` becomes `>=` (a setpoint equal to
+// the camera's maximum is not restored on reconnect).
+TEST_CASE("Player One Camera Driver - a reconnect restores a setpoint at the camera's maximum",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_temperature_control_available(true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->set_set_ccd_temperature(10.0);
+    driver->set_connected(false);
+    sdk.update_caps([](FakePlayerOneSDK::ConfigCaps& caps) { caps.target_temp_max = 10; });
+    const int target_writes = sdk.target_writes();
+    driver->set_connected(true);
+    CHECK(sdk.target_writes() == target_writes + 1);
+    CHECK(driver->get_set_ccd_temperature() == Catch::Approx(10.0));
     driver->set_connected(false);
 }
 
