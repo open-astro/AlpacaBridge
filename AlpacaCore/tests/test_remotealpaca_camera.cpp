@@ -22,6 +22,7 @@
 #include <alpacacore/camera_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/http_client.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/vendor/remotealpaca/remote_alpaca_client.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
@@ -1226,4 +1227,109 @@ TEST_CASE("Remote Alpaca client - get_utc_time takes every field at its edges", 
     for (const char* edge : {"2026-01-15", "2026-12-01", "2000-06-15"})
         CHECK(read((std::string(edge) + "T12:00:00").c_str()) ==
               alpacacore::test::parse_timestamp(std::string(edge) + "T12:00:00.000Z"));
+}
+
+TEST_CASE(
+    "Remote Alpaca Camera Driver - the capabilities follow an upstream that answers true and keep the last "
+    "Connect's value",
+    "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("canasymmetricbin", "true");
+    rig.upstream.set("canfastreadout", "true");
+    rig.connect();
+    auto& c = *rig.driver;
+    // The default script answers true for these four and false for the two above, so each getter has both answers.
+    CHECK(c.get_can_asymmetric_bin());
+    CHECK(c.get_can_fast_readout());
+    CHECK(c.get_can_get_cooler_power());
+    CHECK(c.get_can_pulse_guide());
+    CHECK(c.get_can_set_ccd_temperature());
+    CHECK(c.get_can_stop_exposure());
+    c.set_connected(false);
+    CHECK(c.get_can_asymmetric_bin());
+    CHECK(c.get_can_fast_readout());
+    CHECK(c.get_can_get_cooler_power());
+    CHECK(c.get_can_pulse_guide());
+    CHECK(c.get_can_set_ccd_temperature());
+    CHECK(c.get_can_stop_exposure());
+}
+
+TEST_CASE(
+    "Remote Alpaca Camera Driver - BayerOffset and FullWellCapacity and GainMin are the upstream's once connected",
+    "[remotealpaca][camera][unit]") {
+    Rig rig;
+    auto& c = *rig.driver;
+    require_alpaca_error([&] { (void)c.get_bayer_offset_x(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)c.get_bayer_offset_y(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)c.get_full_well_capacity(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)c.get_gain_min(); }, AlpacaError::NotConnected);
+    rig.connect();
+    // The monochrome sensor of the default script has no Bayer offsets.
+    CHECK(alpaca_error_message([&] { (void)c.get_bayer_offset_x(); }, AlpacaError::NotImplemented) ==
+          kPrefix + "BayerOffsetX is not implemented: a monochrome sensor");
+    CHECK(alpaca_error_message([&] { (void)c.get_bayer_offset_y(); }, AlpacaError::NotImplemented) ==
+          kPrefix + "BayerOffsetY is not implemented: a monochrome sensor");
+    CHECK(c.get_full_well_capacity() == 50000.0);
+    CHECK(c.get_gain_min() == 0);
+    c.set_connected(false);
+    require_alpaca_error([&] { (void)c.get_bayer_offset_x(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)c.get_full_well_capacity(); }, AlpacaError::NotConnected);
+
+    Rig colour;
+    colour.upstream.set("bayeroffsetx", "1");
+    colour.upstream.set("bayeroffsety", "1");
+    colour.upstream.set("gainmin", "3");
+    colour.connect();
+    CHECK(colour.driver->get_bayer_offset_x() == 1);
+    CHECK(colour.driver->get_bayer_offset_y() == 1);
+    CHECK(colour.driver->get_gain_min() == 3);
+}
+
+// Falsified by: remotealpaca_camera_driver.cpp get_connected() returning connected_flag() alone.
+TEST_CASE(
+    "Remote Alpaca Camera Driver - a loss a getter latched reads Connected false at once and the next Connect "
+    "relinks",
+    "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    remote::set_poll_paused_for_testing(*rig.driver, true);
+    rig.poll(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)rig.driver->get_ccd_temperature(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver->get_connected());
+    remote::set_poll_paused_for_testing(*rig.driver, false);
+    rig.connect();
+    CHECK(rig.upstream.calls("connect") == 2);
+}
+
+// Falsified by: remotealpaca_camera_driver.cpp:220 `consume_pending_disconnect(...)` given true as its connected-now
+// argument (the queued Connect forwards a Connect upstream, and the deferred Disconnect then forwards a second one).
+TEST_CASE("Remote Alpaca Camera Driver - a Connect cancelled while it waits for a Disconnect sends nothing upstream",
+          "[remotealpaca][camera][unit]") {
+    alpacacore::test::Latch disconnect_put;
+    std::atomic<bool> hold{true};
+    Rig rig;
+    rig.connect();
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        if (request.method == "PUT" && request.url.find("/disconnect") != std::string::npos && hold.exchange(false)) {
+            disconnect_put.block();
+        }
+        return rig.upstream.answer(request);
+    });
+    const int connects = rig.upstream.calls("connect");
+    const int disconnects = rig.upstream.calls("disconnect");
+    // The sync Disconnect holds the transition lock while its PUT waits; the Connect task queues behind it, and a
+    // Disconnect is recorded against that Connect.
+    std::thread sync_disconnect([&] { rig.driver->set_connected(false); });
+    const bool entered = disconnect_put.wait_entered();
+    if (entered) {
+        rig.driver->connect();
+        rig.driver->disconnect();
+    }
+    disconnect_put.release();
+    sync_disconnect.join();
+    REQUIRE(entered);
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connecting(); }, kRendezvous));
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.upstream.calls("connect") == connects);
+    CHECK(rig.upstream.calls("disconnect") == disconnects + 1);
 }
