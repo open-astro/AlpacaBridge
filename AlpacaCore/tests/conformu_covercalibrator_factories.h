@@ -36,7 +36,31 @@
 #include "fake_serial_streamer.h"
 #endif
 
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_covercalibrator_driver.h>
+
+#include "alpaca_upstream_script.h"
+#endif
+
 namespace alpacacore::test::conformu {
+
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+inline std::unique_ptr<CoverCalibratorDriver> make_remotealpaca_covercalibrator(int device_number) {
+    static AlpacaUpstreamScript upstream(AlpacaUpstreamScript::Kind::CoverCalibrator);
+    static FakeHttpClient http;
+    static const bool installed = [] {
+        upstream.set_cover_completion_clock(util::default_task_clock());
+        upstream.install(http);
+        return true;
+    }();
+    (void)installed;
+    vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 32323;
+    return vendor::remotealpaca::create_remotealpaca_covercalibrator(device_number, config, http.client(), {},
+                                                                     util::default_task_clock());
+}
+#endif
 
 #ifdef FAKE_CONFORMU_GEMINI
 // The Motorized Flat Panel V3 (Pro) firmware, fake_gemini_flatpanel.h's default. The real panel acks an open or
