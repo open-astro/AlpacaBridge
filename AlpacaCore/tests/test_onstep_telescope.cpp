@@ -1660,6 +1660,27 @@ TEST_CASE("OnStep Telescope Driver - AbortSlew over TCP keeps its stops and the 
     }
 }
 
+TEST_CASE("OnStep protocol wrapper - a reply-bearing TCP command waits for a deferred stop acknowledgement",
+          "[onstep][telescope][unit]") {
+    alpacacore::test::FakeMountServer server([](const std::string& chunk) {
+        if (chunk == ":Q#") {
+            // The stop has returned to its caller while the mount still owes its acknowledgement.
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            return std::string("0#");
+        }
+        return std::string("OnStepX#");
+    });
+    REQUIRE(server.ok());
+    alpacacore::vendor::onstep::ConnectionInfo conn;
+    conn.type = alpacacore::vendor::onstep::ConnectionType::Network;
+    conn.host = "127.0.0.1";
+    conn.tcp_port = server.port();
+    alpacacore::vendor::onstep::OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(conn));
+    wrapper.abort_slew(false);
+    CHECK(wrapper.get_product_name() == "OnStepX");
+}
+
 TEST_CASE("OnStep protocol wrapper - :GU# pier side is T/W/o and not the mount-type E", "[onstep][telescope][unit]") {
     auto status_mutex = std::make_shared<std::mutex>();
     auto reply = std::make_shared<std::string>();
