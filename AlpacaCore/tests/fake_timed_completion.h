@@ -24,14 +24,10 @@
 namespace alpacacore::test {
 
 /**
- * The SDK camera fakes' one timed completion (issue #2693, decision 0005): an exposure the SDK reports done only once
- * its duration has passed on a TaskClock, and a guide call that blocks for its pulse where the SDK's does. A helper,
- * not a driver's connect path: it is listed in HELPER_FAKES in scripts/check_docs_drift.py. FakeQHYSDK,
- * FakePlayerOneSDK and FakeSVBSDK use it.
- *
- * Without a clock, the default, everything completes at once, so a fake's ordinary unit cases keep their instant
- * answers. The ConformU hosts (conformu_camera_factories.h) set util::default_task_clock(); a case sets a
- * FakeTaskClock and advances it.
+ * A TaskClock deadline for exposures and guide pulses in the QHY, Player One and SVBONY SDK fakes (#2693),
+ * and for device operations in the Remote Alpaca test fake, AlpacaUpstreamScript (#2078). Each ConformU factory
+ * that enables timed operations supplies util::default_task_clock(). Unit cases can advance a FakeTaskClock
+ * (decision 0005). Without a clock, the helper is ready immediately and each fake controls its own completion.
  *
  * A value type with no lock of its own, so the fakes stay movable: call set_clock(), start(), clear(), ready(),
  * remaining() and wait_ready() under the owning fake's lock, or where the fake has none, where its caller serialises
