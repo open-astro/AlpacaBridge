@@ -1090,7 +1090,13 @@ TEST_CASE("Remote Alpaca client - get_image_array refuses a reply it cannot read
     CHECK(refused("status") == kPrefix + "HTTP status 500 for imagearray");
     // A body too large to be an Alpaca error, named by its Content-Type.
     reply = {200, std::string(alpacacore::util::kHttpMaxResponseBytes + 1, ' '), "text/html"};
-    CHECK(refused("large").find("bytes of text/html, not ImageBytes") != std::string::npos);
+    CHECK(refused("large") == kPrefix + "the reply to imagearray is " +
+                                  std::to_string(alpacacore::util::kHttpMaxResponseBytes + 1) +
+                                  " bytes of text/html, not ImageBytes; this server reads only ImageBytes images");
+    // Exactly the cap is still read as an Alpaca reply, which this body is not.
+    reply = {200, std::string(alpacacore::util::kHttpMaxResponseBytes, ' '), "text/html"};
+    CHECK(refused("at the cap").find("is not an Alpaca JSON object") != std::string::npos);
+    reply.body = std::string(alpacacore::util::kHttpMaxResponseBytes + 1, ' ');
     reply.content_type.clear();
     CHECK(refused("large, untyped").find("bytes of no Content-Type, not ImageBytes") != std::string::npos);
     reply = {200, with_field(good, 0, 2), "application/imagebytes"};
@@ -1099,8 +1105,33 @@ TEST_CASE("Remote Alpaca client - get_image_array refuses a reply it cannot read
     CHECK(refused("DataStart inside the metadata").find("has a DataStart outside the reply") != std::string::npos);
     reply.body = with_field(good, 16, static_cast<std::uint32_t>(good.size() + 1));
     CHECK(refused("DataStart past the end").find("has a DataStart outside the reply") != std::string::npos);
+    reply.body = with_field(good, 16, static_cast<std::uint32_t>(good.size()));  // DataStart at the end: no data
+    CHECK(refused("DataStart at the end").find("is shorter than its shape") != std::string::npos);
     reply.body = with_field(good, 4, 0x80000000u);
     CHECK(refused("ErrorNumber").find("has an ErrorNumber outside int") != std::string::npos);
+    reply.body = image_bytes(0x7FFFFFFF, 0, 0, 0, 0, 0, "x");  // the largest int is an error number, not a refusal
+    CHECK(alpaca_error_message([&] { (void)client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10)); },
+                               0x7FFFFFFF) == kPrefix + "x");
+    reply.body = image_bytes(0x40B, 0, 0, 0, 0, 0, "");  // an error with an empty message: 44 bytes, DataStart 44
+    CHECK(alpaca_error_message([&] { (void)client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10)); },
+                               AlpacaError::InvalidOperation) == kPrefix);
+    for (const std::uint32_t big : {0x7FFFFFFFu}) {  // INT_MAX is a shape that fits int but not the data
+        reply.body = image_bytes(0, 6, 2, big, 1, 0, std::string("\x01", 1));
+        CHECK(refused("width INT_MAX").find("is shorter than its shape") != std::string::npos);
+        reply.body = image_bytes(0, 6, 2, 1, big, 0, std::string("\x01", 1));
+        CHECK(refused("height INT_MAX").find("is shorter than its shape") != std::string::npos);
+    }
+    reply.body = image_bytes(0, 1, 3, 1, 1, 3, std::string(3, '\0'));  // rank 3 Int16 needs 6 bytes
+    CHECK(refused("short rank 3").find("is shorter than its shape") != std::string::npos);
+    // An image wider or taller than 42 pixels.
+    reply.body = image_bytes(0, 6, 2, 43, 1, 0, std::string(43, '\x01'));
+    auto wide = client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10));
+    CHECK(wide.width == 43);
+    CHECK(wide.data.size() == 43);
+    reply.body = image_bytes(0, 6, 2, 1, 43, 0, std::string(43, '\x01'));
+    auto tall = client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10));
+    CHECK(tall.height == 43);
+    CHECK(tall.data.size() == 43);
     reply.body = good;
     CHECK(client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10)).data == std::vector<std::int32_t>{1});
 }
@@ -1155,6 +1186,10 @@ TEST_CASE("Remote Alpaca client - get_utc_time reads the ASCOM UTC form and refu
     CHECK(noon == alpacacore::test::parse_timestamp("2026-11-26T12:00:00.000Z"));
     value = "2026-11-26T12:00:00.25Z";
     CHECK(client.get_utc_time("lastexposurestarttime") - noon == std::chrono::milliseconds(250));
+    value = "2026-11-26T12:00:00.2500000000000000000000000Z";  // 25 digits: the ones past the ninth add nothing
+    CHECK(client.get_utc_time("lastexposurestarttime") - noon == std::chrono::milliseconds(250));
+    value = "2026-11-26T12:00:00." + std::string(22, '0') + "Z";  // the Z at index 42
+    CHECK(client.get_utc_time("lastexposurestarttime") == noon);
     for (const char* bad : {"2026-11-26 12:00:00", "2026-11-26T1a:00:00", "2026-13-26T12:00:00", "2026-02-30T12:00:00",
                             "2026-11-26T12:00:00.", "2026-11-26T12:00:00+01:00", "yesterday",
                             // a non-digit first or second in a pair that still lands in range
@@ -1183,6 +1218,8 @@ TEST_CASE("Remote Alpaca client - get_utc_time takes every field at its edges", 
     const auto noon = read("2026-11-26T12:00:00");
     CHECK(read("2026-11-26T12:34:00") - noon == std::chrono::minutes(34));
     CHECK(read("2026-11-26T12:00:07") - noon == std::chrono::seconds(7));
+    CHECK(read("2026-11-26T12:59:00") - noon == std::chrono::minutes(59));
+    CHECK(read("2026-11-26T12:00:60") - noon == std::chrono::seconds(60));  // a leap second
     CHECK(read("2026-11-26T23:00:00") - noon == std::chrono::hours(11));
     CHECK(noon - read("2026-11-26T00:00:00") == std::chrono::hours(12));
     CHECK(noon - read("2026-11-01T12:00:00") == std::chrono::hours(600));

@@ -85,6 +85,17 @@ TEST_CASE("Remote Alpaca client - a GET sends canonical casing, its own ClientID
     CHECK(requests[2].body.empty());
 }
 
+TEST_CASE("Remote Alpaca client - the ClientTransactionID keeps counting past 42", "[remotealpaca][client]") {
+    FakeAlpacaServer server;
+    server.set_value("temperature", "21.5");
+    RemoteAlpacaClient client(curl_client(), upstream_at(server.port()), 42);
+    for (int i = 0; i < 44; ++i) CHECK(client.get_double("temperature") == 21.5);
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 44);
+    CHECK(requests[42].query == "ClientID=42&ClientTransactionID=43");
+    CHECK(requests[43].query == "ClientID=42&ClientTransactionID=44");
+}
+
 TEST_CASE("Remote Alpaca client - a PUT sends its parameters in a form body", "[remotealpaca][client]") {
     FakeAlpacaServer server;
     server.set_value("averageperiod", "0");
@@ -247,6 +258,7 @@ TEST_CASE("Remote Alpaca client - a malformed upstream is refused when the clien
     CHECK(refused({"10.0.0.5:11111", 11111, "observingconditions", 0}));  // a port in the host is not IPv6
     CHECK(refused({"host", 0, "observingconditions", 0}));
     CHECK(refused({"host", 65536, "observingconditions", 0}));
+    CHECK_FALSE(refused({"host", 65535, "observingconditions", 0}));  // the top port is valid
     CHECK(refused({"host", 11111, "ObservingConditions", 0}));
     CHECK(refused({"host", 11111, "observingconditions", -1}));
     CHECK(refused({std::string(254, 'a'), 11111, "observingconditions", 0}));  // longer than a DNS name
