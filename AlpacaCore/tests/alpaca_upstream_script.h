@@ -79,8 +79,8 @@ public:
     // Reverse false. A move runs until finish_move() (or a Halt) ends it, so a test sees IsMoving true on the upstream
     // for as long as it needs.
     // FilterWheel: a FilterWheel 3 upstream (Platform 7) named "Alpaca Simulator Filter Wheel" with four slots, Red,
-    // Green, Blue and Clear, offsets 100, 200, 300 and 0, at slot 0. A Position write starts a move that reads -1 until
-    // finish_wheel_move() ends it at the written slot, so a test sees the upstream moving for as long as it needs.
+    // Green, Blue and Clear, offsets 100, 200, 300 and 0, at slot 0. A Position write reads back -1 while moving.
+    // With a clock, the first request after the deadline completes the move. Otherwise, finish_wheel_move() ends it.
     // Switch: a Switch 3 upstream (Platform 7) named "Alpaca Simulator Switch" with three switches: 0 "Power" (0 to 1,
     // on), 1 "Dew Heater" (0 to 100 in steps of 1, at 40, asynchronous) and 2 "Sensor" (0 to 10 in steps of 0.5, at
     // 2.5, read-only). An asynchronous write leaves StateChangeComplete false until finish_async() applies it.
@@ -591,7 +591,7 @@ private:
             // The offset moves; MechanicalPosition stays.
             set_rotator_locked(wrap(std::stod(decode(field(params, "Position")))), mechanical_);
         } else if (member == "position") {
-            // The wheel turns until finish_wheel_move(), reading -1 meanwhile (IFilterWheelV3).
+            // Position reads -1 until the clock deadline or the manual completion (IFilterWheelV3).
             wheel_target_ = last_position_put_ = decode(field(params, "Position"));
             wheel_completion_.start(std::chrono::milliseconds(250));
             replies_[{"position", ""}] = {"-1", 0, {}};
