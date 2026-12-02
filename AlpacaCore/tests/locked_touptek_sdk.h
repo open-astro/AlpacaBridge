@@ -40,7 +40,9 @@ public:
     explicit LockedToupTekSDK(ToupTekSDK& inner) : inner_(inner) {}
 
     std::string get_sdk_version() override {
-        return locked([&] { return inner_.get_sdk_version(); });
+        // Toupcam_Version reads library metadata without taking the device I/O lock.
+        std::lock_guard<std::mutex> lock(version_mutex_);
+        return inner_.get_sdk_version();
     }
 
     std::vector<vendor::touptek::ToupCameraInfo> enumerate_cameras() override {
@@ -274,6 +276,7 @@ private:
 
     ToupTekSDK& inner_;
     std::mutex mutex_;
+    std::mutex version_mutex_;
 };
 
 }  // namespace alpacacore::test

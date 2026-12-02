@@ -31,6 +31,7 @@
 #include "driver_rig.h"
 #include "fake_task_clock.h"
 #include "fake_touptek_sdk.h"
+#include "locked_touptek_sdk.h"
 
 namespace {
 
@@ -495,6 +496,40 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - an SDK version the library cannot n
     CHECK(driver->get_device_sdk_version() == std::nullopt);
     fake.sdk_version = "60.31488.20260519";
     CHECK(driver->get_device_sdk_version() == std::optional<std::string>("60.31488.20260519"));
+}
+
+TEST_CASE("FakeToupTekSDK via LockedToupTekSDK - filter wheel version hooks return during open",
+          "[touptek][filterwheel][unit][timing]") {
+    alpacacore::test::Latch open;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.wheels.push_back(fake_wheel());
+    std::optional<std::string> expected;
+    SECTION("a known library version") {
+        fake.sdk_version = "60.31488.20260519";
+        expected = fake.sdk_version;
+    }
+    SECTION("an unknown library version") { fake.sdk_version = "unknown"; }
+
+    fake.before_call = [&](const std::string& name) {
+        if (name == "open_filter_wheel_by_id") open.block();
+    };
+    alpacacore::test::LockedToupTekSDK sdk(fake);
+    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_index(0, 0, sdk);
+    CHECK(driver->get_device_sdk_version() == expected);
+
+    auto connect = std::async(std::launch::async, [&] { driver->set_connected(true); });
+    REQUIRE(open.wait_entered());
+    const auto start = std::chrono::steady_clock::now();
+    const auto firmware = driver->get_device_firmware();
+    const auto version = driver->get_device_sdk_version();
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    CHECK(elapsed < 100ms);
+    CHECK_FALSE(firmware.has_value());
+    CHECK(version == expected);
+    CHECK(fake.call_count("get_filter_wheel_slot_count") == 0);
+    open.release();
+    REQUIRE_NOTHROW(connect.get());
+    CHECK(driver->get_connected());
 }
 
 TEST_CASE("ToupTek AFW Filter Wheel Driver - a sync Disconnect before an async connect runs keeps the wheel down",
