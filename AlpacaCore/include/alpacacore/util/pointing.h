@@ -119,9 +119,9 @@ inline std::pair<double, double> alt_az_from_ra_dec(double ra_hours, double dec_
     const double sin_alt = std::clamp(
         std::sin(dec_rad) * std::sin(lat_rad) + std::cos(dec_rad) * std::cos(lat_rad) * std::cos(ha_rad), -1.0, 1.0);
     const double alt_rad = std::asin(sin_alt);
-    const double cos_az = std::clamp(
-        (std::sin(dec_rad) - std::sin(alt_rad) * std::sin(lat_rad)) / (std::cos(alt_rad) * std::cos(lat_rad)), -1.0,
-        1.0);
+    const double north = std::sin(dec_rad) - std::sin(alt_rad) * std::sin(lat_rad);
+    const double horizontal = std::cos(alt_rad) * std::cos(lat_rad);
+    const double cos_az = std::clamp(north / horizontal, -1.0, 1.0);
     double az_deg = std::acos(cos_az) / kDegToRad;
     if (std::sin(ha_rad) > 0.0) {
         az_deg = 360.0 - az_deg;
