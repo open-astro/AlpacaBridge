@@ -470,3 +470,15 @@ TEST_CASE("pointing - the GEM pier-side model has a southern-hemisphere west axi
     CHECK(pointing::gem_destination_pier_side(southern_best, at_side(0, 0.5, -30.0), -kMin20, -30.0) == 0);
     CHECK(pointing::gem_destination_pier_side(southern_best, at_side(1, 0.5, -30.0), 2.0, -30.0) == 0);
 }
+
+// At the equator the meridian passes through the zenith. Targets one degree
+// either side are 89 degrees high and lie exactly north or south. Rounding in
+// the altitude calculation can put the subsequent cosine just outside [-1, 1].
+TEST_CASE("pointing - meridian transits near zenith retain a finite cardinal azimuth", "[util][pointing]") {
+    const auto [north_alt, north_az] = pointing::alt_az_from_ra_dec(4.0, 1.0, 4.0, 0.0);
+    const auto [south_alt, south_az] = pointing::alt_az_from_ra_dec(4.0, -1.0, 4.0, 0.0);
+    CHECK(north_alt == Approx(89.0).margin(1e-9));
+    CHECK(north_az == Approx(0.0).margin(1e-5));
+    CHECK(south_alt == Approx(89.0).margin(1e-9));
+    CHECK(south_az == Approx(180.0).margin(1e-5));
+}
