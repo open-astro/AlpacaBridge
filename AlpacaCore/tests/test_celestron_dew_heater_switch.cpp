@@ -1125,7 +1125,8 @@ TEST_CASE("Celestron Dew Heater scan - identity failures release the port",
     }
     SECTION("unknown model") {
         std::string diagnostic;
-        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Debug,
+        alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Debug,
             [&](alpacacore::logging::LogLevel, std::string_view message) { diagnostic = message; });
         fake.set_model(13);
         CHECK_FALSE(celestron::probe_celestron_dew_heater_port(fake.slave_path(), info));
