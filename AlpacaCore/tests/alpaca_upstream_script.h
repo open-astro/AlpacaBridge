@@ -465,7 +465,6 @@ public:
         cfg.longitude_degrees = value_locked("sitelongitude", "");
         cfg.home = {0.0, cfg.latitude_degrees};
         cfg.park = cfg.home;
-        cfg.slew_deg_per_s = 45.0;
         cfg.clock = std::move(clock);
         model_.emplace(std::move(cfg));
         model_->set_position(model_->lst_hours(), 30.0);
