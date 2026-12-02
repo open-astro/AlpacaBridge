@@ -262,6 +262,12 @@ const std::vector<ConformuHost> kHosts = {
      "FakeGeminiFlatPanelLite (simulated Astro Flat Panel Cover Lite firmware over a pseudo-terminal)",
      [] { return !cu::gemini_flatpanel_lite().slave_path().empty(); }, driver_of(cu::make_gemini_flatpanel_lite)},
 #endif
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+    {"remotealpaca", "covercalibrator", "fake_http_client.h", alpacacore::DeviceType::CoverCalibrator,
+     "remotealpaca-fake", "Remote Alpaca CoverCalibrator (fake upstream, test only)", "ALPACACORE_ENABLE_REMOTEALPACA",
+     "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca CoverCalibrator device, in process)",
+     [] { return true; }, driver_of(cu::make_remotealpaca_covercalibrator)},
+#endif
 #ifdef FAKE_CONFORMU_WANDERERASTRO
     {"wandererastro", "covercalibrator", "fake_serial_streamer.h", alpacacore::DeviceType::CoverCalibrator,
      "wandererastro-fake", "WandererAstro WandererCover V4 Pro (fake, test only)", "ALPACACORE_ENABLE_WANDERERASTRO",
