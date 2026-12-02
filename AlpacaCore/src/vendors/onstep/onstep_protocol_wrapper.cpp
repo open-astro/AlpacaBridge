@@ -820,8 +820,8 @@ public:
                 tcflush(serial_fd_, TCIFLUSH);
             }
         } else if (blind_ack_until_) {
-            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(*blind_ack_until_ -
-                                                                                std::chrono::steady_clock::now());
+            const auto remaining =
+                std::chrono::ceil<std::chrono::milliseconds>(*blind_ack_until_ - std::chrono::steady_clock::now());
             drain_stale(std::max(std::chrono::milliseconds::zero(), remaining));
         } else {
             discard_pending_socket_input_locked();
