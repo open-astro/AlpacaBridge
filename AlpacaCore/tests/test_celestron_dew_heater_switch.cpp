@@ -1205,7 +1205,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - auto detect reports a held contr
     auto first = create_celestron_dew_heater_switch(0, fake.slave_path());
     first->set_connected(true);
     auto other = create_celestron_dew_heater_switch(1, "auto");
-    const auto message = alpaca_error_message([&] { other->set_connected(true); }, AlpacaError::NotConnected);
+    const auto message = alpaca_error_message([&] { other->set_connected(true); }, AlpacaError::InvalidOperation);
     CHECK(message.find("Celestron dew heater") != std::string::npos);
     CHECK(first->get_connected());
 }
