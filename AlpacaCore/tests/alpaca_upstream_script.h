@@ -344,9 +344,7 @@ public:
     }
 
     // ConformU polls a running focuser until it reaches its target. Other users complete the move explicitly.
-    void set_focuser_motion_clock(util::TaskClock& clock) {
-        focuser_completion_.emplace().set_clock(&clock);
-    }
+    void set_focuser_motion_clock(util::TaskClock& clock) { focuser_completion_.emplace().set_clock(&clock); }
 
     // Ends the running move at its target, IsMoving false. A Rotator: Position the target, MechanicalPosition the
     // target less the Sync offset. A Focuser: Position the target. A Dome: ends the running slew, FindHome or Park
