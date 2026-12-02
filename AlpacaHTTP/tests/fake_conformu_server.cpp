@@ -381,6 +381,10 @@ const std::vector<ConformuHost> kHosts = {
      "FakeSVBSDK (simulated SVBONY camera SDK, in process)", [] { return true; }, driver_of(cu::make_svbony_camera)},
 #endif
 #ifdef FAKE_CONFORMU_REMOTEALPACA
+    {"remotealpaca", "rotator", "fake_http_client.h", alpacacore::DeviceType::Rotator, "remotealpaca-fake",
+     "Remote Alpaca Rotator (fake upstream, test only)", "ALPACACORE_ENABLE_REMOTEALPACA",
+     "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca Rotator device, in process)",
+     [] { return true; }, driver_of(cu::make_remotealpaca_rotator)},
     {"remotealpaca", "observingconditions", "fake_http_client.h", alpacacore::DeviceType::ObservingConditions,
      "remotealpaca-fake", "Remote Alpaca Observing Conditions (fake upstream, test only)",
      "ALPACACORE_ENABLE_REMOTEALPACA",

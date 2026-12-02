@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "fake_http_client.h"
+#include "fake_timed_completion.h"
 
 namespace alpacacore::test {
 
@@ -345,6 +346,11 @@ public:
     // Ends the running move at its target, IsMoving false. A Rotator: Position the target, MechanicalPosition the
     // target less the Sync offset. A Focuser: Position the target. A Dome: ends the running slew, FindHome or Park
     // there (Slewing false; AtHome or AtPark true for those two).
+    void set_rotator_motion_clock(util::TaskClock& clock) {
+        rotator_completion_.set_clock(&clock);
+        timed_rotator_motion_ = true;
+    }
+
     void finish_move() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (dome_motion_) {
@@ -366,8 +372,7 @@ public:
             focuser_target_.clear();
             return;
         }
-        if (rotator_target_) set_rotator_locked(*rotator_target_, *rotator_target_ - (position_ - mechanical_));
-        rotator_target_.reset();
+        if (rotator_target_) finish_rotator_locked();
     }
 
     // A CoverCalibrator: ends the running OpenCover or CloseCover (CoverState Open or Closed, CoverMoving false).
@@ -491,6 +496,9 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ++calls_[member];
+            if (timed_rotator_motion_ && rotator_target_ && rotator_completion_.ready()) {
+                finish_rotator_locked();
+            }
             if (request.method == "GET" && member == "imagearray" && camera_) {
                 return image_locked(request.accept == "application/imagebytes" && !image_json_, transaction);
             }
@@ -517,6 +525,12 @@ public:
     }
 
 private:
+    void finish_rotator_locked() {
+        set_rotator_locked(*rotator_target_, wrap(*rotator_target_ - (position_ - mechanical_)));
+        rotator_target_.reset();
+        replies_[{"ismoving", ""}] = {"false", 0, {}};
+    }
+
     struct Reply {
         std::string value_json;  // empty with an error or a PUT
         int error_number = 0;
@@ -561,6 +575,7 @@ private:
                                   : member == "moveabsolute" ? value
                                                              : value + (position_ - mechanical_);
             rotator_target_ = wrap(target);
+            rotator_completion_.start(std::chrono::milliseconds(250));
             replies_[{"targetposition", ""}] = {number(*rotator_target_), 0, {}};
             replies_[{"ismoving", ""}] = {"true", 0, {}};
         } else if (member == "halt") {
@@ -1089,6 +1104,8 @@ private:
     double position_ = 0.0;
     double mechanical_ = 0.0;
     std::optional<double> rotator_target_;
+    FakeTimedCompletion rotator_completion_;
+    bool timed_rotator_motion_ = false;
     std::string last_move_;
     std::map<std::string, double> pending_async_;  // a Switch's running asynchronous writes, by Id
     std::string wheel_target_;                     // a FilterWheel's running move; empty while none runs

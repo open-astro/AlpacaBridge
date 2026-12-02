@@ -25,6 +25,7 @@
 #ifdef FAKE_CONFORMU_REMOTEALPACA
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
+#include <alpacacore/vendor/remotealpaca/remotealpaca_rotator_driver.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_safetymonitor_driver.h>
 
 #include "alpaca_upstream_script.h"
@@ -72,6 +73,21 @@ inline std::unique_ptr<SafetyMonitorDriver> make_remotealpaca_safetymonitor(int 
     return vendor::remotealpaca::create_remotealpaca_safetymonitor(
         device_number, config, remotealpaca_upstream<AlpacaUpstreamScript::Kind::SafetyMonitor>().client(), {},
         util::default_task_clock());
+}
+inline std::unique_ptr<RotatorDriver> make_remotealpaca_rotator(int device_number) {
+    static AlpacaUpstreamScript upstream(AlpacaUpstreamScript::Kind::Rotator);
+    static FakeHttpClient http;
+    static const bool installed = [] {
+        upstream.set_rotator_motion_clock(util::default_task_clock());
+        upstream.install(http);
+        return true;
+    }();
+    (void)installed;
+    vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 32323;
+    return vendor::remotealpaca::create_remotealpaca_rotator(device_number, config, http.client(), {},
+                                                             util::default_task_clock());
 }
 #endif
 
