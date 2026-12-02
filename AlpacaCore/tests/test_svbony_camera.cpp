@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "camera_percent_cooler_checks.h"
+#include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_svbony_sdk.h"
@@ -2086,18 +2087,19 @@ TEST_CASE("SVBONY Camera Driver - PulseGuide refuses a bad direction or duration
 }
 
 // A camera whose SVBGetCameraPropertyEx reports no pulse guide (bSupportPulseGuide false, as on the SC571CC):
-// CanPulseGuide reads false, PulseGuide is NotImplemented before it checks its arguments, and nothing reaches the SDK
+// CanPulseGuide reads false, a valid pulse is NotImplemented and nothing reaches the SDK
 // (#2942).
 TEST_CASE("SVBONY Camera Driver - PulseGuide on a camera without guiding support is NotImplemented",
           "[svbony][camera][unit][fake-sdk]") {
     alpacacore::test::FakeSVBSDK sdk;
     sdk.edit_camera([](auto& info) { info.supports_pulse_guide = false; });
-    auto camera = svbony_connected_camera(sdk);
+    auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 0, sdk);
+    alpacacore::test::check_portless_camera_pulse_guide(*camera);
     CHECK_FALSE(camera->get_can_pulse_guide());
     const auto [code, text] = error_of([&] { camera->pulse_guide(0, 100); });
     CHECK(code == alpacacore::AlpacaError::NotImplemented);
     CHECK(text == "Pulse guide not supported");
-    require_alpaca_error([&] { camera->pulse_guide(4, 0); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { camera->pulse_guide(4, 0); }, alpacacore::AlpacaError::InvalidValue);
     CHECK_FALSE(camera->get_is_pulse_guiding());
     CHECK(sdk.call_count("pulse_guide") == 0);
 }

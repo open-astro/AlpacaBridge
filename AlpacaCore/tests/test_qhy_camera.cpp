@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "camera_percent_cooler_checks.h"
+#include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_qhy_sdk.h"
@@ -4436,7 +4437,7 @@ TEST_CASE("QHY Camera Driver - PulseGuide refuses a camera with no guide port, a
     no_port.cameras[0].has_st4_port = false;
     LockedQHYSDK no_port_sdk(no_port);
     auto portless = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", no_port_sdk);
-    portless->set_connected(true);
+    alpacacore::test::check_portless_camera_pulse_guide(*portless);
     require_alpaca_error([&] { portless->pulse_guide(0, 10); }, AlpacaError::NotImplemented);
     portless->set_connected(false);
 
