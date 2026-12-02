@@ -23,6 +23,7 @@
 // home, MoveAxis, pulses, syncs and settings as a real mount does. An unscripted member answers 0x400 (not
 // implemented), as a real server does.
 
+#include <alpacacore/alpacadriver.h>
 #include <alpacacore/util/http_client.h>
 
 #include <array>
@@ -833,6 +834,16 @@ private:
             return Reply{};
         }
         if (member == "utcdate") {
+            if (model_) {
+                const std::string text = value("UTCDate");
+                std::tm fields{};
+                const char* end = strptime(text.c_str(), "%Y-%m-%dT%H:%M:%S", &fields);
+                if (!end) return Reply{{}, 0x401, "Invalid UTCDate"};
+                const auto seconds = std::chrono::system_clock::from_time_t(timegm(&fields));
+                const auto fraction = std::chrono::duration<double>(*end == '.' ? std::stod(end) : 0.0);
+                model_utc_offset_ =
+                    seconds + std::chrono::duration_cast<std::chrono::system_clock::duration>(fraction) - model_->now();
+            }
             replies_[{member, ""}] = {"\"" + value("UTCDate") + "\"", 0, {}};
             return Reply{};
         }
@@ -957,12 +968,7 @@ private:
         replies_[{"siderealtime", ""}] = {number(model_->lst_hours()), 0, {}};
         replies_[{"altitude", ""}] = {number(model_->altitude_degrees()), 0, {}};
         replies_[{"azimuth", ""}] = {number(model_->azimuth_degrees()), 0, {}};
-        const auto seconds = std::chrono::system_clock::to_time_t(model_->now());
-        std::tm utc{};
-        gmtime_r(&seconds, &utc);
-        char stamp[32];
-        std::strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", &utc);
-        replies_[{"utcdate", ""}] = {"\"" + std::string(stamp) + "\"", 0, {}};
+        replies_[{"utcdate", ""}] = {"\"" + device_state_timestamp(model_->now() + model_utc_offset_) + "\"", 0, {}};
     }
 
     int model_destination_side_locked(double ra) const {
@@ -1004,7 +1010,9 @@ private:
             // ITelescopeV4: RA seconds per sidereal second, Dec arcseconds per SI second.
             model_->set_rate_offset(value_locked("rightascensionrate", "") * 15.0 * 1.00273790935 / 3600.0,
                                     value_locked("declinationrate", "") / 3600.0);
-        } else if (member == "park")
+        } else if (member == "setpark")
+            model_->set_park_here();
+        else if (member == "park")
             model_->park();
         else if (member == "unpark")
             model_->unpark();
@@ -1274,6 +1282,7 @@ private:
     // A Telescope's motion, axes, park, targets and the PUTs it took.
     bool telescope_ = false;
     std::optional<FakeMountMotionModel> model_;
+    std::chrono::system_clock::duration model_utc_offset_{};
     bool hold_motion_ = false;
     bool move_positions_ = false;
     double mount_ra_ = 0.0;
