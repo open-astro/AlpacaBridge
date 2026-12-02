@@ -443,7 +443,7 @@ a FilterWheel whose Position write reads -1 until `finish_wheel_move()`, `Kind::
 asynchronous writes run until `finish_async()` (`set_call_hook()` gives each upstream call a duration on the fake
 clock), `Kind::Telescope` a German mount whose slews land at once or, with
 `hold_motion(true)`, run until `finish_motion()` or AbortSlew, `Kind::Focuser` a Focuser whose Move runs until
-`finish_move()` or a Halt, `Kind::CoverCalibrator` a CoverCalibrator whose cover commands run until `finish_cover()` or
+`finish_move()` or a Halt in unit tests and reaches its target on the task clock in the ConformU host, `Kind::CoverCalibrator` a CoverCalibrator whose cover commands run until `finish_cover()` or
 a HaltCover and whose calibrator commands run until `finish_calibrator()`, `Kind::Dome` a Dome whose slews run until
 `finish_move()` or an AbortSlew and whose shutter moves until `finish_shutter()`, `Kind::Camera` an 8 x 6 camera whose
 exposures run until `finish_exposure()` or StopExposure and whose image it serves as ImageBytes) with the poll on
