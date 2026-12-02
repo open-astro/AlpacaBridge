@@ -336,6 +336,59 @@ TEST_CASE("Remote Alpaca client - the JSON reader refuses a malformed string or 
     }
 }
 
+TEST_CASE(
+    "Remote Alpaca client - the JSON reader decodes escaped code points at each UTF-8 length and surrogate boundary",
+    "[remotealpaca][client]") {
+    ValueRig rig;
+    const auto decoded = [&](const char* value) {
+        rig.value = value;
+        return rig.client.get_string("description");
+    };
+    // The first code point of the two- and three-byte forms.
+    CHECK(decoded("\"\\u0080\"") == "\xC2\x80");
+    CHECK(decoded("\"\\u0800\"") == "\xE0\xA0\x80");
+    // The lowest and highest high and low surrogates: U+10000, U+10FFFF and U+1F400.
+    CHECK(decoded("\"\\uD800\\uDC00\"") == "\xF0\x90\x80\x80");
+    CHECK(decoded("\"\\uDBFF\\uDFFF\"") == "\xF4\x8F\xBF\xBF");
+    CHECK(decoded("\"\\uD83D\\uDC00\"") == "\xF0\x9F\x90\x80");
+    // The ends of the lower- and upper-case hex digit ranges.
+    CHECK(decoded("\"\\u00aa\"") == "\xC2\xAA");
+    CHECK(decoded("\"\\u00ff\"") == "\xC3\xBF");
+    CHECK(decoded("\"\\u00FF\"") == "\xC3\xBF");
+}
+
+TEST_CASE("Remote Alpaca client - the JSON reader skips whitespace inside empty containers and between members",
+          "[remotealpaca][client]") {
+    ValueRig rig;
+    // ValueRig's Value starts at offset 43 of the reply, so these spaces sit past offset 42.
+    rig.value = "[1, 2]";
+    CHECK(rig.client.get_int_list("focusoffsets") == std::vector<int>{1, 2});
+    rig.value = "[ ]";
+    CHECK(rig.client.get_string_list("supportedactions").empty());
+    for (const char* object : {"{ }", R"({"a":1, "b":2})"}) {
+        INFO(object);
+        rig.value = object;
+        const auto failure = thrown_by([&] { (void)rig.client.get_string("name"); });
+        CHECK(failure.first);
+        CHECK(std::string(failure.second.what()).find("has a object Value") != std::string::npos);
+    }
+}
+
+TEST_CASE("Remote Alpaca client - the JSON reader takes a Value nested 32 deep and refuses one 33 deep",
+          "[remotealpaca][client]") {
+    ValueRig rig;
+    const auto refusal = [&](int depth) {
+        rig.value =
+            std::string(static_cast<std::size_t>(depth), '[') + std::string(static_cast<std::size_t>(depth), ']');
+        const auto failure = thrown_by([&] { (void)rig.client.get_bool("connected"); });
+        CHECK(failure.first);
+        return std::string(failure.second.what());
+    };
+    // The reply object is depth 0, so the k-th array of its Value is depth k.
+    CHECK(refusal(32).find("has a array Value") != std::string::npos);
+    CHECK(refusal(33).find("is not an Alpaca JSON object") != std::string::npos);
+}
+
 TEST_CASE("Remote Alpaca client - a Value of the wrong kind is refused with its kind named", "[remotealpaca][client]") {
     ValueRig rig;
     const auto refusal = [&](const char* value, auto&& call) {
