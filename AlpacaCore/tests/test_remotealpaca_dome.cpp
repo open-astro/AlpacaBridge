@@ -327,12 +327,14 @@ TEST_CASE("Remote Alpaca Dome Driver - the shutter commands write the transition
     d.open_shutter();
     CHECK(rig.upstream.calls("openshutter") == 1);
     CHECK(d.get_shutter_status() == kOpening);
-    CHECK_FALSE(d.get_slewing());  // the shutter command writes only ShutterStatus
+    CHECK(d.get_slewing());  // IDomeV3 includes shutter travel before the next poll
     rig.poll();
+    CHECK(d.get_slewing());
     CHECK(d.get_shutter_status() == kOpening);  // the upstream still opens it
     rig.upstream.finish_shutter();
     rig.poll();
     CHECK(d.get_shutter_status() == kOpen);
+    CHECK_FALSE(d.get_slewing());
     // OpenShutter on a shutter the frame has Open still reads Opening: the frame can be a poll period old (another
     // client may have closed it), so only the upstream's next answer says it is open.
     d.open_shutter();
@@ -343,6 +345,7 @@ TEST_CASE("Remote Alpaca Dome Driver - the shutter commands write the transition
     rig.poll();
     CHECK(d.get_shutter_status() == kOpen);
     d.close_shutter();
+    CHECK(d.get_slewing());
     CHECK(d.get_shutter_status() == kClosing);
     rig.upstream.finish_shutter();
     rig.poll();
@@ -506,7 +509,9 @@ TEST_CASE("Remote Alpaca Dome Driver - a slew or shutter command with no reply r
         rig.http.fail_next(1);
         CHECK(error_code_of([&] { d.open_shutter(); }) == AlpacaError::DriverException);
         CHECK(d.get_shutter_status() == kOpening);
+        CHECK(d.get_slewing());
         rig.poll();
+        CHECK_FALSE(d.get_slewing());
         CHECK(d.get_shutter_status() == kClosed);
     }
     SECTION("an upstream error answer writes nothing") {

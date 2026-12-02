@@ -625,13 +625,18 @@ private:
             replies_[{"atpark", ""}] = {"false", 0, {}};
         } else if (member == "abortslew") {
             dome_motion_.reset();
+            if (dome_shutter_moving_locked()) {
+                replies_[{"shutterstatus", ""}] = {"4", 0, {}};  // stopped between its known end positions
+            }
             replies_[{"slewing", ""}] = {"false", 0, {}};
             replies_[{"slaved", ""}] = {"false", 0, {}};
         } else if (member == "openshutter") {
             shutter_completion_.start(std::chrono::seconds(2));
+            replies_[{"slewing", ""}] = {"true", 0, {}};
             replies_[{"shutterstatus", ""}] = {"2", 0, {}};
         } else if (member == "closeshutter") {
             shutter_completion_.start(std::chrono::seconds(2));
+            replies_[{"slewing", ""}] = {"true", 0, {}};
             replies_[{"shutterstatus", ""}] = {"3", 0, {}};
         } else if (member == "setpark") {
             const auto it = replies_.find({"azimuth", ""});
@@ -1177,11 +1182,15 @@ private:
     std::vector<int> image_;
     int image_width_ = 0;
     int image_height_ = 0;
-    // A Dome's running motion (none while none runs) and its park azimuth.
+    bool dome_shutter_moving_locked() const {
+        const auto& status = replies_.at({"shutterstatus", ""}).value_json;
+        return status == "2" || status == "3";
+    }
+
     void finish_dome_motion_locked() {
         const DomeMotion motion = *dome_motion_;
         dome_motion_.reset();
-        replies_[{"slewing", ""}] = {"false", 0, {}};
+        replies_[{"slewing", ""}] = {dome_shutter_moving_locked() ? "true" : "false", 0, {}};
         if (motion.member == "slewtoaltitude") {
             replies_[{"altitude", ""}] = {number(motion.target), 0, {}};
         } else {
@@ -1193,6 +1202,8 @@ private:
 
     void finish_dome_shutter_locked() {
         auto& status = replies_[{"shutterstatus", ""}];
+        if (!dome_shutter_moving_locked()) return;
+        replies_[{"slewing", ""}] = {dome_motion_ ? "true" : "false", 0, {}};
         if (status.value_json == "2") status = {"0", 0, {}};
         if (status.value_json == "3") status = {"1", 0, {}};
     }
