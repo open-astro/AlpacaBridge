@@ -714,9 +714,8 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a write acknowledged before disc
     auto driver = create_celestron_dew_heater_switch(0, fake.slave_path(), clock, [&] { acknowledged.block(); });
     REQUIRE(fake.ok());
     REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
-    auto write = std::async(std::launch::async, [&] {
-        return alpacacore::test::worker_code_of([&] { driver->set_switch_value(0, 50); });
-    });
+    auto write = std::async(std::launch::async,
+                            [&] { return alpacacore::test::worker_code_of([&] { driver->set_switch_value(0, 50); }); });
     REQUIRE(acknowledged.wait_entered());
     CHECK(fake.count(0x17) == 1);
     driver->set_connected(false);
