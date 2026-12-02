@@ -496,9 +496,6 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ++calls_[member];
-            if (timed_rotator_motion_ && rotator_target_ && rotator_completion_.ready()) {
-                finish_rotator_locked();
-            }
             if (request.method == "GET" && member == "imagearray" && camera_) {
                 return image_locked(request.accept == "application/imagebytes" && !image_json_, transaction);
             }
@@ -507,6 +504,9 @@ public:
             } else if (member == "connected") {
                 reply = {connected_ ? "true" : "false", 0, {}};
             } else {
+                if (timed_rotator_motion_ && rotator_target_ && rotator_completion_.ready()) {
+                    finish_rotator_locked();
+                }
                 if (telescope_ && move_positions_ && request.method == "GET") {
                     if (member == "rightascension" && axis_rate_[0] != 0.0)
                         set_mount_locked(mount_ra_ + 0.01, mount_dec_);

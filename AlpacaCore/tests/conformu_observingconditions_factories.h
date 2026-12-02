@@ -58,6 +58,22 @@ inline FakeHttpClient& remotealpaca_upstream() {
     (void)installed;
     return http;
 }
+inline std::unique_ptr<RotatorDriver> make_remotealpaca_rotator(int device_number) {
+    static AlpacaUpstreamScript upstream(AlpacaUpstreamScript::Kind::Rotator);
+    static FakeHttpClient http;
+    static const bool installed = [] {
+        upstream.set_rotator_motion_clock(util::default_task_clock());
+        upstream.install(http);
+        return true;
+    }();
+    (void)installed;
+    vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 32323;
+    return vendor::remotealpaca::create_remotealpaca_rotator(device_number, config, http.client(), {},
+                                                             util::default_task_clock());
+}
+
 inline std::unique_ptr<ObservingConditionsDriver> make_remotealpaca_observingconditions(int device_number) {
     vendor::remotealpaca::RemoteObservingConditionsConfig config;
     config.host = "127.0.0.1";  // never resolved: every request goes to the fake
@@ -73,21 +89,6 @@ inline std::unique_ptr<SafetyMonitorDriver> make_remotealpaca_safetymonitor(int 
     return vendor::remotealpaca::create_remotealpaca_safetymonitor(
         device_number, config, remotealpaca_upstream<AlpacaUpstreamScript::Kind::SafetyMonitor>().client(), {},
         util::default_task_clock());
-}
-inline std::unique_ptr<RotatorDriver> make_remotealpaca_rotator(int device_number) {
-    static AlpacaUpstreamScript upstream(AlpacaUpstreamScript::Kind::Rotator);
-    static FakeHttpClient http;
-    static const bool installed = [] {
-        upstream.set_rotator_motion_clock(util::default_task_clock());
-        upstream.install(http);
-        return true;
-    }();
-    (void)installed;
-    vendor::remotealpaca::RemoteDeviceConfig config;
-    config.host = "127.0.0.1";
-    config.port = 32323;
-    return vendor::remotealpaca::create_remotealpaca_rotator(device_number, config, http.client(), {},
-                                                             util::default_task_clock());
 }
 #endif
 
