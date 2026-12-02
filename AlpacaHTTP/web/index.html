@@ -841,6 +841,25 @@
                     </div>
                   </div>
 
+                  <div id="celestron-switch-config" data-device-type="switch" style="display: none;">
+                    <h3>Celestron Smart DewHeater Controller Configuration</h3>
+                    <div class="form-group">
+                        <label for="celestron-dew-connection-type">Connection Type:</label>
+                        <select id="celestron-dew-connection-type" name="celestronDewConnectionType" data-config-key="connectionType">
+                            <option value="auto" selected>Auto-detect (recommended)</option>
+                            <option value="serial">Serial (USB) - manual port</option>
+                        </select>
+                        <small>Auto-detect scans USB serial ports and probes for the controller automatically.</small>
+                    </div>
+                    <div id="celestron-dew-serial-fields" style="display: none;">
+                        <div class="form-group">
+                            <label for="celestron-dew-port-path">Serial Port:</label>
+                            <input type="text" id="celestron-dew-port-path" name="celestronDewPortPath" data-config-key="portPath" placeholder="/dev/serial/by-id/usb-Celestron_USB__CGX_v1-if00">
+                            <small>Use the controller's own USB PC port.</small>
+                        </div>
+                    </div>
+                  </div>
+
                   <div id="celestron-telescope-config" data-device-type="telescope">
                     <h3>Celestron Telescope Configuration</h3>
 

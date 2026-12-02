@@ -78,6 +78,7 @@
 #endif
 #ifdef ALPACACORE_ENABLE_CELESTRON
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
+#include <alpacacore/vendor/celestron/celestron_dew_heater_switch_driver.h>
 #include <alpacacore/vendor/celestron/celestron_focuser_driver.h>
 #include <alpacacore/vendor/celestron/celestron_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_telescope_driver.h>
@@ -85,6 +86,7 @@
 #include "cgx_clock_cleanup.h"
 #include "fake_celestron_aux_tcp_adapter.h"
 #include "fake_celestron_cgx_mount.h"
+#include "fake_celestron_dew_heater.h"
 #include "fake_celestron_focuser.h"
 #endif
 #ifdef ALPACACORE_ENABLE_SYNSCAN
@@ -1420,6 +1422,7 @@ constexpr std::chrono::milliseconds kQhyOpenHold{300};      // QHY: the SDK open
 constexpr std::chrono::milliseconds kHold{300};  // generic hold for rows whose reply timeout is >= 1.5 s or has none
 constexpr std::chrono::milliseconds kUdpMountHold{150};  // Sky-Watcher UDP: response_timeout_ms is 250
 constexpr std::chrono::milliseconds kCfw3Hold{200};      // QHY CFW3: reply_timeout_ms is 300 (VRS reply held)
+constexpr std::chrono::milliseconds kDewHeaterHold{200};  // Celestron dew heater: the AUX exchange timeout is 500 ms
 // Upper bound on how long the connect() call itself may take (it must hand back without waiting for the
 // handshake). A constant of its own, never a hold length: it is not derived from, and must not equal, any hold.
 constexpr std::chrono::milliseconds kConnectCallBound{1000};
@@ -2426,6 +2429,55 @@ Tier2Host tier2_host_celestron_focuser() {
     h.failing = []() {
         Hosted hosted;
         hosted.driver = alpacacore::vendor::celestron::create_celestron_focuser(0, kAbsentPort);
+        return hosted;
+    };
+    return h;
+}
+
+// FakeCelestronDewHeater over a pty (recipe of test_celestron_dew_heater_switch.cpp). The hold gates the connect's
+// first exchange (GET_VERSION, 0xFE) and opens it after connect_hold(kDewHeaterHold), a connect_hold() site: while a
+// ConnectHoldGate is alive it waits for the case's release (connect_hold_gate.h).
+struct DewHeaterHeldFake {
+    std::shared_ptr<alpacacore::test::FakeCelestronDewHeater> fake =
+        std::make_shared<alpacacore::test::FakeCelestronDewHeater>();
+    std::thread opener;
+    DewHeaterHeldFake() = default;
+    DewHeaterHeldFake(const DewHeaterHeldFake&) = delete;
+    DewHeaterHeldFake& operator=(const DewHeaterHeldFake&) = delete;
+    ~DewHeaterHeldFake() {
+        if (opener.joinable()) opener.join();
+    }
+};
+
+Tier2Host tier2_host_celestron_switch() {
+    Tier2Host h{"celestron_switch",
+                "celestron",
+                "switch",
+                "fake_celestron_dew_heater.h",
+                DeviceType::Switch,
+                "celestron_switch",
+                {},
+                true,
+                {},
+                ""};
+    h.connectable = [](bool hold) {
+        auto held = std::make_shared<DewHeaterHeldFake>();
+        if (hold) {
+            held->fake->gate_next(0xFE);
+            held->opener = std::thread([fake = held->fake.get()] {
+                if (!fake->wait_gate_reached(kGateEntryBound)) return;
+                alpacacore::test::connect_hold(kDewHeaterHold);
+                fake->release_gate();
+            });
+        }
+        Hosted hosted;
+        hosted.driver = alpacacore::vendor::celestron::create_celestron_dew_heater_switch(0, held->fake->slave_path());
+        hosted.fake = held;
+        return hosted;
+    };
+    h.failing = []() {
+        Hosted hosted;
+        hosted.driver = alpacacore::vendor::celestron::create_celestron_dew_heater_switch(0, kAbsentPort);
         return hosted;
     };
     return h;
@@ -4202,7 +4254,7 @@ Tier2Host tier2_host_wandererastro_rotator() {
 #define CS2_ZWO(X)
 #endif
 #ifdef ALPACACORE_ENABLE_CELESTRON
-#define CS2_CELESTRON(X) X(celestron_telescope, TEL) X(celestron_cgx_telescope, TEL) X(celestron_cgx_tcp_telescope, TEL) X(celestron_focuser, NPR)
+#define CS2_CELESTRON(X) X(celestron_telescope, TEL) X(celestron_cgx_telescope, TEL) X(celestron_cgx_tcp_telescope, TEL) X(celestron_focuser, NPR) X(celestron_switch, PRB)
 #else
 #define CS2_CELESTRON(X)
 #endif
@@ -6982,6 +7034,21 @@ std::unique_ptr<SnapshotRig> snapshot_rig_celestron_focuser() {
     rig.hold_frame = [fake] { fake->set_muted(true); };
     return rig_owner;
 }
+
+// Recipe of test_celestron_dew_heater_switch.cpp: the AUX fake over a pty. Its poll answers are frozen from the
+// start (hold_values), and muting it holds the frame: the one poll the clock step wakes fails, under the latch.
+std::unique_ptr<SnapshotRig> snapshot_rig_celestron_switch() {
+    auto rig_owner = std::make_unique<SnapshotRig>();
+    SnapshotRig& rig = *rig_owner;
+    auto fake = std::make_shared<alpacacore::test::FakeCelestronDewHeater>();
+    fake->hold_values(true);
+    rig.fake = fake;
+    rig.driver = alpacacore::vendor::celestron::create_celestron_dew_heater_switch(0, fake->slave_path(), *rig.clock);
+    rig.driver->set_connected(true);
+    rig.await_poll();
+    rig.hold_frame = [fake] { fake->set_muted(true); };
+    return rig_owner;
+}
 #endif
 
 #ifdef ALPACACORE_ENABLE_GEMINI
@@ -7358,7 +7425,7 @@ std::unique_ptr<SnapshotRig> snapshot_rig_zwo_telescope() {
 #define CS3_ZWO(X)
 #endif
 #ifdef ALPACACORE_ENABLE_CELESTRON
-#define CS3_CELESTRON(X) X(celestron_telescope, snapshot_telescope_getters(true)) X(celestron_cgx_telescope, snapshot_telescope_getters(true)) X(celestron_focuser, snapshot_focuser_getters(false))
+#define CS3_CELESTRON(X) X(celestron_telescope, snapshot_telescope_getters(true)) X(celestron_cgx_telescope, snapshot_telescope_getters(true)) X(celestron_focuser, snapshot_focuser_getters(false)) X(celestron_switch, snapshot_switch_getters())
 #else
 #define CS3_CELESTRON(X)
 #endif

@@ -111,6 +111,7 @@
 #endif
 #ifdef ALPACACORE_ENABLE_CELESTRON
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
+#include <alpacacore/vendor/celestron/celestron_dew_heater_switch_driver.h>
 #include <alpacacore/vendor/celestron/celestron_focuser_driver.h>
 #include <alpacacore/vendor/celestron/celestron_telescope_driver.h>
 #endif
@@ -673,6 +674,19 @@ inline ContractEntry contract_entry_celestron_focuser() {
     entry.actions = {"Calibrate", "AbortCalibration", "CalibrationStatus"};
     return entry;
 }
+inline ContractEntry contract_entry_celestron_switch() {
+    return with_static_switch_range(
+        with_switch_caps(make_entry(
+                             "celestron_switch", "celestron", "switch", DeviceType::Switch,
+                             [](int n) -> std::unique_ptr<AlpacaDriver> {
+                                 return vendor::celestron::create_celestron_dew_heater_switch(n, "/dev/ttyACM0");
+                             },
+                             kSrcAgents),
+                         DisconnectedRead::Static, DisconnectedRead::Static, 0,
+                         "CelestronDewHeaterSwitchDriver: the fixed 2x layout, MaxSwitch 16; CanWrite and CanAsync "
+                         "after validate_id only; id 0 (Dew Heater 1 Power, 0..100) is writable"),
+        100.0);
+}
 #endif
 
 #ifdef ALPACACORE_ENABLE_BISQUE
@@ -1077,8 +1091,9 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #define CS_ONSTEP(X)
 #endif
 #ifdef ALPACACORE_ENABLE_CELESTRON
-#define CS_CELESTRON(X) \
-    X(celestron_telescope) X(celestron_cgx_telescope) X(celestron_cgx_tcp_telescope) X(celestron_focuser)
+#define CS_CELESTRON(X)    \
+    X(celestron_telescope) \
+    X(celestron_cgx_telescope) X(celestron_cgx_tcp_telescope) X(celestron_focuser) X(celestron_switch)
 #else
 #define CS_CELESTRON(X)
 #endif
@@ -1228,6 +1243,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"celestron", "telescope", "fake_celestron_cgx_mount.h"},        // direct USB backend
     {"celestron", "telescope", "fake_celestron_aux_tcp_adapter.h"},  // the CGX over the SkyPortal WiFi adapter
     {"celestron", "focuser", "fake_celestron_focuser.h"},
+    {"celestron", "switch", "fake_celestron_dew_heater.h"},
     {"synscan", "telescope", "fake_mount_server.h"},
     {"bisque", "telescope", "fake_bisque_mount.h"},  // the TheSkyX scripting server
     {"onstep", "telescope", "fake_mount_server.h"},
@@ -1313,6 +1329,7 @@ inline constexpr SnapshotAdopterRow kSnapshotAdopterRoster[] = {
     {"astroasis_focuser", "astroasis", "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp"},
     {"celestron_focuser", "celestron", "AlpacaCore/src/vendors/celestron/celestron_focuser_driver.cpp"},
     {"celestron_cgx_telescope", "celestron", "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp"},
+    {"celestron_switch", "celestron", "AlpacaCore/src/vendors/celestron/celestron_dew_heater_switch_driver.cpp"},
     {"remotealpaca_observingconditions", "remotealpaca",
      "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp"},
     {"remotealpaca_safetymonitor", "remotealpaca",

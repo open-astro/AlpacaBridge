@@ -10,7 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-// The Celestron telescope and focus motor factories, doing what the router arm it replaces did.
+// The Celestron telescope, focus motor and dew heater factories, doing what the router arm it replaces did.
 // create_celestron_telescope_auto() is hardware-free (the scan runs at connect,
 // #659) -- never resolve_celestron_serial_auto() directly, which would move the
 // scan here, onto the registration path. Compiled only under
@@ -22,6 +22,8 @@
 #include <alpacacore/util/alignment_mode.h>
 #include <alpacacore/vendor/celestron/celestron_aux_beacon.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
+#include <alpacacore/vendor/celestron/celestron_dew_heater_scan.h>
+#include <alpacacore/vendor/celestron/celestron_dew_heater_switch_driver.h>
 #include <alpacacore/vendor/celestron/celestron_focuser_driver.h>
 #include <alpacacore/vendor/celestron/celestron_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_telescope_driver.h>
@@ -120,10 +122,27 @@ void register_celestron_factory(DeviceCatalog& catalog) {
     };
     catalog.add(std::move(focuser));
 
+    Factory dew_heater;
+    dew_heater.key = DeviceKey{"celestron", DeviceType::Switch};
+    dew_heater.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
+        // "serial" names the port; anything else auto-detects at connect (the scan never runs here). The API refuses
+        // "serial" with no port; a saved one is warned about by normalize and built anyway, and its connect refuses
+        // rather than auto-detecting (as the Gemini PDH switch does).
+        if (config.get(kCelestronDewHeaterConnectionType) == "serial") {
+            return vendor::celestron::create_celestron_dew_heater_switch(
+                device_number, config.get(kCelestronDewHeaterPortPath),
+                vendor::celestron::CelestronDewHeaterConnection::Manual);
+        }
+        return vendor::celestron::create_celestron_dew_heater_switch(device_number, "");
+    };
+    catalog.add(std::move(dew_heater));
+
     // The attacheddevices listing (#2312): each serial device's USB identity is the
     // token list its raw-node scan filter matches, read from the wrapper.
     catalog.add_usb_serial_identity(
         {DeviceKey{"celestron", DeviceType::Telescope}, vendor::celestron::celestron_usb_tokens(), {}});
+    catalog.add_usb_serial_identity(
+        {DeviceKey{"celestron", DeviceType::Switch}, vendor::celestron::celestron_dew_heater_usb_tokens(), {}});
 
     // The CGX form's "Find adapter" button: the SkyPortal adapters beaconing on this host's networks.
     catalog.add_network_adapter_finder("celestron", [] {
