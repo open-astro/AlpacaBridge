@@ -25,6 +25,7 @@
 #ifdef FAKE_CONFORMU_REMOTEALPACA
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
+#include <alpacacore/vendor/remotealpaca/remotealpaca_safetymonitor_driver.h>
 
 #include "alpaca_upstream_script.h"
 #include "fake_http_client.h"
@@ -42,11 +43,12 @@
 namespace alpacacore::test::conformu {
 
 #ifdef FAKE_CONFORMU_REMOTEALPACA
-// The scripted upstream of the remotealpaca tests (alpaca_upstream_script.h): an ObservingConditions 2 device with
-// every sensor, answered in process through FakeHttpClient, so no request leaves the process. The poll runs on the
+// The scripted upstream of the remotealpaca tests (alpaca_upstream_script.h): the selected device is answered
+// in process through FakeHttpClient, so no request leaves the process. The poll runs on the
 // real task clock at the default period.
+template <AlpacaUpstreamScript::Kind kind>
 inline FakeHttpClient& remotealpaca_upstream() {
-    static AlpacaUpstreamScript upstream;  // first, so it outlives the client whose responder calls it
+    static AlpacaUpstreamScript upstream(kind);  // first, so it outlives the client whose responder calls it
     static FakeHttpClient http;
     static const bool installed = [] {
         upstream.install(http);
@@ -60,7 +62,16 @@ inline std::unique_ptr<ObservingConditionsDriver> make_remotealpaca_observingcon
     config.host = "127.0.0.1";  // never resolved: every request goes to the fake
     config.port = 32323;
     return vendor::remotealpaca::create_remotealpaca_observingconditions(
-        device_number, config, remotealpaca_upstream().client(), {}, util::default_task_clock());
+        device_number, config, remotealpaca_upstream<AlpacaUpstreamScript::Kind::ObservingConditions>().client(), {},
+        util::default_task_clock());
+}
+inline std::unique_ptr<SafetyMonitorDriver> make_remotealpaca_safetymonitor(int device_number) {
+    vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 32323;
+    return vendor::remotealpaca::create_remotealpaca_safetymonitor(
+        device_number, config, remotealpaca_upstream<AlpacaUpstreamScript::Kind::SafetyMonitor>().client(), {},
+        util::default_task_clock());
 }
 #endif
 
