@@ -84,7 +84,8 @@ public:
 
     // Unsolicited AUX bus traffic ahead of an identity reply, while the request gate holds the controller.
     bool send_bus_bytes(const std::vector<std::uint8_t>& bytes) {
-        return pty_write_bounded(pty_.master_fd(), reinterpret_cast<const char*>(bytes.data()), bytes.size(), stop_) == bytes.size();
+        return pty_write_bounded(pty_.master_fd(), reinterpret_cast<const char*>(bytes.data()), bytes.size(), stop_) ==
+               bytes.size();
     }
 
     void set_muted(bool muted) { muted_.store(muted); }

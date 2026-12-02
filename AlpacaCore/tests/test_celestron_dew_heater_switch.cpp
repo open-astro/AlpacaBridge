@@ -1091,9 +1091,8 @@ TEST_CASE("Celestron Dew Heater scan - a corrupt bus frame cannot hide a valid i
     REQUIRE(fake.ok());
     fake.gate_next(0xfe);
     celestron::CelestronDewHeaterInfo info;
-    auto probe = std::async(std::launch::async, [&] {
-        return celestron::probe_celestron_dew_heater_port(fake.slave_path(), info);
-    });
+    auto probe = std::async(std::launch::async,
+                            [&] { return celestron::probe_celestron_dew_heater_port(fake.slave_path(), info); });
     REQUIRE(fake.wait_gate_reached(kBound));
     // A length below the shortest AUX frame, followed by a complete frame with a bad checksum.
     CHECK(fake.send_bus_bytes({0x3b, 0x00, 0x3b, 0x03, 0xbb, 0x21, 0xfe, 0xff}));
@@ -1103,7 +1102,8 @@ TEST_CASE("Celestron Dew Heater scan - a corrupt bus frame cannot hide a valid i
     CHECK(info.firmware == "1.1.1270");
 }
 
-TEST_CASE("Celestron Dew Heater scan - identity failures release the port", "[celestron][dewheater][autodetect][fake]") {
+TEST_CASE("Celestron Dew Heater scan - identity failures release the port",
+          "[celestron][dewheater][autodetect][fake]") {
     FakeCelestronDewHeater fake;
     REQUIRE(fake.ok());
     celestron::CelestronDewHeaterInfo info;
@@ -1124,8 +1124,12 @@ TEST_CASE("Celestron Dew Heater scan - identity failures release the port", "[ce
         CHECK(fake.requests().empty());
     }
     SECTION("unknown model") {
+        std::string diagnostic;
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Debug,
+            [&](alpacacore::logging::LogLevel, std::string_view message) { diagnostic = message; });
         fake.set_model(13);
         CHECK_FALSE(celestron::probe_celestron_dew_heater_port(fake.slave_path(), info));
+        CHECK(diagnostic.find("model 13") != std::string::npos);
     }
     SECTION("short firmware still identifies the 2x") {
         fake.truncate_next_reply(0xfe, 1);
@@ -1170,7 +1174,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - connect distinguishes missing fi
         CHECK_FALSE(rig.driver().get_connected());
         CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
     }
-    SECTION("the second port descriptor is silent") {
+    SECTION("the port layout query is silent") {
         rig.fake().drop_next_reply(0x11);
         CHECK(alpaca_error_message([&] { rig.driver().set_connected(true); }, AlpacaError::NotConnected)
                   .find("no answer") != std::string::npos);
@@ -1235,9 +1239,9 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a failing diagnostic sink cannot
     SECTION("a nonstandard exception during the first poll releases the link") {
         rig.fake->set_shorted(0, true);
         alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
-            [](alpacacore::logging::LogLevel, std::string_view message) {
-                if (message.find("is shorted") != std::string_view::npos) throw 3135;
-            });
+                                           [](alpacacore::logging::LogLevel, std::string_view message) {
+                                               if (message.find("is shorted") != std::string_view::npos) throw 3135;
+                                           });
         REQUIRE_THROWS_AS(rig.driver->set_connected(true), int);
         CHECK_FALSE(rig.driver->get_connected());
     }

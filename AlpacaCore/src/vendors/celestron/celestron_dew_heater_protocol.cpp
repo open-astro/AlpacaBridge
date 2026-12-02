@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <stdexcept>
-#include <utility>
 
 namespace alpacacore::vendor::celestron::dew {
 
@@ -80,11 +79,8 @@ InputPower decode_input_power(std::span<const std::uint8_t> p) {
 
 std::string decode_version(std::span<const std::uint8_t> p) {
     require(p, 2, "version");
-    std::string v = std::to_string(p[0]) + "." + std::to_string(p[1]);
-    if (p.size() >= 4) {
-        v += "." + std::to_string(u16(p, 2));
-    }
-    return std::string(std::move(v));
+    const auto version = std::to_string(p[0]) + "." + std::to_string(p[1]);
+    return p.size() >= 4 ? version + "." + std::to_string(u16(p, 2)) : version;
 }
 
 int level_from_percent(int percent) {
