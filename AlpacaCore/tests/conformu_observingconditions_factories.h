@@ -74,6 +74,7 @@ inline std::unique_ptr<CameraDriver> make_remotealpaca_camera(int device_number)
     vendor::remotealpaca::RemoteDeviceConfig config;
     config.host = "127.0.0.1";
     config.port = 32323;
+    config.poll_period = std::chrono::seconds(1);
     return vendor::remotealpaca::create_remotealpaca_camera(device_number, config, http.client(), {},
                                                             util::default_task_clock());
 }

@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -985,6 +986,15 @@ private:
             }
             exposing_ = true;
             exposure_duration_ = duration;
+            if (camera_clock_enabled_) {
+                const auto started = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+                std::tm utc{};
+                char text[32]{};
+                if (::gmtime_r(&started, &utc)) {
+                    std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%S", &utc);
+                    exposure_start_ = "\"" + std::string(text) + "\"";
+                }
+            }
             exposure_completion_.start(std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::duration<double>(std::stod(duration))));
             last_start_ = duration + " " + lower(field(params, "Light"));
@@ -1043,7 +1053,7 @@ private:
         end_exposure_locked();
         replies_[{"imageready", ""}] = {"true", 0, {}};
         replies_[{"lastexposureduration", ""}] = {exposure_duration_, 0, {}};
-        replies_[{"lastexposurestarttime", ""}] = {"\"2026-11-26T12:00:00.5\"", 0, {}};
+        replies_[{"lastexposurestarttime", ""}] = {exposure_start_, 0, {}};
         image_width_ = int_locked("numx");
         image_height_ = int_locked("numy");
         image_.assign(static_cast<std::size_t>(image_width_ * image_height_), 0);
@@ -1179,6 +1189,7 @@ private:
     std::string focuser_target_;  // a Focuser's running move; empty while none runs
     // A Camera's exposure, its last StartExposure and its image (x-major, NumX x NumY when it finished).
     bool camera_ = false;
+    std::string exposure_start_ = "\"2026-11-26T12:00:00.5\"";
     bool camera_clock_enabled_ = false;
     FakeTimedCompletion exposure_completion_;
     FakeTimedCompletion pulse_completion_;
