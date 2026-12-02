@@ -355,16 +355,7 @@ public:
     void finish_move() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (dome_motion_) {
-            const DomeMotion motion = *dome_motion_;
-            dome_motion_.reset();
-            replies_[{"slewing", ""}] = {"false", 0, {}};
-            if (motion.member == "slewtoaltitude") {
-                replies_[{"altitude", ""}] = {number(motion.target), 0, {}};
-            } else {
-                replies_[{"azimuth", ""}] = {number(motion.target), 0, {}};
-            }
-            if (motion.member == "findhome") replies_[{"athome", ""}] = {"true", 0, {}};
-            if (motion.member == "park") replies_[{"atpark", ""}] = {"true", 0, {}};
+            finish_dome_motion_locked();
             return;
         }
         replies_[{"ismoving", ""}] = {"false", 0, {}};
@@ -397,12 +388,18 @@ public:
         finish_calibrator_locked();
     }
 
+    // Enable the ConformU dome's timed travel and bounded angles. Unit fixtures set their own upstream responses.
+    void enable_timed_dome(util::TaskClock& clock) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        dome_completion_.set_clock(&clock);
+        shutter_completion_.set_clock(&clock);
+        timed_dome_ = true;
+    }
+
     // A Dome: ends the shutter's transition (Opening to Open, Closing to Closed).
     void finish_shutter() {
         std::lock_guard<std::mutex> lock(mutex_);
-        auto& status = replies_[{"shutterstatus", ""}];
-        if (status.value_json == "2") status = {"0", 0, {}};
-        if (status.value_json == "3") status = {"1", 0, {}};
+        finish_dome_shutter_locked();
     }
 
     // A Rotator or a Focuser: the member and the Position of the last move PUT, as sent ("" before any). A Dome: the
@@ -499,6 +496,10 @@ public:
         std::function<void()> hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (timed_dome_) {
+                if (dome_motion_ && dome_completion_.ready()) finish_dome_motion_locked();
+                if (shutter_completion_.ready()) finish_dome_shutter_locked();
+            }
             hook = call_hook_;
         }
         if (hook) hook();
@@ -613,6 +614,11 @@ private:
             const std::string sent = decode(field(params, member == "slewtoaltitude" ? "Altitude" : "Azimuth"));
             last_move_ = sent.empty() ? member : member + " " + sent;
             const double target = member == "findhome" ? 0.0 : member == "park" ? dome_park_ : std::stod(sent);
+            if (timed_dome_ && ((member == "slewtoaltitude" && (target < 0.0 || target > 90.0)) ||
+                                (member == "slewtoazimuth" && (target < 0.0 || target >= 360.0)))) {
+                return {{}, 0x401, "Dome target angle outside its range"};
+            }
+            dome_completion_.start(std::chrono::seconds(2));
             dome_motion_ = DomeMotion{member, target};
             replies_[{"slewing", ""}] = {"true", 0, {}};
             replies_[{"athome", ""}] = {"false", 0, {}};
@@ -622,14 +628,19 @@ private:
             replies_[{"slewing", ""}] = {"false", 0, {}};
             replies_[{"slaved", ""}] = {"false", 0, {}};
         } else if (member == "openshutter") {
+            shutter_completion_.start(std::chrono::seconds(2));
             replies_[{"shutterstatus", ""}] = {"2", 0, {}};
         } else if (member == "closeshutter") {
+            shutter_completion_.start(std::chrono::seconds(2));
             replies_[{"shutterstatus", ""}] = {"3", 0, {}};
         } else if (member == "setpark") {
             const auto it = replies_.find({"azimuth", ""});
             if (it != replies_.end() && !it->second.value_json.empty()) dome_park_ = std::stod(it->second.value_json);
         } else if (member == "synctoazimuth") {
-            replies_[{"azimuth", ""}] = {number(wrap(std::stod(decode(field(params, "Azimuth"))))), 0, {}};
+            const double target = std::stod(decode(field(params, "Azimuth")));
+            if (timed_dome_ && (target < 0.0 || target >= 360.0))
+                return {{}, 0x401, "Dome sync angle outside its range"};
+            replies_[{"azimuth", ""}] = {number(wrap(target)), 0, {}};
         } else if (member == "slaved") {
             replies_[{"slaved", ""}] = {lower(field(params, "Slaved")), 0, {}};
         } else if (member == "opencover" || member == "closecover") {
@@ -1167,6 +1178,28 @@ private:
     int image_width_ = 0;
     int image_height_ = 0;
     // A Dome's running motion (none while none runs) and its park azimuth.
+    void finish_dome_motion_locked() {
+        const DomeMotion motion = *dome_motion_;
+        dome_motion_.reset();
+        replies_[{"slewing", ""}] = {"false", 0, {}};
+        if (motion.member == "slewtoaltitude") {
+            replies_[{"altitude", ""}] = {number(motion.target), 0, {}};
+        } else {
+            replies_[{"azimuth", ""}] = {number(motion.target), 0, {}};
+        }
+        if (motion.member == "findhome") replies_[{"athome", ""}] = {"true", 0, {}};
+        if (motion.member == "park") replies_[{"atpark", ""}] = {"true", 0, {}};
+    }
+
+    void finish_dome_shutter_locked() {
+        auto& status = replies_[{"shutterstatus", ""}];
+        if (status.value_json == "2") status = {"0", 0, {}};
+        if (status.value_json == "3") status = {"1", 0, {}};
+    }
+
+    bool timed_dome_{false};
+    FakeTimedCompletion dome_completion_;
+    FakeTimedCompletion shutter_completion_;
     struct DomeMotion {
         std::string member;
         double target = 0.0;
