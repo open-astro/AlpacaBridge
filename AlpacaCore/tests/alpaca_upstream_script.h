@@ -519,6 +519,7 @@ public:
         std::function<void()> hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (model_) sample_model_locked();
             hook = call_hook_;
         }
         if (hook) hook();
@@ -533,7 +534,6 @@ public:
             if (wheel_clock_ && !wheel_target_.empty() && wheel_completion_.ready()) {
                 finish_wheel_move_locked();
             }
-            if (model_) sample_model_locked();
             if (request.method == "GET" && member == "imagearray" && camera_) {
                 return image_locked(request.accept == "application/imagebytes" && !image_json_, transaction);
             }
@@ -587,6 +587,10 @@ private:
         if (telescope_) {
             if (model_ && member == "tracking" && at_park_ && lower(field(params, "Tracking")) == "true") {
                 return {{}, 0x408, "The mount is parked"};
+            }
+            if (model_ && (member == "rightascensionrate" || member == "declinationrate") &&
+                value_locked("trackingrate", "") != 0.0) {
+                return {{}, 0x40B, "Tracking offsets require sidereal tracking"};
             }
             if (auto reply = telescope_put_locked(member, params)) {
                 if (model_ && reply->error_number == 0) apply_model_command_locked(member, params);
