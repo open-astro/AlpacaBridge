@@ -3675,6 +3675,7 @@ TEST_CASE("Celestron Telescope Driver - Tracking enabled while Park reads its la
     driver->park();
     // A watcher, not the stepping loop: a getter in that loop can wait for the held exchange.
     std::atomic<bool> enabled_in_hold{false};
+    std::atomic<int> enable_code{-2};
     std::future<void> enable = std::async(std::launch::async, [&] {
         const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(60);
         while (rig.handset.e_hold_entered.load() == 0) {
@@ -3682,7 +3683,7 @@ TEST_CASE("Celestron Telescope Driver - Tracking enabled while Park reads its la
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         enabled_in_hold.store(true);
-        driver->set_tracking(true);
+        enable_code.store(alpacacore::test::worker_code_of([&] { driver->set_tracking(true); }));
     });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while (!driver->get_at_park() && std::chrono::steady_clock::now() < deadline) {
@@ -3693,8 +3694,64 @@ TEST_CASE("Celestron Telescope Driver - Tracking enabled while Park reads its la
     }
     REQUIRE_NOTHROW(enable.get());
     REQUIRE(enabled_in_hold.load());  // the hold was reached, so Tracking = true ran inside Park's landing reads
+    // It ran after Park's tracking stop, so it is refused rather than sent after that stop.
+    CHECK(enable_code.load() == static_cast<int>(alpacacore::AlpacaError::InvalidWhileParked));
     REQUIRE(driver->get_at_park());
     CHECK(rig.ask("t") == std::string("\x00#", 2));  // the handset is not tracking
+    CHECK_FALSE(driver->get_tracking());
+    driver->set_tracking(false);  // Tracking = false stays legal while parked
+    CHECK(rig.ask("t") == std::string("\x00#", 2));
+}
+
+// #3109, the issue's own window: an equatorial Tracking = true with no cached site reads the site with mutex_ free.
+// Its site read waits behind Park's held landing read, and is held itself while Park publishes AtPark, so the write
+// that follows comes after AtPark. It must be refused and the handset must stay at tracking mode 0.
+TEST_CASE("Celestron Telescope Driver - Tracking enabled with an uncached site while Park completes stays off",
+          "[celestron][telescope][fake][mount-model][unit]") {
+    ModelledNexStar rig;
+    *rig.now = std::chrono::system_clock::now();
+    const double park_ra = std::fmod(rig.handset.motion()->lst_hours() + 18.0, 24.0);
+    REQUIRE(rig.ask("s" + ModelledNexStar::pair_of(park_ra * 15.0, -45.0)) == "#");
+    rig.handset.w_unanswered.store(true);  // the connect's site read fails: the site stays uncached
+    alpacacore::test::FakeMountServer server(rig.handset.responder());
+    REQUIRE(server.ok());
+    alpacacore::vendor::celestron::ConnectionInfo conn;
+    conn.type = alpacacore::vendor::celestron::ConnectionType::Network;
+    conn.host = "127.0.0.1";
+    conn.tcp_port = server.port();
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope_with_site(
+        0, conn, std::nullopt, std::nullopt, 42.0, /*sync_time_on_connect=*/true,
+        alpacacore::vendor::celestron::CelestronAlignmentSetting::Auto, rig.task_clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(30)));
+    if (driver->get_at_park()) driver->unpark();
+    rig.handset.w_unanswered.store(false);
+    rig.handset.w_hold_ms.store(1000);                 // held after Park's landing read, while Park publishes AtPark
+    rig.handset.e_hold_after_tracking_ms.store(2000);  // Park's T 0 arms it; the landing read after it is held
+    driver->park();
+    std::atomic<bool> enabled_in_hold{false};
+    std::atomic<int> enable_code{-2};
+    std::future<void> enable = std::async(std::launch::async, [&] {
+        const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (rig.handset.e_hold_entered.load() == 0) {
+            if (std::chrono::steady_clock::now() > give_up) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        enabled_in_hold.store(true);
+        enable_code.store(alpacacore::test::worker_code_of([&] { driver->set_tracking(true); }));
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!driver->get_at_park() && std::chrono::steady_clock::now() < deadline) {
+        if (!rig.task_clock.wait_for_waiters(2, std::chrono::milliseconds(20))) continue;
+        rig.advance(std::chrono::seconds(1));
+        rig.task_clock.advance(std::chrono::seconds(1));
+        REQUIRE(rig.task_clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    }
+    REQUIRE_NOTHROW(enable.get());
+    REQUIRE(enabled_in_hold.load());
+    REQUIRE(rig.handset.w_hold_entered.load() != 0);  // Tracking = true read the uncached site inside the window
+    CHECK(enable_code.load() == static_cast<int>(alpacacore::AlpacaError::InvalidWhileParked));
+    REQUIRE(driver->get_at_park());
+    CHECK(rig.ask("t") == std::string("\x00#", 2));
     CHECK_FALSE(driver->get_tracking());
 }
 
