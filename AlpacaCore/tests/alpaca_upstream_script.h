@@ -493,10 +493,10 @@ public:
         Reply reply{{}, 0x400, "Method " + member + " is not implemented"};
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            ++calls_[member];
             if (focuser_completion_ && !focuser_target_.empty() && focuser_completion_->ready()) {
                 finish_focuser_locked();
             }
+            ++calls_[member];
             if (request.method == "GET" && member == "imagearray" && camera_) {
                 return image_locked(request.accept == "application/imagebytes" && !image_json_, transaction);
             }
