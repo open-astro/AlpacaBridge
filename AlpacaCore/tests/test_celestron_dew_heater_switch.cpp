@@ -1214,6 +1214,11 @@ TEST_CASE("Celestron Dew Heater Switch Driver - link loss during the manual powe
           "[celestron][dewheater][switch][fake]") {
     DewLinkRig rig;
     REQUIRE(alpacacore::test::connect_and_park(*rig.driver, rig.clock, kBound));
+    std::atomic<int> warnings{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+        [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.find("may still be heating") != std::string_view::npos) ++warnings;
+        });
     rig.fake->gate_next(0x17);
     auto off = std::async(std::launch::async, [&] {
         return alpacacore::test::worker_code_of([&] { rig.driver->set_switch_value(1, 0); });
@@ -1223,6 +1228,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - link loss during the manual powe
     CHECK(off.get() == AlpacaError::NotConnected);
     CHECK(rig.fake->count(0x16) == 1);
     CHECK(rig.fake->count(0x17) == 1);
+    CHECK(warnings.load() == 1);
 }
 
 TEST_CASE("Celestron Dew Heater Switch Driver - a failing diagnostic sink cannot keep the port open",
