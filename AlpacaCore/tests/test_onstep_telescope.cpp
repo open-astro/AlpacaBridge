@@ -1600,6 +1600,93 @@ TEST_CASE("OnStep Telescope Driver - AbortSlew reports a stop it could not send"
     driver->set_connected(false);
 }
 
+// #3062: over TCP each blind stop waited a whole 200 ms read slice for a stray ack, so AbortSlew's five stops
+// alone took 1 s, ConformU's AbortSlew response limit. Only the last stop now waits, and its window covers the
+// acks of the stops before it; an ack that comes after that window is still dropped before the next command,
+// as tcflush() does on serial.
+TEST_CASE("OnStep Telescope Driver - AbortSlew over TCP keeps its stops and the next reply's framing",
+          "[onstep][telescope][unit]") {
+    auto log = std::make_shared<std::vector<std::string>>();
+    auto log_mutex = std::make_shared<std::mutex>();
+    alpacacore::test::FakeMountServer server([log, log_mutex](const std::string& chunk) {
+        {
+            std::lock_guard<std::mutex> lock(*log_mutex);
+            log->push_back(chunk);
+        }
+        if (chunk.rfind(":SL", 0) == 0 || chunk.rfind(":SC", 0) == 0 || chunk.rfind(":SG", 0) == 0) {
+            return std::string("1");
+        }
+        if (chunk.rfind(":GU", 0) == 0) {
+            return std::string("nNp#");
+        }
+        if (chunk.rfind(":GR", 0) == 0) {
+            return std::string("12:34:56#");
+        }
+        if (chunk.rfind(":Q", 0) == 0 || chunk.rfind(":M", 0) == 0 || chunk.rfind(":R", 0) == 0) {
+            return std::string();  // the stops and moves are not acked
+        }
+        return std::string("0#");
+    });
+    REQUIRE(server.ok());
+    alpacacore::vendor::onstep::ConnectionInfo conn;
+    conn.type = alpacacore::vendor::onstep::ConnectionType::Network;
+    conn.host = "127.0.0.1";
+    conn.tcp_port = server.port();
+    conn.response_timeout_ms = 200;
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, conn);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    driver->move_axis(0, 1.0);
+    REQUIRE(driver->get_slewing());
+    {
+        std::lock_guard<std::mutex> lock(*log_mutex);
+        log->clear();
+    }
+
+    // Five 200 ms first-byte waits cannot end before 1 s, so the old path fails this whatever the load.
+    const auto start = std::chrono::steady_clock::now();
+    REQUIRE_NOTHROW(driver->abort_slew());
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+
+    // An ack the mount sends after the stops' drain window is not taken as the next command's reply.
+    server.push("0#");
+    CHECK(driver->command_string(":GR#", false) == "12:34:56");
+
+    std::lock_guard<std::mutex> lock(*log_mutex);
+    std::string wire;
+    for (const auto& chunk : *log) wire += chunk;
+    for (const char* stop : {":Q#", ":Qn#", ":Qs#", ":Qe#", ":Qw#"}) {
+        CAPTURE(stop);
+        CHECK(wire.find(stop) != std::string::npos);
+    }
+}
+
+TEST_CASE("OnStep protocol wrapper - a reply-bearing TCP command waits for a deferred stop acknowledgement",
+          "[onstep][telescope][unit]") {
+    std::promise<void> stop_received;
+    auto received = stop_received.get_future();
+    alpacacore::test::FakeMountServer server([&](const std::string& chunk) {
+        if (chunk == ":Q#") {
+            stop_received.set_value();
+            // Read the next command during the delayed stop reply, as a busy mount can do.
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            return std::string("0#");
+        }
+        return std::string("OnStepX#");
+    });
+    REQUIRE(server.ok());
+    alpacacore::vendor::onstep::ConnectionInfo conn;
+    conn.type = alpacacore::vendor::onstep::ConnectionType::Network;
+    conn.host = "127.0.0.1";
+    conn.tcp_port = server.port();
+    alpacacore::vendor::onstep::OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(conn));
+    const auto start = std::chrono::steady_clock::now();
+    wrapper.abort_slew(false);
+    REQUIRE(received.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK(wrapper.get_product_name() == "OnStepX");
+    CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(200));
+}
+
 TEST_CASE("OnStep protocol wrapper - :GU# pier side is T/W/o and not the mount-type E", "[onstep][telescope][unit]") {
     auto status_mutex = std::make_shared<std::mutex>();
     auto reply = std::make_shared<std::string>();

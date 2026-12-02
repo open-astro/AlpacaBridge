@@ -450,6 +450,9 @@ exposures run until `finish_exposure()` or StopExposure and whose image it serve
 `FakeTaskClock`. The contract sweep's snapshot
 rig for the SafetyMonitor states `IsSafe`'s lost answer in `SnapshotRig::lost_answer`.
 
-ConformU against the ASCOM Alpaca Simulators (OmniSim) runs on the rig host, never in CI. The fake ConformU row
-(`scripts/conformu_fake_runs.tsv`, #2696) runs the driver over `AlpacaUpstreamScript` through `FakeHttpClient`
-(`conformu_observingconditions_factories.h`), with the poll on the real task clock; it is fake evidence only.
+ConformU against the ASCOM Alpaca Simulators (OmniSim) runs on the rig host. The fake rows in
+`scripts/conformu_fake_runs.tsv` run the driver over `AlpacaUpstreamScript` through `FakeHttpClient`.
+The ObservingConditions and SafetyMonitor factories in `conformu_observingconditions_factories.h` run the
+driver's poll on the real task clock. The CoverCalibrator factory in `conformu_covercalibrator_factories.h`
+also supplies `util::default_task_clock()` to the upstream's independent cover and calibrator completion
+deadlines. These rows record fake evidence.

@@ -1561,7 +1561,9 @@ class NetworkOnStep {
 public:
     explicit NetworkOnStep(std::uint16_t port = 0)
         : state_(std::make_shared<State>()),
-          server([state = state_](const std::string& chunk) { return state->reply(chunk); }, INADDR_LOOPBACK, port) {}
+          server(alpacacore::test::FakeMountServer::hash_terminated(
+                     [state = state_](const std::string& command) { return state->reply(command); }),
+                 INADDR_LOOPBACK, port) {}
 
     int port() const { return server.port(); }
     void set_status(const std::string& reply) {
@@ -2530,10 +2532,15 @@ TEST_CASE("OnStep auto-detect - the mount index picks a found port, and a scan t
     const ConnectionInfo found = alpacacore::vendor::onstep::resolve_onstep_serial_auto(0);
     CHECK(found.type == ConnectionType::Serial);
     CHECK(found.port_path == mount.slave_path());
+    const auto probes = mount.commands().size();
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope_auto(0, 1);
+    CHECK(mount.commands().size() == probes);
     try {
-        (void)alpacacore::vendor::onstep::resolve_onstep_serial_auto(1);
-        FAIL("no throw");
+        driver->set_connected(true);
+        FAIL("The second mount is absent");
     } catch (const alpacacore::AlpacaException& e) {
         CHECK(std::string(e.what()) == "Mount index 1 out of range (found 1 mount(s))");
     }
+    CHECK(mount.commands().size() > probes);
+    CHECK_FALSE(driver->get_connected());
 }
