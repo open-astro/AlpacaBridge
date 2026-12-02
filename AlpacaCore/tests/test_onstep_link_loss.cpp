@@ -1561,7 +1561,9 @@ class NetworkOnStep {
 public:
     explicit NetworkOnStep(std::uint16_t port = 0)
         : state_(std::make_shared<State>()),
-          server([state = state_](const std::string& chunk) { return state->reply(chunk); }, INADDR_LOOPBACK, port) {}
+          server(alpacacore::test::FakeMountServer::hash_terminated(
+                     [state = state_](const std::string& command) { return state->reply(command); }),
+                 INADDR_LOOPBACK, port) {}
 
     int port() const { return server.port(); }
     void set_status(const std::string& reply) {
