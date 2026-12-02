@@ -179,8 +179,8 @@ public:
           manual_(manual),
           before_write_publish_(std::move(before_write_publish)),
           state_(
-              clock_, state_poll_generation_, poll_config(),
-              [this] { return probe(); }, [this] { protocol_.disconnect(); }) {
+              clock_, state_poll_generation_, poll_config(), [this] { return probe(); },
+              [this] { protocol_.disconnect(); }) {
         for (std::size_t id = 0; id < kSwitches.size(); ++id) switch_names_[id] = kSwitches[id].name;
     }
 
