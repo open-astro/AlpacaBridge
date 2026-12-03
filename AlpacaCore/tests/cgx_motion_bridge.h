@@ -189,7 +189,7 @@ private:
     }
 
     FakeMountMotionModel::AxisPosition axes_of(const std::array<std::uint32_t, 2>& counts) const {
-        constexpr double degrees_per_count = 360.0 / 0x1000000;
+        constexpr double degrees_per_count = 360.0 / vendor::celestron::kCgxEncoderStepsPerRevolution;
         return {ra_direction() * vendor::celestron::signed_cgx_encoder_delta(counts[0], 0) * degrees_per_count / 15.0,
                 vendor::celestron::signed_cgx_encoder_delta(counts[1], 0) * degrees_per_count};
     }

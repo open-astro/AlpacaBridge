@@ -320,7 +320,7 @@ TEST_CASE("FakeCelestronAuxTcpAdapter ConformU mode: a fixed-rate move runs its 
     fixed_rate_move_runs_axis<FakeCelestronAuxTcpAdapter>();
 }
 
-TEST_CASE("CGX fake travel - both encoder distances decrease from home on the beyond-pole side",
+TEST_CASE("FakeCelestron CGX travel - both encoder distances decrease from home on the beyond-pole side",
           "[celestron][cgx][fake][mount-model][unit]") {
     auto check = []<typename Fake>() {
         Rig<Fake> rig;
@@ -348,4 +348,24 @@ TEST_CASE("CGX fake travel - both encoder distances decrease from home on the be
     };
     SECTION("direct USB") { check.template operator()<FakeCelestronCgxMount>(); }
     SECTION("SkyPortal TCP") { check.template operator()<FakeCelestronAuxTcpAdapter>(); }
+}
+
+TEST_CASE("FakeCelestron CGX travel - the secondary encoder takes the short arc across the signed half turn",
+          "[celestron][cgx][fake][mount-model][unit]") {
+    Rig<FakeCelestronCgxMount> rig;
+    const auto start = cel::encode_cgx_encoder_degrees(170.0);
+    const auto target = cel::encode_cgx_encoder_degrees(-170.0);
+    (void)rig.ask(kDec, 0x02, rig.u24(start));
+    rig.advance(seconds(43));
+    REQUIRE(rig.slew_done(kDec));
+    REQUIRE(std::abs(count_gap(rig.label(kDec), start)) <= 2);
+    (void)rig.ask(kDec, 0x02, rig.u24(target));
+    rig.advance(seconds(2));
+    CHECK(count_gap(rig.label(kDec), start) == Approx(cel::encode_cgx_encoder_degrees(8.0)).margin(2.0));
+    rig.advance(seconds(4));
+    REQUIRE(rig.slew_done(kDec));
+    REQUIRE(std::abs(count_gap(rig.label(kDec), target)) <= 2);
+    (void)rig.ask(kDec, 0x24, {3});
+    rig.advance(seconds(10));
+    CHECK(count_gap(rig.label(kDec), target) == Approx(8.0 * 10.0 * kCountsPerSecond).margin(3.0));
 }
