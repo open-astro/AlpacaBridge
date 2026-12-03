@@ -569,6 +569,7 @@ private:
         bool inputs_valid = true;
         bool fallback_pending = false;  // invalid inputs and the fallback not yet on the wire
         double integral_pct = 0.0;      // the regulator's integral term
+        bool write_failing = false;     // the last regulator write went unacknowledged (WARNed once)
     };
 
     // What the getters serve of HeaterRegulation: Regulate, Dew Margin and, while regulating towards a Manual
@@ -635,6 +636,7 @@ private:
             regulation.inputs_valid = true;
             regulation.fallback_pending = false;
             regulation.integral_pct = 0.0;
+            regulation.write_failing = false;
             regulation.regulate = true;
             publish_regulation_locked(heater);
             return;
@@ -994,6 +996,7 @@ private:
                 pause_heater_locked(heater, *reason);
                 continue;
             }
+            // The integral is kept across a pause: a warm start from the last conditions, bounded to 0-100 %.
             if (!regulation.inputs_valid) {
                 regulation.inputs_valid = true;
                 regulation.fallback_pending = false;
@@ -1006,12 +1009,21 @@ private:
                 command_exchange(dew::Cmd::DhEnableManual, {static_cast<std::uint8_t>(heater),
                                                             static_cast<std::uint8_t>(dew::level_from_percent(level))});
                 regulation.last_level_sent = level;
+                regulation.write_failing = false;
             } catch (const AlpacaException& e) {
-                // Unknown whether it landed: the next poll sends its level again.
+                // A pulled cable ends the poll in this tick, as a lost link (decision 0009 rule 2a).
+                if (!protocol_.link_alive()) throw;
+                // Unknown whether it landed: the next poll sends its level again. WARN once per run of failures.
                 regulation.last_level_sent.reset();
-                ALPACA_LOG_WARN(kTag, "Dew heater " + std::to_string(heater + 1) + " regulation level " +
-                                          std::to_string(level) +
-                                          " % was not acknowledged: " + dew_heater_message(e.what()));
+                const std::string text = "Dew heater " + std::to_string(heater + 1) + " regulation level " +
+                                         std::to_string(level) +
+                                         " % was not acknowledged: " + dew_heater_message(e.what());
+                if (regulation.write_failing) {
+                    ALPACA_LOG_DEBUG(kTag, text);
+                } else {
+                    ALPACA_LOG_WARN(kTag, text);
+                }
+                regulation.write_failing = true;
             }
         }
     }
@@ -1040,6 +1052,8 @@ private:
             regulation.fallback_pending = false;
             regulation.last_level_sent.reset();
         } catch (const AlpacaException& e) {
+            // Unknown whether it landed: on resume the regulator sends its level again, even an unchanged one.
+            regulation.last_level_sent.reset();
             ALPACA_LOG_DEBUG(kTag,
                              "Dew heater " + std::to_string(heater + 1) +
                                  " fallback not acknowledged; retried next poll: " + dew_heater_message(e.what()));
