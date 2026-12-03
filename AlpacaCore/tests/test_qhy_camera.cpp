@@ -4048,7 +4048,6 @@ TEST_CASE("QHY Camera Driver - a refused regulation start leaves CoolerOn false"
     } else {
         driver->set_cooler_on(false);
     }
-    const auto waits = clock.wait_count();
     std::thread caller([&] {
         if (reconnect) {
             error = worker_code_of([&] { driver->set_connected(true); });
@@ -4065,7 +4064,9 @@ TEST_CASE("QHY Camera Driver - a refused regulation start leaves CoolerOn false"
     std::thread client;
     JoinPumped client_joiner{clock, client, &gate};
     if (concurrent) {
-        REQUIRE(clock.wait_for_wait_count(waits + 1, seconds(2)));  // the first start() is waiting
+        // Telemetry and cooler-off cleanup also use this clock. Only the caller waiting for room in the
+        // saturated temperature slot proves the first start owns the start mutex before the client runs.
+        REQUIRE(clock.wait_for_waiter_thread(caller.get_id(), seconds(2)));
         client = std::thread([&] {
             client_error = worker_code_of([&] { driver->set_cooler_on(true); });
             client_done = true;
