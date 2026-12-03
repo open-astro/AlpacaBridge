@@ -19,6 +19,7 @@
 #include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
@@ -31,6 +32,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -166,6 +168,9 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - getters serve the polled s
     CHECK(oc.get_cloud_cover() == 10.0);
     CHECK(oc.get_temperature() == 19.0);
     CHECK(oc.get_wind_speed() == 22.0);
+    CHECK(oc.get_dew_point() == 11.0);
+    CHECK(oc.get_rain_rate() == 14.0);
+    CHECK(oc.get_sky_brightness() == 15.0);
     CHECK(oc.get_average_period() == 0.0);
     CHECK(oc.get_time_since_last_update("Temperature") == Catch::Approx(1.5));
     CHECK(oc.get_time_since_last_update("") == Catch::Approx(1.5));
@@ -709,6 +714,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a write racing a reconnect
     // The Connect waits on the clock for the upstream's own connect, after it has joined the command slot.
     rig.upstream.set("connecting", "true");
     const auto waits = rig.clock.wait_count();
+    const int temperature_calls = rig.upstream.calls("temperature");
     std::thread connect([&] { rig.driver->set_connected(true); });
     REQUIRE(rig.clock.wait_for_wait_count(waits + 1, kRendezvous));
     caller.release();
@@ -721,6 +727,8 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a write racing a reconnect
     REQUIRE(rig.driver->get_connected());
     // Decision 0010 rule 8: a connected driver holds the Connect's frame.
     CHECK(rig.driver->get_temperature() == 19.0);
+    // The write must not bump the epoch: a dropped first frame costs a second sample (the probe and one sample only).
+    CHECK(rig.upstream.calls("temperature") == temperature_calls + 2);
 }
 
 TEST_CASE("Remote Alpaca ObservingConditions Driver - a refused Refresh racing a reconnect keeps the new link",
@@ -796,4 +804,84 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a state poll that cannot s
     remote::set_poll_spawn_for_testing(*rig.driver,
                                        [](std::function<void()> body) { return std::thread(std::move(body)); });
     rig.connect();
+}
+
+// Falsified by: remotealpaca_observingconditions_driver.cpp:165 the connected flag read as false (:66 zr: a Disconnect
+// of a live link waits for the queued connect task) or as true (:66 nz: a Disconnect of a lost link tears the proxy
+// down and clears the loss text).
+TEST_CASE("Remote Alpaca ObservingConditions Driver - a Disconnect while a connect task is queued",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& oc = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a live link is torn down at once") {
+        oc.connect();
+        REQUIRE(held.wait_entered());
+        oc.set_connected(false);
+        const bool connected_on_return = oc.get_connected();
+        const int disconnects_on_return = rig.upstream.calls("disconnect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !oc.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(disconnects_on_return == 1);
+        CHECK_FALSE(oc.get_connected());
+        CHECK(rig.upstream.calls("connect") == 1);  // the queued connect consumed the Disconnect and stayed down
+    }
+    SECTION("a lost link keeps the reason it was lost") {
+        rig.http.refuse_next(1);
+        rig.poll();
+        REQUIRE_FALSE(oc.get_link_fault().empty());
+        oc.connect();
+        REQUIRE(held.wait_entered());
+        oc.set_connected(false);
+        const std::string fault_on_return = oc.get_link_fault();
+        const int disconnects_on_return = rig.upstream.calls("disconnect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !oc.get_connecting(); }, kRendezvous));
+        CHECK(fault_on_return.find("connection refused") != std::string::npos);
+        CHECK(disconnects_on_return == 0);
+    }
+}
+
+// Falsified by: remotealpaca_observingconditions_driver.cpp:168 the connected flag read as true (a real Connect never
+// consumes the Disconnect recorded against the queued connect task, and connects) or as false (a no-op Connect on a
+// connected device eats the recorded Disconnect, which then never runs).
+TEST_CASE(
+    "Remote Alpaca ObservingConditions Driver - a Connect consumes the Disconnect recorded against a queued "
+    "connect",
+    "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    auto& oc = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a real Connect") {
+        oc.connect();
+        REQUIRE(held.wait_entered());
+        oc.set_connected(false);  // nothing to tear down: recorded against the queued connect
+        oc.set_connected(true);   // the newer Disconnect wins: this Connect is consumed
+        const bool connected_on_return = oc.get_connected();
+        const int connects_on_return = rig.upstream.calls("connect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !oc.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(connects_on_return == 0);
+    }
+    SECTION("a no-op Connect on a connected device leaves the Disconnect for the task tail") {
+        rig.connect();
+        oc.connect();
+        REQUIRE(held.wait_entered());
+        oc.disconnect();  // an async Disconnect against the in-flight connect: recorded, nothing torn down yet
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !oc.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(oc.get_connected());
+        CHECK(rig.upstream.calls("disconnect") == 1);
+    }
 }
