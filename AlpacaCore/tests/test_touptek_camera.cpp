@@ -30,6 +30,7 @@
 #include <thread>
 #include <vector>
 
+#include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_task_clock.h"
@@ -1601,7 +1602,8 @@ TEST_CASE("ToupTek Camera Driver - PulseGuide refusals and the East and West dir
     {
         auto fake = make_fake_camera(false);  // no ST4 port
         auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
-        driver->set_connected(true);
+        alpacacore::test::check_portless_camera_pulse_guide(*driver);
+        CHECK(fake.call_count("pulse_guide") == 0);
         require_alpaca_error([&] { driver->pulse_guide(0, 100); }, AlpacaError::NotImplemented);
         driver->set_connected(false);
     }
