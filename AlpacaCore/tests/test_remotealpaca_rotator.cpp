@@ -404,6 +404,36 @@ TEST_CASE("Remote Alpaca Rotator Driver - a Halt sent during a move reaches the 
     CHECK_FALSE(rig.driver->get_is_moving());
 }
 
+// Falsified by: upstream_proxy.h:333:9 (Disconnect no longer waits for a running command body, so it is forwarded to
+// the upstream before the body's PUT).
+TEST_CASE("Remote Alpaca Rotator Driver - a Disconnect waits for a running command body before it is forwarded",
+          "[remotealpaca][rotator][unit]") {
+    Rig rig;
+    rig.connect();
+    alpacacore::test::Latch halt_body;
+    remote::set_command_hook_for_testing(*rig.driver, [&] { halt_body.block(); });
+    std::thread halter([&] { rig.driver->halt(); });
+    REQUIRE(halt_body.wait_entered());
+    std::atomic<bool> returned{false};
+    std::thread disconnecter([&] {
+        rig.driver->set_connected(false);
+        returned.store(true);
+    });
+    const bool early = alpacacore::test::wait_until([&] { return returned.load(); }, std::chrono::milliseconds(200));
+    halt_body.release();
+    halter.join();
+    disconnecter.join();
+    CHECK_FALSE(early);
+    std::vector<std::string> puts;
+    for (const auto& request : rig.http.requests()) {
+        if (request.method != "PUT") continue;
+        puts.push_back(request.url.substr(request.url.rfind('/') + 1));
+    }
+    REQUIRE(puts.size() >= 2);
+    CHECK(puts[puts.size() - 2] == "halt");
+    CHECK(puts.back() == "disconnect");
+}
+
 TEST_CASE("Remote Alpaca Rotator Driver - Sync and Reverse are forwarded and written through",
           "[remotealpaca][rotator][unit]") {
     Rig rig;

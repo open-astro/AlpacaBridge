@@ -908,3 +908,75 @@ TEST_CASE(
         CHECK(rig.upstream.calls("disconnect") == 1);
     }
 }
+
+// Falsified by: upstream_proxy.h:107:89 and :110:87 (the whitespace trim predicate always true, so the spaces stay)
+// and :304:22 (an empty upstream Name taken for a model, so the Description gets an empty Name appended).
+TEST_CASE("Remote Alpaca ObservingConditions Driver - the upstream Name is trimmed and an empty one keeps the default",
+          "[remotealpaca][observingconditions][unit]") {
+    SECTION("spaces before the cut and at the end") {
+        Rig rig;
+        rig.upstream.set("name", "\"Boltwood , rev 3\"");
+        rig.connect();
+        CHECK(rig.driver->get_name() == "Remote Alpaca Boltwood");
+    }
+    SECTION("spaces at the start") {
+        Rig rig;
+        rig.upstream.set("name", "\"  Boltwood\"");
+        rig.connect();
+        CHECK(rig.driver->get_name() == "Remote Alpaca Boltwood");
+    }
+    SECTION("an empty Name") {
+        Rig rig;
+        rig.upstream.set("name", "\"\"");
+        rig.connect();
+        CHECK(rig.driver->get_name() == "Remote Alpaca ObservingConditions");
+        CHECK(rig.driver->get_description() == "ASCOM Alpaca Simulator ObservingConditions");
+    }
+}
+
+// Falsified by: upstream_proxy.h:346:36 (a Disconnect of a lost link leaves the forwarded Connect marked, so the next
+// Disconnect tells the upstream) and :473:28 (forward_disconnect leaves it marked, so a second Disconnect does).
+TEST_CASE("Remote Alpaca ObservingConditions Driver - a second Disconnect tells the upstream nothing",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.connect();
+    SECTION("a live link") {
+        rig.driver->set_connected(false);
+        rig.driver->set_connected(false);
+        CHECK(rig.upstream.calls("disconnect") == 1);
+    }
+    SECTION("a lost link") {
+        rig.http.refuse_next(1);
+        rig.poll();
+        REQUIRE_FALSE(rig.driver->get_connected());
+        rig.driver->set_connected(false);
+        rig.driver->set_connected(false);
+        CHECK(rig.upstream.calls("disconnect") == 0);
+    }
+}
+
+// Falsified by: upstream_proxy.h:269:9 (Connect no longer joins the previous poll). A loss a getter latched while the
+// poll was paused leaves that poll parked on its tick; it must be gone before the Connect, or its next tick probes the
+// upstream in the middle of it.
+TEST_CASE("Remote Alpaca ObservingConditions Driver - a Connect after a getter-latched loss leaves no old poll running",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& oc = *rig.driver;
+    remote::set_poll_paused_for_testing(oc, true);
+    rig.poll(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)oc.get_temperature(); }, AlpacaError::NotConnected);
+    remote::set_poll_paused_for_testing(oc, false);
+    rig.upstream.set("connecting", "true");
+    const auto waits = rig.clock.wait_count();
+    std::thread connect([&] { oc.set_connected(true); });
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, kRendezvous));
+    const int probes = rig.upstream.calls("temperature");
+    rig.clock.advance(std::chrono::seconds(1));
+    REQUIRE(rig.clock.wait_for_woken_settled(kRendezvous));
+    CHECK(rig.upstream.calls("temperature") == probes);
+    rig.upstream.set("connecting", "false");
+    rig.clock.advance(std::chrono::milliseconds(100));
+    connect.join();
+    CHECK(oc.get_connected());
+}

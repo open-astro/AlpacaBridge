@@ -23,6 +23,7 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/http_client.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_policy.h>
 #include <alpacacore/vendor/remotealpaca/remote_alpaca_client.h>
@@ -1382,6 +1383,74 @@ TEST_CASE("Remote Alpaca Telescope Driver - an AbortSlew sent during a slew reac
     CHECK(puts.back() == "abortslew");
     rig.poll();
     CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// Falsified by: upstream_proxy.h:200:59 (connected() without the module's loss latch, so a stored setting is served
+// after a getter latched the loss with the poll paused).
+TEST_CASE("Remote Alpaca Telescope Driver - a stored setting is refused once a getter latched the loss",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    CHECK(t.get_site_latitude() == 51.5);
+    remote::set_poll_paused_for_testing(t, true);
+    rig.poll(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)t.get_right_ascension(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)t.get_site_latitude(); }, AlpacaError::NotConnected);
+}
+
+// Falsified by: upstream_proxy.h:433:14 (the NotConnected text always names a loss).
+TEST_CASE("Remote Alpaca Telescope Driver - NotConnected says so before a Connect and names the loss after one",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    CHECK(alpaca_error_message([&] { (void)rig.driver->get_right_ascension(); }, AlpacaError::NotConnected) ==
+          "Device not connected");
+    rig.connect();
+    rig.lose();
+    const std::string text =
+        alpaca_error_message([&] { (void)rig.driver->get_right_ascension(); }, AlpacaError::NotConnected);
+    CHECK(text.rfind("Upstream 127.0.0.1:11111 device 0 lost (", 0) == 0);
+    CHECK(text.find("; Connect again when it answers") != std::string::npos);
+}
+
+// Falsified by: upstream_proxy.h:317:21 and :317:28 (a Connect whose first frame fails reports the generic "did not
+// start" text, not the probe's own error).
+TEST_CASE("Remote Alpaca Telescope Driver - a Connect whose first frame fails reports the probe's error",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        if (request.method == "GET" && request.url.find("/rightascension?") != std::string::npos) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        }
+        return rig.upstream.answer(request);
+    });
+    const std::string text =
+        alpaca_error_message([&] { rig.driver->set_connected(true); }, AlpacaError::DriverException);
+    CHECK(text.find("HTTP status 500 for rightascension") != std::string::npos);
+    CHECK(text.find("state poll did not start") == std::string::npos);
+}
+
+// Falsified by: upstream_proxy.h:271:9 (Connect no longer waits for a command body of the lost session).
+TEST_CASE("Remote Alpaca Telescope Driver - a Connect waits for a command body left from a lost session",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    alpacacore::test::Latch body;
+    remote::set_command_hook_for_testing(*rig.driver, [&] { body.block(); });
+    std::thread sync([&] { (void)error_code_of([&] { rig.driver->sync_to_alt_az(60.0, 90.0); }); });
+    REQUIRE(body.wait_entered());
+    rig.lose();
+    std::atomic<bool> returned{false};
+    std::thread connecter([&] {
+        rig.driver->set_connected(true);
+        returned.store(true);
+    });
+    const bool early = alpacacore::test::wait_until([&] { return returned.load(); }, std::chrono::milliseconds(300));
+    body.release();
+    sync.join();
+    connecter.join();
+    CHECK_FALSE(early);
+    CHECK(rig.driver->get_connected());
 }
 
 TEST_CASE("Remote Alpaca Telescope Driver - Connect and Disconnect are forwarded to the upstream",

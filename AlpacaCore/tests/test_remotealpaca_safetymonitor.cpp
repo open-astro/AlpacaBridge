@@ -320,6 +320,8 @@ TEST_CASE("Remote Alpaca SafetyMonitor Driver - a stalled upstream faults IsSafe
     CHECK_FALSE(sm.get_is_safe());
     CHECK(sm.get_device_state().empty());
     CHECK_FALSE(sm.get_link_fault().empty());  // the reason it was lost, kept until the next Connect or Disconnect
+    // The latched fault is the reason, not the frame's age.
+    CHECK(sm.get_link_fault().find("no valid reply to the state poll") != std::string::npos);
 }
 
 // The getter, not the poll, finds the loss here: the poll is paused, so the frame ages past the bound with no failed
