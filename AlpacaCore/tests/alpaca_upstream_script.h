@@ -83,12 +83,12 @@ public:
     // With a clock, the first request after the deadline completes the move. Otherwise, finish_wheel_move() ends it.
     // Switch: a Switch 3 upstream (Platform 7) named "Alpaca Simulator Switch" with three switches: 0 "Power" (0 to 1,
     // on), 1 "Dew Heater" (0 to 100 in steps of 1, at 40, asynchronous) and 2 "Sensor" (0 to 10 in steps of 0.5, at
-    // 2.5, read-only). An asynchronous write leaves StateChangeComplete false until finish_async() applies it.
-    // Telescope: an ITelescopeV4 upstream (Platform 7) named "Alpaca Simulator Telescope", a German equatorial mount at
-    // RA 6 h, Dec 30 deg, tracking, not parked, not home, pier east, every capability true (CanSlew and CanSlewAltAz
-    // too: the driver answers its own for those), axes 0 and 1 movable at up to 4 deg/s, axis 2 not, its targets not
-    // set (InvalidOperation). A slew, Park or FindHome lands at once unless hold_motion(true): then it runs until
-    // finish_motion() or AbortSlew. A MoveAxis runs until MoveAxis(axis, 0) or AbortSlew; a pulse until
+    // 2.5, read-only). An asynchronous write leaves StateChangeComplete false until the clock deadline or an explicit
+    // finish_async(). Telescope: an ITelescopeV4 upstream (Platform 7) named "Alpaca Simulator Telescope", a German
+    // equatorial mount at RA 6 h, Dec 30 deg, tracking, not parked, not home, pier east, every capability true (CanSlew
+    // and CanSlewAltAz too: the driver answers its own for those), axes 0 and 1 movable at up to 4 deg/s, axis 2 not,
+    // its targets not set (InvalidOperation). A slew, Park or FindHome lands at once unless hold_motion(true): then it
+    // runs until finish_motion() or AbortSlew. A MoveAxis runs until MoveAxis(axis, 0) or AbortSlew; a pulse until
     // finish_pulse(). While parked a motion command, a sync and AbortSlew answer InvalidWhileParked (0x408).
     // Focuser: an absolute Focuser 4 upstream (Platform 7) named "Alpaca Simulator Focuser" at 25000 of MaxStep 50000,
     // not moving, StepSize 20, 5.0 degrees, TempComp available and off. Without a motion clock, a Move runs until
@@ -316,14 +316,17 @@ public:
         set_for("getswitch", at, value > min ? "true" : "false");
     }
 
+    // Enable timed async writes in the ConformU host. Unit tests advance the upstream with finish_async().
+    void set_switch_clock(util::TaskClock& clock) { switch_clock_ = &clock; }
+
     // A Switch: applies every asynchronous write still running and reads StateChangeComplete true again.
     void finish_async() {
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& [id, value] : pending_async_) {
-            apply_switch_value_locked(id, value);
-            replies_[{"statechangecomplete", id}] = {"true", 0, {}};
+            finish_switch_write_locked(id, value);
         }
         pending_async_.clear();
+        switch_timers_.clear();
     }
 
     // The upstream does not implement the sensor: every member for it answers 0x400.
@@ -352,6 +355,11 @@ public:
     // Ends the running move at its target, IsMoving false. A Rotator: Position the target, MechanicalPosition the
     // target less the Sync offset. A Focuser: Position the target. A Dome: ends the running slew, FindHome or Park
     // there (Slewing false; AtHome or AtPark true for those two).
+    void set_rotator_motion_clock(util::TaskClock& clock) {
+        rotator_completion_.set_clock(&clock);
+        timed_rotator_motion_ = true;
+    }
+
     void finish_move() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (dome_motion_) {
@@ -363,8 +371,7 @@ public:
             finish_focuser_locked();
             return;
         }
-        if (rotator_target_) set_rotator_locked(*rotator_target_, *rotator_target_ - (position_ - mechanical_));
-        rotator_target_.reset();
+        if (rotator_target_) finish_rotator_locked();
     }
 
     // ConformU observes each part moving before it settles. Unit tests retain manual completion.
@@ -517,11 +524,23 @@ public:
             if (request.method == "GET" && member == "imagearray" && camera_) {
                 return image_locked(request.accept == "application/imagebytes" && !image_json_, transaction);
             }
+            if (switch_clock_) {
+                const std::string id = key_of(params);
+                const auto timer = switch_timers_.find(id);
+                if (timer != switch_timers_.end() && timer->second.ready()) {
+                    finish_switch_write_locked(id, pending_async_.at(id));
+                    pending_async_.erase(id);
+                    switch_timers_.erase(timer);
+                }
+            }
             if (request.method == "PUT") {
                 reply = put_locked(member, params);
             } else if (member == "connected") {
                 reply = {connected_ ? "true" : "false", 0, {}};
             } else {
+                if (timed_rotator_motion_ && rotator_target_ && rotator_completion_.ready()) {
+                    finish_rotator_locked();
+                }
                 if (telescope_ && move_positions_ && request.method == "GET") {
                     if (member == "rightascension" && axis_rate_[0] != 0.0)
                         set_mount_locked(mount_ra_ + 0.01, mount_dec_);
@@ -544,6 +563,12 @@ public:
     }
 
 private:
+    void finish_rotator_locked() {
+        set_rotator_locked(*rotator_target_, wrap(*rotator_target_ - (position_ - mechanical_)));
+        rotator_target_.reset();
+        replies_[{"ismoving", ""}] = {"false", 0, {}};
+    }
+
     void finish_focuser_locked() {
         if (!focuser_target_.empty()) replies_[{"position", ""}] = {focuser_target_, 0, {}};
         focuser_target_.clear();
@@ -594,6 +619,7 @@ private:
                                   : member == "moveabsolute" ? value
                                                              : value + (position_ - mechanical_);
             rotator_target_ = wrap(target);
+            rotator_completion_.start(std::chrono::milliseconds(250));
             replies_[{"targetposition", ""}] = {number(*rotator_target_), 0, {}};
             replies_[{"ismoving", ""}] = {"true", 0, {}};
         } else if (member == "halt") {
@@ -695,6 +721,14 @@ private:
         replies_[{"getswitch", id}] = {value > value_locked("minswitchvalue", id) ? "true" : "false", 0, {}};
     }
 
+    util::TaskClock* switch_clock_ = nullptr;
+    std::map<std::string, FakeTimedCompletion> switch_timers_;
+
+    void finish_switch_write_locked(const std::string& id, double value) {
+        apply_switch_value_locked(id, value);
+        replies_[{"statechangecomplete", id}] = {"true", 0, {}};
+    }
+
     // A Switch write, as a real server takes it: a read-only switch refuses it, an asynchronous one runs until
     // finish_async().
     Reply put_switch_locked(const std::string& member, const std::string& params) {
@@ -711,6 +745,11 @@ private:
                 return {{}, 0x400, "Switch " + id + " cannot be set asynchronously"};
             }
             pending_async_[id] = value;
+            if (switch_clock_) {
+                auto& timer = switch_timers_[id];
+                timer.set_clock(switch_clock_);
+                timer.start(std::chrono::milliseconds(250));
+            }
             replies_[{"statechangecomplete", id}] = {"false", 0, {}};
         } else {
             apply_switch_value_locked(id, value);
@@ -1152,6 +1191,8 @@ private:
     double position_ = 0.0;
     double mechanical_ = 0.0;
     std::optional<double> rotator_target_;
+    FakeTimedCompletion rotator_completion_;
+    bool timed_rotator_motion_ = false;
     std::string last_move_;
     std::map<std::string, double> pending_async_;  // a Switch's running asynchronous writes, by Id
     util::TaskClock* wheel_clock_;
