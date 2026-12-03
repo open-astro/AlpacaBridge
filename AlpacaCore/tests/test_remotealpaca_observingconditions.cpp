@@ -198,7 +198,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - getters serve the polled s
 }
 
 TEST_CASE(
-    "Remote Alpaca ObservingConditions Driver - TimeSinceLastUpdate is read per sensor and not from the any-sensor answer",
+    "Remote Alpaca ObservingConditions Driver - TimeSinceLastUpdate reads each sensor and not the any-sensor answer",
     "[remotealpaca][observingconditions][unit]") {
     Rig rig;
     rig.upstream.set_for("timesincelastupdate", "Temperature", "3.0");
