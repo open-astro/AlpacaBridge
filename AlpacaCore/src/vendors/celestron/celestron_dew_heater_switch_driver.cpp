@@ -21,6 +21,10 @@
 // is followed by manual level 0), and a write that timed out is never resent, except that idempotent manual-0
 // follow-up, which gets one retry so an "off" never stays in auto 0. Writes and the state poll share one command
 // lock, so a poll exchange never lands between the two halves of an aggression-0 write.
+//
+// Regulate (ids 16 and 18) is AlpacaBridge's own opt-in dew-point regulation, off at every connect. Turning it on
+// captures the heater's setting from the served frame and sends nothing; turning it off sends that setting back. A
+// client that never turns it on sees the driver described above.
 
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/async_operation.h>
@@ -88,8 +92,18 @@ enum SwitchId : std::uint8_t {
     kDewPoint = 13,
     kInputVoltage = 14,
     kInputCurrent = 15,
-    kSwitchCount = 16,
+    kRegulate1 = 16,  // per heater: Regulate = 16 + 2 * heater, Dew Margin = 17 + 2 * heater
+    kMargin1 = 17,
+    kRegulate2 = 18,
+    kMargin2 = 19,
+    kSwitchCount = 20,
 };
+
+constexpr double kDefaultMarginC = 3.0;
+
+bool is_regulation(int id) { return id >= kRegulate1; }
+bool is_margin(int id) { return is_regulation(id) && (id - kRegulate1) % 2 == 1; }
+int regulation_heater(int id) { return (id - kRegulate1) / 2; }
 
 struct SwitchInfo {
     const char* name;
@@ -101,21 +115,27 @@ struct SwitchInfo {
     bool temperature;  // sanitized to -127 when out of range, not clamped
 };
 
+constexpr const char* kPowerDescription = "Manual power (%); while regulating, sets the Manual level to return to";
+constexpr const char* kAggressionDescription = "Celestron Auto aggression (1-10, 0 = off); a write turns Regulate off";
+constexpr const char* kOutputDescription = "Power draw now (W, read-only)";
+constexpr const char* kRegulateDescription =
+    "AlpacaBridge regulation: holds the ring Dew Margin above the dew point (needs the ring thermistor; without one it "
+    "keeps its previous setting)";
+constexpr const char* kMarginDescription = "Regulate target (°C above dew point, 0-10)";
+
 // Sensor ranges are generous bounds so live readings always sit inside [Min, Max] (ConformU checks this); -127 is
 // the "no sensor" value, as the DS18B20 sentinel the WandererBox serves.
 constexpr std::array<SwitchInfo, kSwitchCount> kSwitches{{
-    {"Dew Heater 1 Power", "Dew heater 1 power (%); a write sets manual mode", 0, 100, 1, true, false},
-    {"Dew Heater 1 Aggression", "Dew heater 1 auto aggression (1-10); a write sets auto mode, 0 turns it off", 0, 10, 1,
-     true, false},
+    {"Dew Heater 1 Power", kPowerDescription, 0, 100, 1, true, false},
+    {"Dew Heater 1 Aggression", kAggressionDescription, 0, 10, 1, true, false},
     {"Dew Heater 1 Mode", "Dew heater 1 mode: 1 auto, 0 manual or shorted (read-only)", 0, 1, 1, false, false},
-    {"Dew Heater 1 Output", "Dew heater 1 power draw (W, read-only)", 0, 120, 0.01, false, false},
+    {"Dew Heater 1 Output", kOutputDescription, 0, 120, 0.01, false, false},
     {"Dew Heater 1 Ring Temperature", "Dew heater 1 thermistor (degC, read-only); -127 when none is attached", -127,
      150, 0.001, false, true},
-    {"Dew Heater 2 Power", "Dew heater 2 power (%); a write sets manual mode", 0, 100, 1, true, false},
-    {"Dew Heater 2 Aggression", "Dew heater 2 auto aggression (1-10); a write sets auto mode, 0 turns it off", 0, 10, 1,
-     true, false},
+    {"Dew Heater 2 Power", kPowerDescription, 0, 100, 1, true, false},
+    {"Dew Heater 2 Aggression", kAggressionDescription, 0, 10, 1, true, false},
     {"Dew Heater 2 Mode", "Dew heater 2 mode: 1 auto, 0 manual or shorted (read-only)", 0, 1, 1, false, false},
-    {"Dew Heater 2 Output", "Dew heater 2 power draw (W, read-only)", 0, 120, 0.01, false, false},
+    {"Dew Heater 2 Output", kOutputDescription, 0, 120, 0.01, false, false},
     {"Dew Heater 2 Ring Temperature", "Dew heater 2 thermistor (degC, read-only); -127 when none is attached", -127,
      150, 0.001, false, true},
     {"12V Output", "12 V output on/off", 0, 1, 1, true, false},
@@ -124,6 +144,10 @@ constexpr std::array<SwitchInfo, kSwitchCount> kSwitches{{
     {"Dew Point", "Dew point (degC, read-only)", -127, 150, 0.001, false, true},
     {"Input Voltage", "Input voltage (V, read-only)", 0, 20, 0.001, false, false},
     {"Input Current", "Input current (A, read-only)", 0, 10, 0.001, false, false},
+    {"Dew Heater 1 Regulate", kRegulateDescription, 0, 1, 1, true, false},
+    {"Dew Heater 1 Dew Margin", kMarginDescription, 0, 10, 0.5, true, false},
+    {"Dew Heater 2 Regulate", kRegulateDescription, 0, 1, 1, true, false},
+    {"Dew Heater 2 Dew Margin", kMarginDescription, 0, 10, 0.5, true, false},
 }};
 
 const SwitchInfo& info(int id) { return kSwitches[static_cast<std::size_t>(id)]; }
@@ -263,6 +287,7 @@ public:
                 // A lost first reply gets one retry; a connect whose retry also publishes nothing fails.
                 state_.reset();
                 for (auto& shorted : shorted_) shorted.store(false);
+                reset_regulation();
                 if (!state_.start()) {
                     state_.stop_and_join();
                     state_.reset();
@@ -346,9 +371,18 @@ public:
         throw AlpacaException("Async switch control not supported", AlpacaError::NotImplemented);
     }
 
+    // Regulate, Dew Margin and the Power a regulating heater returns to come from regulation_view_, never the device.
     double get_switch_value(int id) const override {
         validate_id(id);
-        return value_of(id, served_frame());
+        const auto frame = served_frame();
+        if (is_regulation(id)) {
+            const auto view = regulation_view(regulation_heater(id));
+            return is_margin(id) ? view.margin_c : (view.regulate ? 1.0 : 0.0);
+        }
+        if (id < kHeaterCount * kSwitchesPerHeater && id % kSwitchesPerHeater == kHeaterPower) {
+            if (const auto power = regulation_view(id / kSwitchesPerHeater).power_pct) return *power;
+        }
+        return value_of(id, frame);
     }
 
     void set_switch_value(int id, double value) override {
@@ -370,6 +404,10 @@ public:
         // Quantise before commanding and recording, so the reported value is what went on the wire; clamp after,
         // as step accumulation has its own FP error (wandererastro_box_switch_driver.cpp).
         const double quantised = std::clamp(s.min + std::round((value - s.min) / s.step) * s.step, s.min, s.max);
+        if (is_margin(id)) {
+            set_margin(regulation_heater(id), quantised);
+            return;
+        }
         write(id, static_cast<int>(std::lround(quantised)));
     }
 
@@ -492,26 +530,138 @@ private:
         return sanitize(id, value);
     }
 
-    // One write on the wire, then the commanded values (and the mode the write selects) published at once.
+    // The heater setting Regulate returns to: Auto at an aggression, or Manual at a power.
+    struct RestoreState {
+        bool automatic;
+        int aggression;
+        int power_pct;
+    };
+
+    // Per heater, under command_mutex_; reset at every connect. Getters read regulation_view_ instead.
+    struct HeaterRegulation {
+        bool regulate = false;
+        double margin_c = kDefaultMarginC;
+        std::optional<RestoreState> restore;
+        std::optional<int> last_level_sent;
+        bool inputs_valid = true;
+    };
+
+    // What the getters serve of HeaterRegulation: Regulate, Dew Margin and, while regulating towards a Manual
+    // setting, the Power that Regulate off returns to.
+    struct RegulationView {
+        bool regulate = false;
+        double margin_c = kDefaultMarginC;
+        std::optional<int> power_pct;
+    };
+
+    // One write on the wire, then the commanded values (and the mode the write selects) published at once. Regulate
+    // sends only when it turns off; Power while regulating sends nothing; Aggression also turns Regulate off.
     void write(int id, int value) {
         std::lock_guard<std::mutex> command(command_mutex_);
+        if (is_regulation(id)) {
+            set_regulate_locked(regulation_heater(id), value != 0);
+            return;
+        }
         auto session = protocol_.session_generation();
-        try {
-            if (id == k12VOutput) {
-                command_exchange(dew::Cmd::SetPortEnabled, {kPowerPortIndex, static_cast<std::uint8_t>(value)});
-            } else {
-                const auto index = static_cast<std::uint8_t>(id / kSwitchesPerHeater);
+        if (id != k12VOutput) {
+            const int heater = id / kSwitchesPerHeater;
+            auto& regulation = regulation_[static_cast<std::size_t>(heater)];
+            if (regulation.regulate) {
                 if (id % kSwitchesPerHeater == kHeaterPower) {
-                    command_exchange(dew::Cmd::DhEnableManual,
-                                     {index, static_cast<std::uint8_t>(dew::level_from_percent(value))});
-                } else {
-                    command_exchange(dew::Cmd::DhEnableAuto, {index, static_cast<std::uint8_t>(value)});
-                    if (value == 0) turn_off_after_auto_zero(index, session);
+                    const int aggression = regulation.restore ? regulation.restore->aggression : 0;
+                    regulation.restore = RestoreState{.automatic = false, .aggression = aggression, .power_pct = value};
+                    publish_regulation_locked(heater);
+                    return;
                 }
+                // The client takes the heater back: no fallback, the Aggression write is the new setting.
+                regulation.regulate = false;
+                publish_regulation_locked(heater);
             }
+        }
+        try {
+            send_locked(id, value, session);
         } catch (const AlpacaException& e) {
             rethrow_as_dew_heater(e);
         }
+        publish_write(id, value, session);
+    }
+
+    // Off to on captures the served setting and sends nothing; on to off sends it back (fall_back_locked) and
+    // publishes it as the Power or Aggression write it is. Either way, a Regulate already in that state is a no-op.
+    // Caller holds command_mutex_.
+    void set_regulate_locked(int heater, bool on) {
+        auto& regulation = regulation_[static_cast<std::size_t>(heater)];
+        if (regulation.regulate == on) return;
+        if (on) {
+            const auto served = served_frame().heaters[static_cast<std::size_t>(heater)];
+            regulation.restore =
+                RestoreState{.automatic = served.automatic, .aggression = served.aggression, .power_pct = served.power};
+            regulation.last_level_sent.reset();
+            regulation.inputs_valid = true;
+            regulation.regulate = true;
+            publish_regulation_locked(heater);
+            return;
+        }
+        regulation.regulate = false;
+        publish_regulation_locked(heater);
+        const auto restored = restore_write(heater);
+        if (!restored) return;
+        auto session = protocol_.session_generation();
+        try {
+            fall_back_locked(heater, session);
+        } catch (const AlpacaException& e) {
+            rethrow_as_dew_heater(e);
+        }
+        publish_write(restored->first, restored->second, session);
+    }
+
+    // Dew Margin is the regulator's target alone: stored, nothing sent.
+    void set_margin(int heater, double margin_c) {
+        std::lock_guard<std::mutex> command(command_mutex_);
+        regulation_[static_cast<std::size_t>(heater)].margin_c = margin_c;
+        publish_regulation_locked(heater);
+    }
+
+    // The user write that puts the heater back to its restore: Aggression (Auto, off at 0) or Power (Manual). None
+    // without a captured restore. Caller holds command_mutex_.
+    std::optional<std::pair<int, int>> restore_write(int heater) const {
+        const auto& restore = regulation_[static_cast<std::size_t>(heater)].restore;
+        if (!restore) return std::nullopt;
+        const int base = heater * kSwitchesPerHeater;
+        if (restore->automatic) return std::pair{base + kHeaterAggression, restore->aggression};
+        return std::pair{base + kHeaterPower, restore->power_pct};
+    }
+
+    // Fall back: send the heater's restore (Auto: 0x16 [idx, aggression], with the manual-0 follow-up at aggression
+    // 0; Manual: 0x17 [idx, level]); nothing without one. Exchanges only, nothing published. Caller holds
+    // command_mutex_; an exchange failure propagates unrewritten.
+    void fall_back_locked(int heater) {
+        auto session = protocol_.session_generation();
+        fall_back_locked(heater, session);
+    }
+
+    void fall_back_locked(int heater, std::uint64_t& session) {
+        if (const auto restored = restore_write(heater)) send_locked(restored->first, restored->second, session);
+    }
+
+    // The exchanges of a Power, Aggression or 12 V write. Caller holds command_mutex_.
+    void send_locked(int id, int value, std::uint64_t& session) {
+        if (id == k12VOutput) {
+            command_exchange(dew::Cmd::SetPortEnabled, {kPowerPortIndex, static_cast<std::uint8_t>(value)});
+            return;
+        }
+        const auto index = static_cast<std::uint8_t>(id / kSwitchesPerHeater);
+        if (id % kSwitchesPerHeater == kHeaterPower) {
+            command_exchange(dew::Cmd::DhEnableManual,
+                             {index, static_cast<std::uint8_t>(dew::level_from_percent(value))});
+        } else {
+            command_exchange(dew::Cmd::DhEnableAuto, {index, static_cast<std::uint8_t>(value)});
+            if (value == 0) turn_off_after_auto_zero(index, session);
+        }
+    }
+
+    // Publishes the values a sent write commanded, unless the session it went out on has ended.
+    void publish_write(int id, int value, std::uint64_t session) {
         if (before_write_publish_) before_write_publish_();
         // A disconnect and reconnect in between reset the state for its own session.
         if (protocol_.session_generation() != session) {
@@ -532,6 +682,29 @@ private:
                 if (value == 0) heater.power = 0;
             }
         });
+    }
+
+    // Copies a heater's regulation_ into the view the getters read. Caller holds command_mutex_.
+    void publish_regulation_locked(int heater) {
+        const auto& regulation = regulation_[static_cast<std::size_t>(heater)];
+        RegulationView view{.regulate = regulation.regulate, .margin_c = regulation.margin_c, .power_pct = {}};
+        if (regulation.regulate && regulation.restore && !regulation.restore->automatic) {
+            view.power_pct = regulation.restore->power_pct;
+        }
+        std::lock_guard<std::mutex> lock(regulation_view_mutex_);
+        regulation_view_[static_cast<std::size_t>(heater)] = view;
+    }
+
+    RegulationView regulation_view(int heater) const {
+        std::lock_guard<std::mutex> lock(regulation_view_mutex_);
+        return regulation_view_[static_cast<std::size_t>(heater)];
+    }
+
+    // Connect: Regulate off, the default Dew Margin, nothing captured. No I/O. Caller holds transition_mutex_.
+    void reset_regulation() {
+        std::lock_guard<std::mutex> command(command_mutex_);
+        regulation_ = {};
+        for (int heater = 0; heater < kHeaterCount; ++heater) publish_regulation_locked(heater);
     }
 
     // One write exchange. Caller holds command_mutex_. A lost poll reply must not fail this write; the resync only
@@ -765,9 +938,15 @@ private:
     std::atomic<bool> connected_{false};
     CelestronCgxProtocol protocol_{kTag};
     // Serializes the writes (aggression 0 is two exchanges) with the state poll's exchanges. Held across an
-    // exchange and taken before the protocol's mutex, by write() and by the poll's sample_frame(); never by a
+    // exchange and taken before the protocol's mutex, by the writes and by the poll's sample_frame(); never by a
     // getter, and never with transition_mutex_ taken after it.
     std::mutex command_mutex_;
+    // Regulate, Dew Margin and the captured restore of each heater; under command_mutex_.
+    std::array<HeaterRegulation, kHeaterCount> regulation_{};
+    // The getters' copy of regulation_, taken after command_mutex_ by its writers and alone by the getters, which
+    // never take command_mutex_ (it is held across exchanges).
+    mutable std::mutex regulation_view_mutex_;
+    std::array<RegulationView, kHeaterCount> regulation_view_{};
     // Per port (heaters 1 and 2, then the 12 V port), whether the last poll saw it shorted; the probe's alone.
     std::array<std::atomic<bool>, kPortLayout.size()> shorted_{};
     util::OperationGeneration state_poll_generation_;
