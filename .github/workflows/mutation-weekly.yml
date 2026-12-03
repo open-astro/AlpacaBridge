@@ -40,6 +40,9 @@ jobs:
     # and mutants that hit Mull's 30 s timeout. Measure it on the first run.
     # SVBONY: its binary runs about 60 s and it has 680 mutants, estimated at
     # about 3 hours on 4 cores (47 minutes on 20 x86_64 workers).
+    # ToupTek: its binary runs about 68 s and it has 1137 mutants (285 minutes on
+    # 6 shared x86_64 workers), estimated at 5 to 7 hours on 4 cores, so the
+    # bound is the 360 minutes a hosted job may run; measure it on the first run.
     timeout-minutes: ${{ matrix.minutes }}
     permissions:
       contents: read
@@ -67,6 +70,11 @@ jobs:
             packages: ""
             mutant_timeout_ms: 190000
             minutes: 330
+          - vendor: touptek
+            option: TOUPTEK
+            packages: ""
+            mutant_timeout_ms: 205000
+            minutes: 360
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.
