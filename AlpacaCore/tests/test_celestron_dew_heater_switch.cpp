@@ -26,6 +26,7 @@
 #include <alpacacore/version.h>
 #include <termios.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -33,6 +34,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <limits>
 #include <memory>
@@ -1292,7 +1294,7 @@ std::uint8_t level(int percent) {
 
 }  // namespace
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:118 kPowerDescription reverted to the merged "Dew heater 1
+// Falsified by: celestron_dew_heater_switch_driver.cpp:141 kPowerDescription reverted to the merged "Dew heater 1
 // power" text.
 TEST_CASE("Celestron Dew Heater Switch Driver - Regulate and Dew Margin switches and the reworded descriptions",
           "[celestron][dewheater][regulate][unit]") {
@@ -1324,7 +1326,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Regulate and Dew Margin switches
     }
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:395 the range check moved after the served_frame() connection
+// Falsified by: celestron_dew_heater_switch_driver.cpp:418 the range check moved after the served_frame() connection
 // check.
 TEST_CASE("Celestron Dew Heater Switch Driver - Regulate and Dew Margin validate id, finite, range, then connection",
           "[celestron][dewheater][regulate][unit]") {
@@ -1345,7 +1347,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Regulate and Dew Margin validate
     require_alpaca_error([&] { driver->set_switch_value(17, 10); }, AlpacaError::NotConnected);
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:644 deleting the Auto branch, so an Auto restore goes back as
+// Falsified by: celestron_dew_heater_switch_driver.cpp:671 deleting the Auto branch, so an Auto restore goes back as
 // Manual power.
 TEST_CASE("Celestron Dew Heater Switch Driver - Regulate on captures the setting and off restores it",
           "[celestron][dewheater][regulate][fake]") {
@@ -1426,7 +1428,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Regulate on captures the setting
     }
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:408 passing std::lround(quantised) to set_margin(), dropping the
+// Falsified by: celestron_dew_heater_switch_driver.cpp:431 passing std::lround(quantised) to set_margin(), dropping the
 // half step.
 TEST_CASE("Celestron Dew Heater Switch Driver - Dew Margin is quantized to 0.5 and sends nothing",
           "[celestron][dewheater][regulate][fake]") {
@@ -1450,7 +1452,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Dew Margin is quantized to 0.5 a
     CHECK(set_requests(rig.fake()).empty());
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:705 deleting the Power override, so Power reads the live frame
+// Falsified by: celestron_dew_heater_switch_driver.cpp:732 deleting the Power override, so Power reads the live frame
 // while regulating.
 TEST_CASE("Celestron Dew Heater Switch Driver - Power while regulating sets the level to return to",
           "[celestron][dewheater][regulate][fake]") {
@@ -1465,22 +1467,24 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Power while regulating sets the 
     d.set_switch_value(0, 40);
     CHECK(set_requests(fake).empty());
     CHECK(d.get_switch_value(0) == 40);
+    rig.tick();  // the regulator sends level 0 (ring 47.7 C, target 21.6 C)
     rig.tick();
-    CHECK(d.get_switch_value(0) == 40);  // the controller still runs at 100 %
+    CHECK(d.get_switch_value(0) == 40);  // the controller runs at 0 %
     CHECK(d.get_switch_value(16) == 1);
 
     d.set_switch_value(16, 0);
     const auto sets = set_requests(fake);
-    REQUIRE(sets.size() == 1);
-    CHECK(sets[0].command == 0x17);
-    CHECK(sets[0].payload == Payload{0x00, level(40)});
+    REQUIRE(sets.size() == 2);
+    CHECK(sets[0].payload == Payload{0x00, 0x00});
+    CHECK(sets[1].command == 0x17);
+    CHECK(sets[1].payload == Payload{0x00, level(40)});
     CHECK(d.get_switch_value(0) == 40);
     CHECK(d.get_switch_value(2) == 0);
     rig.tick();
     CHECK(d.get_switch_value(0) == 40);
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:582 deleting the clear of regulate, so Regulate stays on after
+// Falsified by: celestron_dew_heater_switch_driver.cpp:607 deleting the clear of regulate, so Regulate stays on after
 // an answered Aggression write.
 TEST_CASE("Celestron Dew Heater Switch Driver - Aggression while regulating turns Regulate off without a fallback",
           "[celestron][dewheater][regulate][fake]") {
@@ -1507,7 +1511,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Aggression while regulating turn
     CHECK(set_requests(fake).size() == 1);
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:604 returning early when the served ring_c is -127 (no
+// Falsified by: celestron_dew_heater_switch_driver.cpp:629 returning early when the served ring_c is -127 (no
 // thermistor).
 TEST_CASE("Celestron Dew Heater Switch Driver - a heater without a thermistor accepts Regulate",
           "[celestron][dewheater][regulate][fake]") {
@@ -1518,12 +1522,16 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a heater without a thermistor ac
 
     rig.driver().set_switch_value(18, 1);
     CHECK(rig.driver().get_switch_value(18) == 1);
-    rig.tick();
+    rig.tick(3);
     CHECK(rig.driver().get_switch_value(18) == 1);
-    CHECK(set_requests(rig.fake()).empty());
+    // No ring reading: the poll falls back to the captured Auto 1 once and regulates nothing.
+    const auto sets = set_requests(rig.fake());
+    REQUIRE(sets.size() == 1);
+    CHECK(sets[0].command == 0x16);
+    CHECK(sets[0].payload == std::vector<std::uint8_t>{0x01, 0x01});
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:290 deleting reset_regulation() from the connect path.
+// Falsified by: celestron_dew_heater_switch_driver.cpp:313 deleting reset_regulation() from the connect path.
 TEST_CASE("Celestron Dew Heater Switch Driver - a connect resets Regulate and Dew Margin",
           "[celestron][dewheater][regulate][fake]") {
     DewRig rig;
@@ -1545,7 +1553,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a connect resets Regulate and De
     CHECK(rig.fake().requests().size() == before);
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:567 treating regulation.regulate as always true, so Power is
+// Falsified by: celestron_dew_heater_switch_driver.cpp:592 treating regulation.regulate as always true, so Power is
 // never sent and the sequence changes.
 TEST_CASE("Celestron Dew Heater Switch Driver - a client that never writes Regulate sees the merged request sequence",
           "[celestron][dewheater][regulate][fake]") {
@@ -1585,7 +1593,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a client that never writes Regul
     }
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:627 moving regulation.regulate = false above the
+// Falsified by: celestron_dew_heater_switch_driver.cpp:654 moving regulation.regulate = false above the
 // fall_back_locked() try, so a failed fallback leaves Regulate off.
 TEST_CASE("Celestron Dew Heater Switch Driver - a Regulate off whose fallback fails keeps Regulate on",
           "[celestron][dewheater][regulate][fake]") {
@@ -1624,7 +1632,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a Regulate off whose fallback fa
     }
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:582 clearing regulate before send_locked() instead of after it,
+// Falsified by: celestron_dew_heater_switch_driver.cpp:607 clearing regulate before send_locked() instead of after it,
 // so a failed write turns Regulate off.
 TEST_CASE("Celestron Dew Heater Switch Driver - an Aggression write that fails while regulating keeps Regulate on",
           "[celestron][dewheater][regulate][fake]") {
@@ -1643,4 +1651,264 @@ TEST_CASE("Celestron Dew Heater Switch Driver - an Aggression write that fails w
     d.set_switch_value(1, 5);  // answered: Regulate turns off
     CHECK(d.get_switch_value(16) == 0);
     CHECK(d.get_switch_value(1) == 5);
+}
+
+namespace {
+
+// The manual levels (0x17) sent to heater port `index`, in order.
+std::vector<int> manual_levels(const FakeCelestronDewHeater& fake, std::uint8_t index) {
+    std::vector<int> levels;
+    for (const auto& request : set_requests(fake)) {
+        if (request.command == 0x17 && request.payload.size() == 2 && request.payload[0] == index) {
+            levels.push_back(request.payload[1]);
+        }
+    }
+    return levels;
+}
+
+// The driver regulating heater 1 on the measured thermal model: the environment and ring start set, Regulate on.
+void start_regulating(DewRig& rig, double ambient_c, double dew_point_c, double margin_c, double ring_c) {
+    auto& fake = rig.fake();
+    fake.set_thermal_model();
+    fake.set_environment(ambient_c, dew_point_c, 80);
+    fake.set_ring_temperature(0, ring_c);
+    REQUIRE(rig.connect());
+    rig.driver().set_switch_value(17, margin_c);
+    rig.driver().set_switch_value(16, 1);
+}
+
+// One 2 s poll, then the ring's 2 s of heating at the level that poll left.
+void poll_and_heat(DewRig& rig) {
+    rig.tick();
+    rig.fake().step_thermal(std::chrono::seconds(2));
+}
+
+// How far the served DeviceState TimeStamp is behind the wall clock.
+std::chrono::milliseconds state_behind(const alpacacore::SwitchDriver& driver) {
+    const auto stamped = alpacacore::test::parse_timestamp(alpacacore::test::time_stamp_of(driver));
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now() - stamped);
+}
+
+}  // namespace
+
+// Falsified by: celestron_dew_heater_switch_driver.cpp:956 regulated_level() returning 0 at its top, so the regulator
+// never heats.
+TEST_CASE("Celestron Dew Heater Switch Driver - Regulate settles the ring at the dew point plus the margin",
+          "[celestron][dewheater][regulate][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    double target = 0;
+    SECTION("ambient 15, dew point 12, margin 3, the ring from 10") {
+        start_regulating(rig, 15.0, 12.0, 3.0, 10.0);
+        target = 15.0;
+    }
+    SECTION("a ring held 4 C above ambient: ambient 10, dew point 8, margin 6") {
+        start_regulating(rig, 10.0, 8.0, 6.0, 10.0);
+        target = 14.0;
+    }
+    auto& d = rig.driver();
+
+    constexpr int kSettlePolls = 30 * 60 / 2;
+    constexpr int kHoldPolls = 10 * 60 / 2;
+    int settled_at = -1;
+    double low = 1e9;
+    double high = -1e9;
+    for (int poll = 0; poll < kSettlePolls + kHoldPolls; ++poll) {
+        poll_and_heat(rig);
+        const double ring = d.get_switch_value(4);
+        if (std::abs(ring - target) > 1.0)
+            settled_at = -1;
+        else if (settled_at < 0)
+            settled_at = poll;
+        if (poll >= kSettlePolls) {
+            low = std::min(low, ring);
+            high = std::max(high, ring);
+        }
+    }
+    const auto levels = manual_levels(rig.fake(), 0);
+    REQUIRE_FALSE(levels.empty());
+    const int max_level = *std::max_element(levels.begin(), levels.end());
+    INFO("settled at poll " << settled_at << "; hold band " << low - target << " .. " << high - target
+                            << " C; max level " << max_level << "/255; " << levels.size() << " writes");
+    CHECK(settled_at >= 0);
+    CHECK(settled_at <= kSettlePolls);
+    CHECK(low >= target - 1.0);
+    CHECK(high <= target + 1.0);
+    CHECK(max_level > 0);  // a ring below the target is heated, not left to drift up
+    CHECK(d.get_switch_value(16) == 1);
+    CHECK(d.get_switch_value(2) == 0);  // Manual
+}
+
+// Falsified by: celestron_dew_heater_switch_driver.cpp:634 setting last_level_sent to 0 instead of resetting it when
+// Regulate turns on, so the first level 0 is never sent and the heater stays in Auto.
+TEST_CASE("Celestron Dew Heater Switch Driver - Regulate turns a ring warmer than the target off",
+          "[celestron][dewheater][regulate][fake]") {
+    using Payload = std::vector<std::uint8_t>;
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    start_regulating(rig, 25.0, 12.0, 3.0, 25.0);    // ring >= target + 5
+    REQUIRE(rig.driver().get_switch_value(2) == 1);  // Auto 3, full power
+
+    poll_and_heat(rig);
+    poll_and_heat(rig);
+    const auto sets = set_requests(rig.fake());
+    REQUIRE_FALSE(sets.empty());
+    CHECK(sets.back().command == 0x17);
+    CHECK(sets.back().payload == Payload{0x00, 0x00});
+    poll_and_heat(rig);
+    CHECK(rig.driver().get_switch_value(3) == 0);  // no draw
+    CHECK(rig.driver().get_switch_value(2) == 0);
+}
+
+// Falsified by: celestron_dew_heater_switch_driver.cpp:970 returning the unclamped PI output, so every poll of a
+// saturated regulator sends another write of the same full level.
+TEST_CASE("Celestron Dew Heater Switch Driver - Regulate clamps a very cold ring at full power and does not wind up",
+          "[celestron][dewheater][regulate][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    start_regulating(rig, 0.0, -2.0, 10.0, -100.0);  // target 8 C, the ring 108 C below it
+    constexpr double kTarget = 8.0;
+    auto& d = rig.driver();
+
+    int saturated_polls = 0;
+    while (d.get_switch_value(4) < -20.0 && saturated_polls < 600) {  // 28 C or more below: any sane gain saturates
+        poll_and_heat(rig);
+        ++saturated_polls;
+    }
+    REQUIRE(saturated_polls > 10);
+    CHECK(manual_levels(rig.fake(), 0) == std::vector<int>{level(100)});  // one write while saturated
+
+    double high = -1e9;
+    for (int poll = 0; poll < 30 * 60 / 2; ++poll) {
+        poll_and_heat(rig);
+        high = std::max(high, d.get_switch_value(4));
+    }
+    for (int sent : manual_levels(rig.fake(), 0)) CHECK(sent <= level(100));
+    INFO("overshoot " << high - kTarget << " C after " << saturated_polls << " saturated polls");
+    CHECK(high <= kTarget + 2.0);  // the integrator did not wind up while saturated
+    CHECK(std::abs(d.get_switch_value(4) - kTarget) <= 1.0);
+}
+
+// Falsified by: celestron_dew_heater_switch_driver.cpp:1039 deleting the fall_back_locked() call when the inputs turn
+// invalid, so the regulator's last level stays on.
+TEST_CASE("Celestron Dew Heater Switch Driver - Regulate falls back while its inputs are invalid and resumes after",
+          "[celestron][dewheater][regulate][fake]") {
+    using Payload = std::vector<std::uint8_t>;
+    std::atomic<int> warnings{0};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn && message.find("regulation") != std::string_view::npos)
+                warnings.fetch_add(1);
+        });
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    auto& fake = rig.fake();
+    d.set_switch_value(16, 1);  // restore: Auto 3
+    rig.tick();                 // ring 47.7 C, target 21.6 C: level 0
+    REQUIRE(set_requests(fake).size() == 1);
+    REQUIRE(set_requests(fake).back().payload == Payload{0x00, 0x00});
+
+    std::function<void(bool)> make_invalid;
+    SECTION("no thermistor") {
+        make_invalid = [&](bool invalid) { fake.set_thermistor(0, !invalid); };
+    }
+    SECTION("no ambient sensor") {
+        make_invalid = [&](bool invalid) { fake.set_ambient_absent(invalid); };
+    }
+    SECTION("a shorted heater") {
+        make_invalid = [&](bool invalid) { fake.set_shorted(0, invalid); };
+    }
+
+    make_invalid(true);
+    rig.tick();
+    auto sets = set_requests(fake);
+    REQUIRE(sets.size() == 2);
+    CHECK(sets[1].command == 0x16);
+    CHECK(sets[1].payload == Payload{0x00, 0x03});
+    CHECK(d.get_switch_value(16) == 1);
+    rig.tick(3);
+    CHECK(set_requests(fake).size() == 2);  // no regulator writes while invalid
+    CHECK(warnings.load() == 1);
+    CHECK(d.get_switch_value(16) == 1);
+
+    make_invalid(false);
+    rig.tick();
+    sets = set_requests(fake);
+    REQUIRE(sets.size() == 3);
+    CHECK(sets[2].command == 0x17);
+    CHECK(sets[2].payload == Payload{0x00, 0x00});
+    CHECK(warnings.load() == 1);
+}
+
+// Falsified by: celestron_dew_heater_switch_driver.cpp:917 deleting the catch in sample_frame() that falls back before
+// rethrowing, so a failed poll leaves the regulator's level on.
+TEST_CASE("Celestron Dew Heater Switch Driver - a failed poll falls back once and regulation resumes after",
+          "[celestron][dewheater][regulate][fake]") {
+    using Payload = std::vector<std::uint8_t>;
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    auto& fake = rig.fake();
+    d.set_switch_value(16, 1);
+    rig.tick();
+    REQUIRE(set_requests(fake).size() == 1);
+
+    fake.drop_next_reply(0x12);  // heater 1's status read times out
+    rig.tick();
+    auto sets = set_requests(fake);
+    REQUIRE(sets.size() == 2);
+    CHECK(sets[1].command == 0x16);
+    CHECK(sets[1].payload == Payload{0x00, 0x03});
+    CHECK(d.get_switch_value(16) == 1);
+
+    rig.tick();
+    sets = set_requests(fake);
+    REQUIRE(sets.size() == 3);
+    CHECK(sets[2].command == 0x17);
+    CHECK(sets[2].payload == Payload{0x00, 0x00});
+    CHECK(d.get_connected());
+}
+
+// Falsified by: celestron_dew_heater_switch_driver.cpp:1004 deleting the last_level_sent comparison, so every poll
+// resends an unchanged level.
+TEST_CASE("Celestron Dew Heater Switch Driver - Regulate writes at most once per heater per poll, none when unchanged",
+          "[celestron][dewheater][regulate][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_thermistor(1, true);
+    start_regulating(rig, 10.0, 8.0, 6.0, 10.0);
+    rig.driver().set_switch_value(19, 2.0);  // heater 2: no heater attached, its ring at ambient = its target
+    rig.driver().set_switch_value(18, 1);
+
+    for (int poll = 0; poll < 60; ++poll) {
+        const auto before = std::array{manual_levels(rig.fake(), 0).size(), manual_levels(rig.fake(), 1).size()};
+        poll_and_heat(rig);
+        INFO("poll " << poll);
+        CHECK(manual_levels(rig.fake(), 0).size() - before[0] <= 1);
+        CHECK(manual_levels(rig.fake(), 1).size() - before[1] <= 1);
+    }
+    CHECK(manual_levels(rig.fake(), 0).size() > 1);
+    CHECK(manual_levels(rig.fake(), 1) == std::vector<int>{0});  // heater 2's level never changed
+}
+
+// Falsified by: celestron_dew_heater_switch_driver.cpp:1006 sending the regulator's level through send_locked() and
+// publish_write() (a state_.write()), so the publish guard drops each frame it lands in.
+TEST_CASE("Celestron Dew Heater Switch Driver - regulator writes in the poll keep the frame fresh (decision 0010)",
+          "[celestron][dewheater][regulate][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    start_regulating(rig, 10.0, 8.0, 6.0, 10.0);
+    auto& d = rig.driver();
+
+    for (int poll = 0; poll < 10; ++poll) {
+        poll_and_heat(rig);
+        INFO("poll " << poll);
+        REQUIRE(d.get_connected());
+        CHECK(d.get_link_fault().empty());
+        CHECK(state_behind(d) <= std::chrono::milliseconds(4000));
+    }
+    CHECK(manual_levels(rig.fake(), 0).size() >= 8);  // a regulator write in nearly every poll
 }

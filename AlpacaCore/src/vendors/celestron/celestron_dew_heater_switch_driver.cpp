@@ -23,7 +23,9 @@
 // lock, so a poll exchange never lands between the two halves of an aggression-0 write.
 //
 // Regulate (ids 16 and 18) is AlpacaBridge's own opt-in dew-point regulation, off at every connect. Turning it on
-// captures the heater's setting from the served frame and sends nothing; turning it off sends that setting back. A
+// captures the heater's setting from the served frame and sends nothing; turning it off sends that setting back.
+// While it is on, each state poll ends by setting that heater's Manual level to hold the ring Dew Margin above the
+// dew point, and falls back to the captured setting while the ring, the ambient sensor or the poll itself fails. A
 // client that never turns it on sees the driver described above.
 
 #include <alpacacore/async_connectable.h>
@@ -100,6 +102,27 @@ enum SwitchId : std::uint8_t {
 };
 
 constexpr double kDefaultMarginC = 3.0;
+
+// The regulator: a PI controller on the ring temperature error (target - ring, degC) whose output is the heater's
+// Manual level in percent, run once per state poll. Seeded from the indoor step test on the EdgeHD ring (2026-12-03,
+// Planning/Step Test 2026-12.md): 0.184 W per percent and 1.65 degC/W give a plant gain of 0.30 degC per percent,
+// with two lags, 44 % at tau 20 s (the ring) and 56 % at tau 325 s (the corrector it is clamped to).
+// - Kp 8 %/degC: a 1 degC error moves the ring's eventual temperature by about 2.4 degC (0.30 x 8), enough to close
+//   the fast lag in under a minute without the slow lag driving an oscillation. On the step-test model it settles
+//   inside +/-1 degC within about 6 minutes from 5 degC cold, and stays there with the plant gain halved or doubled
+//   or the slow tau doubled.
+// - Ti 300 s: the slow lag's time constant, so the integral takes over the slow drift the proportional part cannot
+//   hold, at the rate the corrector actually warms.
+// - Deadband +/-0.5 degC: inside it the level is held (and the integral back-calculated to that level, so leaving the
+//   band does not jump), so a settled ring sends no writes at all instead of dithering by 1 % every poll.
+// - Anti-windup: the integral does not grow while the output is saturated at 0 or 100 % in the direction of the
+//   error, and stays within 0 to 100 %, so a long cold start does not overshoot when the ring arrives.
+// - A ring 5 degC or more above its target gets level 0 and an empty integral, whatever the controller says.
+constexpr double kRegulatorKp = 8.0;     // % per degC
+constexpr double kRegulatorTiS = 300.0;  // s
+constexpr double kRegulatorDeadbandC = 0.5;
+constexpr double kRegulatorOffAboveC = 5.0;
+constexpr double kRegulatorDtS = std::chrono::duration<double>(kStatePollPeriod).count();
 
 bool is_regulation(int id) { return id >= kRegulate1; }
 bool is_margin(int id) { return is_regulation(id) && (id - kRegulate1) % 2 == 1; }
@@ -544,6 +567,8 @@ private:
         std::optional<RestoreState> restore;
         std::optional<int> last_level_sent;
         bool inputs_valid = true;
+        bool fallback_pending = false;  // invalid inputs and the fallback not yet on the wire
+        double integral_pct = 0.0;      // the regulator's integral term
     };
 
     // What the getters serve of HeaterRegulation: Regulate, Dew Margin and, while regulating towards a Manual
@@ -608,6 +633,8 @@ private:
                 RestoreState{.automatic = served.automatic, .aggression = served.aggression, .power_pct = served.power};
             regulation.last_level_sent.reset();
             regulation.inputs_valid = true;
+            regulation.fallback_pending = false;
+            regulation.integral_pct = 0.0;
             regulation.regulate = true;
             publish_regulation_locked(heater);
             return;
@@ -882,9 +909,23 @@ private:
     // Under command_mutex_, so a poll exchange never lands between a write's exchanges (or between its resync and
     // its first exchange). Lock order: command_mutex_, then the wrapper's. The poll runs on the PolledState slot (or
     // inline in start() at connect), never on a getter's thread, so no getter waits on this.
+    // Regulation runs at its end, in the same hold: its writes are plain exchanges, never state_.write(), whose
+    // publish guard would drop this poll's frame (decision 0010) and, regulating every poll, lose the link.
     StateFrame sample_frame() {
         std::lock_guard<std::mutex> command(command_mutex_);
         StateFrame frame;
+        try {
+            read_frame_locked(frame);
+        } catch (...) {
+            pause_regulation_locked("the state poll failed");
+            throw;
+        }
+        regulate_locked(frame);
+        return frame;
+    }
+
+    // The poll's reads. Caller holds command_mutex_.
+    void read_frame_locked(StateFrame& frame) {
         resync_if_needed();
         for (int i = 0; i < kHeaterCount; ++i) {
             const auto reply = exchange(dew::Cmd::GetDhPortInfo, {static_cast<std::uint8_t>(i)});
@@ -907,7 +948,102 @@ private:
         const auto input = dew::decode_input_power(exchange(dew::Cmd::GetInputPower));
         frame.input_volts = input.volts;
         frame.input_amps = input.amps;
-        return frame;
+    }
+
+    // The level (Manual percent, 0-100) that moves `ring_c` towards `target_c`; see kRegulatorKp. Pure apart from
+    // `state`: its integral, and its last_level_sent for the deadband hold.
+    static int regulated_level(double ring_c, double target_c, HeaterRegulation& state) {
+        const double error = target_c - ring_c;
+        if (ring_c >= target_c + kRegulatorOffAboveC) {
+            state.integral_pct = 0.0;
+            return 0;
+        }
+        if (state.last_level_sent && std::abs(error) <= kRegulatorDeadbandC) {
+            state.integral_pct = std::clamp(*state.last_level_sent - kRegulatorKp * error, 0.0, 100.0);
+            return *state.last_level_sent;
+        }
+        const double proportional = kRegulatorKp * error;
+        const double integral = state.integral_pct + kRegulatorKp * error * kRegulatorDtS / kRegulatorTiS;
+        const double raw = proportional + integral;
+        const bool saturated = (raw > 100.0 && error > 0) || (raw < 0.0 && error < 0);
+        if (!saturated) state.integral_pct = std::clamp(integral, 0.0, 100.0);
+        return static_cast<int>(std::lround(std::clamp(proportional + state.integral_pct, 0.0, 100.0)));
+    }
+
+    // Why a regulating heater cannot be regulated from `frame`, or nullopt when it can.
+    std::optional<std::string> invalid_inputs(const StateFrame& frame, int heater) const {
+        if (sanitize(heater * kSwitchesPerHeater + kHeaterRing,
+                     frame.heaters[static_cast<std::size_t>(heater)].ring_c) == kNoTemperature) {
+            return "no ring thermistor reading";
+        }
+        if ((frame.ambient_c == -50.0 && frame.humidity == 0.0) ||
+            sanitize(kDewPoint, frame.dew_point_c) == kNoTemperature) {
+            return "no ambient sensor";
+        }
+        if (shorted_[static_cast<std::size_t>(heater)].load()) return "the heater is shorted";
+        return std::nullopt;
+    }
+
+    // The end of a poll that read `frame`: each regulating heater with valid inputs gets its level, sent only when it
+    // changed (at most one write per heater); one without falls back. Caller holds command_mutex_.
+    void regulate_locked(const StateFrame& frame) {
+        for (int heater = 0; heater < kHeaterCount; ++heater) {
+            auto& regulation = regulation_[static_cast<std::size_t>(heater)];
+            if (!regulation.regulate) continue;
+            if (const auto reason = invalid_inputs(frame, heater)) {
+                pause_heater_locked(heater, *reason);
+                continue;
+            }
+            if (!regulation.inputs_valid) {
+                regulation.inputs_valid = true;
+                regulation.fallback_pending = false;
+                ALPACA_LOG_INFO(kTag, "Dew heater " + std::to_string(heater + 1) + " regulation resumed");
+            }
+            const auto& served = frame.heaters[static_cast<std::size_t>(heater)];
+            const int level = regulated_level(served.ring_c, frame.dew_point_c + regulation.margin_c, regulation);
+            if (regulation.last_level_sent == level) continue;
+            try {
+                command_exchange(dew::Cmd::DhEnableManual, {static_cast<std::uint8_t>(heater),
+                                                            static_cast<std::uint8_t>(dew::level_from_percent(level))});
+                regulation.last_level_sent = level;
+            } catch (const AlpacaException& e) {
+                // Unknown whether it landed: the next poll sends its level again.
+                regulation.last_level_sent.reset();
+                ALPACA_LOG_WARN(kTag, "Dew heater " + std::to_string(heater + 1) + " regulation level " +
+                                          std::to_string(level) +
+                                          " % was not acknowledged: " + dew_heater_message(e.what()));
+            }
+        }
+    }
+
+    // A poll that failed: every regulating heater falls back. Caller holds command_mutex_.
+    void pause_regulation_locked(const std::string& reason) {
+        for (int heater = 0; heater < kHeaterCount; ++heater) {
+            if (regulation_[static_cast<std::size_t>(heater)].regulate) pause_heater_locked(heater, reason);
+        }
+    }
+
+    // Invalid inputs: WARN once per valid-to-invalid transition and fall back to the captured setting, Regulate kept
+    // on. A fallback that fails (or a link already gone) is tried again at the next invalid poll, never on a port
+    // that is lost. Caller holds command_mutex_.
+    void pause_heater_locked(int heater, const std::string& reason) {
+        auto& regulation = regulation_[static_cast<std::size_t>(heater)];
+        if (regulation.inputs_valid) {
+            regulation.inputs_valid = false;
+            regulation.fallback_pending = true;
+            ALPACA_LOG_WARN(kTag, "Dew heater " + std::to_string(heater + 1) + " regulation paused (" + reason +
+                                      "); back to its setting from before Regulate until it can resume");
+        }
+        if (!regulation.fallback_pending || !protocol_.link_alive() || !protocol_.is_connected()) return;
+        try {
+            fall_back_locked(heater);
+            regulation.fallback_pending = false;
+            regulation.last_level_sent.reset();
+        } catch (const AlpacaException& e) {
+            ALPACA_LOG_DEBUG(kTag,
+                             "Dew heater " + std::to_string(heater + 1) +
+                                 " fallback not acknowledged; retried next poll: " + dew_heater_message(e.what()));
+        }
     }
 
     // Per port (heater 1, heater 2, the 12 V port), logged once per transition, not on every poll.
