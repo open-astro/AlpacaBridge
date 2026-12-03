@@ -24,10 +24,10 @@
 namespace alpacacore::test {
 
 /**
- * A TaskClock deadline for exposures and guide pulses in the QHY, Player One and SVBONY SDK fakes (#2693),
- * and for device operations in the Remote Alpaca test fake, AlpacaUpstreamScript (#2078). Each ConformU factory
- * that enables timed operations supplies util::default_task_clock(). Unit cases can advance a FakeTaskClock
- * (decision 0005). Without a clock, the helper is ready immediately and each fake controls its own completion.
+ * A shared TaskClock deadline for camera SDK fakes and the Remote Alpaca scripted upstream. Its ConformU
+ * hosts enable timed completion; an ordinary test can explicitly advance a FakeTaskClock (decision 0005).
+ * The Remote Alpaca switch times each asynchronous channel separately (#2078).
+ * Without a clock this helper is ready immediately. The caller decides when its untimed operations finish.
  *
  * A value type with no lock of its own, so the fakes stay movable: call set_clock(), start(), clear(), ready(),
  * remaining() and wait_ready() under the owning fake's lock, or where the fake has none, where its caller serialises

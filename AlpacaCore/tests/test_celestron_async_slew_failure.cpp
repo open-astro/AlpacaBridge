@@ -144,7 +144,16 @@ void run_virtual(alpacacore::test::FakeTaskClock& clock, Fn&& fn, const std::fun
         done.store(true);
     });
     const bool began = wait_until([&] { return started() || done.load(); }, 5s);
-    const bool finished = began && advance_until(clock, [&] { return done.load(); });
+    // Only the blocking caller can ask for its next time step. A paused status poll still owns a clock waiter;
+    // advancing for it while the caller is exchanging position samples can exhaust the 120 s landing deadline.
+    const auto deadline = Clock::now() + 60s;
+    while (began && !done.load() && Clock::now() < deadline) {
+        if (clock.wait_for_waiter_thread(caller.get_id(), 100ms)) {
+            clock.advance(250ms);
+            clock.wait_for_woken_settled(2s);
+        }
+    }
+    const bool finished = done.load();
     while (!done.load()) {
         clock.advance(std::chrono::hours(1));  // release a hung caller (it may park again) so the thread can join
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
