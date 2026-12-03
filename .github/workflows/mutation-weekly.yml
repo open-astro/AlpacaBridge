@@ -45,6 +45,10 @@ jobs:
     # bound is the 360 minutes a hosted job may run; measure it on the first run.
     # Player One: its binary runs about 52 s and it has 893 mutants, estimated
     # at about 3.2 hours on 4 cores (200 minutes on 6 shared x86_64 workers).
+    # RemoteAlpaca: its binary runs about 103 s and it has 2648 mutants (791
+    # minutes on 6 shared x86_64 workers), estimated at more than 15 hours on 4
+    # cores. That is above the 360 minutes a hosted job may run, so the bound
+    # is that limit and the job is expected to hit it; split or shard the run.
     timeout-minutes: ${{ matrix.minutes }}
     permissions:
       contents: read
@@ -82,6 +86,11 @@ jobs:
             packages: ""
             mutant_timeout_ms: 156600
             minutes: 350
+          - vendor: remotealpaca
+            option: REMOTEALPACA
+            packages: ""
+            mutant_timeout_ms: 308400
+            minutes: 360
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.

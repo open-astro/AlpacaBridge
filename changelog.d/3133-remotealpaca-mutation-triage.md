@@ -1,0 +1,3 @@
+### Added (tests)
+
+- **RemoteAlpaca tests from a Mull mutation triage** (tests, CI, docs, issue #3133, refs #2959): 143 new cases (telescope, camera, switch, observing conditions, cover calibrator, dome, rotator, focuser, filter wheel, safety monitor, client and catalog) kill the mutants that a Mull run on the RemoteAlpaca drivers, client and proxy showed as real test gaps. The reconnect and race cases use 100 attempts with a loud CHECK. `scripts/mutation_baselines/remotealpaca.json` holds the triaged survivors, and the weekly mutation job runs RemoteAlpaca too, with a per-driver mutant timeout and job bound.
