@@ -296,6 +296,12 @@ const std::vector<ConformuHost> kHosts = {
      "FakeSerialStreamer (a streamed WandererBox status frame over a pseudo-terminal)",
      [] { return !cu::wandererastro_box().slave_path().empty(); }, driver_of(cu::make_wandererastro_box_switch)},
 #endif
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+    {"remotealpaca", "switch", "fake_http_client.h", alpacacore::DeviceType::Switch, "remotealpaca-fake",
+     "Remote Alpaca Switch (fake upstream, test only)", "ALPACACORE_ENABLE_REMOTEALPACA",
+     "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca Switch device, in process)",
+     [] { return true; }, driver_of(cu::make_remotealpaca_switch)},
+#endif
 #ifdef FAKE_CONFORMU_ONSTEP
     {"onstep", "switch", "fake_mount_server.h", alpacacore::DeviceType::Switch, "onstep-fake",
      "OnStepX auxiliary features (fake controller, test only)", "ALPACACORE_ENABLE_ONSTEP",
