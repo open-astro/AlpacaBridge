@@ -21,6 +21,8 @@
 #include <alpacacore/dome_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/http_client.h>
+#include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_dome_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
@@ -30,6 +32,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -791,4 +794,192 @@ TEST_CASE("Remote Alpaca Dome Driver - Connect refuses an upstream that is this 
     CHECK(text.find("is this server") != std::string::npos);
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.http.calls() == 0);
+}
+
+// Falsified by: remotealpaca_dome_driver.cpp:158 get_connected() with the loss test replaced by false (a loss a getter
+// latched while the poll is parked still reads connected, and the next Connect returns early without relinking).
+TEST_CASE("Remote Alpaca Dome Driver - a loss a getter latched reads Connected false at once",
+          "[remotealpaca][dome][unit]") {
+    Rig rig;
+    rig.connect();
+    remote::set_poll_paused_for_testing(*rig.driver, true);
+    rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)rig.driver->get_azimuth(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver->get_connected());
+    remote::set_poll_paused_for_testing(*rig.driver, false);
+    rig.connect();
+    CHECK(rig.upstream.calls("connect") == 2);
+}
+
+// Falsified by: remotealpaca_dome_driver.cpp:170 the connected flag read as false (a Disconnect of a live link waits
+// for the queued connect task) or as true (a Disconnect of a lost link runs the teardown and clears the loss text).
+TEST_CASE("Remote Alpaca Dome Driver - a Disconnect while a connect task is queued", "[remotealpaca][dome][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& d = *rig.driver;
+    std::atomic<int> teardowns{0};
+    remote::set_disconnect_hook_for_testing(d, [&] { ++teardowns; });
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a live link is torn down at once") {
+        d.connect();
+        REQUIRE(held.wait_entered());
+        d.set_connected(false);
+        const bool connected_on_return = d.get_connected();
+        const int disconnects_on_return = rig.upstream.calls("disconnect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !d.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(disconnects_on_return == 1);
+        CHECK(teardowns.load() == 1);
+        CHECK_FALSE(d.get_connected());
+    }
+    SECTION("a lost link keeps the reason it was lost") {
+        rig.http.refuse_next(1);
+        require_alpaca_error([&] { d.slew_to_azimuth(200.0); }, AlpacaError::NotConnected);
+        REQUIRE_FALSE(d.get_link_fault().empty());
+        d.connect();
+        REQUIRE(held.wait_entered());
+        d.set_connected(false);
+        const std::string fault_on_return = d.get_link_fault();
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !d.get_connecting(); }, kRendezvous));
+        CHECK(fault_on_return.find("connection refused") != std::string::npos);
+        CHECK(teardowns.load() == 0);
+        CHECK(rig.upstream.calls("disconnect") == 0);
+    }
+}
+
+// Falsified by: remotealpaca_dome_driver.cpp:173 the connected flag read as true (a Connect never consumes the
+// Disconnect recorded against the queued connect task, and connects).
+TEST_CASE("Remote Alpaca Dome Driver - a Connect consumes the Disconnect recorded against a queued connect",
+          "[remotealpaca][dome][unit]") {
+    Rig rig;
+    auto& d = *rig.driver;
+    std::atomic<int> teardowns{0};
+    remote::set_disconnect_hook_for_testing(d, [&] { ++teardowns; });
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a Connect that follows the Disconnect") {
+        d.connect();
+        REQUIRE(held.wait_entered());
+        d.set_connected(false);  // nothing to tear down: recorded against the queued connect
+        d.set_connected(true);   // the newer Disconnect wins: this Connect is consumed
+        const bool connected_on_return = d.get_connected();
+        const int connects_on_return = rig.upstream.calls("connect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !d.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(connects_on_return == 0);
+    }
+    SECTION("the queued connect task itself") {
+        d.connect();
+        REQUIRE(held.wait_entered());
+        d.set_connected(false);
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !d.get_connecting(); }, kRendezvous));
+        CHECK(rig.upstream.calls("connect") == 0);
+        CHECK(rig.upstream.calls("disconnect") == 0);
+        CHECK(teardowns.load() == 0);
+        CHECK_FALSE(d.get_connected());
+    }
+}
+
+// Falsified by: remotealpaca_dome_driver.cpp:187 the Disconnect's `disconnecting_` flag never cleared (every command
+// after the next Connect is refused as a Disconnect in progress).
+TEST_CASE("Remote Alpaca Dome Driver - a command is sent after a Disconnect and the next Connect",
+          "[remotealpaca][dome][unit]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->set_connected(false);
+    rig.connect();
+    rig.driver->slew_to_azimuth(10.0);
+    CHECK(rig.upstream.calls("slewtoazimuth") == 1);
+    CHECK(rig.driver->get_slewing());
+}
+
+// Falsified by: remotealpaca_dome_driver.cpp:297 sync_to_azimuth's `plan.azimuth` test forced true (a dome that cannot
+// set its azimuth is read back and written through, though the poll does not follow Azimuth).
+TEST_CASE("Remote Alpaca Dome Driver - a SyncToAzimuth on a dome whose azimuth is not polled reads nothing back",
+          "[remotealpaca][dome][unit]") {
+    Rig rig;
+    rig.upstream.set("cansetazimuth", "false");
+    rig.connect();
+    CHECK(rig.upstream.calls("azimuth") == 1);
+    rig.driver->sync_to_azimuth(10.0);
+    CHECK(rig.upstream.calls("synctoazimuth") == 1);
+    CHECK(rig.upstream.calls("azimuth") == 1);
+    CHECK(rig.driver->get_azimuth() == 100.0);  // the Connect's reading, not the synced angle
+}
+
+// Falsified by: remotealpaca_dome_driver.cpp:379 checked_put() with proxy_.require_connected() removed (a body held
+// across a loss still PUTs to an upstream the driver declared lost).
+TEST_CASE("Remote Alpaca Dome Driver - a command body held across a loss sends nothing", "[remotealpaca][dome][unit]") {
+    Rig rig;
+    rig.connect();
+    alpacacore::test::Latch body;
+    remote::set_command_hook_for_testing(*rig.driver, [&] { body.block(); });
+    std::atomic<int> code{-2};
+    std::thread slewer([&] { code = alpacacore::test::worker_code_of([&] { rig.driver->slew_to_azimuth(200.0); }); });
+    CHECK(body.wait_entered());  // CHECK, not REQUIRE: the thread is joined below either way
+    rig.http.refuse_next(1);
+    rig.poll();  // the poll's refused GET loses the link
+    CHECK_FALSE(rig.driver->get_connected());
+    body.release();
+    slewer.join();
+    CHECK(code.load() == AlpacaError::NotConnected);
+    CHECK(rig.upstream.calls("slewtoazimuth") == 0);
+}
+
+// Falsified by: remotealpaca_dome_driver.cpp:430 (azimuth), :431 (athome and atpark) and :432 (shutterstatus) with the
+// plan's `polled` test forced true (a member the upstream cannot change is polled, or written through).
+TEST_CASE("Remote Alpaca Dome Driver - a member whose capability is false is read once and not polled",
+          "[remotealpaca][dome][unit]") {
+    Rig rig;
+    SECTION("Azimuth with CanSetAzimuth false") {
+        rig.upstream.set("cansetazimuth", "false");
+        rig.connect();
+        CHECK(rig.upstream.calls("azimuth") == 1);
+        rig.upstream.set("azimuth", "120");
+        rig.poll();
+        rig.poll();
+        CHECK(rig.upstream.calls("azimuth") == 1);
+        CHECK(rig.driver->get_azimuth() == 100.0);
+    }
+    SECTION("AtHome with CanFindHome false") {
+        rig.upstream.set("canfindhome", "false");
+        rig.connect();
+        CHECK(rig.upstream.calls("athome") == 1);
+        rig.upstream.set("athome", "true");
+        rig.poll();
+        rig.poll();
+        CHECK(rig.upstream.calls("athome") == 1);
+        CHECK_FALSE(rig.driver->get_at_home());
+    }
+    SECTION("AtPark with CanPark false") {
+        rig.upstream.set("canpark", "false");
+        rig.connect();
+        CHECK(rig.upstream.calls("atpark") == 1);
+        rig.upstream.set("atpark", "true");
+        rig.poll();
+        rig.poll();
+        CHECK(rig.upstream.calls("atpark") == 1);
+        CHECK_FALSE(rig.driver->get_at_park());
+    }
+    SECTION("ShutterStatus with CanSetShutter false") {
+        rig.upstream.set("cansetshutter", "false");
+        rig.connect();
+        CHECK(rig.upstream.calls("shutterstatus") == 1);
+        rig.poll();
+        rig.poll();
+        CHECK(rig.upstream.calls("shutterstatus") == 1);
+        (void)alpacacore::test::error_code_of([&] { rig.driver->open_shutter(); });
+        CHECK(rig.driver->get_shutter_status() == kClosed);  // no write-through for a member the poll does not follow
+    }
 }
