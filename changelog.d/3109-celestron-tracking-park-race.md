@@ -1,0 +1,3 @@
+### Fixed
+
+- **Celestron NexStar: Tracking enabled during a Park no longer leaves the mount tracking at AtPark**, issue #3109. A `Tracking = true` that passed its parked check while Park was taking its landing reads could send its tracking write after Park's tracking stop, so the handset tracked while AtPark was true. The write now goes through the driver's send gate, which checks the parked state in the same step that sends it: once Park has sent its tracking stop, or AtPark is true, `Tracking = true` throws `InvalidWhileParked`; a write that goes out earlier is overridden by Park's stop. `Tracking = false` stays allowed while parked. Covered by two new cases in `AlpacaCore/tests/test_celestron_telescope.cpp`.

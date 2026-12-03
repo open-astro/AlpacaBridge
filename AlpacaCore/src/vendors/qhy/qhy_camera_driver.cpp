@@ -1199,11 +1199,6 @@ public:
     void abort_exposure() override { cancel_running_exposure(); }
 
     void pulse_guide(int direction, int duration) override {
-        ensure_connected();
-        if (!get_can_pulse_guide()) {
-            throw AlpacaException("Pulse guide not supported on this camera",
-                                  AlpacaError::NotImplemented);
-        }
         if (direction < 0 || direction > 3) {
             throw AlpacaException("Invalid pulse guide direction", AlpacaError::InvalidValue);
         }
@@ -1213,6 +1208,10 @@ public:
         if (duration > kDefaultMaxPulseGuideMs) {  // #2292
             throw AlpacaException("Pulse guide duration must be <= " + std::to_string(kDefaultMaxPulseGuideMs) + " ms",
                                   AlpacaError::InvalidValue);
+        }
+        ensure_connected();
+        if (!get_can_pulse_guide()) {
+            throw AlpacaException("Pulse guide not supported on this camera", AlpacaError::NotImplemented);
         }
 
         uint32_t qhy_dir = alpaca_to_qhy_guide_direction(direction);

@@ -16,6 +16,7 @@
 #include <alpacacore/util/task_clock.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -39,6 +40,11 @@ std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_numb
 /// FakeTaskClock so a poll tick is an advance(), not a sleep).
 std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_number, const std::string& port_path,
                                                                  util::TaskClock& clock);
+
+/// Test seam after a write receives its last wire acknowledgement and before the driver checks its session.
+std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_number, const std::string& port_path,
+                                                                 util::TaskClock& clock,
+                                                                 std::function<void()> before_write_publish);
 
 /// How the configuration picks the controller's port.
 enum class CelestronDewHeaterConnection : std::uint8_t {

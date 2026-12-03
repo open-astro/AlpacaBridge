@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/touptek/touptek_focuser_driver.h>
 #include <alpacacore/version.h>
 
@@ -19,6 +20,7 @@
 #include <functional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -566,4 +568,171 @@ TEST_CASE("ToupTek AAF Focuser Driver - the connect refuses a missing, unknown o
     auto unnamed = alpacacore::vendor::touptek::create_touptek_focuser_by_id(0, "", fake);
     require_alpaca_error([&] { unnamed->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(fake.call_count("open_focuser_by_id") == 0);
+}
+
+// --- Mutation survivors (#2959) ---
+
+namespace {
+
+// Parks the async connect's thread in its first log line, before it reaches set_connected(true).
+class ParkConnectTask {
+public:
+    ParkConnectTask()
+        : previous_sink_(alpacacore::logging::get_log_sink()), previous_level_(alpacacore::logging::get_log_level()) {
+        alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Trace);
+        alpacacore::logging::set_log_sink([this](alpacacore::logging::LogLevel, std::string_view, std::string_view m) {
+            if (m == "run_connection_task: entry connect=true") latch_.block();
+        });
+    }
+    ~ParkConnectTask() { restore(); }
+    ParkConnectTask(const ParkConnectTask&) = delete;
+    ParkConnectTask& operator=(const ParkConnectTask&) = delete;
+    bool wait_entered() { return latch_.wait_entered(); }
+    void release() {
+        latch_.release();
+        restore();
+    }
+
+private:
+    void restore() {
+        alpacacore::logging::set_log_sink(previous_sink_);
+        alpacacore::logging::set_log_level(previous_level_);
+    }
+    alpacacore::test::Latch latch_;
+    alpacacore::logging::LogSink previous_sink_;
+    alpacacore::logging::LogLevel previous_level_;
+};
+
+}  // namespace
+
+// Falsified by: touptek_focuser_driver.cpp:90 fallback_unique_id() ignoring the SDK id (a focuser connected by index
+// keeps TOUPTEK_AAF_<n>), or :93 treating an empty focuserId as a name (TOUPTEK_AAF_ with no suffix).
+TEST_CASE(
+    "ToupTek AAF Focuser Driver - the UniqueID is the SDK id once connected and the device number for an empty id",
+    "[touptek][focuser][unit]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.focusers.push_back(fake_focuser());
+    auto by_index = alpacacore::vendor::touptek::create_touptek_focuser_by_index(4, 0, fake);
+    CHECK(by_index->get_unique_id() == "TOUPTEK_AAF_4");
+    by_index->set_connected(true);
+    CHECK(by_index->get_unique_id() == "TOUPTEK_AAF_fake-aaf-0");
+    by_index->set_connected(false);
+
+    auto unnamed = alpacacore::vendor::touptek::create_touptek_focuser_by_id(3, "", fake);
+    CHECK(unnamed->get_unique_id() == "TOUPTEK_AAF_3");
+}
+
+// Falsified by: touptek_focuser_driver.cpp:125 the disconnect gate's `connected_.load()` replaced with false (a sync
+// Disconnect during a no-op connect returns without closing the focuser).
+TEST_CASE("ToupTek AAF Focuser Driver - a sync Disconnect during an in-flight no-op connect disconnects at once",
+          "[touptek][focuser][unit]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = make_connected(fake);
+    REQUIRE(driver->get_connected());
+
+    ParkConnectTask parked;
+    driver->connect();
+    const bool entered = parked.wait_entered();
+    driver->set_connected(false);
+    const bool connected_after = driver->get_connected();
+    parked.release();
+    REQUIRE(entered);
+    CHECK_FALSE(connected_after);
+    CHECK(fake.call_count("close_focuser") == 1);
+
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());  // the recorded Disconnect also stops the connect task
+}
+
+// Falsified by: touptek_focuser_driver.cpp:128 the connect gate's `connected_.load()` replaced with true (a connect
+// that a newer Disconnect superseded still opens the focuser).
+TEST_CASE("ToupTek AAF Focuser Driver - a sync Disconnect before an async connect runs keeps the focuser closed",
+          "[touptek][focuser][unit]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.focusers.push_back(fake_focuser());
+    auto driver = alpacacore::vendor::touptek::create_touptek_focuser_by_id(0, "fake-aaf-0", fake);
+
+    ParkConnectTask parked;
+    driver->connect();
+    const bool entered = parked.wait_entered();
+    driver->set_connected(false);  // recorded against the in-flight connect, returns at once
+    parked.release();
+    REQUIRE(entered);
+
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("open_focuser_by_id") == 0);
+}
+
+// Falsified by: touptek_focuser_driver.cpp:128 the connect gate's `connected_.load()` replaced with false (a no-op
+// connect on a connected focuser consumes the Disconnect recorded against it, so the task tail never runs it).
+TEST_CASE("ToupTek AAF Focuser Driver - an async Disconnect during an in-flight no-op connect still disconnects",
+          "[touptek][focuser][unit]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = make_connected(fake);
+    REQUIRE(driver->get_connected());
+
+    ParkConnectTask parked;
+    driver->connect();
+    const bool entered = parked.wait_entered();
+    driver->disconnect();  // recorded against the in-flight connect
+    parked.release();
+    REQUIRE(entered);
+
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("close_focuser") == 1);
+}
+
+// Falsified by: touptek_focuser_driver.cpp:146 the backlash range query replaced with a constant (the connect makes one
+// AAF range query, not two).
+TEST_CASE("ToupTek AAF Focuser Driver - the connect queries the MaxStep and backlash ranges once each",
+          "[touptek][focuser][unit]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = make_connected(fake);
+    CHECK(fake.call_count("aaf_range") == 2);
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_focuser_driver.cpp:257 (Halt), :286 (SetZero) or :327 (the status read) dropping the first
+// ensure_connected(), so a disconnected call waits for the connect's I/O lock instead of refusing at once.
+TEST_CASE("ToupTek AAF Focuser Driver - Halt SetZero and Position refuse at once while a connect holds the device",
+          "[touptek][focuser][unit][io-lock]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.focusers.push_back(fake_focuser());
+    auto driver = alpacacore::vendor::touptek::create_touptek_focuser_by_id(0, "fake-aaf-0", fake);
+    std::atomic<bool> entered{false};
+    delay_call(fake, "aaf_range", kDeviceDelay, entered);
+
+    std::thread connect([&] { (void)elapsed_of([&] { driver->set_connected(true); }); });
+    wait_entered(entered);
+
+    // Half the device delay: a call that waits for the I/O lock takes the rest of it.
+    constexpr auto bound = std::chrono::duration_cast<std::chrono::microseconds>(kDeviceDelay / 2);
+    int halt_code = -1;
+    int zero_code = -1;
+    int position_code = -1;
+    CHECK(alpacacore::test::timed([&] { halt_code = error_code_of([&] { driver->halt(); }); }) < bound);
+    CHECK(alpacacore::test::timed([&] { zero_code = error_code_of([&] { (void)driver->action("SetZero", ""); }); }) <
+          bound);
+    CHECK(alpacacore::test::timed([&] { position_code = error_code_of([&] { (void)driver->get_position(); }); }) <
+          bound);
+
+    connect.join();
+    fake.before_call = nullptr;
+    CHECK(halt_code == alpacacore::AlpacaError::NotConnected);
+    CHECK(zero_code == alpacacore::AlpacaError::NotConnected);
+    CHECK(position_code == alpacacore::AlpacaError::NotConnected);
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_focuser_driver.cpp:345 the GETTEMP scaling `/ 10.0` becomes `* 10.0` (235 reads 2350).
+TEST_CASE("ToupTek AAF Focuser Driver - Temperature is the AAF reading in tenths of a degree",
+          "[touptek][focuser][unit]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.set_aaf_temperature_deciC(235);
+    auto driver = make_connected(fake);
+    CHECK(driver->get_temperature() == 23.5);  // 235 / 10.0 is exact in binary floating point
+    driver->set_connected(false);
 }

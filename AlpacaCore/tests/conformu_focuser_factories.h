@@ -23,6 +23,11 @@
 #include <memory>
 #include <string>
 
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_focuser_driver.h>
+
+#include "alpaca_upstream_script.h"
+#endif
 #ifdef FAKE_CONFORMU_ZWO
 #include <alpacacore/vendor/zwo/zwo_focuser_driver.h>
 
@@ -70,6 +75,24 @@
 #endif
 
 namespace alpacacore::test::conformu {
+
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+inline std::unique_ptr<FocuserDriver> make_remotealpaca_focuser(int device_number) {
+    static AlpacaUpstreamScript upstream(AlpacaUpstreamScript::Kind::Focuser);
+    static FakeHttpClient http;
+    static const bool installed = [] {
+        upstream.set_focuser_motion_clock(util::default_task_clock());
+        upstream.install(http);
+        return true;
+    }();
+    (void)installed;
+    vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 32323;
+    return vendor::remotealpaca::create_remotealpaca_focuser(device_number, config, http.client(), {},
+                                                             util::default_task_clock());
+}
+#endif
 
 #ifdef FAKE_CONFORMU_ZWO
 inline FakeZWOEAFSDK& zwo_eaf() {
