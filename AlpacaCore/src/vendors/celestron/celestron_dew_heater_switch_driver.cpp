@@ -563,32 +563,42 @@ private:
             return;
         }
         auto session = protocol_.session_generation();
-        if (id != k12VOutput) {
-            const int heater = id / kSwitchesPerHeater;
+        const int heater = id / kSwitchesPerHeater;
+        const bool regulating = id != k12VOutput && regulation_[static_cast<std::size_t>(heater)].regulate;
+        if (regulating && id % kSwitchesPerHeater == kHeaterPower) {
             auto& regulation = regulation_[static_cast<std::size_t>(heater)];
-            if (regulation.regulate) {
-                if (id % kSwitchesPerHeater == kHeaterPower) {
-                    const int aggression = regulation.restore ? regulation.restore->aggression : 0;
-                    regulation.restore = RestoreState{.automatic = false, .aggression = aggression, .power_pct = value};
-                    publish_regulation_locked(heater);
-                    return;
-                }
-                // The client takes the heater back: no fallback, the Aggression write is the new setting.
-                regulation.regulate = false;
-                publish_regulation_locked(heater);
-            }
+            const int aggression = regulation.restore ? regulation.restore->aggression : 0;
+            regulation.restore = RestoreState{.automatic = false, .aggression = aggression, .power_pct = value};
+            publish_regulation_locked(heater);
+            return;
         }
+        // Aggression while regulating: the client takes the heater back, with no fallback. Regulate turns off only
+        // once the write is on the wire; a failed write leaves it on, so the heater is never left uncontrolled.
         try {
             send_locked(id, value, session);
         } catch (const AlpacaException& e) {
             rethrow_as_dew_heater(e);
         }
-        publish_write(id, value, session);
+        if (regulating) regulation_[static_cast<std::size_t>(heater)].regulate = false;
+        publish_then_view(id, value, session, regulating ? heater : -1);
+    }
+
+    // publish_write(), then the regulation view of `heater` (none at -1) whether or not the publish throws, so a
+    // getter never sees Regulate off before the heater's new values. Caller holds command_mutex_.
+    void publish_then_view(int id, int value, std::uint64_t session, int heater) {
+        try {
+            publish_write(id, value, session);
+        } catch (...) {
+            if (heater >= 0) publish_regulation_locked(heater);
+            throw;
+        }
+        if (heater >= 0) publish_regulation_locked(heater);
     }
 
     // Off to on captures the served setting and sends nothing; on to off sends it back (fall_back_locked) and
     // publishes it as the Power or Aggression write it is. Either way, a Regulate already in that state is a no-op.
-    // Caller holds command_mutex_.
+    // A fallback that fails leaves Regulate on, its restore kept: the client gets the error and the heater stays
+    // under control. Caller holds command_mutex_.
     void set_regulate_locked(int heater, bool on) {
         auto& regulation = regulation_[static_cast<std::size_t>(heater)];
         if (regulation.regulate == on) return;
@@ -602,17 +612,20 @@ private:
             publish_regulation_locked(heater);
             return;
         }
-        regulation.regulate = false;
-        publish_regulation_locked(heater);
         const auto restored = restore_write(heater);
-        if (!restored) return;
+        if (!restored) {
+            regulation.regulate = false;
+            publish_regulation_locked(heater);
+            return;
+        }
         auto session = protocol_.session_generation();
         try {
             fall_back_locked(heater, session);
         } catch (const AlpacaException& e) {
             rethrow_as_dew_heater(e);
         }
-        publish_write(restored->first, restored->second, session);
+        regulation.regulate = false;
+        publish_then_view(restored->first, restored->second, session, heater);
     }
 
     // Dew Margin is the regulator's target alone: stored, nothing sent.

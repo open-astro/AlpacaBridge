@@ -1345,7 +1345,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Regulate and Dew Margin validate
     require_alpaca_error([&] { driver->set_switch_value(17, 10); }, AlpacaError::NotConnected);
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:631 deleting the Auto branch, so an Auto restore goes back as
+// Falsified by: celestron_dew_heater_switch_driver.cpp:644 deleting the Auto branch, so an Auto restore goes back as
 // Manual power.
 TEST_CASE("Celestron Dew Heater Switch Driver - Regulate on captures the setting and off restores it",
           "[celestron][dewheater][regulate][fake]") {
@@ -1450,7 +1450,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Dew Margin is quantized to 0.5 a
     CHECK(set_requests(rig.fake()).empty());
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:692 deleting the Power override, so Power reads the live frame
+// Falsified by: celestron_dew_heater_switch_driver.cpp:705 deleting the Power override, so Power reads the live frame
 // while regulating.
 TEST_CASE("Celestron Dew Heater Switch Driver - Power while regulating sets the level to return to",
           "[celestron][dewheater][regulate][fake]") {
@@ -1480,8 +1480,8 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Power while regulating sets the 
     CHECK(d.get_switch_value(0) == 40);
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:577 deleting regulation.regulate = false, so Regulate stays on
-// after Aggression.
+// Falsified by: celestron_dew_heater_switch_driver.cpp:582 deleting the clear of regulate, so Regulate stays on after
+// an answered Aggression write.
 TEST_CASE("Celestron Dew Heater Switch Driver - Aggression while regulating turns Regulate off without a fallback",
           "[celestron][dewheater][regulate][fake]") {
     using Payload = std::vector<std::uint8_t>;
@@ -1507,7 +1507,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Aggression while regulating turn
     CHECK(set_requests(fake).size() == 1);
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:594 returning early when the served ring_c is -127 (no
+// Falsified by: celestron_dew_heater_switch_driver.cpp:604 returning early when the served ring_c is -127 (no
 // thermistor).
 TEST_CASE("Celestron Dew Heater Switch Driver - a heater without a thermistor accepts Regulate",
           "[celestron][dewheater][regulate][fake]") {
@@ -1545,8 +1545,8 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a connect resets Regulate and De
     CHECK(rig.fake().requests().size() == before);
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:659 dropping "if (value == 0)", so every aggression write sends
-// the manual-0 follow-up.
+// Falsified by: celestron_dew_heater_switch_driver.cpp:567 treating regulation.regulate as always true, so Power is
+// never sent and the sequence changes.
 TEST_CASE("Celestron Dew Heater Switch Driver - a client that never writes Regulate sees the merged request sequence",
           "[celestron][dewheater][regulate][fake]") {
     using Payload = std::vector<std::uint8_t>;
@@ -1583,4 +1583,64 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a client that never writes Regul
         CHECK(requests[i].command == expected[i].command);
         CHECK(requests[i].payload == expected[i].payload);
     }
+}
+
+// Falsified by: celestron_dew_heater_switch_driver.cpp:627 moving regulation.regulate = false above the
+// fall_back_locked() try, so a failed fallback leaves Regulate off.
+TEST_CASE("Celestron Dew Heater Switch Driver - a Regulate off whose fallback fails keeps Regulate on",
+          "[celestron][dewheater][regulate][fake]") {
+    using Payload = std::vector<std::uint8_t>;
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    auto& fake = rig.fake();
+
+    SECTION("an Auto restore") {
+        d.set_switch_value(16, 1);
+        fake.drop_next_reply(0x16);
+        require_alpaca_error([&] { d.set_switch_value(16, 0); }, AlpacaError::DriverException);
+        CHECK(d.get_switch_value(16) == 1);
+        d.set_switch_value(16, 0);  // the restore is still captured
+        const auto sets = set_requests(fake);
+        REQUIRE(sets.size() == 2);
+        CHECK(sets[1].command == 0x16);
+        CHECK(sets[1].payload == Payload{0x00, 0x03});
+        CHECK(d.get_switch_value(16) == 0);
+    }
+    SECTION("a Manual restore") {
+        d.set_switch_value(16, 1);
+        d.set_switch_value(0, 40);
+        fake.drop_next_reply(0x17);
+        require_alpaca_error([&] { d.set_switch_value(16, 0); }, AlpacaError::DriverException);
+        CHECK(d.get_switch_value(16) == 1);
+        CHECK(d.get_switch_value(0) == 40);
+        d.set_switch_value(16, 0);
+        const auto sets = set_requests(fake);
+        REQUIRE(sets.size() == 2);
+        CHECK(sets[1].command == 0x17);
+        CHECK(sets[1].payload == Payload{0x00, level(40)});
+        CHECK(d.get_switch_value(16) == 0);
+    }
+}
+
+// Falsified by: celestron_dew_heater_switch_driver.cpp:582 clearing regulate before send_locked() instead of after it,
+// so a failed write turns Regulate off.
+TEST_CASE("Celestron Dew Heater Switch Driver - an Aggression write that fails while regulating keeps Regulate on",
+          "[celestron][dewheater][regulate][fake]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+
+    d.set_switch_value(16, 1);
+    d.set_switch_value(0, 40);
+    rig.fake().drop_next_reply(0x16);
+    require_alpaca_error([&] { d.set_switch_value(1, 5); }, AlpacaError::DriverException);
+    CHECK(d.get_switch_value(16) == 1);
+    CHECK(d.get_switch_value(0) == 40);
+
+    d.set_switch_value(1, 5);  // answered: Regulate turns off
+    CHECK(d.get_switch_value(16) == 0);
+    CHECK(d.get_switch_value(1) == 5);
 }
