@@ -319,3 +319,68 @@ TEST_CASE("FakeCelestronAuxTcpAdapter ConformU mode: a fixed-rate move runs its 
           "[celestron][cgx][fake][mount-model][unit]") {
     fixed_rate_move_runs_axis<FakeCelestronAuxTcpAdapter>();
 }
+
+TEST_CASE("FakeCelestron CGX travel - both encoder distances decrease from home on the beyond-pole side",
+          "[celestron][cgx][fake][mount-model][unit]") {
+    auto check = []<typename Fake>() {
+        Rig<Fake> rig;
+        for (auto axis : {kRa, kDec}) {
+            (void)rig.ask(axis, 0x0b);
+            CHECK(rig.ask(axis, 0x12) == std::vector<std::uint8_t>{0x00});
+            REQUIRE(rig.ask(axis, 0x12) == std::vector<std::uint8_t>{0xff});
+        }
+        rig.label_home();
+        // #3124: the full suite's southern RA leg began approximately 2,097,152 counts from home.
+        const auto ra = cel::kCgxRaHomeEncoder + 0x200000;
+        const auto dec = cel::kCgxDecHomeEncoder - 0x300000;
+        (void)rig.ask(kRa, 0x02, Rig<Fake>::u24(ra));
+        (void)rig.ask(kDec, 0x02, Rig<Fake>::u24(dec));
+        auto ra_remaining = std::abs(count_gap(rig.label(kRa), ra));
+        auto dec_remaining = std::abs(count_gap(rig.label(kDec), dec));
+        for (int second = 0; second < 17; ++second) {
+            rig.advance(seconds(1));
+            const auto next_ra = std::abs(count_gap(rig.label(kRa), ra));
+            const auto next_dec = std::abs(count_gap(rig.label(kDec), dec));
+            REQUIRE(next_ra < ra_remaining);
+            REQUIRE(next_dec < dec_remaining);
+            if (second == 0) {
+                // AbortSlew stops both motors. A subsequent GOTO resumes from those encoder readings.
+                (void)rig.ask(kRa, 0x24, {0});
+                (void)rig.ask(kDec, 0x24, {0});
+                rig.advance(seconds(2));
+                REQUIRE(std::abs(count_gap(rig.label(kRa), ra)) == next_ra);
+                REQUIRE(std::abs(count_gap(rig.label(kDec), dec)) == next_dec);
+                (void)rig.ask(kRa, 0x02, Rig<Fake>::u24(ra));
+                (void)rig.ask(kDec, 0x02, Rig<Fake>::u24(dec));
+            }
+            ra_remaining = next_ra;
+            dec_remaining = next_dec;
+        }
+        CHECK(rig.slew_done(kRa));
+        CHECK(rig.slew_done(kDec));
+        CHECK(ra_remaining <= 2);
+        CHECK(dec_remaining <= 2);
+    };
+    SECTION("direct USB") { check.template operator()<FakeCelestronCgxMount>(); }
+    SECTION("SkyPortal TCP") { check.template operator()<FakeCelestronAuxTcpAdapter>(); }
+}
+
+TEST_CASE("FakeCelestron CGX travel - the secondary encoder takes the short arc across the signed half turn",
+          "[celestron][cgx][fake][mount-model][unit]") {
+    Rig<FakeCelestronCgxMount> rig;
+    const auto start = cel::encode_cgx_encoder_degrees(170.0);
+    const auto target = cel::encode_cgx_encoder_degrees(-170.0);
+    (void)rig.ask(kDec, 0x02, rig.u24(start));
+    rig.advance(seconds(43));
+    REQUIRE(rig.slew_done(kDec));
+    REQUIRE(std::abs(count_gap(rig.label(kDec), start)) <= 2);
+    (void)rig.ask(kDec, 0x02, rig.u24(target));
+    rig.advance(seconds(2));
+    CHECK(count_gap(rig.label(kDec), start) == Approx(cel::encode_cgx_encoder_degrees(8.0)).margin(2.0));
+    rig.advance(seconds(4));
+    REQUIRE(rig.slew_done(kDec));
+    REQUIRE(std::abs(count_gap(rig.label(kDec), target)) <= 2);
+    (void)rig.ask(kDec, 0x24, {3});
+    rig.advance(seconds(10));
+    CHECK(count_gap(rig.label(kDec), target) == Approx(8.0 * 10.0 * kCountsPerSecond).margin(3.0));
+}

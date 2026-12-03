@@ -76,6 +76,7 @@ public:
         AxisPosition park{0.0, -90.0};
         AxisPosition home{0.0, -90.0};
         Clock clock = [] { return std::chrono::system_clock::now(); };
+        bool cyclic_dec_axis = false;  // A motor encoder can rotate beyond the celestial poles.
     };
 
     static constexpr double kSiderealDegPerSec = 360.98564736629 / 86400.0;
@@ -367,13 +368,17 @@ private:
         return util::wrap_degrees(az / kRad);
     }
 
+    double dec_travel(double from, double to) const {
+        return config_.cyclic_dec_axis ? std::remainder(to - from, 360.0) : to - from;
+    }
+
     std::chrono::duration<double> begin_slew_locked(Kind kind, double target_ra_deg, double target_dec) {
         slew_.active = false;
         axis_rate_[0] = axis_rate_[1] = 0.0;
         pulse_[0].until = pulse_[1].until = stamp_;
         parked_ = false;
         const double d_ra = std::remainder(target_ra_deg - ra_deg_, 360.0);
-        const double d_dec = target_dec - dec_;
+        const double d_dec = dec_travel(dec_, target_dec);
         const std::chrono::duration<double> travel(std::max(std::fabs(d_ra), std::fabs(d_dec)) /
                                                    config_.slew_deg_per_s);
         if (travel.count() <= 0.0) {
@@ -403,7 +408,7 @@ private:
         double target = sky_target(stamp_);
         for (int refinement = 0; refinement < 3; ++refinement) {
             const double d_ra = std::remainder(target - ra_deg_, 360.0);
-            const double d_dec = at.dec_degrees - dec_;
+            const double d_dec = dec_travel(dec_, at.dec_degrees);
             const auto travel = std::chrono::duration_cast<TimePoint::duration>(
                 std::chrono::duration<double>(std::max(std::fabs(d_ra), std::fabs(d_dec)) / config_.slew_deg_per_s));
             target = sky_target(stamp_ + travel);
@@ -439,7 +444,7 @@ private:
                     const double frac = std::chrono::duration<double>(end - slew_.t0).count() / span;
                     ra_deg_ = util::wrap_degrees(slew_.start_ra +
                                                  frac * std::remainder(slew_.target_ra - slew_.start_ra, 360.0));
-                    dec_ = slew_.start_dec + frac * (slew_.target_dec - slew_.start_dec);
+                    dec_ = slew_.start_dec + frac * dec_travel(slew_.start_dec, slew_.target_dec);
                 }
             } else {
                 double ra_rate = axis_rate_[0] + (tracking_ ? 0.0 : kSiderealDegPerSec);
@@ -451,7 +456,8 @@ private:
                 if (pulse_[0].until > stamp_) ra_rate += pulse_[0].rate;
                 if (pulse_[1].until > stamp_) dec_rate += pulse_[1].rate;
                 ra_deg_ = util::wrap_degrees(ra_deg_ + ra_rate * dt);
-                dec_ = std::clamp(dec_ + dec_rate * dt, -90.0, 90.0);
+                const double next_dec = dec_ + dec_rate * dt;
+                dec_ = config_.cyclic_dec_axis ? std::remainder(next_dec, 360.0) : std::clamp(next_dec, -90.0, 90.0);
             }
             stamp_ = end;
         }

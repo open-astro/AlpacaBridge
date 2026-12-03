@@ -131,6 +131,24 @@ run_row() {
   fi
   echo
 
+  # Start the CGX fakes the way an operator commissions a bare mount. The motion guard requires a home reference.
+  case "$vendor/$device_type/$fake_header" in
+    celestron/telescope/fake_celestron_cgx_mount.h|celestron/telescope/fake_celestron_aux_tcp_adapter.h)
+      local command data
+      for command in connected findhome; do
+        data=ClientID=1
+        if [ "$command" = connected ]; then data=Connected=true; fi
+        if ! curl -fsS --max-time 150 -X PUT -d "$data" "$base/api/v1/telescope/0/$command" \
+          | tee "$row_dir/setup-$command.json" \
+          | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["ErrorNumber"] != 0)'; then
+          echo "CGX fake commissioning failed at $command ($fake_header)" >&2
+          stop_server
+          return 1
+        fi
+      done
+      ;;
+  esac
+
   raw="$row_dir/conformu-raw.txt"
   local pr_run=0 header="FAKE REPORT: ConformU against ${description}, not hardware. Not hardware validation."
   if [ "$profile" = pr ] && [ "$device_type" = telescope ]; then

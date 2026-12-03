@@ -17,11 +17,8 @@
 // RA or 0x11 Dec) here in their ConformU mode, so neither grows a motor model of its own. It stays out of the frame
 // format: each fake keeps its transport, faults and the commands that do not move anything.
 //
-// Mapping: the model's sky position is turned into the two 24-bit motor counts with the driver's own CGX geometry
-// (celestron_cgx_geometry.h) and its sidereal time, so a count the driver decodes is the model's position. "Physical"
-// counts are 0 on the home pose (counterweight down, on the pole), the switch position both fakes home to; the label
-// an axis reports is the physical count plus that axis's label offset, which a set position (0x04) writes, as after a
-// FindHome or a Sync. The pointing side is the one the hour angle gives (Normal west of the meridian).
+// The model integrates the two mechanical motor angles directly. Both encoders read zero at the home switches
+// before a FindHome or Sync relabels them. The driver derives the sky position and pier side from those labels.
 //
 // What a command does here:
 //   - 0x01 position: the label. 0x04 set position: re-labels the axis where it stands.
@@ -39,8 +36,8 @@
 //
 // KNOWN PARITY GAPS: no acceleration, no settle and no seam (a GOTO takes the shorter way); both axes start and land
 // together, each per-axis status reads the model's one slew; a tracking rate is on or off at the sidereal rate,
-// whatever rate the command asked for, and Dec rates move nothing; a GOTO leaves tracking as it was; the pointing
-// side flips at the meridian mid-slew; a home search is a GOTO to the home pose with no switch; southern encoder
+// whatever rate the command asked for, and Dec rates move nothing; a GOTO leaves tracking as it was; a home
+// search is a GOTO to the home pose with no switch; southern encoder
 // directions are the geometry's polar mirror, as the driver assumes. None of these is measured on a controller.
 
 #include <alpacacore/util/pointing.h>
@@ -164,12 +161,9 @@ public:
     static constexpr std::uint8_t kDec = 0x11;
 
 private:
-    using Geometry = std::pair<std::uint32_t, std::uint32_t>;
-
     static FakeMountMotionModel::Config with_home_pose(FakeMountMotionModel::Config config) {
-        // The home pose decodes (cgx_encoder_position_to_sky()) to hour angle 6 h on the pole.
-        const double pole = config.latitude_degrees < 0.0 ? -90.0 : 90.0;
-        config.home = {6.0, pole};
+        config.cyclic_dec_axis = true;
+        config.home = {0.0, 0.0};
         config.park = config.home;
         return config;
     }
@@ -186,43 +180,23 @@ private:
     static Answer reply(std::vector<std::uint8_t> payload) { return {true, true, std::move(payload)}; }
     static Answer no_reply() { return {true, false, {}}; }
 
-    vendor::celestron::CgxHemisphere hemisphere() const {
-        return model_.site_latitude_degrees() < 0.0 ? vendor::celestron::CgxHemisphere::South
-                                                    : vendor::celestron::CgxHemisphere::North;
-    }
-    double cgx_lst_hours() const {
-        return vendor::celestron::cgx_local_sidereal_time_hours(model_.now(), model_.site_longitude_degrees());
-    }
+    double ra_direction() const { return model_.site_latitude_degrees() < 0.0 ? -1.0 : 1.0; }
 
-    // The physical counts of the model's position now: the driver's geometry, less the home labels.
     std::array<std::uint32_t, 2> physical() const {
-        using vendor::celestron::CgxPointingSide;
         const auto state = model_.state();
-        const double lst = cgx_lst_hours();
-        const double ha = util::wrap_hour_angle(lst - state.ra_hours);
-        const auto side = ha >= 0.0 ? CgxPointingSide::Normal : CgxPointingSide::BeyondPole;
-        const Geometry counts = vendor::celestron::cgx_sky_position_to_encoders(
-            util::wrap_hours(state.ra_hours), std::clamp(state.dec_degrees, -90.0, 90.0), lst, hemisphere(), side);
-        return {wrap(counts.first - vendor::celestron::kCgxRaHomeEncoder),
-                wrap(counts.second - vendor::celestron::kCgxDecHomeEncoder)};
+        return {vendor::celestron::encode_cgx_encoder_degrees(ra_direction() * state.hour_angle_hours * 15.0),
+                vendor::celestron::encode_cgx_encoder_degrees(state.dec_degrees)};
     }
 
-    // The model's mechanical position (hour angle on the model's own sidereal time, Dec) of physical counts.
     FakeMountMotionModel::AxisPosition axes_of(const std::array<std::uint32_t, 2>& counts) const {
-        const auto sky = vendor::celestron::cgx_encoder_position_to_sky(
-            wrap(counts[0] + vendor::celestron::kCgxRaHomeEncoder),
-            wrap(counts[1] + vendor::celestron::kCgxDecHomeEncoder), cgx_lst_hours(), hemisphere());
-        return {util::wrap_hour_angle(model_.lst_hours() - sky.right_ascension_hours), sky.declination_degrees};
+        constexpr double degrees_per_count = 360.0 / vendor::celestron::kCgxEncoderStepsPerRevolution;
+        return {ra_direction() * vendor::celestron::signed_cgx_encoder_delta(counts[0], 0) * degrees_per_count / 15.0,
+                vendor::celestron::signed_cgx_encoder_delta(counts[1], 0) * degrees_per_count};
     }
 
-    // A count rate (degrees per second, positive raising the count) as the model's sky rate on that axis: the RA count
-    // rises with the hour angle in the north, and the Dec count lowers Dec on the Normal side (the geometry's signs).
+    // Positive model RA motion decreases hour angle. The secondary motor follows increasing encoder counts.
     double sky_rate(std::uint8_t axis, double counts_deg_per_s) const {
-        const double h = hemisphere() == vendor::celestron::CgxHemisphere::South ? -1.0 : 1.0;
-        if (axis == kRa) return -h * counts_deg_per_s;
-        const auto state = model_.state();
-        const bool normal = util::wrap_hour_angle(cgx_lst_hours() - state.ra_hours) >= 0.0;
-        return (normal ? -h : h) * counts_deg_per_s;
+        return axis == kRa ? -ra_direction() * counts_deg_per_s : counts_deg_per_s;
     }
 
     FakeMountMotionModel model_;
