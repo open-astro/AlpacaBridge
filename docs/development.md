@@ -333,8 +333,8 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   filter wheel SDKs are arm64 shared libraries, so on x86_64 the trial linked a stub `.so` for each and
   turned the architecture check in its `CMakeLists.txt` into a message; the tests use the fake SDKs.
   Keep both out of the tree. Its two wrappers' cases are in a second binary,
-  `alpacacore_playerone_c_api_tests`, that the weekly job does not run. The baseline lists the 46 wrapper
-  mutants it kills as `misreport`. The catalog's thermal lister registration is `skipped-gap`.
+  `alpacacore_playerone_c_api_tests`, that the weekly job does not run. The baseline lists every
+  wrapper mutant that binary kills (170) as `misreport`, 46 of them by the cases of the Player One triage. The catalog's thermal lister registration is `skipped-gap`.
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 

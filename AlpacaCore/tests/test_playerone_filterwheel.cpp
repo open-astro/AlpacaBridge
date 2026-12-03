@@ -14,6 +14,7 @@
 #include <alpacacore/vendor/playerone/playerone_filterwheel_driver.h>
 #include <alpacacore/version.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
@@ -740,7 +741,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a Position refill after a Disconn
     driver->set_connected(true);
     const int before = fake.call_count("get_position");
     // The first read holds the cache and the I/O lock for the delay, then fails, so the waiting read refills.
-    fake.set_position_delay(300ms);
+    fake.set_position_delay(600ms);
     fake.fail_next("get_position");
     auto first = std::async(std::launch::async,
                             [&] { return alpacacore::test::worker_code_of([&] { (void)driver->get_position(); }); });
@@ -748,14 +749,19 @@ TEST_CASE("Player One PW Filter Wheel Driver - a Position refill after a Disconn
         std::this_thread::sleep_for(2ms);
     }
     REQUIRE(fake.call_count("get_position") == before + 1);
+    std::atomic<bool> second_started{false};
     auto second = std::async(std::launch::async, [&]() -> std::string {
+        second_started.store(true);
         try {
             return "position " + std::to_string(driver->get_position());
         } catch (const std::exception& e) {
             return e.what();
         }
     });
-    std::this_thread::sleep_for(50ms);  // the second read is past its connected check and waits on the cache
+    REQUIRE(alpacacore::test::wait_until([&] { return second_started.load(); }));
+    // The cache has no seam that shows a reader waiting on it. The first read still holds it for about 600 ms, so
+    // 100 ms after the second thread starts, it is past its connected check and waits on the cache.
+    std::this_thread::sleep_for(100ms);
     driver->set_connected(false);
     CHECK(first.get() == alpacacore::AlpacaError::DriverException);
     CHECK(second.get() == "Filter wheel not connected");
