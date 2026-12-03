@@ -248,10 +248,11 @@ public:
         start_y_ = 0;
     }
 
-    void start_exposure(int, bool) override {
+    void start_exposure(int camera_id, bool) override {
         if (before_call) before_call("start_exposure");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("start_exposure");
+        exposure_camera_id_ = camera_id;
         stopped_ = false;
         exposure_started_ = true;
         ready_ = ready_on_start_.load();
@@ -348,10 +349,11 @@ public:
         require_open_locked("pulse_guide_on");
         last_pulse_direction_ = direction;
     }
-    void pulse_guide_off(int, vendor::playerone::PlayerOneGuideDirection) override {
+    void pulse_guide_off(int camera_id, vendor::playerone::PlayerOneGuideDirection) override {
         if (before_call) before_call("pulse_guide_off");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("pulse_guide_off");
+        pulse_off_camera_id_ = camera_id;
         pulse_off_count_.fetch_add(1);
         if (pulse_off_failure_.load()) throw std::runtime_error("scripted pulse-off failure");
     }
@@ -405,7 +407,7 @@ public:
             throw alpacacore::AlpacaException("scripted cooler-power read failure",
                                               alpacacore::AlpacaError::DriverException);
         }
-        return 0;
+        return cooler_power_;
     }
     double get_egain(int) override {
         if (before_call) before_call("get_egain");
@@ -472,6 +474,11 @@ public:
             camera_.bayer = vendor::playerone::PlayerOneBayerPattern::RG;
         }
     }
+    // POACameraProperties::bitDepth of the default camera.
+    void set_bit_depth(int bit_depth) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        camera_.bit_depth = bit_depth;
+    }
     void set_has_st4_port(bool has_port) {
         std::lock_guard<std::mutex> lock(mutex_);
         camera_.has_st4_port = has_port;
@@ -530,6 +537,12 @@ public:
         camera_.is_color = is_color;
         camera_.bayer = bayer;
     }
+    // The default camera's POACameraProperties::maxWidth and maxHeight.
+    void set_sensor_size(int max_width, int max_height) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        camera_.max_width = max_width;
+        camera_.max_height = max_height;
+    }
     // The default camera's POACameraProperties::cameraID.
     void set_camera_id(int camera_id) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -584,6 +597,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         cooler_power_failure_ = fail;
     }
+    // What POA_COOLER_POWER answers, unclamped as the SDK hands it over.
+    void set_cooler_power(int percent) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cooler_power_ = percent;
+    }
     // Advertise POA_EGAIN (read by connect through probe_config_caps) and the e-/ADU it answers.
     void set_egain(double e_per_adu) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -618,8 +636,18 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return last_pulse_direction_;
     }
+    // The camera id the last pulse_guide_off() was given, nullopt before the first.
+    std::optional<int> pulse_off_camera_id() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return pulse_off_camera_id_;
+    }
     int stop_count() const { return stop_count_.load(); }
     int exposure_start_count() const { return exposure_start_count_.load(); }
+    // The camera id the last start_exposure() was given, nullopt before the first.
+    std::optional<int> exposure_camera_id() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return exposure_camera_id_;
+    }
     bool image_data_started() const { return image_data_started_.load(); }
     bool image_data_finished() const { return image_data_finished_.load(); }
     bool close_during_download() const { return close_during_download_.load(); }
@@ -709,6 +737,7 @@ private:
     bool init_failure_{false};
     bool download_failure_{false};
     bool cooler_power_failure_{false};
+    int cooler_power_ = 0;
     bool egain_failure_{false};
     double egain_{1.0};
     bool hold_image_data_{false};
@@ -734,6 +763,8 @@ private:
     std::optional<int> returned_start_y_;
     std::string sdk_version_{"fake-playerone-sdk"};
     std::optional<vendor::playerone::PlayerOneGuideDirection> last_pulse_direction_;
+    std::optional<int> exposure_camera_id_;
+    std::optional<int> pulse_off_camera_id_;
     std::vector<std::uint8_t> frame_data_ = std::vector<std::uint8_t>(16 * 8 * 2, 0);
     std::atomic<bool> ready_{true};
     std::atomic<bool> ready_on_start_{true};

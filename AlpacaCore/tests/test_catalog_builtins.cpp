@@ -574,6 +574,30 @@ TEST_CASE("Builtin catalog - Player One switch serial refuses control bytes and 
     CHECK(ok.config.has("serialNumber"));
 }
 
+// Falsified by: playerone_schema.cpp:41 `byte < 0x20` becomes `<=` (a space is refused); :43 serial.size() becomes 42
+// or 0 (a 65-byte serial is kept); :43 `> 64` becomes `>=` (a 64-byte serial is refused).
+TEST_CASE("Builtin catalog - Player One switch serial takes a space and 64 bytes and refuses 65",
+          "[catalog][playerone][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto with_serial = [](const std::string& serial) {
+        DeviceConfig config;
+        config.set("serialNumber", serial);
+        return config;
+    };
+
+    CHECK_FALSE(catalog.normalize(kPlayerOneSwitchKey, with_serial("POA 01"), Source::Api).rejection.has_value());
+    CHECK_FALSE(
+        catalog.normalize(kPlayerOneSwitchKey, with_serial(std::string(64, 'S')), Source::Api).rejection.has_value());
+
+    const DeviceConfig too_long = with_serial(std::string(65, 'S'));
+    CHECK(catalog.normalize(kPlayerOneSwitchKey, too_long, Source::Api).rejection.value_or("") ==
+          "Invalid value for serialNumber");
+    const auto persisted = catalog.normalize(kPlayerOneSwitchKey, too_long, Source::Persisted);
+    CHECK_FALSE(persisted.rejection.has_value());
+    CHECK_FALSE(persisted.config.has("serialNumber"));
+}
+
 TEST_CASE("Builtin catalog - register_builtin_schemas describes the Player One devices in every build",
           "[catalog][playerone][unit]") {
     DeviceCatalog catalog;
@@ -660,6 +684,17 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the Player One dev
     CHECK(wheel->get_names() == std::vector<std::string>{"L", "R", "G"});
 #endif
 }
+
+#ifdef ALPACACORE_ENABLE_PLAYERONE
+// Falsified by: playerone_catalog.cpp:45 config.find(kPlayerOneFilterNames) taken as always set (set_names()
+// reads an empty optional).
+TEST_CASE("Builtin catalog - a Player One wheel made without filterNames has no names", "[catalog][playerone][unit]") {
+    auto driver = builtin_catalog().create(kPlayerOneWheelKey, DeviceConfig{}, 0);
+    auto* wheel = dynamic_cast<FilterWheelDriver*>(driver.get());
+    REQUIRE(wheel != nullptr);
+    CHECK(wheel->get_names().empty());
+}
+#endif
 
 #ifdef ALPACACORE_ENABLE_WEEWX
 

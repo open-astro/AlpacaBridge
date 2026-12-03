@@ -208,7 +208,7 @@ The build and test gates are reported `[SKIP]` in that run, because CI runs them
 Line coverage says a line ran; a mutation run says whether a test fails when the line is wrong.
 [Mull](https://github.com/mull-project/mull) mutates one driver's sources, runs the whole test binary
 against each mutant and reports the mutants that no test killed (the survivors). Issue #2959 tried it on
-WeeWX and Astroasis and made it a weekly job; gphoto, SVBONY and ToupTek followed. It is not a pull request check.
+WeeWX and Astroasis and made it a weekly job; gphoto, SVBONY, ToupTek and Player One followed. It is not a pull request check.
 
 #### The weekly job
 
@@ -328,6 +328,13 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   `alpacacore_touptek_c_api_tests`, which the Mull run of `alpacacore_tests` does not run: the wrapper
   mutants those cases kill survive in that run, and the baseline lists them as `misreport` (or, for the
   eleven that no `alpacacore_tests` case kills, `skipped-gap`).
+- Player One has 893 mutants and its binary runs about 52 s, so the trial used `--timeout 156600`
+  (156.6 s, 3 times the 52.2 s warm-up); the second run took 200 minutes on 6 shared x86_64 workers. Its camera and
+  filter wheel SDKs are arm64 shared libraries, so on x86_64 the trial linked a stub `.so` for each and
+  turned the architecture check in its `CMakeLists.txt` into a message; the tests use the fake SDKs.
+  Keep both out of the tree. Its two wrappers' cases are in a second binary,
+  `alpacacore_playerone_c_api_tests`, that the weekly job does not run. The baseline lists every
+  wrapper mutant that binary kills (170) as `misreport`, 46 of them by the cases of the Player One triage. The catalog's thermal lister registration is `skipped-gap`.
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 
