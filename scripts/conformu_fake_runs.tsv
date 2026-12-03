@@ -49,7 +49,7 @@ remotealpaca	rotator	fake_http_client.h	pending	6	-	not yet tried: slice 6 decid
 remotealpaca	filterwheel	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
 remotealpaca	switch	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
 remotealpaca	telescope	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
-remotealpaca	focuser	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
+remotealpaca	focuser	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-focuser-fake_http_client-Linux-arm64.txt	-
 remotealpaca	camera	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
 remotealpaca	dome	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
 remotealpaca	covercalibrator	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-covercalibrator-fake_http_client-Linux-arm64.txt	-
