@@ -1333,3 +1333,146 @@ TEST_CASE("Remote Alpaca Camera Driver - a Connect cancelled while it waits for 
     CHECK(rig.upstream.calls("connect") == connects);
     CHECK(rig.upstream.calls("disconnect") == disconnects + 1);
 }
+
+TEST_CASE("Remote Alpaca Camera Driver - HasShutter and MaxBinY and OffsetMin and OffsetMax are the upstream's",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("hasshutter", "true");
+    rig.upstream.set("offsetmin", "2");
+    rig.connect();
+    auto& c = *rig.driver;
+    CHECK(c.get_has_shutter());
+    CHECK(c.get_max_bin_y() == 2);
+    CHECK(c.get_offset_min() == 2);
+    CHECK(c.get_offset_max() == 50);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - the last SensorType and the last CameraState are served",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("sensortype", "5");
+    rig.upstream.set("camerastate", "5");
+    rig.connect();
+    CHECK(rig.driver->get_sensor_type() == alpacacore::SensorType::LRGB);
+    CHECK(rig.driver->get_camera_state() == CameraState::Error);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - FastReadout and ImageArrayVariant refuse in their own order",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    auto& c = *rig.driver;
+    require_alpaca_error([&] { (void)c.get_fast_readout(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)c.get_image_array_variant(); }, AlpacaError::NotConnected);
+    rig.connect();
+    // The default upstream has no FastReadout: it answers its own NotImplemented, not a value.
+    require_alpaca_error([&] { (void)c.get_fast_readout(); }, AlpacaError::NotImplemented);
+    require_alpaca_error([&] { (void)c.get_image_array_variant(); }, AlpacaError::NotImplemented);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a held image is read without waiting for a command in flight",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();
+    check_image(c.get_image_array(), 8, 6);
+    REQUIRE(rig.upstream.calls("imagearray") == 1);
+    alpacacore::test::Latch body;
+    remote::set_command_hook_for_testing(c, [&] { body.block(); });
+    std::atomic<bool> queued{false};
+    remote::set_command_waiting_hook_for_testing(c, [&] { queued = true; });
+    std::thread writer([&] { c.set_gain(5); });
+    const bool entered = body.wait_entered();
+    std::atomic<bool> read{false};
+    std::thread reader([&] {
+        (void)c.get_image_array();
+        read = true;
+    });
+    // CHECKs, not REQUIREs: the threads are joined below either way.
+    const bool answered = alpacacore::test::wait_until([&] { return read.load(); }, kRendezvous);
+    CHECK(entered);
+    CHECK(answered);
+    CHECK_FALSE(queued.load());
+    body.release();
+    writer.join();
+    reader.join();
+}
+
+TEST_CASE(
+    "Remote Alpaca Camera Driver - an image downloaded while ImageReady reads false is not taken for the next read",
+    "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();  // no poll: the served frame still reads ImageReady false
+    REQUIRE_FALSE(c.get_image_ready());
+    check_image(c.get_image_array(), 8, 6);
+    check_image(c.get_image_array(), 8, 6);
+    CHECK(rig.upstream.calls("imagearray") == 2);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - an upstream that refuses one of ExposureMin and ExposureMax judges alone",
+          "[remotealpaca][camera][unit]") {
+    SECTION("no ExposureMin: a duration past ExposureMax goes to the upstream") {
+        Rig rig;
+        rig.upstream.set_error("exposuremin", 0x400, "ExposureMin is not implemented");
+        rig.connect();
+        require_alpaca_error([&] { rig.driver->start_exposure(7200.0, true); }, AlpacaError::InvalidValue);
+        const auto puts = rig.puts();
+        CHECK(std::count(puts.begin(), puts.end(), "startexposure") == 1);
+    }
+    SECTION("no ExposureMax: a duration below ExposureMin goes as asked") {
+        Rig rig;
+        rig.upstream.set_error("exposuremax", 0x400, "ExposureMax is not implemented");
+        rig.connect();
+        rig.driver->start_exposure(0.0, true);
+        CHECK(rig.upstream.last_start() == "0 true");
+    }
+}
+
+TEST_CASE(
+    "Remote Alpaca Camera Driver - a StartExposure queued behind a reader keeps the reader's image out of the hold",
+    "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();
+    REQUIRE(c.get_image_ready());
+    alpacacore::test::Latch start_body;
+    alpacacore::test::Latch reader_body;
+    std::atomic<int> bodies{0};
+    remote::set_command_hook_for_testing(c, [&] {
+        const int n = ++bodies;
+        if (n == 1) start_body.block();
+        if (n == 2) reader_body.block();
+    });
+    std::thread starter([&] { c.start_exposure(1.0, true); });
+    const bool start_entered = start_body.wait_entered();
+    alpacacore::test::Latch reader_waits;
+    remote::set_command_waiting_hook_for_testing(c, [&] { reader_waits.block(); });
+    // The reader captures the exposure count while the served frame is ready and no image is held, then queues.
+    std::thread reader([&] { (void)alpacacore::test::worker_code_of([&] { (void)c.get_image_array(); }); });
+    const bool queued = reader_waits.wait_entered();
+    reader_waits.release();
+    start_body.release();
+    const bool reader_entered = reader_body.wait_entered();
+    // A poll while the new exposure runs reads ImageReady false, then the exposure finishes.
+    rig.poll();
+    rig.upstream.finish_exposure();
+    rig.poll();
+    reader_body.release();
+    starter.join();
+    reader.join();
+    REQUIRE(start_entered);
+    REQUIRE(queued);
+    REQUIRE(reader_entered);
+    REQUIRE(c.get_image_ready());
+    // The reader's download crossed a StartExposure and a not-ready poll: it was answered, not held.
+    check_image(c.get_image_array(), 8, 6);
+    CHECK(rig.upstream.calls("imagearray") == 2);
+}
