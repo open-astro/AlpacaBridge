@@ -140,8 +140,8 @@ const std::vector<ConformuHost> kHosts = {
      [] { return cu::cgx_host<alpacacore::test::FakeCelestronAuxTcpAdapter>().transport.ok(); },
      driver_of(cu::make_cgx_tcp_telescope)},
     {"celestron", "telescope", "fake_mount_server.h", alpacacore::DeviceType::Telescope, "celestron-fake",
-     "Celestron NexStar mount (fake, test only)", "ALPACACORE_ENABLE_CELESTRON",
-     "FakeCelestronHandset (simulated NexStar hand controller over loopback TCP, motion from FakeMountMotionModel)",
+     "Celestron CPC on an equatorial wedge (fake, test only)", "ALPACACORE_ENABLE_CELESTRON",
+     "FakeCelestronHandset (simulated CPC on an equatorial wedge over loopback TCP, motion from FakeMountMotionModel)",
      [] { return cu::nexstar_mount().server.ok(); }, driver_of(cu::make_nexstar_telescope)},
 #endif
 #ifdef FAKE_CONFORMU_SYNSCAN

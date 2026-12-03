@@ -122,6 +122,11 @@ inline std::unique_ptr<TelescopeDriver> make_cgx_tcp_telescope(int device_number
 struct NexStarHost {
     FakeCelestronHandset handset{util::default_task_clock(), FakeCelestronHandset::conformu_motion_config()};
     FakeMountServer server{handset.responder()};
+
+    NexStarHost() {
+        handset.model_id.store(FakeCelestronHandset::kCpcModel);
+        handset.pier_side.store('0');  // A fork on a wedge has no German-equatorial pier sides.
+    }
 };
 inline NexStarHost& nexstar_mount() {
     static NexStarHost host;
@@ -132,8 +137,9 @@ inline std::unique_ptr<TelescopeDriver> make_nexstar_telescope(int device_number
     connection.type = vendor::celestron::ConnectionType::Network;
     connection.host = "127.0.0.1";
     connection.tcp_port = nexstar_mount().server.port();
-    return vendor::celestron::create_celestron_telescope_with_site(device_number, connection, -33.856784, 151.215297,
-                                                                   42.0, /*sync_time_on_connect=*/true);
+    return vendor::celestron::create_celestron_telescope_with_site(
+        device_number, connection, -33.856784, 151.215297, 42.0, /*sync_time_on_connect=*/true,
+        vendor::celestron::CelestronAlignmentSetting::Equatorial);
 }
 #endif
 
