@@ -6408,3 +6408,41 @@ TEST_CASE("Bisque protocol wrapper - get_pier_side returns the pier side TheSkyX
     west.store(false);
     CHECK(wrapper.get_pier_side() == 0);
 }
+
+// Mull #2959: the catalog passes responseTimeoutMs on to the wrapper, so a TheSkyX slower than a few tens of ms
+// still connects.
+TEST_CASE("Bisque catalog applies the configured response timeout", "[bisque][catalog]") {
+    using namespace alpacacore::catalog;
+    alpacacore::test::FakeMountServer server([](const std::string&) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        return std::string("1#");
+    });
+    REQUIRE(server.ok());
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    register_builtin_factories(catalog);
+    DeviceConfig config;
+    config.set("host", std::string{"127.0.0.1"});
+    config.set("tcpPort", static_cast<std::int64_t>(server.port()));
+    config.set("responseTimeoutMs", static_cast<std::int64_t>(3000));
+
+    auto device = catalog.create({"bisque", DeviceType::Telescope}, config, 0);
+    auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(device.get());
+    REQUIRE(telescope != nullptr);
+    telescope->set_connected(true);
+    CHECK(telescope->get_connected());
+}
+
+// Mull #2959: with no siteElevation configured the catalog sets none (the 0.0 default is not a site).
+TEST_CASE("Bisque catalog leaves the site elevation unset when none is configured", "[bisque][catalog]") {
+    using namespace alpacacore::catalog;
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    register_builtin_factories(catalog);
+    DeviceConfig config;
+
+    auto device = catalog.create({"bisque", DeviceType::Telescope}, config, 0);
+    auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(device.get());
+    REQUIRE(telescope != nullptr);
+    require_alpaca_error([&] { (void)telescope->get_site_elevation(); }, alpacacore::AlpacaError::InvalidOperation);
+}
