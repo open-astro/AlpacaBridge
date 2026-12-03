@@ -342,7 +342,7 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   run, so RemoteAlpaca has no weekly row until the run fits (#3166); check its baseline by hand.
   The baseline lists 168 `equivalent`, 147 `misreport` and 11 `skipped-gap` survivors.
 - Bisque has 888 mutants and needs no SDK (it talks TCP to TheSkyX, and the tests use a fake mount). Its
-  binary runs about 159 s, so the trial used `--timeout 475800` (3000 times the 158.6 s warm-up). The second
+  binary runs about 159 s, so the trial used `--timeout 475800` (3 times the 158.6 s warm-up). The second
   run took 690 minutes on 6 shared x86_64 workers, more than the 360 minutes a hosted job may run, so
   Bisque has no weekly row until the run fits (#3166); check its baseline by hand. There is no second
   test binary. Mull's `cxx_remove_void_call` on a call that takes a by-value `std::function` or
