@@ -319,3 +319,33 @@ TEST_CASE("FakeCelestronAuxTcpAdapter ConformU mode: a fixed-rate move runs its 
           "[celestron][cgx][fake][mount-model][unit]") {
     fixed_rate_move_runs_axis<FakeCelestronAuxTcpAdapter>();
 }
+
+TEST_CASE("CGX fake travel - both encoder distances decrease from home on the beyond-pole side",
+          "[celestron][cgx][fake][mount-model][unit]") {
+    auto check = []<typename Fake>() {
+        Rig<Fake> rig;
+        rig.label_home();
+        // #3124: the full suite's southern RA leg began approximately 2,097,152 counts from home.
+        const auto ra = cel::kCgxRaHomeEncoder + 0x200000;
+        const auto dec = cel::kCgxDecHomeEncoder - 0x300000;
+        (void)rig.ask(kRa, 0x02, Rig<Fake>::u24(ra));
+        (void)rig.ask(kDec, 0x02, Rig<Fake>::u24(dec));
+        auto ra_remaining = std::abs(count_gap(rig.label(kRa), ra));
+        auto dec_remaining = std::abs(count_gap(rig.label(kDec), dec));
+        for (int second = 0; second < 17; ++second) {
+            rig.advance(seconds(1));
+            const auto next_ra = std::abs(count_gap(rig.label(kRa), ra));
+            const auto next_dec = std::abs(count_gap(rig.label(kDec), dec));
+            REQUIRE(next_ra < ra_remaining);
+            REQUIRE(next_dec < dec_remaining);
+            ra_remaining = next_ra;
+            dec_remaining = next_dec;
+        }
+        CHECK(rig.slew_done(kRa));
+        CHECK(rig.slew_done(kDec));
+        CHECK(ra_remaining <= 2);
+        CHECK(dec_remaining <= 2);
+    };
+    SECTION("direct USB") { check.template operator()<FakeCelestronCgxMount>(); }
+    SECTION("SkyPortal TCP") { check.template operator()<FakeCelestronAuxTcpAdapter>(); }
+}
