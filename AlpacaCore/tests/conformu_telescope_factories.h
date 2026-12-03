@@ -126,6 +126,7 @@ struct NexStarHost {
     NexStarHost() {
         handset.model_id.store(FakeCelestronHandset::kCpcModel);
         handset.pier_side.store('0');  // A fork on a wedge has no German-equatorial pier sides.
+        handset.goto_stops_tracking.store(false);  // The CGX-L firmware quirk does not define the CPC model.
     }
 };
 inline NexStarHost& nexstar_mount() {
