@@ -15,18 +15,21 @@
 // the framing and serial transport of the CGX direct-USB mount (CelestronCgxProtocol). Payload layouts live in
 // celestron_dew_heater_protocol.h; all were verified on a real controller.
 //
-// The controller runs its own heater loops: this driver never sends a set command on connect, disconnect, link
-// loss or destruction, and never sends the factory-reset, fuse-reset, power-enable, current-limit, LED or
-// self-heater commands at all. A write is one exchange (two for aggression 0: auto 0 alone keeps heating, so it
-// is followed by manual level 0), and a write that timed out is never resent, except that idempotent manual-0
-// follow-up, which gets one retry so an "off" never stays in auto 0. Writes and the state poll share one command
-// lock, so a poll exchange never lands between the two halves of an aggression-0 write.
+// The controller runs its own heater loops: this driver never sends a set command on connect, link loss or (apart
+// from the Regulate exception below) disconnect or destruction, and never sends the factory-reset, fuse-reset,
+// power-enable, current-limit, LED or self-heater commands at all. A write is one exchange (two for aggression 0:
+// auto 0 alone keeps heating, so it is followed by manual level 0), and a write that timed out is never resent,
+// except that idempotent manual-0 follow-up, which gets one retry so an "off" never stays in auto 0. Writes and
+// the state poll share one command lock, so a poll exchange never lands between the two halves of an aggression-0
+// write.
 //
 // Regulate (ids 16 and 18) is AlpacaBridge's own opt-in dew-point regulation, off at every connect. Turning it on
 // captures the heater's setting from the served frame and sends nothing; turning it off sends that setting back.
 // While it is on, each state poll ends by setting that heater's Manual level to hold the ring Dew Margin above the
 // dew point, and falls back to the captured setting while the ring, the ambient sensor or the poll itself fails. A
 // client that never turns it on sees the driver described above.
+// The one exception to "no set command on disconnect": a clean Disconnect or destruction, on a live link, first sends
+// each heater that has Regulate on its captured setting; a lost link sends nothing.
 
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/async_operation.h>
