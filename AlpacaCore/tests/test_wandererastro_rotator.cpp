@@ -1382,6 +1382,8 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a Halt that meets a loss mid
     REQUIRE(fd >= 0);
     wrapper.move_relative(30.0);
     REQUIRE(wrapper.get_state().moving);
+    CHECK(alpaca_error_message([&] { wrapper.move_relative(1.0); }, alpacacore::AlpacaError::InvalidOperation) ==
+          "WandererRotator is already moving; halt first");
     CHECK(alpaca_error_message([&] { wrapper.set_reverse(true); }, alpacacore::AlpacaError::InvalidOperation) ==
           "Cannot set reverse while the rotator is moving");
 
