@@ -306,17 +306,18 @@ unguarded_gate_lines() {
   ' "$1"
 }
 
-# The single-quoted test strings are meant literally ($(...) must not expand).
-# shellcheck disable=SC2016
 # Keep each tidy invocation's diagnostics private while streaming them to the caller.
 check_tidy_diagnostics() (
   log="$(mktemp "${TMPDIR:-/tmp}/preflight-tidy.XXXXXX")" || exit 1
   trap 'rm -f -- "$log"' EXIT
   "$@" 2>&1 | tee "$log" || exit 1
-  grep -qE ': (warning|error):' "$log"
-  [ "$?" -eq 1 ]
+  status=0
+  grep -qE ': (warning|error):' "$log" || status=$?
+  [ "$status" -eq 1 ]
 )
 
+# The single-quoted test strings are meant literally ($(...) must not expand).
+# shellcheck disable=SC2016
 self_test() {
   local failed=0 out n
   st_fail() { echo "SELF-TEST FAIL: $1" >&2; failed=1; }
