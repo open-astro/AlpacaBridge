@@ -171,6 +171,10 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - getters serve the polled s
     CHECK(oc.get_dew_point() == 11.0);
     CHECK(oc.get_rain_rate() == 14.0);
     CHECK(oc.get_sky_brightness() == 15.0);
+    CHECK(oc.get_sky_quality() == 16.0);
+    CHECK(oc.get_sky_temperature() == 17.0);
+    CHECK(oc.get_wind_direction() == 20.0);
+    CHECK(oc.get_wind_gust() == 21.0);
     CHECK(oc.get_average_period() == 0.0);
     CHECK(oc.get_time_since_last_update("Temperature") == Catch::Approx(1.5));
     CHECK(oc.get_time_since_last_update("") == Catch::Approx(1.5));
@@ -187,6 +191,25 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - getters serve the polled s
     // TimeSinceLastUpdate ages with the frame on the task clock.
     rig.clock.advance(std::chrono::milliseconds(500));
     CHECK(oc.get_time_since_last_update("Temperature") == Catch::Approx(2.0));
+}
+
+TEST_CASE(
+    "Remote Alpaca ObservingConditions Driver - TimeSinceLastUpdate is read per sensor and not from the any-sensor answer",
+    "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.upstream.set_for("timesincelastupdate", "Temperature", "3.0");
+    rig.connect();
+    CHECK(rig.driver->get_time_since_last_update("Temperature") == Catch::Approx(3.0));
+    CHECK(rig.driver->get_time_since_last_update("") == Catch::Approx(1.5));
+}
+
+TEST_CASE("Remote Alpaca ObservingConditions Driver - a TimeSinceLastUpdate of exactly zero still ages with the frame",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.upstream.set_for("timesincelastupdate", "", "0.0");
+    rig.connect();
+    rig.clock.advance(std::chrono::milliseconds(500));  // short of the 1 s poll
+    CHECK(rig.driver->get_time_since_last_update("") == Catch::Approx(0.5));
 }
 
 TEST_CASE("Remote Alpaca ObservingConditions Driver - Connect and Disconnect are forwarded to the upstream",
