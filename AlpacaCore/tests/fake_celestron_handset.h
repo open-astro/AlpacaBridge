@@ -173,6 +173,11 @@ public:
     /// >0: the next p read is held this long (real time) before it is answered.
     std::atomic<int> pier_hold_ms{0};
     std::atomic<Clock::rep> pier_hold_entered{0};
+    /// The site read (w) goes unanswered, so a connect leaves the site uncached (#3109).
+    std::atomic<bool> w_unanswered{false};
+    /// >0: the next site read (w) is held this long (real time) before it is answered.
+    std::atomic<int> w_hold_ms{0};
+    std::atomic<Clock::rep> w_hold_entered{0};
     /// >0: the next position read is held this long (real time) before it is answered.
     std::atomic<int> e_hold_ms{0};
     std::atomic<int> e_hold_skip{0};  // position replies allowed through before the armed hold
@@ -511,6 +516,8 @@ private:
                 if (motion_) hc_wire::apply_time(*motion_, chunk, clock_offset_s_);
                 return "#";
             case 'w':  // site: eight binary bytes '#' (0/0 in the scripted default)
+                if (w_unanswered.load()) return "";
+                hold_for(w_hold_ms, &w_hold_entered, nullptr);
                 if (motion_) return hc_wire::site_bytes(*motion_) + "#";
                 return std::string(8, '\0') + "#";
             case 'W':  // set site: '#'

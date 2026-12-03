@@ -44,6 +44,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -169,12 +170,14 @@ public:
     // `manual`: the configuration names the port (Connection is Manual), so an empty path refuses the connect
     // instead of auto-detecting.
     CelestronDewHeaterSwitchDriver(int device_number, std::string port_path,
-                                   util::TaskClock& clock = util::default_task_clock(), bool manual = false)
+                                   util::TaskClock& clock = util::default_task_clock(), bool manual = false,
+                                   std::function<void()> before_write_publish = {})
         : AsyncConnectable(kTag),
           clock_(clock),
           device_number_(device_number),
           port_path_(std::move(port_path)),
           manual_(manual),
+          before_write_publish_(std::move(before_write_publish)),
           state_(
               clock_, state_poll_generation_, {kStatePollPeriod, kFaultThreshold, kStateMaxAge, kTag},
               [this] { return probe(); }, [this] { protocol_.disconnect(); }) {
@@ -505,6 +508,7 @@ private:
         } catch (const AlpacaException& e) {
             rethrow_as_dew_heater(e);
         }
+        if (before_write_publish_) before_write_publish_();
         // A disconnect and reconnect in between reset the state for its own session.
         if (protocol_.session_generation() != session) {
             throw AlpacaException("Dew heater not connected", AlpacaError::NotConnected);
@@ -752,6 +756,7 @@ private:
     int device_number_;
     std::string port_path_;
     bool manual_;
+    const std::function<void()> before_write_publish_;
     std::string active_port_;  // the configured port, or the one auto-detect found; under transition_mutex_
     std::atomic<bool> connected_{false};
     CelestronCgxProtocol protocol_{kTag};
@@ -780,6 +785,13 @@ std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_numb
 std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_number, const std::string& port_path,
                                                                  util::TaskClock& clock) {
     return std::make_unique<CelestronDewHeaterSwitchDriver>(device_number, port_path, clock);
+}
+
+std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_number, const std::string& port_path,
+                                                                 util::TaskClock& clock,
+                                                                 std::function<void()> before_write_publish) {
+    return std::make_unique<CelestronDewHeaterSwitchDriver>(device_number, port_path, clock, false,
+                                                            std::move(before_write_publish));
 }
 
 std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_number, const std::string& port_path,

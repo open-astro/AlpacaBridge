@@ -1,0 +1,101 @@
+FAKE REPORT: ConformU against AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca Focuser device, in process), not hardware. Not hardware validation.
+01:43:13.645 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+01:43:13.645                                              
+01:43:13.646 Operating system is Armbian 26.8.3 trixie, Processor is ARM 64bit, Application is 64bit.          
+01:43:13.646                                              
+01:43:13.646 Alpaca device:  (127.0.0.1:19178 Focuser/0)          
+01:43:13.646                                              
+01:43:13.646 CreateDevice                        INFO     Creating Alpaca device: IP address: 127.0.0.1, IP Port: 19178, Alpaca device number: 0
+01:43:13.655 CreateDevice                        INFO     Alpaca device created OK
+01:43:13.655 CreateDevice                        INFO     Successfully created driver
+01:43:14.776 CreateDevice                        OK       Found a valid interface version: 4
+01:43:14.776 CreateDevice                        OK       Driver instance created successfully
+01:43:14.776                                              
+01:43:14.776 Connect to device                            
+01:43:14.866 Connected                           OK       Connected to device successfully using Connected = True
+01:43:15.422 Connected                           OK       Disconnected from device successfully using Connected = False
+01:43:15.427 Connect                             OK       Connected to device successfully using Connect()
+01:43:15.427                                              
+01:43:15.428 Common Driver Methods                        
+01:43:15.428 InterfaceVersion                    OK       4
+01:43:15.429 Connected                           OK       True
+01:43:15.432 Description                         OK       ASCOM Alpaca Simulator Focuser
+01:43:15.433 DriverInfo                          OK       AlpacaCore Remote Alpaca Focuser Driver
+01:43:15.434 DriverVersion                       OK       5.0.2
+01:43:15.435 Name                                OK       Remote Alpaca Alpaca Simulator Focuser
+01:43:15.435                                              
+01:43:15.439 SupportedActions                    OK       Driver returned an empty action list
+01:43:15.439 Action                              INFO     Conform cannot test the Action method
+01:43:15.439                                              
+01:43:15.444 DeviceState                         OK       Received 4 operational state properties.
+01:43:15.444 DeviceState                         OK         IsMoving = False
+01:43:15.444 DeviceState                         OK         Position = 25000
+01:43:15.444 DeviceState                         OK         Temperature = 5
+01:43:15.444 DeviceState                         OK         TimeStamp = 12/2/2026 1:43:15 AM
+01:43:15.447 DeviceState                         OK       Found all expected operational properties
+01:43:15.447                                              
+01:43:15.447 Properties                                   
+01:43:15.448 Absolute                            OK       True
+01:43:15.449 IsMoving                            OK       False
+01:43:15.452 MaxStep                             OK       50000
+01:43:15.452 MaxIncrement                        OK       50000
+01:43:15.453 Position                            OK       25000
+01:43:15.456 StepSize                            OK       20
+01:43:15.456 TempCompAvailable                   OK       True
+01:43:15.457 TempComp Read                       OK       False
+01:43:15.458 TempComp Write                      OK       Successfully turned temperature compensation on
+01:43:15.459 TempComp Write                      OK       Successfully turned temperature compensation off
+01:43:15.462 Temperature                         OK       5
+01:43:15.462                                              
+01:43:15.462 Methods                                      
+01:43:15.463 Halt                                OK       Focuser halted OK
+01:43:17.475 Move - TempComp False               OK       Absolute move OK
+01:43:21.502 Move - TempComp True V3             OK       Absolute move OK
+01:43:25.524 Move - To 0                         OK       Reported position: 0.
+01:43:27.534 Move - Below 0                      OK       Movement below 0 was not permitted. (Actually moved to 0)
+01:43:29.544 Move - To MidPoint                  OK       Reported position: 25000.
+01:43:31.558 Move - To MaxStep                   OK       Reported position: 50000.
+01:43:33.569 Move - Above MaxStep                OK       Movement above MaxStep was not permitted. (Actually moved to 50000)
+01:43:33.571                                              
+01:43:33.571 Disconnect from device                       
+01:43:34.077 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+01:43:34.078                                              
+01:43:34.078 Conformance test has finished                
+01:43:34.078                                              
+01:43:34.078 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+01:43:34.078                                     
+01:43:34.078 Timing Summary                               See Help for further information.
+01:43:34.078 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+01:43:34.078 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+01:43:34.078 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+01:43:34.078 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+01:43:34.078                                              
+01:43:34.078 Connect                                      At 01:43:15.424 Connect                  0.002 seconds. ✓ (STANDARD)
+01:43:34.078 InterfaceVersion                             At 01:43:15.428 InterfaceVersion         0.000 seconds. ✓ (FAST)
+01:43:34.078 Connected                                    At 01:43:15.429 Connected                0.001 seconds. ✓ (FAST)
+01:43:34.078 Description                                  At 01:43:15.432 Description              0.003 seconds. ✓ (FAST)
+01:43:34.078 DriverInfo                                   At 01:43:15.433 DriverInfo               0.001 seconds. ✓ (FAST)
+01:43:34.078 DriverVersion                                At 01:43:15.434 DriverVersion            0.001 seconds. ✓ (FAST)
+01:43:34.078 Name                                         At 01:43:15.435 Name                     0.001 seconds. ✓ (FAST)
+01:43:34.078 SupportedActions                             At 01:43:15.439 SupportedActions         0.003 seconds. ✓ (FAST)
+01:43:34.078 DeviceState                                  At 01:43:15.444 DeviceState              0.005 seconds. ✓ (FAST)
+01:43:34.078 Absolute                                     At 01:43:15.448 Absolute                 0.001 seconds. ✓ (FAST)
+01:43:34.078 IsMoving                                     At 01:43:15.449 IsMoving                 0.001 seconds. ✓ (FAST)
+01:43:34.078 MaxStep                                      At 01:43:15.451 MaxStep                  0.002 seconds. ✓ (FAST)
+01:43:34.078 MaxIncrement                                 At 01:43:15.452 MaxIncrement             0.001 seconds. ✓ (FAST)
+01:43:34.078 Position                                     At 01:43:15.453 Position                 0.001 seconds. ✓ (FAST)
+01:43:34.078 TempCompAvailable                            At 01:43:15.456 TempCompAvailable        0.000 seconds. ✓ (FAST)
+01:43:34.078 TempComp Read                                At 01:43:15.457 TempComp Read            0.000 seconds. ✓ (FAST)
+01:43:34.078 TempComp Write                               At 01:43:15.458 TempComp Write           0.001 seconds. ✓ (STANDARD)
+01:43:34.078 Temperature                                  At 01:43:15.462 Temperature              0.001 seconds. ✓ (FAST)
+01:43:34.078 Halt                                         At 01:43:15.463 Halt                     0.001 seconds. ✓ (STANDARD)
+01:43:34.079 Move to 30000                                At 01:43:15.466 Move to 30000            0.001 seconds. ✓ (STANDARD)
+01:43:34.079 Move to 30000                                At 01:43:19.490 Move to 30000            0.001 seconds. ✓ (STANDARD)
+01:43:34.079 Move to 0                                    At 01:43:23.515 Move to 0                0.002 seconds. ✓ (STANDARD)
+01:43:34.079 Move to -10                                  At 01:43:25.526 Move to -10              0.002 seconds. ✓ (STANDARD)
+01:43:34.079 Move to 25000                                At 01:43:27.536 Move to 25000            0.001 seconds. ✓ (STANDARD)
+01:43:34.079 Move to 50000                                At 01:43:29.548 Move to 50000            0.001 seconds. ✓ (STANDARD)
+01:43:34.079 Move to 50010                                At 01:43:31.560 Move to 50010            0.002 seconds. ✓ (STANDARD)
+01:43:34.079 Disconnect                                   At 01:43:33.572 Disconnect               0.001 seconds. ✓ (STANDARD)
+01:43:34.079                                              
+01:43:34.079 Congratulations, all members returned within their target response times!!          

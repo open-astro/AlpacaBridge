@@ -185,3 +185,71 @@ TEST_CASE("Toupcam C API - the camera lister lists every camera by displayname a
     CHECK(held.streaming);
     sdk.stop(cam.h);
 }
+
+// --- Mutation survivors (#2959) ---
+
+// Falsified by: toupcam_family_sdk.h:451/:452 get_size(), :458/:459 get_final_size() or :467/:468 get_raw_format()
+// pre-setting an out-parameter to 1 instead of 0 (a refused read leaves 1 where the caller expects 0).
+TEST_CASE("Toupcam C API - a refused frame size or raw format read leaves its outputs at 0",
+          "[touptek][touptek-c-api]") {
+    fake::reset();
+    cases::add_unit("Cam", "id-cam", TOUPCAM_FLAG_MONO);
+    ToupTekSDK& sdk = ToupTekSDKWrapper::instance();
+    cases::Held cam(sdk, "id-cam");
+    fake::lib().script("get_Size", {fake::kE_NOTIMPL});
+    fake::lib().script("get_FinalSize", {fake::kE_NOTIMPL});
+    fake::lib().script("get_RawFormat", {fake::kE_NOTIMPL});
+
+    int w = 99;
+    int h = 99;
+    CHECK_THROWS_AS(sdk.get_size(cam.h, w, h), alpacacore::AlpacaException);
+    CHECK(w == 0);
+    CHECK(h == 0);
+    w = 99;
+    h = 99;
+    CHECK_THROWS_AS(sdk.get_final_size(cam.h, w, h), alpacacore::AlpacaException);
+    CHECK(w == 0);
+    CHECK(h == 0);
+    unsigned four_cc = 99;
+    unsigned bits = 99;
+    CHECK_THROWS_AS(sdk.get_raw_format(cam.h, four_cc, bits), alpacacore::AlpacaException);
+    CHECK(four_cc == 0);
+    CHECK(bits == 0);
+}
+
+// Falsified by: toupcam_family_sdk.h:725 or :782 starting the enumeration loop at 1 (a focuser or wheel at the first
+// SDK slot is not listed), or :732 / :789 `index++` becomes `index--` (the second focuser or wheel gets index -1).
+TEST_CASE("Toupcam C API - focusers and wheels are numbered from 0 in listing order from the first SDK slot",
+          "[touptek][touptek-c-api]") {
+    fake::reset();
+    cases::add_unit("Focuser A", "id-aaf-a", TOUPCAM_FLAG_AUTOFOCUSER);
+    cases::add_unit("Focuser B", "id-aaf-b", TOUPCAM_FLAG_AUTOFOCUSER);
+    ToupTekSDK& sdk = ToupTekSDKWrapper::instance();
+    const auto focusers = sdk.enumerate_focusers();
+    REQUIRE(focusers.size() == 2);
+    CHECK(focusers[0].id == "id-aaf-a");
+    CHECK(focusers[0].index == 0);
+    CHECK(focusers[1].id == "id-aaf-b");
+    CHECK(focusers[1].index == 1);
+
+    fake::reset();
+    cases::add_unit("Wheel A", "id-afw-a", TOUPCAM_FLAG_FILTERWHEEL);
+    cases::add_unit("Wheel B", "id-afw-b", TOUPCAM_FLAG_FILTERWHEEL);
+    const auto wheels = sdk.enumerate_filter_wheels();
+    REQUIRE(wheels.size() == 2);
+    CHECK(wheels[0].id == "id-afw-a");
+    CHECK(wheels[0].index == 0);
+    CHECK(wheels[1].id == "id-afw-b");
+    CHECK(wheels[1].index == 1);
+}
+
+// Falsified by: toupcam_family_sdk.h:842 `value < 0` becomes `<=` (a wheel at slot 0 reads -1, moving).
+TEST_CASE("Toupcam C API - a filter wheel at slot 0 reads position 0", "[touptek][touptek-c-api]") {
+    fake::reset();
+    auto& unit = cases::add_unit("Wheel", "id-afw", TOUPCAM_FLAG_FILTERWHEEL);
+    unit.options[TOUPCAM_OPTION_FILTERWHEEL_POSITION] = 0;
+    ToupTekSDK& sdk = ToupTekSDKWrapper::instance();
+    const HToupcam h = sdk.open_filter_wheel_by_id("id-afw");
+    CHECK(sdk.get_filter_wheel_position(h) == 0);
+    sdk.close_filter_wheel(h);
+}

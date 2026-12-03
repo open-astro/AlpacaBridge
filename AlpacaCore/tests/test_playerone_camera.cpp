@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "camera_percent_cooler_checks.h"
+#include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_playerone_sdk.h"
@@ -2603,7 +2604,8 @@ TEST_CASE("Player One Camera Driver - PulseGuide refuses a camera without ST4, a
           "[playerone][camera][unit]") {
     FakePlayerOneSDK sdk;
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
-    driver->set_connected(true);
+    alpacacore::test::check_portless_camera_pulse_guide(*driver);
+    CHECK_FALSE(sdk.last_pulse_direction().has_value());
     CHECK(message_of([&] { driver->pulse_guide(0, 100); }) == "Pulse guide not supported");
     driver->set_connected(false);
 

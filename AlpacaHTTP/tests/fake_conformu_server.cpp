@@ -150,6 +150,12 @@ const std::vector<ConformuHost> kHosts = {
      "FakeSynScanHandset (simulated SynScan hand controller over loopback TCP, motion from FakeMountMotionModel)",
      [] { return cu::synscan_mount().server.ok(); }, driver_of(cu::make_synscan_telescope)},
 #endif
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+    {"remotealpaca", "focuser", "fake_http_client.h", alpacacore::DeviceType::Focuser, "remotealpaca-fake",
+     "Remote Alpaca Focuser (fake upstream, test only)", "ALPACACORE_ENABLE_REMOTEALPACA",
+     "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca Focuser device, in process)",
+     [] { return true; }, driver_of(cu::make_remotealpaca_focuser)},
+#endif
 #ifdef FAKE_CONFORMU_ZWO
     {"zwo", "telescope", "fake_mount_server.h", alpacacore::DeviceType::Telescope, "zwo-fake",
      "ZWO AM mount (fake, test only)", "ALPACACORE_ENABLE_ZWO",
