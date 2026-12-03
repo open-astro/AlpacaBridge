@@ -79,8 +79,8 @@ public:
     // Reverse false. A move runs until finish_move() (or a Halt) ends it, so a test sees IsMoving true on the upstream
     // for as long as it needs.
     // FilterWheel: a FilterWheel 3 upstream (Platform 7) named "Alpaca Simulator Filter Wheel" with four slots, Red,
-    // Green, Blue and Clear, offsets 100, 200, 300 and 0, at slot 0. A Position write starts a move that reads -1 until
-    // finish_wheel_move() ends it at the written slot, so a test sees the upstream moving for as long as it needs.
+    // Green, Blue and Clear, offsets 100, 200, 300 and 0, at slot 0. A Position write reads back -1 while moving.
+    // With a clock, the first request after the deadline completes the move. Otherwise, finish_wheel_move() ends it.
     // Switch: a Switch 3 upstream (Platform 7) named "Alpaca Simulator Switch" with three switches: 0 "Power" (0 to 1,
     // on), 1 "Dew Heater" (0 to 100 in steps of 1, at 40, asynchronous) and 2 "Sensor" (0 to 10 in steps of 0.5, at
     // 2.5, read-only). An asynchronous write leaves StateChangeComplete false until finish_async() applies it.
@@ -110,7 +110,9 @@ public:
     // finish_cover() (or a HaltCover, which leaves the cover Unknown), CalibratorOn and CalibratorOff until
     // finish_calibrator(), so a test sees CoverMoving and CalibratorChanging true on the upstream for as long as it
     // needs.
-    explicit AlpacaUpstreamScript(Kind kind = Kind::ObservingConditions) : kind_(kind) {
+    explicit AlpacaUpstreamScript(Kind kind = Kind::ObservingConditions, util::TaskClock* wheel_clock = nullptr)
+        : wheel_clock_(wheel_clock), kind_(kind) {
+        wheel_completion_.set_clock(wheel_clock_);
         set("connecting", "false");
         if (kind == Kind::Telescope) {
             telescope_ = true;
@@ -413,10 +415,16 @@ public:
     // A FilterWheel: ends the running move at its slot (Position is the written slot, no longer -1).
     void finish_wheel_move() {
         std::lock_guard<std::mutex> lock(mutex_);
+        finish_wheel_move_locked();
+    }
+
+private:
+    void finish_wheel_move_locked() {
         if (!wheel_target_.empty()) replies_[{"position", ""}] = {wheel_target_, 0, {}};
         wheel_target_.clear();
     }
 
+public:
     // A FilterWheel: the Position of the last Position PUT, as sent ("" before any).
     std::string last_position_put() const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -502,6 +510,9 @@ public:
                 finish_focuser_locked();
             }
             ++calls_[member];
+            if (wheel_clock_ && !wheel_target_.empty() && wheel_completion_.ready()) {
+                finish_wheel_move_locked();
+            }
             if (request.method == "GET" && member == "imagearray" && camera_) {
                 return image_locked(request.accept == "application/imagebytes" && !image_json_, transaction);
             }
@@ -592,8 +603,9 @@ private:
             // The offset moves; MechanicalPosition stays.
             set_rotator_locked(wrap(std::stod(decode(field(params, "Position")))), mechanical_);
         } else if (member == "position") {
-            // The wheel turns until finish_wheel_move(), reading -1 meanwhile (IFilterWheelV3).
+            // Position reads -1 until the clock deadline or the manual completion (IFilterWheelV3).
             wheel_target_ = last_position_put_ = decode(field(params, "Position"));
+            wheel_completion_.start(std::chrono::milliseconds(250));
             replies_[{"position", ""}] = {"-1", 0, {}};
         } else if (member == "slewtoazimuth" || member == "slewtoaltitude" || member == "findhome" ||
                    member == "park") {
@@ -1126,6 +1138,8 @@ private:
     std::optional<double> rotator_target_;
     std::string last_move_;
     std::map<std::string, double> pending_async_;  // a Switch's running asynchronous writes, by Id
+    util::TaskClock* wheel_clock_;
+    FakeTimedCompletion wheel_completion_;
     std::string wheel_target_;                     // a FilterWheel's running move; empty while none runs
     std::string last_position_put_;
     // A Telescope's motion, axes, park, targets and the PUTs it took.
