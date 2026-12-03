@@ -1,35 +1,35 @@
 FAKE REPORT: ConformU against FakeCelestronAuxTcpAdapter (simulated AUX motor controllers over loopback TCP), not hardware. Not hardware validation.
-05:17:05.206 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
-05:17:05.206                                              
-05:17:05.206 Operating system is Armbian 26.8.3 trixie, Processor is ARM 64bit, Application is 64bit.          
-05:17:05.206                                              
-05:17:05.206 Alpaca device:  (127.0.0.1:19080 Telescope/0)          
-05:17:05.206                                              
+05:17:05.206 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42
+05:17:05.206
+05:17:05.206 Operating system is Armbian 26.8.3 trixie, Processor is ARM 64bit, Application is 64bit.
+05:17:05.206
+05:17:05.206 Alpaca device:  (127.0.0.1:19080 Telescope/0)
+05:17:05.206
 05:17:05.207 CreateDevice                        INFO     Creating Alpaca device: Access service: Http, IP address: 127.0.0.1, IP Port: 19080, Alpaca device number: 0 (Not accepting user generated SSL certificates)
 05:17:05.217 CreateDevice                        INFO     Alpaca device created OK
 05:17:05.217 CreateDevice                        INFO     Successfully created driver
 05:17:06.300 CreateDevice                        OK       Found a valid interface version: 4
 05:17:06.300 CreateDevice                        OK       Driver instance created successfully
-05:17:06.300                                              
-05:17:06.300 Connect to device                            
+05:17:06.300
+05:17:06.300 Connect to device
 05:17:06.336 Connected                           OK       Connected to device successfully using Connected = True
 05:17:06.840 Connected                           OK       Disconnected from device successfully using Connected = False
 05:17:06.844 Connect                             OK       Connected to device successfully using Connect()
-05:17:06.844                                              
-05:17:06.846 Common Driver Methods                        
+05:17:06.844
+05:17:06.846 Common Driver Methods
 05:17:06.846 InterfaceVersion                    OK       4
 05:17:06.847 Connected                           OK       True
 05:17:06.850 Description                         OK       Celestron CGX/CGX-L mount over SkyPortal WiFi (TCP); lost replies recovered: 0
 05:17:06.851 DriverInfo                          OK       AlpacaCore Celestron CGX AUX Driver
 05:17:06.852 DriverVersion                       OK       5.0.2
 05:17:06.852 Name                                OK       Celestron CGX/CGX-L
-05:17:06.852                                              
+05:17:06.852
 05:17:06.855 SupportedActions                    OK       Found action: findhomeissensorsearch
 05:17:06.866 SupportedActions                    OK       Found action: motionsafety
 05:17:06.866 SupportedActions                    OK       Found action: moveaxislease
-05:17:06.866                                              
+05:17:06.866
 05:17:06.866 Action                              INFO     Conform cannot test the Action method
-05:17:06.866                                              
+05:17:06.866
 05:17:06.874 DeviceState                         OK       Received 13 operational state properties.
 05:17:06.874 DeviceState                         OK         Altitude = 33.856784000000005
 05:17:06.874 DeviceState                         OK         AtHome = True
@@ -45,8 +45,8 @@ FAKE REPORT: ConformU against FakeCelestronAuxTcpAdapter (simulated AUX motor co
 05:17:06.875 DeviceState                         OK         UTCDate = 12/3/2026 5:17:06 AM
 05:17:06.875 DeviceState                         OK         TimeStamp = 12/3/2026 5:17:06 AM
 05:17:06.878 DeviceState                         OK       Found all expected operational properties
-05:17:06.878                                              
-05:17:06.878 Can Properties                               
+05:17:06.878
+05:17:06.878 Can Properties
 05:17:06.879 CanFindHome                         OK       True
 05:17:06.880 CanPark                             OK       True
 05:17:06.881 CanPulseGuide                       OK       True
@@ -63,15 +63,15 @@ FAKE REPORT: ConformU against FakeCelestronAuxTcpAdapter (simulated AUX motor co
 05:17:06.889 CanSync                             OK       True
 05:17:06.889 CanSyncAltAz                        OK       False
 05:17:06.890 CanUnPark                           OK       True
-05:17:06.890                                              
-05:17:06.890 Pre-run Checks                               
+05:17:06.890
+05:17:06.890 Pre-run Checks
 05:17:06.891 Mount Safety                        INFO     Scope is not parked, continuing testing
 05:17:06.898 Mount Safety                        INFO     Scope tracking has been enabled
 05:17:06.898 TimeCheck                           INFO     PC Time Zone:  (UTC) Coordinated Universal Time offset: 0 hours.
 05:17:06.898 TimeCheck                           INFO     PC UTCDate:    03-Dec-2026 05:17:06.898
 05:17:06.905 TimeCheck                           INFO     Mount UTCDate: 03-Dec-2026 05:17:06.898
-05:17:06.905                                              
-05:17:06.905 Properties                                   
+05:17:06.905
+05:17:06.905 Properties
 05:17:06.922 AlignmentMode                       OK       GermanPolar
 05:17:06.925 Altitude                            OK       +33:51:24.4
 05:17:06.926 ApertureArea                        INFO     ApertureArea is 0.0
@@ -145,8 +145,8 @@ FAKE REPORT: ConformU against FakeCelestronAuxTcpAdapter (simulated AUX motor co
 05:17:09.082 TrackingRate Write                  OK       Invalid Value exception generated as expected when TrackingRate is set to an invalid value (-1)
 05:17:09.107 UTCDate Read                        OK       03-Dec-2026 05:17:09.106
 05:17:09.109 UTCDate Write                       OK       Optional member returned a NotImplementedException error.
-05:17:09.109                                              
-05:17:09.109 Methods                                      
+05:17:09.109
+05:17:09.109 Methods
 05:17:09.111 CanMoveAxis:Primary                 OK       CanMoveAxis:Primary False
 05:17:09.112 CanMoveAxis:Secondary               OK       CanMoveAxis:Secondary False
 05:17:09.112 CanMoveAxis:Tertiary                OK       CanMoveAxis:Tertiary False
@@ -208,8 +208,8 @@ FAKE REPORT: ConformU against FakeCelestronAuxTcpAdapter (simulated AUX motor co
 05:20:15.053 SyncToCoordinates                   OK       Slewed to start position OK within tolerance: ±10 arc seconds. Actual DEC: -16:55:42.2, Target DEC: -16:55:42.2
 05:20:15.161 SyncToCoordinates                   OK       Synced to sync position OK within tolerance: ±10 arc seconds. Actual RA: +17:09:16.12, Target RA: +17:09:16.08
 05:20:15.161 SyncToCoordinates                   OK       Synced to sync position OK within tolerance: ±10 arc seconds. Actual DEC: -17:55:42.2, Target DEC: -17:55:42.2
-05:20:15.162 SyncToCoordinates                   OK       The TargetRightAscension property +17:09:16.08 matches the expected RA OK. 
-05:20:15.163 SyncToCoordinates                   OK       The TargetDeclination property -17:55:42.2 matches the expected Declination OK. 
+05:20:15.162 SyncToCoordinates                   OK       The TargetRightAscension property +17:09:16.08 matches the expected RA OK.
+05:20:15.163 SyncToCoordinates                   OK       The TargetDeclination property -17:55:42.2 matches the expected Declination OK.
 05:20:20.169 SyncToCoordinates                   OK       Slewed back to start position OK within tolerance: ±10 arc seconds. Actual RA: +17:13:16.10, Target RA: +17:13:16.08
 05:20:20.169 SyncToCoordinates                   OK       Slewed back to start position OK within tolerance: ±10 arc seconds. Actual DEC: -16:55:42.2, Target DEC: -16:55:42.2
 05:20:20.276 SyncToCoordinates                   OK       Synced to reversed sync position OK within tolerance: ±10 arc seconds. Actual RA: +17:17:16.12, Target RA: +17:17:16.08
@@ -253,8 +253,8 @@ FAKE REPORT: ConformU against FakeCelestronAuxTcpAdapter (simulated AUX motor co
 05:20:54.101 SyncToTarget (Bad H)                OK       Telescope.TargetRA correctly rejected bad RA coordinate: +25:00:00.00
 05:20:54.102 SyncToTarget (Bad H)                OK       Telescope.TargetDeclination correctly rejected bad Dec coordinate: +100:00:00.0
 05:20:54.107 SyncToAltAz                         OK       CanSyncAltAz is False and a NotImplementedException error was generated as expected
-05:20:54.107                                              
-05:20:54.107 SideOfPier Model Tests                       
+05:20:54.107
+05:20:54.107 SideOfPier Model Tests
 05:20:54.110 SideOfPier Write                    OK       CanSideOfPier Write is False and a NotImplementedException error was generated as expected
 05:22:49.209 SideofPier                          OK       Reports the pointing state of the mount as expected
 05:22:49.209 SideofPier                          INFO     Reported SideofPier at HA -9, +9: WE
@@ -266,23 +266,23 @@ FAKE REPORT: ConformU against FakeCelestronAuxTcpAdapter (simulated AUX motor co
 05:22:49.209 DestinationSideofPier               OK       pierEast is returned when the mount will observe at an hour angle between 0.0 and +6.0
 05:22:49.209 DestinationSideofPier               INFO     Reported DesintationSideofPier at HA -9, +9: WE
 05:22:49.209 DestinationSideofPier               INFO     Reported DesintationSideofPier at HA -3, +3: WE
-05:22:49.211                                              
-05:22:49.211 Post-run Checks                              
+05:22:49.211
+05:22:49.211 Post-run Checks
 05:22:49.214 Mount Safety                        OK       Tracking stopped to protect your mount.
-05:22:49.214                                              
-05:22:49.214 Disconnect from device                       
+05:22:49.214
+05:22:49.214 Disconnect from device
 05:22:49.216 Disconnect                          OK       Disconnected from device successfully using Disconnect()
-05:22:49.216                                              
-05:22:49.216 Conformance test has finished                
-05:22:49.216                                              
-05:22:49.216 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
-05:22:49.216                                     
+05:22:49.216
+05:22:49.216 Conformance test has finished
+05:22:49.216
+05:22:49.216 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!
+05:22:49.216
 05:22:49.216 Timing Summary                               See Help for further information.
 05:22:49.216 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
 05:22:49.216 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
 05:22:49.216 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
 05:22:49.216 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
-05:22:49.216                                              
+05:22:49.216
 05:22:49.216 Connect                                      At 05:17:06.842 Connect                                    0.001 seconds. ✓ (STANDARD)
 05:22:49.217 InterfaceVersion                             At 05:17:06.846 InterfaceVersion                           0.000 seconds. ✓ (FAST)
 05:22:49.217 Connected                                    At 05:17:06.847 Connected                                  0.001 seconds. ✓ (FAST)
@@ -380,5 +380,5 @@ FAKE REPORT: ConformU against FakeCelestronAuxTcpAdapter (simulated AUX motor co
 05:22:49.218 DestinatitonSideOfPier                       At 05:21:55.189 DestinatitonSideOfPier                     0.000 seconds. ✓ (FAST)
 05:22:49.218 DestinatitonSideOfPier                       At 05:22:33.703 DestinatitonSideOfPier                     0.001 seconds. ✓ (FAST)
 05:22:49.218 Disconnect                                   At 05:22:49.215 Disconnect                                 0.001 seconds. ✓ (STANDARD)
-05:22:49.219                                              
-05:22:49.219 Congratulations, all members returned within their target response times!!          
+05:22:49.219
+05:22:49.219 Congratulations, all members returned within their target response times!!
