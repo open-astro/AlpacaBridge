@@ -20,6 +20,7 @@
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_switch_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
@@ -742,4 +743,414 @@ TEST_CASE("Remote Alpaca Switch Driver - a poll slower than its period logs one 
     rig.poll();
     CHECK(warns.count() == 2);
     rig.upstream.set_call_hook({});
+}
+
+// ---- #2959: the mutants a Mull run left alive ----
+
+// Falsified by: remotealpaca_switch_driver.cpp:82 `switches->size()` replaced by 42 (a write to a switch at id 42 or
+// above, up to kMaxProxiedSwitches, is not written through).
+TEST_CASE("Remote Alpaca Switch Driver - a write to a switch above id 41 is written through",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set("maxswitch", std::to_string(remote::kMaxProxiedSwitches));
+    for (int id = 0; id < remote::kMaxProxiedSwitches; ++id) {
+        rig.upstream.set_switch(id, "Port", 0.0, 1.0, 1.0, true, false, 1.0);
+    }
+    rig.connect();
+    auto& s = *rig.driver;
+    REQUIRE(s.get_switch(50));
+    s.set_switch(50, false);
+    CHECK_FALSE(s.get_switch(50));
+    CHECK(s.get_switch_value(50) == 0.0);
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:107 `>` replaced by `>=` (a range of one value is a two-state switch).
+TEST_CASE("Remote Alpaca Switch Driver - a switch whose range is one value is not two-state",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set_switch(0, "Port", 1.0, 1.0, 0.0, true, false, 1.0);  // the script answers GetSwitch false
+    rig.connect();
+    CHECK_FALSE(rig.driver->get_switch(0));
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:108 `max - min` replaced by `max + min` (the step test holds only for a
+// minimum of 0).
+TEST_CASE("Remote Alpaca Switch Driver - a two-state switch with a nonzero minimum derives GetSwitch",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set_switch(0, "Port", 1.0, 2.0, 1.0, true, false, 1.0);
+    rig.upstream.set_for("getswitch", "0", "true");  // not asked: the value is at the minimum
+    rig.connect();
+    const int asked = rig.upstream.calls("getswitch");
+    rig.poll();
+    CHECK_FALSE(rig.driver->get_switch(0));
+    CHECK(rig.upstream.calls("getswitch") == asked + 2);  // switches 1 and 2 only
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:124 each of the three reads of the range and the step forced present
+// (:10 min, :26 max, :42 step) and `step > 0` as `step >= 0` (:74): a value the switch cannot snap is written through
+// as sent.
+TEST_CASE("Remote Alpaca Switch Driver - SetSwitchValue writes the value as sent when the range or the step is unknown",
+          "[remotealpaca][switch][unit]") {
+    for (const char* member : {"minswitchvalue", "maxswitchvalue", "switchstep"}) {
+        DYNAMIC_SECTION(member) {
+            Rig rig;
+            rig.upstream.set_error_for(member, "1", 0x400, "not implemented");
+            rig.connect();
+            rig.driver->set_switch_value(1, 40.4);
+            CHECK(rig.driver->get_switch_value(1) == 40.4);
+        }
+    }
+    SECTION("a step of zero") {
+        Rig rig;
+        rig.upstream.set_switch(1, "Dew Heater", 0.0, 100.0, 0.0, true, true, 40.0);
+        rig.connect();
+        rig.driver->set_switch_value(1, 40.4);
+        CHECK(rig.driver->get_switch_value(1) == 40.4);
+    }
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:127 `value - min` replaced by `value + min` (a snap from a nonzero
+// minimum).
+TEST_CASE("Remote Alpaca Switch Driver - SetSwitchValue snaps from a nonzero minimum", "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set_switch(1, "Heater", 10.0, 50.0, 10.0, true, true, 20.0);
+    rig.connect();
+    rig.driver->set_switch_value(1, 24.0);
+    CHECK(rig.driver->get_switch_value(1) == 20.0);
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:234 (:16 the getter, :52 the lambda) MinSwitchValue read as 0.
+TEST_CASE("Remote Alpaca Switch Driver - MinSwitchValue is the upstream's", "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set_switch(2, "Sensor", -5.0, 10.0, 0.5, false, false, 2.5);
+    rig.connect();
+    CHECK(rig.driver->get_min_switch_value(2) == -5.0);
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:181 link_lost() forced false (a getter that latches the loss while the
+// poll is paused reads Connected true until on_lost() runs).
+TEST_CASE("Remote Alpaca Switch Driver - a loss a getter latched reads Connected false at once",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& s = *rig.driver;
+    remote::set_poll_paused_for_testing(s, true);
+    rig.poll(alpacacore::util::kLinkStalenessBound - std::chrono::seconds(1));
+    rig.poll(std::chrono::seconds(1));
+    require_alpaca_error([&] { (void)s.get_switch(0); }, AlpacaError::NotConnected);
+    CHECK_FALSE(s.get_connected());
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:193 the connected flag read as false (:66 zr: a Disconnect of a live
+// link waits for the queued connect task) or as true (:66 nz: a Disconnect of a lost link tears the proxy down and
+// clears the loss text).
+TEST_CASE("Remote Alpaca Switch Driver - a Disconnect while a connect task is queued", "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& s = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a live link is torn down at once") {
+        s.connect();
+        REQUIRE(held.wait_entered());
+        s.set_connected(false);
+        const bool connected_on_return = s.get_connected();
+        const int disconnects_on_return = rig.upstream.calls("disconnect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !s.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(disconnects_on_return == 1);
+        CHECK_FALSE(s.get_connected());
+        CHECK(rig.upstream.calls("connect") == 1);  // the queued connect consumed the Disconnect and stayed down
+    }
+    SECTION("a lost link keeps the reason it was lost") {
+        rig.http.refuse_next(1);
+        require_alpaca_error([&] { s.set_switch(0, false); }, AlpacaError::NotConnected);
+        REQUIRE_FALSE(s.get_link_fault().empty());
+        s.connect();
+        REQUIRE(held.wait_entered());
+        s.set_connected(false);
+        const std::string fault_on_return = s.get_link_fault();
+        const int disconnects_on_return = rig.upstream.calls("disconnect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !s.get_connecting(); }, kRendezvous));
+        CHECK(fault_on_return.find("connection refused") != std::string::npos);
+        CHECK(disconnects_on_return == 0);
+    }
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:196 the connected flag read as true (a real Connect never consumes the
+// Disconnect recorded against the queued connect task, and connects).
+TEST_CASE("Remote Alpaca Switch Driver - a Connect consumes the Disconnect recorded against a queued connect",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    auto& s = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    s.connect();
+    REQUIRE(held.wait_entered());
+    s.set_connected(false);  // nothing to tear down: recorded against the queued connect
+    s.set_connected(true);   // the newer Disconnect wins: this Connect is consumed
+    const bool connected_on_return = s.get_connected();
+    const int connects_on_return = rig.upstream.calls("connect");
+    held.release();
+    CHECK(alpacacore::test::wait_until([&] { return !s.get_connecting(); }, kRendezvous));
+    CHECK_FALSE(connected_on_return);
+    CHECK(connects_on_return == 0);
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:276 the `if (end)` test of the write-through forced true (a SetSwitch to
+// a switch whose range end the Connect could not read writes an empty value over the polled one).
+TEST_CASE("Remote Alpaca Switch Driver - a SetSwitch to a switch whose range end is unreadable keeps the polled value",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set_error_for("maxswitchvalue", "1", 0x400, "not implemented");
+    rig.connect();
+    auto& s = *rig.driver;
+    s.set_switch(1, true);
+    CHECK(rig.upstream.calls("setswitch") == 1);
+    CHECK(s.get_switch(1));
+    CHECK(s.get_switch_value(1) == 40.0);  // the polled value: the write has no end to put there
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:298 the `if (i.min.value)` test forced true (the write-through compares
+// the value with a minimum that was never read), :412 `i.min.value` forced true and `i.max.value` forced true (the
+// range check compares the value with a bound that was never read). The values sit far outside any range, so the unread
+// bound a mutant reads cannot make the comparison pass.
+TEST_CASE(
+    "Remote Alpaca Switch Driver - a SetSwitchValue to a switch with an unreadable minimum or maximum is forwarded",
+    "[remotealpaca][switch][unit]") {
+    Rig rig;
+    SECTION("the minimum") {
+        rig.upstream.set_error_for("minswitchvalue", "1", 0x400, "not implemented");
+        rig.connect();
+        auto& s = *rig.driver;
+        REQUIRE(s.get_switch(1));
+        REQUIRE_NOTHROW(s.set_switch_value(1, -1e30));
+        CHECK(rig.upstream.calls("setswitchvalue") == 1);
+        CHECK(s.get_switch(1));  // GetSwitch is the poll's: there is no minimum to compare the value with
+        CHECK(s.get_switch_value(1) == -1e30);
+    }
+    SECTION("the maximum") {
+        rig.upstream.set_error_for("maxswitchvalue", "1", 0x400, "not implemented");
+        rig.connect();
+        auto& s = *rig.driver;
+        REQUIRE_NOTHROW(s.set_switch_value(1, 1e30));
+        CHECK(rig.upstream.calls("setswitchvalue") == 1);
+        CHECK(s.get_switch_value(1) == 1e30);
+    }
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:412 the `value` test forced true (a write with no value is range-checked
+// against a value that was never given; the range here is far from any value the unset one can hold).
+TEST_CASE("Remote Alpaca Switch Driver - a write with no value is not checked against the range",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set_switch(0, "Port", 1e30, 2e30, 1e30, true, false, 1e30);
+    rig.connect();
+    auto& s = *rig.driver;
+    REQUIRE_NOTHROW(s.set_switch(0, true));
+    CHECK(rig.upstream.calls("setswitch") == 1);
+    REQUIRE_NOTHROW(s.set_switch_name(0, "Renamed"));
+    CHECK(rig.upstream.calls("setswitchname") == 1);
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:341 `limits_.switches.size()` replaced by 42 (a rename of a switch above
+// id 41 is not written through).
+TEST_CASE("Remote Alpaca Switch Driver - a rename of a switch above id 41 is written through",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set("maxswitch", std::to_string(remote::kMaxProxiedSwitches));
+    for (int id = 0; id < remote::kMaxProxiedSwitches; ++id) {
+        rig.upstream.set_switch(id, "Port", 0.0, 1.0, 1.0, true, false, 1.0);
+    }
+    rig.connect();
+    auto& s = *rig.driver;
+    for (const int id : {41, 42, remote::kMaxProxiedSwitches - 1}) {
+        s.set_switch_name(id, "Renamed " + std::to_string(id));
+        CHECK(s.get_switch_name(id) == "Renamed " + std::to_string(id));
+    }
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:373 check_static_id removed from check_value_static (a negative id with
+// a non-finite value reports the value, not the id) and :408 check_static_id removed from writable_info (a negative id
+// on a driver that was never connected is NotConnected).
+TEST_CASE("Remote Alpaca Switch Driver - a negative id is refused by every write before anything else",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    auto& s = *rig.driver;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    SECTION("the id is named before the value") {
+        CHECK(alpaca_error_message([&] { s.set_switch_value(-1, nan); }, AlpacaError::InvalidValue)
+                  .find("Switch id -1") != std::string::npos);
+        CHECK(
+            alpaca_error_message([&] { s.set_async_value(-1, nan); }, AlpacaError::InvalidValue).find("Switch id -1") !=
+            std::string::npos);
+    }
+    SECTION("the id is checked before the connection") {
+        require_alpaca_error([&] { s.set_switch(-1, true); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { s.set_async(-1, true); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { s.set_switch_name(-1, "x"); }, AlpacaError::InvalidValue);
+        CHECK(rig.http.calls() == 0);
+    }
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:510 `count < 0` replaced by `count <= 0` (an upstream with no switches
+// fails the Connect).
+TEST_CASE("Remote Alpaca Switch Driver - an upstream with no switches connects and serves none",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set("maxswitch", "0");
+    rig.connect();
+    CHECK(rig.driver->get_max_switch() == 0);
+    require_alpaca_error([&] { (void)rig.driver->get_switch(0); }, AlpacaError::InvalidValue);
+}
+
+// Falsified by: remotealpaca_switch_driver.cpp:443 started_through's `polls_complete()` forced true (an asynchronous
+// write to a switch whose CanAsync the Connect read false writes through, and so drops the poll in flight with its
+// fresh frame). The upstream answers CanAsync true by the time of the write, so it takes the write.
+TEST_CASE(
+    "Remote Alpaca Switch Driver - an asynchronous write to a switch the poll does not measure keeps a poll in flight",
+    "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& s = *rig.driver;
+    rig.upstream.set_for("canasync", "0", "true");
+    rig.upstream.set_for("getswitchvalue", "0", "0.5");
+    alpacacore::test::Latch put_held;
+    std::atomic<bool> armed{false};
+    std::atomic<bool> slowed{false};
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        const bool get = request.method == "GET";
+        if (!get && request.url.find("/setasyncvalue") != std::string::npos) {
+            put_held.block();
+        } else if (get && armed.load() && request.url.find("/getswitchvalue?") != std::string::npos &&
+                   !slowed.exchange(true)) {
+            // The poll's first call: the write finishes its write-through while the poll is in flight.
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return rig.upstream.answer(request);
+    });
+    std::thread writer([&] { s.set_async_value(0, 0.25); });
+    const bool held = put_held.wait_entered();
+    const auto base = rig.clock.now_calls();
+    armed = true;
+    rig.clock.advance(std::chrono::seconds(1));
+    // The poll took its token and waits for the PUT's call to end.
+    const bool polling = rig.clock.wait_for_now_calls(base + 1, kRendezvous);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    put_held.release();
+    writer.join();
+    CHECK(held);
+    CHECK(polling);
+    CHECK(rig.clock.wait_for_woken_settled(kRendezvous));
+    CHECK(rig.upstream.calls("setasyncvalue") == 1);
+    CHECK(s.get_switch_value(0) == 0.5);  // the poll's frame was published
+}
+
+namespace {
+
+struct RaceOutcome {
+    bool inside = false;  // the write's body ran inside the Connect
+    std::string name;
+    int value_reads = 0;  // GetSwitchValue calls the reconnect made
+};
+
+// A write checked while connected, queued behind another command, whose body runs during the next Connect: after the
+// Connect read the switches' limits (its last CanAsync read) and before its first frame is published. The body wins the
+// client's call lock only between two of the Connect's calls, so `inside` says whether this attempt got there.
+RaceOutcome write_during_a_connect(bool rename) {
+    alpacacore::test::Latch first_held;
+    alpacacore::test::Latch waiting;
+    std::atomic<bool> a_held{false};
+    std::atomic<bool> armed{false};
+    std::atomic<bool> b_put{false};
+    std::atomic<bool> b_done{false};
+    std::atomic<bool> frame_seen{false};
+    std::atomic<bool> b_inside{false};
+    Rig rig;
+    const char* put = rename ? "/setswitchname" : "/setswitchvalue";
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        if (armed.load()) {
+            const bool get = request.method == "GET";
+            if (get && request.url.find("/canasync?") != std::string::npos &&
+                request.url.find("Id=2") != std::string::npos) {
+                waiting.release();  // the Connect's last read of the limits: the write queues its body
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            } else if (!get && request.url.find(put) != std::string::npos) {
+                b_put = true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the Connect stores its limits
+            } else if (get && request.url.find("/getswitchvalue?") != std::string::npos && b_put.load() &&
+                       !frame_seen.exchange(true)) {
+                // The first frame's first call: the write ends before the Connect publishes and reads Connected.
+                b_inside = alpacacore::test::wait_until([&] { return b_done.load(); }, kRendezvous);
+            }
+        }
+        return rig.upstream.answer(request);
+    });
+    rig.connect();
+    auto& s = *rig.driver;
+    remote::set_command_hook_for_testing(s, [&] {
+        if (!a_held.exchange(true)) first_held.block();
+    });
+    remote::set_command_waiting_hook_for_testing(s, [&] { waiting.block(); });
+    std::thread a([&] { s.set_switch(0, false); });  // holds the command order
+    REQUIRE(first_held.wait_entered());
+    std::thread b([&] {
+        try {
+            if (rename) {
+                s.set_switch_name(0, "New");
+            } else {
+                s.set_switch_value(0, 0.5);
+            }
+        } catch (const std::exception&) {  // the attempt is judged on what the Connect serves
+        }
+        b_done = true;
+    });
+    CHECK(waiting.wait_entered());  // checked while connected, waits for the order
+    first_held.release();
+    a.join();
+    s.set_connected(false);
+    const int reads = rig.upstream.calls("getswitchvalue");
+    armed = true;
+    s.set_connected(true);
+    b.join();
+    armed = false;
+    RaceOutcome outcome;
+    outcome.inside = b_inside.load();
+    outcome.name = s.get_switch_name(0);
+    outcome.value_reads = rig.upstream.calls("getswitchvalue") - reads;
+    return outcome;
+}
+
+}  // namespace
+
+// Falsified by: remotealpaca_switch_driver.cpp:340 set_switch_name's `get_connected()` replaced with true (a rename
+// whose caller passed its checks before a Disconnect overwrites the name the next Connect read) and :435
+// write_through's `get_connected()` replaced with true (such a write bumps the snapshot's epoch, drops the Connect's
+// first frame, and the Connect samples again).
+TEST_CASE("Remote Alpaca Switch Driver - a write checked before a Disconnect changes nothing of the next Connect",
+          "[remotealpaca][switch][unit]") {
+    for (const bool rename : {true, false}) {
+        INFO("write: " << (rename ? "a rename" : "a SetSwitchValue"));
+        bool inside = false;
+        for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
+            const RaceOutcome outcome = write_during_a_connect(rename);
+            if (!outcome.inside) continue;
+            inside = true;
+            if (rename) {
+                CHECK(outcome.name == "Power");  // the name the Connect read
+            } else {
+                CHECK(outcome.value_reads == 3);  // one frame of three switches
+            }
+        }
+        CHECK(inside);
+    }
 }

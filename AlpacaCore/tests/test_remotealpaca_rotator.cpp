@@ -21,6 +21,8 @@
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/http_client.h>
+#include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_rotator_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
@@ -30,6 +32,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -404,6 +407,36 @@ TEST_CASE("Remote Alpaca Rotator Driver - a Halt sent during a move reaches the 
     CHECK_FALSE(rig.driver->get_is_moving());
 }
 
+// Falsified by: upstream_proxy.h:333:9 (Disconnect no longer waits for a running command body, so it is forwarded to
+// the upstream before the body's PUT).
+TEST_CASE("Remote Alpaca Rotator Driver - a Disconnect waits for a running command body before it is forwarded",
+          "[remotealpaca][rotator][unit]") {
+    Rig rig;
+    rig.connect();
+    alpacacore::test::Latch halt_body;
+    remote::set_command_hook_for_testing(*rig.driver, [&] { halt_body.block(); });
+    std::thread halter([&] { rig.driver->halt(); });
+    REQUIRE(halt_body.wait_entered());
+    std::atomic<bool> returned{false};
+    std::thread disconnecter([&] {
+        rig.driver->set_connected(false);
+        returned.store(true);
+    });
+    const bool early = alpacacore::test::wait_until([&] { return returned.load(); }, std::chrono::milliseconds(200));
+    halt_body.release();
+    halter.join();
+    disconnecter.join();
+    CHECK_FALSE(early);
+    std::vector<std::string> puts;
+    for (const auto& request : rig.http.requests()) {
+        if (request.method != "PUT") continue;
+        puts.push_back(request.url.substr(request.url.rfind('/') + 1));
+    }
+    REQUIRE(puts.size() >= 2);
+    CHECK(puts[puts.size() - 2] == "halt");
+    CHECK(puts.back() == "disconnect");
+}
+
 TEST_CASE("Remote Alpaca Rotator Driver - Sync and Reverse are forwarded and written through",
           "[remotealpaca][rotator][unit]") {
     Rig rig;
@@ -562,4 +595,198 @@ TEST_CASE("Remote Alpaca Rotator Driver - Connect refuses an upstream that is th
     CHECK(text.find("is this server") != std::string::npos);
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.http.calls() == 0);
+}
+
+// Falsified by: remotealpaca_rotator_driver.cpp:119 get_connected() with the loss test replaced by false (a loss a
+// getter latched while the poll is parked still reads connected, and the next Connect returns early without relinking).
+TEST_CASE("Remote Alpaca Rotator Driver - a loss a getter latched reads Connected false at once",
+          "[remotealpaca][rotator][unit]") {
+    Rig rig;
+    rig.connect();
+    remote::set_poll_paused_for_testing(*rig.driver, true);
+    rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)rig.driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver->get_connected());
+    remote::set_poll_paused_for_testing(*rig.driver, false);
+    rig.connect();
+    CHECK(rig.upstream.calls("connect") == 2);
+}
+
+// Falsified by: remotealpaca_rotator_driver.cpp:131 the connected flag read as false (a Disconnect of a live link waits
+// for the queued connect task) or as true (a Disconnect of a lost link tears the proxy down and clears the loss text).
+TEST_CASE("Remote Alpaca Rotator Driver - a Disconnect while a connect task is queued",
+          "[remotealpaca][rotator][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& r = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a live link is torn down at once") {
+        r.connect();
+        REQUIRE(held.wait_entered());
+        r.set_connected(false);
+        const bool connected_on_return = r.get_connected();
+        const int disconnects_on_return = rig.upstream.calls("disconnect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !r.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(disconnects_on_return == 1);
+        CHECK_FALSE(r.get_connected());
+    }
+    SECTION("a lost link keeps the reason it was lost") {
+        rig.http.refuse_next(1);
+        require_alpaca_error([&] { r.move_absolute(200.0); }, AlpacaError::NotConnected);
+        REQUIRE_FALSE(r.get_link_fault().empty());
+        r.connect();
+        REQUIRE(held.wait_entered());
+        r.set_connected(false);
+        const std::string fault_on_return = r.get_link_fault();
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !r.get_connecting(); }, kRendezvous));
+        CHECK(fault_on_return.find("connection refused") != std::string::npos);
+        CHECK(rig.upstream.calls("disconnect") == 0);
+    }
+}
+
+// Falsified by: remotealpaca_rotator_driver.cpp:134 the connected flag read as true (a Connect never consumes the
+// Disconnect recorded against the queued connect task, and connects).
+TEST_CASE("Remote Alpaca Rotator Driver - a Connect consumes the Disconnect recorded against a queued connect",
+          "[remotealpaca][rotator][unit]") {
+    Rig rig;
+    auto& r = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a Connect that follows the Disconnect") {
+        r.connect();
+        REQUIRE(held.wait_entered());
+        r.set_connected(false);  // nothing to tear down: recorded against the queued connect
+        r.set_connected(true);   // the newer Disconnect wins: this Connect is consumed
+        const bool connected_on_return = r.get_connected();
+        const int connects_on_return = rig.upstream.calls("connect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !r.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(connects_on_return == 0);
+    }
+    SECTION("the queued connect task itself") {
+        r.connect();
+        REQUIRE(held.wait_entered());
+        r.set_connected(false);
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !r.get_connecting(); }, kRendezvous));
+        CHECK(rig.upstream.calls("connect") == 0);
+        CHECK(rig.upstream.calls("disconnect") == 0);
+        CHECK_FALSE(r.get_connected());
+    }
+}
+
+// Falsified by: remotealpaca_rotator_driver.cpp:152 get_can_reverse() forced true, :153 the connected test forced
+// false and the disconnected answer forced true, :154 the connected answer forced true.
+TEST_CASE("Remote Alpaca Rotator Driver - CanReverse is the upstream's once connected and after a Disconnect",
+          "[remotealpaca][rotator][unit]") {
+    SECTION("an upstream that answers false") {
+        Rig rig;
+        rig.upstream.set("canreverse", "false");
+        rig.connect();
+        CHECK_FALSE(rig.driver->get_can_reverse());
+        rig.driver->set_connected(false);
+        CHECK_FALSE(rig.driver->get_can_reverse());  // what the last Connect read
+    }
+    SECTION("an upstream that answers an error") {
+        Rig rig;
+        rig.upstream.set_error("canreverse", 0x400, "CanReverse is not implemented");
+        rig.connect();  // the Connect stands
+        require_alpaca_error([&] { (void)rig.driver->get_can_reverse(); }, AlpacaError::NotImplemented);
+    }
+}
+
+namespace {
+
+// A Halt checked while connected, queued behind a Move, whose body runs during the next Connect: after the Connect read
+// StepSize (its last limits read) and before its first frame is published. The body wins the client's call lock only
+// between two of the Connect's calls, so `inside` says whether this attempt got there. `frame_reads` is the IsMoving
+// GETs of the reconnect: one per frame.
+struct HaltRaceOutcome {
+    bool inside = false;
+    int frame_reads = 0;
+};
+
+HaltRaceOutcome write_during_a_connect() {
+    alpacacore::test::Latch first_held;
+    alpacacore::test::Latch waiting;
+    std::atomic<bool> a_held{false};
+    std::atomic<bool> armed{false};
+    std::atomic<bool> b_put{false};
+    std::atomic<bool> b_done{false};
+    std::atomic<bool> frame_seen{false};
+    std::atomic<bool> b_inside{false};
+    Rig rig;
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        if (armed.load()) {
+            const bool get = request.method == "GET";
+            if (get && request.url.find("/stepsize?") != std::string::npos) {
+                waiting.release();  // the Connect's last read of the limits: the write queues its body
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            } else if (!get && request.url.find("/halt") != std::string::npos) {
+                b_put = true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the Connect stores its limits
+            } else if (get && request.url.find("/ismoving?") != std::string::npos && b_put.load() &&
+                       !frame_seen.exchange(true)) {
+                // The first frame's first call: the write ends before the Connect publishes and reads Connected.
+                b_inside = alpacacore::test::wait_until([&] { return b_done.load(); }, kRendezvous);
+            }
+        }
+        return rig.upstream.answer(request);
+    });
+    rig.connect();
+    auto& r = *rig.driver;
+    remote::set_command_hook_for_testing(r, [&] {
+        if (!a_held.exchange(true)) first_held.block();
+    });
+    remote::set_command_waiting_hook_for_testing(r, [&] { waiting.block(); });
+    std::thread a([&] { r.move_absolute(50.0); });  // holds the command order
+    REQUIRE(first_held.wait_entered());
+    std::thread b([&] {
+        try {
+            r.halt();
+        } catch (const std::exception&) {  // the attempt is judged on what the Connect reads
+        }
+        b_done = true;
+    });
+    CHECK(waiting.wait_entered());  // checked while connected, waits for the order
+    first_held.release();
+    a.join();
+    r.set_connected(false);
+    const int reads = rig.upstream.calls("ismoving");
+    armed = true;
+    r.set_connected(true);
+    b.join();
+    armed = false;
+    HaltRaceOutcome outcome;
+    outcome.inside = b_inside.load();
+    outcome.frame_reads = rig.upstream.calls("ismoving") - reads;
+    return outcome;
+}
+
+}  // namespace
+
+// Falsified by: remotealpaca_rotator_driver.cpp:316 write_through's `get_connected()` replaced with true (a write whose
+// caller passed its checks before a Disconnect bumps the snapshot's epoch, drops the Connect's first frame, and the
+// Connect samples again).
+TEST_CASE("Remote Alpaca Rotator Driver - a write checked before a Disconnect changes nothing of the next Connect",
+          "[remotealpaca][rotator][unit]") {
+    bool inside = false;
+    for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
+        const HaltRaceOutcome outcome = write_during_a_connect();
+        if (!outcome.inside) continue;
+        inside = true;
+        CHECK(outcome.frame_reads == 1);  // one frame, not two
+    }
+    CHECK(inside);
 }

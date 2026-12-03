@@ -21,6 +21,7 @@
 #include <alpacacore/safetymonitor_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_safetymonitor_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
@@ -28,6 +29,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -320,6 +322,8 @@ TEST_CASE("Remote Alpaca SafetyMonitor Driver - a stalled upstream faults IsSafe
     CHECK_FALSE(sm.get_is_safe());
     CHECK(sm.get_device_state().empty());
     CHECK_FALSE(sm.get_link_fault().empty());  // the reason it was lost, kept until the next Connect or Disconnect
+    // The latched fault is the reason, not the frame's age.
+    CHECK(sm.get_link_fault().find("no valid reply to the state poll") != std::string::npos);
 }
 
 // The getter, not the poll, finds the loss here: the poll is paused, so the frame ages past the bound with no failed
@@ -422,4 +426,79 @@ TEST_CASE("Remote Alpaca SafetyMonitor Driver - Connect refuses an upstream that
     CHECK(rig.http.calls() == 0);
     // A refused Connect is not a lost link: IsSafe stays NotConnected.
     require_alpaca_error([&] { (void)rig.driver->get_is_safe(); }, AlpacaError::NotConnected);
+}
+
+// Falsified by: remotealpaca_safetymonitor_driver.cpp:96 the connected flag read as false (a Disconnect of a live link
+// waits for the queued connect task) or as true (a Disconnect of a lost link tears the proxy down and clears the loss
+// text).
+TEST_CASE("Remote Alpaca SafetyMonitor Driver - a Disconnect while a connect task is queued",
+          "[remotealpaca][safetymonitor][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& s = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a live link is torn down at once") {
+        s.connect();
+        REQUIRE(held.wait_entered());
+        s.set_connected(false);
+        const bool connected_on_return = s.get_connected();
+        const int disconnects_on_return = rig.upstream.calls("disconnect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !s.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(disconnects_on_return == 1);
+        CHECK_FALSE(s.get_connected());
+    }
+    SECTION("a lost link keeps the reason it was lost") {
+        rig.http.refuse_next(1);
+        rig.poll();
+        REQUIRE_FALSE(s.get_link_fault().empty());
+        s.connect();
+        REQUIRE(held.wait_entered());
+        s.set_connected(false);
+        const std::string fault_on_return = s.get_link_fault();
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !s.get_connecting(); }, kRendezvous));
+        CHECK(fault_on_return.find("connection refused") != std::string::npos);
+        CHECK(rig.upstream.calls("disconnect") == 0);
+    }
+}
+
+// Falsified by: remotealpaca_safetymonitor_driver.cpp:99 the connected flag read as true (a Connect never consumes the
+// Disconnect recorded against the queued connect task, and connects).
+TEST_CASE("Remote Alpaca SafetyMonitor Driver - a Connect consumes the Disconnect recorded against a queued connect",
+          "[remotealpaca][safetymonitor][unit]") {
+    Rig rig;
+    auto& s = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a Connect that follows the Disconnect") {
+        s.connect();
+        REQUIRE(held.wait_entered());
+        s.set_connected(false);  // nothing to tear down: recorded against the queued connect
+        s.set_connected(true);   // the newer Disconnect wins: this Connect is consumed
+        const bool connected_on_return = s.get_connected();
+        const int connects_on_return = rig.upstream.calls("connect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !s.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(connects_on_return == 0);
+    }
+    SECTION("the queued connect task itself") {
+        s.connect();
+        REQUIRE(held.wait_entered());
+        s.set_connected(false);
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !s.get_connecting(); }, kRendezvous));
+        CHECK(rig.upstream.calls("connect") == 0);
+        CHECK(rig.upstream.calls("disconnect") == 0);
+        CHECK_FALSE(s.get_connected());
+    }
 }

@@ -22,6 +22,7 @@
 #include <alpacacore/camera_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/http_client.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/vendor/remotealpaca/remote_alpaca_client.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
@@ -1090,7 +1091,13 @@ TEST_CASE("Remote Alpaca client - get_image_array refuses a reply it cannot read
     CHECK(refused("status") == kPrefix + "HTTP status 500 for imagearray");
     // A body too large to be an Alpaca error, named by its Content-Type.
     reply = {200, std::string(alpacacore::util::kHttpMaxResponseBytes + 1, ' '), "text/html"};
-    CHECK(refused("large").find("bytes of text/html, not ImageBytes") != std::string::npos);
+    CHECK(refused("large") == kPrefix + "the reply to imagearray is " +
+                                  std::to_string(alpacacore::util::kHttpMaxResponseBytes + 1) +
+                                  " bytes of text/html, not ImageBytes; this server reads only ImageBytes images");
+    // Exactly the cap is still read as an Alpaca reply, which this body is not.
+    reply = {200, std::string(alpacacore::util::kHttpMaxResponseBytes, ' '), "text/html"};
+    CHECK(refused("at the cap").find("is not an Alpaca JSON object") != std::string::npos);
+    reply.body = std::string(alpacacore::util::kHttpMaxResponseBytes + 1, ' ');
     reply.content_type.clear();
     CHECK(refused("large, untyped").find("bytes of no Content-Type, not ImageBytes") != std::string::npos);
     reply = {200, with_field(good, 0, 2), "application/imagebytes"};
@@ -1099,10 +1106,69 @@ TEST_CASE("Remote Alpaca client - get_image_array refuses a reply it cannot read
     CHECK(refused("DataStart inside the metadata").find("has a DataStart outside the reply") != std::string::npos);
     reply.body = with_field(good, 16, static_cast<std::uint32_t>(good.size() + 1));
     CHECK(refused("DataStart past the end").find("has a DataStart outside the reply") != std::string::npos);
+    reply.body = with_field(good, 16, static_cast<std::uint32_t>(good.size()));  // DataStart at the end: no data
+    CHECK(refused("DataStart at the end").find("is shorter than its shape") != std::string::npos);
     reply.body = with_field(good, 4, 0x80000000u);
     CHECK(refused("ErrorNumber").find("has an ErrorNumber outside int") != std::string::npos);
+    reply.body = image_bytes(0x7FFFFFFF, 0, 0, 0, 0, 0, "x");  // the largest int is an error number, not a refusal
+    CHECK(alpaca_error_message([&] { (void)client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10)); },
+                               0x7FFFFFFF) == kPrefix + "x");
+    reply.body = image_bytes(0x40B, 0, 0, 0, 0, 0, "");  // an error with an empty message: 44 bytes, DataStart 44
+    CHECK(alpaca_error_message([&] { (void)client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10)); },
+                               AlpacaError::InvalidOperation) == kPrefix);
+    for (const std::uint32_t big : {0x7FFFFFFFu}) {  // INT_MAX is a shape that fits int but not the data
+        reply.body = image_bytes(0, 6, 2, big, 1, 0, std::string("\x01", 1));
+        CHECK(refused("width INT_MAX").find("is shorter than its shape") != std::string::npos);
+        reply.body = image_bytes(0, 6, 2, 1, big, 0, std::string("\x01", 1));
+        CHECK(refused("height INT_MAX").find("is shorter than its shape") != std::string::npos);
+    }
+    reply.body = image_bytes(0, 1, 3, 1, 1, 3, std::string(3, '\0'));  // rank 3 Int16 needs 6 bytes
+    CHECK(refused("short rank 3").find("is shorter than its shape") != std::string::npos);
+    // An image wider or taller than 42 pixels.
+    reply.body = image_bytes(0, 6, 2, 43, 1, 0, std::string(43, '\x01'));
+    auto wide = client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10));
+    CHECK(wide.width == 43);
+    CHECK(wide.data.size() == 43);
+    reply.body = image_bytes(0, 6, 2, 1, 43, 0, std::string(43, '\x01'));
+    auto tall = client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10));
+    CHECK(tall.height == 43);
+    CHECK(tall.data.size() == 43);
     reply.body = good;
     CHECK(client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10)).data == std::vector<std::int32_t>{1});
+}
+
+TEST_CASE("Remote Alpaca client - get_image_array takes only the ImageBytes Content-Type",
+          "[remotealpaca][client][unit]") {
+    FakeHttpClient http;
+    const std::string good = image_bytes(0, 6, 2, 1, 1, 0, std::string("\x01", 1));
+    std::string type;
+    http.set_responder([&](const FakeHttpClient::Request&) { return alpacacore::util::HttpResponse{200, good, type}; });
+    remote::RemoteAlpacaClient client(http.client(), {"127.0.0.1", kUpstreamPort, "camera", 0}, 7);
+    const auto accepted = [&](const char* content_type) {
+        type = content_type;
+        INFO(content_type);
+        try {
+            return client.get_image_array(std::size_t{4} << 20, std::chrono::seconds(10)).data ==
+                   std::vector<std::int32_t>{1};
+        } catch (const alpacacore::AlpacaException&) {
+            return false;
+        }
+    };
+    // Accepted: the exact type in any case, or followed by a parameter after ';', ' ' or a tab.
+    for (const char* ok :
+         {"application/imagebytes", "Application/ImageBytes", "application/imagebytes;q=1",
+          "application/imagebytes; charset=binary", "application/imagebytes x", "application/imagebytes\tx"})
+        CHECK(accepted(ok));
+    // Refused: one character off at the end or at the start, or a longer type that continues the name.
+    for (const char* bad : {"application/imagebytez", "xpplication/imagebytes", "application/imagebytesX",
+                            "application/imagebyte", "application/imagebytes,x"})
+        CHECK_FALSE(accepted(bad));
+    // A long parameter list: only the character right after the name decides, not one further along.
+    for (const char* ok : {"application/imagebytes;charset=binary;profile=alpaca",
+                           "application/imagebytes ;charset=binary;profile=alpaca",
+                           "application/imagebytes\t;charset=binary;profile=alpaca"})
+        CHECK(accepted(ok));
+    CHECK_FALSE(accepted("application/imagebytesX;charset=binary;profile=alpaca"));
 }
 
 TEST_CASE("Remote Alpaca client - get_utc_time reads the ASCOM UTC form and refuses any other",
@@ -1121,10 +1187,530 @@ TEST_CASE("Remote Alpaca client - get_utc_time reads the ASCOM UTC form and refu
     CHECK(noon == alpacacore::test::parse_timestamp("2026-11-26T12:00:00.000Z"));
     value = "2026-11-26T12:00:00.25Z";
     CHECK(client.get_utc_time("lastexposurestarttime") - noon == std::chrono::milliseconds(250));
+    value = "2026-11-26T12:00:00.2500000000000000000000000Z";  // 25 digits: the ones past the ninth add nothing
+    CHECK(client.get_utc_time("lastexposurestarttime") - noon == std::chrono::milliseconds(250));
+    value = "2026-11-26T12:00:00." + std::string(22, '0') + "Z";  // the Z at index 42
+    CHECK(client.get_utc_time("lastexposurestarttime") == noon);
     for (const char* bad : {"2026-11-26 12:00:00", "2026-11-26T1a:00:00", "2026-13-26T12:00:00", "2026-02-30T12:00:00",
-                            "2026-11-26T12:00:00.", "2026-11-26T12:00:00+01:00", "yesterday"}) {
+                            "2026-11-26T12:00:00.", "2026-11-26T12:00:00+01:00", "yesterday",
+                            // a non-digit first or second in a pair that still lands in range
+                            "20:6-11-26T12:00:00", "2026-11-26T1/:00:00"}) {
         INFO(bad);
         value = bad;
         require_alpaca_error([&] { (void)client.get_utc_time("lastexposurestarttime"); }, AlpacaError::DriverException);
     }
+}
+
+TEST_CASE("Remote Alpaca client - get_utc_time takes every field at its edges", "[remotealpaca][client][unit]") {
+    FakeHttpClient http;
+    std::string value;
+    http.set_responder([&](const FakeHttpClient::Request&) {
+        return alpacacore::util::HttpResponse{
+            200,
+            "{\"Value\":\"" + value + "\",\"ClientTransactionID\":1,\"ServerTransactionID\":1,\"ErrorNumber\":0}",
+            {}};
+    });
+    remote::RemoteAlpacaClient client(http.client(), {"127.0.0.1", kUpstreamPort, "camera", 0}, 7);
+    const auto read = [&](const char* text) {
+        value = text;
+        INFO(text);
+        return client.get_utc_time("lastexposurestarttime");
+    };
+    const auto noon = read("2026-11-26T12:00:00");
+    CHECK(read("2026-11-26T12:34:00") - noon == std::chrono::minutes(34));
+    CHECK(read("2026-11-26T12:00:07") - noon == std::chrono::seconds(7));
+    CHECK(read("2026-11-26T12:59:00") - noon == std::chrono::minutes(59));
+    CHECK(read("2026-11-26T12:00:60") - noon == std::chrono::seconds(60));  // a leap second
+    CHECK(read("2026-11-26T23:00:00") - noon == std::chrono::hours(11));
+    CHECK(noon - read("2026-11-26T00:00:00") == std::chrono::hours(12));
+    CHECK(noon - read("2026-11-01T12:00:00") == std::chrono::hours(600));
+    for (const char* edge : {"2026-01-15", "2026-12-01", "2000-06-15"})
+        CHECK(read((std::string(edge) + "T12:00:00").c_str()) ==
+              alpacacore::test::parse_timestamp(std::string(edge) + "T12:00:00.000Z"));
+}
+
+TEST_CASE(
+    "Remote Alpaca Camera Driver - the capabilities follow an upstream that answers true and keep the last "
+    "Connect's value",
+    "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("canasymmetricbin", "true");
+    rig.upstream.set("canfastreadout", "true");
+    rig.connect();
+    auto& c = *rig.driver;
+    // The default script answers true for these four and false for the two above, so each getter has both answers.
+    CHECK(c.get_can_asymmetric_bin());
+    CHECK(c.get_can_fast_readout());
+    CHECK(c.get_can_get_cooler_power());
+    CHECK(c.get_can_pulse_guide());
+    CHECK(c.get_can_set_ccd_temperature());
+    CHECK(c.get_can_stop_exposure());
+    c.set_connected(false);
+    CHECK(c.get_can_asymmetric_bin());
+    CHECK(c.get_can_fast_readout());
+    CHECK(c.get_can_get_cooler_power());
+    CHECK(c.get_can_pulse_guide());
+    CHECK(c.get_can_set_ccd_temperature());
+    CHECK(c.get_can_stop_exposure());
+}
+
+TEST_CASE(
+    "Remote Alpaca Camera Driver - BayerOffset and FullWellCapacity and GainMin are the upstream's once connected",
+    "[remotealpaca][camera][unit]") {
+    Rig rig;
+    auto& c = *rig.driver;
+    require_alpaca_error([&] { (void)c.get_bayer_offset_x(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)c.get_bayer_offset_y(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)c.get_full_well_capacity(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)c.get_gain_min(); }, AlpacaError::NotConnected);
+    rig.connect();
+    // The monochrome sensor of the default script has no Bayer offsets.
+    CHECK(alpaca_error_message([&] { (void)c.get_bayer_offset_x(); }, AlpacaError::NotImplemented) ==
+          kPrefix + "BayerOffsetX is not implemented: a monochrome sensor");
+    CHECK(alpaca_error_message([&] { (void)c.get_bayer_offset_y(); }, AlpacaError::NotImplemented) ==
+          kPrefix + "BayerOffsetY is not implemented: a monochrome sensor");
+    CHECK(c.get_full_well_capacity() == 50000.0);
+    CHECK(c.get_gain_min() == 0);
+    c.set_connected(false);
+    require_alpaca_error([&] { (void)c.get_bayer_offset_x(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)c.get_full_well_capacity(); }, AlpacaError::NotConnected);
+
+    Rig colour;
+    colour.upstream.set("bayeroffsetx", "1");
+    colour.upstream.set("bayeroffsety", "1");
+    colour.upstream.set("gainmin", "3");
+    colour.connect();
+    CHECK(colour.driver->get_bayer_offset_x() == 1);
+    CHECK(colour.driver->get_bayer_offset_y() == 1);
+    CHECK(colour.driver->get_gain_min() == 3);
+}
+
+// Falsified by: remotealpaca_camera_driver.cpp get_connected() returning connected_flag() alone.
+TEST_CASE(
+    "Remote Alpaca Camera Driver - a loss a getter latched reads Connected false at once and the next Connect "
+    "relinks",
+    "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    remote::set_poll_paused_for_testing(*rig.driver, true);
+    rig.poll(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)rig.driver->get_ccd_temperature(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver->get_connected());
+    remote::set_poll_paused_for_testing(*rig.driver, false);
+    rig.connect();
+    CHECK(rig.upstream.calls("connect") == 2);
+}
+
+// Falsified by: remotealpaca_camera_driver.cpp:220 `consume_pending_disconnect(...)` given true as its connected-now
+// argument (the queued Connect forwards a Connect upstream, and the deferred Disconnect then forwards a second one).
+TEST_CASE("Remote Alpaca Camera Driver - a Connect cancelled while it waits for a Disconnect sends nothing upstream",
+          "[remotealpaca][camera][unit]") {
+    alpacacore::test::Latch disconnect_put;
+    std::atomic<bool> hold{true};
+    Rig rig;
+    rig.connect();
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        if (request.method == "PUT" && request.url.find("/disconnect") != std::string::npos && hold.exchange(false)) {
+            disconnect_put.block();
+        }
+        return rig.upstream.answer(request);
+    });
+    const int connects = rig.upstream.calls("connect");
+    const int disconnects = rig.upstream.calls("disconnect");
+    // The sync Disconnect holds the transition lock while its PUT waits; the Connect task queues behind it, and a
+    // Disconnect is recorded against that Connect.
+    std::thread sync_disconnect([&] { rig.driver->set_connected(false); });
+    const bool entered = disconnect_put.wait_entered();
+    if (entered) {
+        rig.driver->connect();
+        rig.driver->disconnect();
+    }
+    disconnect_put.release();
+    sync_disconnect.join();
+    REQUIRE(entered);
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connecting(); }, kRendezvous));
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.upstream.calls("connect") == connects);
+    CHECK(rig.upstream.calls("disconnect") == disconnects + 1);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - HasShutter and MaxBinY and OffsetMin and OffsetMax are the upstream's",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("hasshutter", "true");
+    rig.upstream.set("offsetmin", "2");
+    rig.connect();
+    auto& c = *rig.driver;
+    CHECK(c.get_has_shutter());
+    CHECK(c.get_max_bin_y() == 2);
+    CHECK(c.get_offset_min() == 2);
+    CHECK(c.get_offset_max() == 50);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - the last SensorType and the last CameraState are served",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("sensortype", "5");
+    rig.upstream.set("camerastate", "5");
+    rig.connect();
+    CHECK(rig.driver->get_sensor_type() == alpacacore::SensorType::LRGB);
+    CHECK(rig.driver->get_camera_state() == CameraState::Error);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - FastReadout and ImageArrayVariant refuse in their own order",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    auto& c = *rig.driver;
+    require_alpaca_error([&] { (void)c.get_fast_readout(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)c.get_image_array_variant(); }, AlpacaError::NotConnected);
+    rig.connect();
+    // The default upstream has no FastReadout: it answers its own NotImplemented, not a value.
+    require_alpaca_error([&] { (void)c.get_fast_readout(); }, AlpacaError::NotImplemented);
+    require_alpaca_error([&] { (void)c.get_image_array_variant(); }, AlpacaError::NotImplemented);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a held image is read without waiting for a command in flight",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();
+    check_image(c.get_image_array(), 8, 6);
+    REQUIRE(rig.upstream.calls("imagearray") == 1);
+    alpacacore::test::Latch body;
+    remote::set_command_hook_for_testing(c, [&] { body.block(); });
+    std::atomic<bool> queued{false};
+    remote::set_command_waiting_hook_for_testing(c, [&] { queued = true; });
+    std::thread writer([&] { c.set_gain(5); });
+    const bool entered = body.wait_entered();
+    std::atomic<bool> read{false};
+    std::thread reader([&] {
+        (void)c.get_image_array();
+        read = true;
+    });
+    // CHECKs, not REQUIREs: the threads are joined below either way.
+    const bool answered = alpacacore::test::wait_until([&] { return read.load(); }, kRendezvous);
+    CHECK(entered);
+    CHECK(answered);
+    CHECK_FALSE(queued.load());
+    body.release();
+    writer.join();
+    reader.join();
+}
+
+TEST_CASE(
+    "Remote Alpaca Camera Driver - an image downloaded while ImageReady reads false is not taken for the next read",
+    "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();  // no poll: the served frame still reads ImageReady false
+    REQUIRE_FALSE(c.get_image_ready());
+    check_image(c.get_image_array(), 8, 6);
+    check_image(c.get_image_array(), 8, 6);
+    CHECK(rig.upstream.calls("imagearray") == 2);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - an upstream that refuses one of ExposureMin and ExposureMax judges alone",
+          "[remotealpaca][camera][unit]") {
+    SECTION("no ExposureMin: a duration past ExposureMax goes to the upstream") {
+        Rig rig;
+        rig.upstream.set_error("exposuremin", 0x400, "ExposureMin is not implemented");
+        rig.connect();
+        require_alpaca_error([&] { rig.driver->start_exposure(7200.0, true); }, AlpacaError::InvalidValue);
+        const auto puts = rig.puts();
+        CHECK(std::count(puts.begin(), puts.end(), "startexposure") == 1);
+    }
+    SECTION("no ExposureMax: a duration below ExposureMin goes as asked") {
+        Rig rig;
+        rig.upstream.set_error("exposuremax", 0x400, "ExposureMax is not implemented");
+        rig.connect();
+        rig.driver->start_exposure(0.0, true);
+        CHECK(rig.upstream.last_start() == "0 true");
+    }
+}
+
+TEST_CASE(
+    "Remote Alpaca Camera Driver - a StartExposure queued behind a reader keeps the reader's image out of the hold",
+    "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();
+    REQUIRE(c.get_image_ready());
+    alpacacore::test::Latch start_body;
+    alpacacore::test::Latch reader_body;
+    std::atomic<int> bodies{0};
+    remote::set_command_hook_for_testing(c, [&] {
+        const int n = ++bodies;
+        if (n == 1) start_body.block();
+        if (n == 2) reader_body.block();
+    });
+    std::thread starter([&] { c.start_exposure(1.0, true); });
+    const bool start_entered = start_body.wait_entered();
+    alpacacore::test::Latch reader_waits;
+    remote::set_command_waiting_hook_for_testing(c, [&] { reader_waits.block(); });
+    // The reader captures the exposure count while the served frame is ready and no image is held, then queues.
+    std::thread reader([&] { (void)alpacacore::test::worker_code_of([&] { (void)c.get_image_array(); }); });
+    const bool queued = reader_waits.wait_entered();
+    reader_waits.release();
+    start_body.release();
+    const bool reader_entered = reader_body.wait_entered();
+    // A poll while the new exposure runs reads ImageReady false, then the exposure finishes.
+    rig.poll();
+    rig.upstream.finish_exposure();
+    rig.poll();
+    reader_body.release();
+    starter.join();
+    reader.join();
+    REQUIRE(start_entered);
+    REQUIRE(queued);
+    REQUIRE(reader_entered);
+    REQUIRE(c.get_image_ready());
+    // The reader's download crossed a StartExposure and a not-ready poll: it was answered, not held.
+    check_image(c.get_image_array(), 8, 6);
+    CHECK(rig.upstream.calls("imagearray") == 2);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a second exposure does not answer the first one's held image",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();
+    check_image(c.get_image_array(), 8, 6);
+    c.set_num_x(4);
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();  // the first poll after the start already reads ready
+    check_image(c.get_image_array(), 4, 6);
+    CHECK(rig.upstream.calls("imagearray") == 2);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - PulseGuide takes West and the 0 and the maximum duration",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    c.pulse_guide(3, 100);
+    CHECK(rig.upstream.calls("pulseguide") == 1);
+    CHECK(c.get_is_pulse_guiding());
+    CHECK(error_code_of([&] { c.pulse_guide(0, 0); }) == 0);
+    CHECK(rig.upstream.calls("pulseguide") == 2);
+    CHECK(error_code_of([&] { c.pulse_guide(0, 60000); }) == 0);  // kDefaultMaxPulseGuideMs
+    CHECK(rig.upstream.calls("pulseguide") == 3);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - ReadoutMode is checked against a list the upstream may not answer",
+          "[remotealpaca][camera][unit]") {
+    SECTION("an upstream whose ReadoutModes read failed takes any index") {
+        Rig rig;
+        rig.upstream.set_error("readoutmodes", 0x400, "not implemented");
+        rig.connect();
+        rig.driver->set_readout_mode(std::numeric_limits<int>::max());  // past any list a mutant could read
+        CHECK(rig.driver->get_readout_mode() == std::numeric_limits<int>::max());
+        const auto puts = rig.puts();
+        CHECK(std::count(puts.begin(), puts.end(), "readoutmode") == 1);
+    }
+    SECTION("an index past the list names the length of the list") {
+        Rig rig;
+        rig.connect();
+        CHECK(alpaca_error_message([&] { rig.driver->set_readout_mode(2); }, AlpacaError::InvalidValue) ==
+              "ReadoutMode 2 is not one of the 2 ReadoutModes");
+    }
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - FastReadout is refused while the link is faulted",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.http.set_responder([&](const FakeHttpClient::Request& request) {
+        if (request.method == "PUT" && request.url.find("/fastreadout") != std::string::npos) {
+            return alpacacore::util::HttpResponse{
+                200, R"({"ClientTransactionID":0,"ServerTransactionID":1,"ErrorNumber":0,"ErrorMessage":""})", {}};
+        }
+        return rig.upstream.answer(request);
+    });
+    rig.connect();
+    rig.fault();
+    require_alpaca_error([&] { rig.driver->set_fast_readout(true); }, AlpacaError::DriverException);
+    const auto puts = rig.puts();
+    CHECK(std::count(puts.begin(), puts.end(), "fastreadout") == 0);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - SubExposureDuration refuses what is not finite and takes 0",
+          "[remotealpaca][camera][unit]") {
+    SECTION("disconnected: NaN and infinity are InvalidValue before the connection check") {
+        Rig rig;
+        auto& c = *rig.driver;
+        require_alpaca_error([&] { c.set_sub_exposure_duration(std::numeric_limits<double>::quiet_NaN()); },
+                             AlpacaError::InvalidValue);
+        require_alpaca_error([&] { c.set_sub_exposure_duration(std::numeric_limits<double>::infinity()); },
+                             AlpacaError::InvalidValue);
+    }
+    SECTION("connected: 0 is a valid duration") {
+        Rig rig;
+        rig.http.set_responder([&](const FakeHttpClient::Request& request) {
+            if (request.method == "PUT" && request.url.find("/subexposureduration") != std::string::npos) {
+                return alpacacore::util::HttpResponse{
+                    200, R"({"ClientTransactionID":0,"ServerTransactionID":1,"ErrorNumber":0,"ErrorMessage":""})", {}};
+            }
+            return rig.upstream.answer(request);
+        });
+        rig.connect();
+        rig.driver->set_sub_exposure_duration(0.0);
+        CHECK(rig.driver->get_sub_exposure_duration() == 0.0);
+    }
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a Can member the upstream refused answers its error once connected",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set_error("canabortexposure", 0x400, "not here");
+    rig.connect();
+    CHECK(alpaca_error_message([&] { (void)rig.driver->get_can_abort_exposure(); }, AlpacaError::NotImplemented) ==
+          kPrefix + "not here");
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a setter whose first version is the upstream's own is forwarded",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("interfaceversion", "3");
+    rig.connect();
+    rig.driver->set_offset(7);
+    CHECK(rig.driver->get_offset() == 7);
+    const auto puts = rig.puts();
+    CHECK(std::count(puts.begin(), puts.end(), "offset") == 1);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a bin is forwarded when the upstream's MaxBin read failed",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set_error("maxbinx", 0x400, "not here");
+    rig.connect();
+    rig.driver->set_bin_x(2);
+    CHECK(rig.driver->get_bin_x() == 2);
+    const auto puts = rig.puts();
+    CHECK(std::count(puts.begin(), puts.end(), "binx") == 1);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - SubExposureDuration on an ICameraV2 upstream is not implemented and not sent",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("interfaceversion", "2");
+    rig.connect();
+    CHECK(alpaca_error_message([&] { rig.driver->set_sub_exposure_duration(1.0); }, AlpacaError::NotImplemented) ==
+          "Upstream 127.0.0.1:11111 device 0 is an ICameraV2 and has no SubExposureDuration");
+    const auto puts = rig.puts();
+    CHECK(std::count(puts.begin(), puts.end(), "subexposureduration") == 0);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - SetCCDTemperature and SubExposureDuration are refused while faulted",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    rig.fault();
+    const std::size_t before = rig.puts().size();
+    require_alpaca_error([&] { rig.driver->set_set_ccd_temperature(-5.0); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { rig.driver->set_sub_exposure_duration(1.0); }, AlpacaError::DriverException);
+    CHECK(rig.puts().size() == before);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - an ICameraV2 upstream is asked for its V2 members and PercentCompleted",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("interfaceversion", "2");
+    rig.connect();
+    auto& c = *rig.driver;
+    CHECK(c.get_gain() == 10);
+    CHECK(c.get_sensor_name() == "IMX571");
+    CHECK(rig.upstream.calls("gain") >= 1);
+    c.start_exposure(10.0, true);
+    rig.upstream.set("percentcompleted", "40");
+    rig.poll();
+    CHECK(c.get_camera_state() == CameraState::Exposing);
+    CHECK(c.get_percent_completed_checked() == 40.0);
+    CHECK(rig.upstream.calls("percentcompleted") >= 1);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a telemetry member the Connect read as not implemented is never polled",
+          "[remotealpaca][camera][unit]") {
+    for (const char* member : {"ccdtemperature", "coolerpower", "ispulseguiding"}) {
+        INFO(member);
+        Rig rig;
+        rig.upstream.set_error(member, 0x400, "not implemented");
+        rig.connect();
+        rig.poll();
+        rig.poll();
+        CHECK(rig.upstream.calls(member) == 1);  // the Connect's read only
+    }
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - the image cap follows the sensor type and the sensor size",
+          "[remotealpaca][camera][unit]") {
+    // A sensor past the 1 MiB floor, so the plane count shows in the request's body cap.
+    const auto cap_of_download = [](const char* version, const char* sensor_type) {
+        Rig rig;
+        rig.upstream.set("interfaceversion", version);
+        rig.upstream.set("cameraxsize", "6248");
+        rig.upstream.set("cameraysize", "4176");
+        if (sensor_type != nullptr) rig.upstream.set("sensortype", sensor_type);
+        rig.connect();
+        rig.driver->start_exposure(1.0, true);
+        rig.upstream.finish_exposure();
+        rig.poll();
+        (void)rig.driver->get_image_array();
+        std::size_t cap = 0;
+        for (const auto& request : rig.http.requests()) {
+            if (request.url.find("/imagearray") != std::string::npos) cap = request.max_body_bytes;
+        }
+        return cap;
+    };
+    CHECK(cap_of_download("4", "0") == remote::image_fetch_bounds(6248, 4176, 1).max_body_bytes);
+    CHECK(cap_of_download("4", "1") == remote::image_fetch_bounds(6248, 4176, 3).max_body_bytes);
+    // An ICameraV1 upstream does not say, so it may send three planes.
+    CHECK(cap_of_download("1", nullptr) == remote::image_fetch_bounds(6248, 4176, 3).max_body_bytes);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a Connect that relinks a lost link drops the image held before the loss",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();
+    check_image(c.get_image_array(), 8, 6);
+    REQUIRE(rig.upstream.calls("imagearray") == 1);
+    rig.http.refuse_next(1);
+    require_alpaca_error([&] { c.set_gain(5); }, AlpacaError::NotConnected);
+    REQUIRE_FALSE(c.get_connected());
+    rig.connect();  // no Disconnect between: only the Connect's store can drop it
+    REQUIRE(c.get_image_ready());
+    check_image(c.get_image_array(), 8, 6);
+    CHECK(rig.upstream.calls("imagearray") == 2);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - image_fetch_bounds takes the ceilings for a size it cannot cap and the edges",
+          "[remotealpaca][camera][unit]") {
+    // No width, no height or no planes: the ceilings (and no divide by zero).
+    for (const auto& bounds : {remote::image_fetch_bounds(0, 6, 1), remote::image_fetch_bounds(8, 0, 1),
+                               remote::image_fetch_bounds(8, 6, 0)}) {
+        CHECK(bounds.max_body_bytes == remote::kImageBodyCeiling);
+        CHECK(bounds.timeout == remote::kImageFetchTimeoutCeiling);
+    }
+    // room = (ceiling - 64 KiB) / 4 = 134201344 elements. A sensor of exactly floor(room / h) wide, or of
+    // floor(room / p) elements, is still capped by its size, which is 4 bytes below the ceiling.
+    CHECK(remote::image_fetch_bounds(44733781, 3, 1).max_body_bytes == std::size_t{44733781} * 3 * 4 + 65536);
+    CHECK(remote::image_fetch_bounds(44733781, 1, 3).max_body_bytes == std::size_t{44733781} * 12 + 65536);
+    // 8192 x 8192 passes the width check but its three planes do not fit.
+    const auto too_big = remote::image_fetch_bounds(8192, 8192, 3);
+    CHECK(too_big.max_body_bytes == remote::kImageBodyCeiling);
+    CHECK(too_big.timeout == remote::kImageFetchTimeoutCeiling);
 }
