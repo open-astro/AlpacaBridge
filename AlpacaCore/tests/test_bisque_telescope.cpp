@@ -21,6 +21,9 @@
 #include <alpacacore/vendor/bisque/bisque_protocol_wrapper.h>
 #include <alpacacore/vendor/bisque/bisque_telescope_driver.h>
 #include <alpacacore/version.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -6213,4 +6216,85 @@ TEST_CASE("Bisque Telescope Driver - a disconnect waits for the cap body of the 
     CHECK(disconnected.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout);
     body_held.release();
     CHECK(disconnected.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+}
+
+// Mull #2959: last_connect_error() describes the last connect only: a success clears the reason of an earlier failure.
+TEST_CASE("Bisque protocol wrapper - a successful connect clears the reason the last one failed",
+          "[bisque][wrapper][unit]") {
+    int closed_port = 0;
+    {
+        alpacacore::test::FakeMountServer gone(answer_one);
+        REQUIRE(gone.ok());
+        closed_port = gone.port();
+    }
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE_FALSE(wrapper.connect(loopback(closed_port)));
+    CHECK_FALSE(wrapper.last_connect_error().empty());
+
+    alpacacore::test::FakeMountServer server(answer_one);
+    REQUIRE(server.ok());
+    REQUIRE(wrapper.connect(loopback(server.port())));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+    CHECK(wrapper.last_connect_error().empty());
+}
+
+// Mull #2959: send_command with timeout 0 waits response_timeout_ms for the reply, not a few milliseconds.
+TEST_CASE("Bisque protocol wrapper - a command without a timeout waits the configured response timeout",
+          "[bisque][wrapper][unit]") {
+    alpacacore::test::FakeMountServer server([](const std::string&) -> std::string {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        return "|No error. Error = 0.R2#";
+    });
+    REQUIRE(server.ok());
+    auto info = loopback(server.port());
+    info.response_timeout_ms = 3000;
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(info));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+
+    CHECK(wrapper.send_command("Out = 'R2#';", 0) == "R2");
+}
+
+// Mull #2959: the receive poll is a fraction of a second, so a response timeout fires near its deadline, not a
+// whole second late.
+TEST_CASE("Bisque protocol wrapper - a response timeout fires near its deadline", "[bisque][wrapper][unit]") {
+    alpacacore::test::FakeMountServer server([](const std::string&) { return std::string(); });
+    REQUIRE(server.ok());
+    auto info = loopback(server.port());
+    info.response_timeout_ms = 100;
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(info));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+
+    const auto start = std::chrono::steady_clock::now();
+    require_alpaca_error([&] { (void)wrapper.send_command("Out = '0#';", 0); },
+                         alpacacore::AlpacaError::DriverException);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(600));
+}
+
+// Mull #2959: disconnect closes the socket, so the peer sees the end of the stream.
+TEST_CASE("Bisque protocol wrapper - a disconnect closes the socket so the peer sees the stream end",
+          "[bisque][wrapper][unit]") {
+    const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(listener >= 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+    REQUIRE(::listen(listener, 1) == 0);
+    socklen_t length = sizeof(address);
+    REQUIRE(::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(loopback(ntohs(address.sin_port))));
+    const int peer = ::accept(listener, nullptr, nullptr);
+    REQUIRE(peer >= 0);
+    timeval limit{};
+    limit.tv_sec = 1;
+    ::setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+
+    wrapper.disconnect();
+    char byte = 0;
+    CHECK(::recv(peer, &byte, 1, 0) == 0);  // 0 = orderly close; -1 = nothing within 1 s, the socket stayed open
+    ::close(peer);
+    ::close(listener);
 }
