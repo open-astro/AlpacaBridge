@@ -2115,7 +2115,7 @@ TEST_CASE("Remote Alpaca Telescope motion - a slew body that starts after a Disc
 TEST_CASE("Remote Alpaca Telescope Disconnect - a write checked before it writes nothing over the next Connect's reads",
           "[remotealpaca][telescope][unit]") {
     bool inside = false;
-    for (int attempt = 0; attempt < 10 && !inside; ++attempt) {
+    for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
         alpacacore::test::Latch first_held;
         alpacacore::test::Latch waiting;
         std::atomic<bool> a_held{false};

@@ -782,7 +782,7 @@ HaltRaceOutcome write_during_a_connect() {
 TEST_CASE("Remote Alpaca Rotator Driver - a write checked before a Disconnect changes nothing of the next Connect",
           "[remotealpaca][rotator][unit]") {
     bool inside = false;
-    for (int attempt = 0; attempt < 10 && !inside; ++attempt) {
+    for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
         const HaltRaceOutcome outcome = write_during_a_connect();
         if (!outcome.inside) continue;
         inside = true;

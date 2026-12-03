@@ -641,7 +641,7 @@ PositionRaceOutcome write_during_a_connect() {
 TEST_CASE("Remote Alpaca FilterWheel Driver - a write checked before a Disconnect changes nothing of the next Connect",
           "[remotealpaca][filterwheel][unit]") {
     bool inside = false;
-    for (int attempt = 0; attempt < 10 && !inside; ++attempt) {
+    for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
         const PositionRaceOutcome outcome = write_during_a_connect();
         if (!outcome.inside) continue;
         inside = true;

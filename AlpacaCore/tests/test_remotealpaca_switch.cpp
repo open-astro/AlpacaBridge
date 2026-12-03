@@ -1141,7 +1141,7 @@ TEST_CASE("Remote Alpaca Switch Driver - a write checked before a Disconnect cha
     for (const bool rename : {true, false}) {
         INFO("write: " << (rename ? "a rename" : "a SetSwitchValue"));
         bool inside = false;
-        for (int attempt = 0; attempt < 10 && !inside; ++attempt) {
+        for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
             const RaceOutcome outcome = write_during_a_connect(rename);
             if (!outcome.inside) continue;
             inside = true;
