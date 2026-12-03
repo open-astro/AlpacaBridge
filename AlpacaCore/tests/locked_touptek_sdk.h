@@ -21,8 +21,9 @@
 namespace alpacacore::test {
 
 /**
- * Thread-safe decorator over any ToupTekSDK — every call forwards to the
- * inner implementation under one mutex.
+ * Thread-safe decorator over any ToupTekSDK. Device calls share one mutex.
+ * get_sdk_version() uses a separate mutex so it can read library metadata
+ * while a device open is held (issue #3051).
  *
  * Exists for the concurrency stress harness (issue #101): FakeToupTekSDK is
  * deliberately NOT thread-hardened (single-connect-path tests don't need it),
@@ -31,7 +32,7 @@ namespace alpacacore::test {
  * the driver races the harness exists to catch. The real SDK wrapper
  * serializes internally, so production drivers never need this.
  *
- * The mutex is a leaf: the inner SDK never calls back into this interface (the
+ * Both mutexes are leaves: the inner SDK never calls back into this interface (the
  * fake's frame event calls the driver's callback, which takes only the
  * capture-session leaf mutex).
  */
@@ -40,7 +41,9 @@ public:
     explicit LockedToupTekSDK(ToupTekSDK& inner) : inner_(inner) {}
 
     std::string get_sdk_version() override {
-        return locked([&] { return inner_.get_sdk_version(); });
+        // Toupcam_Version reads library metadata without taking the device I/O lock.
+        std::lock_guard<std::mutex> lock(version_mutex_);
+        return inner_.get_sdk_version();
     }
 
     std::vector<vendor::touptek::ToupCameraInfo> enumerate_cameras() override {
@@ -274,6 +277,7 @@ private:
 
     ToupTekSDK& inner_;
     std::mutex mutex_;
+    std::mutex version_mutex_;
 };
 
 }  // namespace alpacacore::test
