@@ -18,7 +18,7 @@
 // 0023 rule 5), and a finite angle goes to it as given.
 //
 // Dome motion moves hardware, so nothing here reads it settled before the upstream says so. A command writes only its
-// in-progress state through (Slewing true after a slew, FindHome or Park; ShutterStatus Opening or Closing); only a
+// in-progress state through (Slewing true for dome or shutter motion; ShutterStatus Opening or Closing); only a
 // poll, which samples after the command (decision 0010 rule 3 drops one that sampled before), writes Slewing false or
 // the shutter Open or Closed. A motion or shutter PUT with no usable reply writes the in-progress state too: the
 // upstream may have acted. AbortSlew writes nothing: a dome coasts after the stop, and the next poll has the
@@ -350,6 +350,7 @@ private:
         require_frame();
         run([this, member, transition](util::OperationContext& ctx) {
             in_progress_put(ctx, member, {}, [transition](const Plan& plan, Frame& frame) {
+                frame.slewing = {true, 0, {}};  // IDomeV3 includes shutter travel in Slewing
                 if (plan.shutter) frame.shutter_status = {transition, 0, {}};
             });
         });

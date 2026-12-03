@@ -46,6 +46,7 @@
 
 #include "conformu_camera_factories.h"
 #include "conformu_covercalibrator_factories.h"
+#include "conformu_dome_factories.h"
 #include "conformu_filterwheel_factories.h"
 #include "conformu_focuser_factories.h"
 #include "conformu_observingconditions_factories.h"
@@ -430,6 +431,12 @@ const std::vector<ConformuHost> kHosts = {
      "Remote Alpaca FilterWheel (fake upstream, test only)", "ALPACACORE_ENABLE_REMOTEALPACA",
      "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca FilterWheel device, in process)",
      [] { return true; }, driver_of(cu::make_remotealpaca_filterwheel)},
+#endif
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+    {"remotealpaca", "dome", "fake_http_client.h", alpacacore::DeviceType::Dome, "remotealpaca-fake",
+     "Remote Alpaca Dome (fake upstream, test only)", "ALPACACORE_ENABLE_REMOTEALPACA",
+     "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca Dome device, in process)",
+     [] { return true; }, driver_of(cu::make_remotealpaca_dome)},
 #endif
 #ifdef FAKE_CONFORMU_WEEWX
     {"weewx", "observingconditions", "fake_http_client.h", alpacacore::DeviceType::ObservingConditions, "weewx-fake",

@@ -371,7 +371,7 @@ bound. No Dome member is missing by version: every one the driver calls is in `I
   the same getters, its `TimeStamp` the frame's age (`device_state_age()`).
 - **Never settled from the frame.** A dome moves hardware, and the frame can be a poll period old. A command writes only
   its in-progress state through: `SlewToAzimuth`, `SlewToAltitude`, `FindHome` and `Park` write `Slewing` true,
-  `OpenShutter` and `CloseShutter` write `ShutterStatus` Opening or Closing, whatever the frame says. Only a poll that
+  `OpenShutter` and `CloseShutter` write `Slewing` true and `ShutterStatus` Opening or Closing, whatever the frame says. Only a poll that
   sampled after the command writes `Slewing` false or the shutter Open or Closed. Azimuth, Altitude, AtHome and AtPark
   stay the measured ones until the next poll. A motion or shutter PUT with no usable reply writes its in-progress state
   too before its `DriverException` reaches the caller (the upstream may have acted); an upstream error answer writes

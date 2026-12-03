@@ -108,6 +108,7 @@ on:
       - "AlpacaCore/tests/fake_svbony_sdk.h"
       - "AlpacaCore/tests/conformu_rotator_factories.h"
       - "AlpacaCore/tests/conformu_covercalibrator_factories.h"
+      - "AlpacaCore/tests/conformu_dome_factories.h"
       - "AlpacaCore/tests/fake_zwo_caa_sdk.h"
       - "AlpacaCore/tests/fake_gemini_flatpanel.h"
       - "AlpacaCore/tests/fake_gemini_flatpanel_lite.h"
@@ -272,6 +273,7 @@ jobs:
                           "AlpacaCore/tests/fake_gpio_line_backend.h": ("ioptron", "touptek"),
                           "scripts/build_bundled_gphoto.sh": "gphoto",
                           "AlpacaCore/tests/conformu_observingconditions_factories.h": ("remotealpaca", "weewx"),
+                          "AlpacaCore/tests/conformu_dome_factories.h": "remotealpaca",
                           "AlpacaCore/tests/alpaca_upstream_script.h": "remotealpaca",
                           "AlpacaCore/tests/zwo_asiair_stubs.cpp": "zwo"}
           CELESTRON_TEST_INPUTS = {
