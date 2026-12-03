@@ -1621,3 +1621,96 @@ TEST_CASE("Remote Alpaca Camera Driver - SetCCDTemperature and SubExposureDurati
     require_alpaca_error([&] { rig.driver->set_sub_exposure_duration(1.0); }, AlpacaError::DriverException);
     CHECK(rig.puts().size() == before);
 }
+
+TEST_CASE("Remote Alpaca Camera Driver - an ICameraV2 upstream is asked for its V2 members and PercentCompleted",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("interfaceversion", "2");
+    rig.connect();
+    auto& c = *rig.driver;
+    CHECK(c.get_gain() == 10);
+    CHECK(c.get_sensor_name() == "IMX571");
+    CHECK(rig.upstream.calls("gain") >= 1);
+    c.start_exposure(10.0, true);
+    rig.upstream.set("percentcompleted", "40");
+    rig.poll();
+    CHECK(c.get_camera_state() == CameraState::Exposing);
+    CHECK(c.get_percent_completed_checked() == 40.0);
+    CHECK(rig.upstream.calls("percentcompleted") >= 1);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a telemetry member the Connect read as not implemented is never polled",
+          "[remotealpaca][camera][unit]") {
+    for (const char* member : {"ccdtemperature", "coolerpower", "ispulseguiding"}) {
+        INFO(member);
+        Rig rig;
+        rig.upstream.set_error(member, 0x400, "not implemented");
+        rig.connect();
+        rig.poll();
+        rig.poll();
+        CHECK(rig.upstream.calls(member) == 1);  // the Connect's read only
+    }
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - the image cap follows the sensor type and the sensor size",
+          "[remotealpaca][camera][unit]") {
+    // A sensor past the 1 MiB floor, so the plane count shows in the request's body cap.
+    const auto cap_of_download = [](const char* version, const char* sensor_type) {
+        Rig rig;
+        rig.upstream.set("interfaceversion", version);
+        rig.upstream.set("cameraxsize", "6248");
+        rig.upstream.set("cameraysize", "4176");
+        if (sensor_type != nullptr) rig.upstream.set("sensortype", sensor_type);
+        rig.connect();
+        rig.driver->start_exposure(1.0, true);
+        rig.upstream.finish_exposure();
+        rig.poll();
+        (void)rig.driver->get_image_array();
+        std::size_t cap = 0;
+        for (const auto& request : rig.http.requests()) {
+            if (request.url.find("/imagearray") != std::string::npos) cap = request.max_body_bytes;
+        }
+        return cap;
+    };
+    CHECK(cap_of_download("4", "0") == remote::image_fetch_bounds(6248, 4176, 1).max_body_bytes);
+    CHECK(cap_of_download("4", "1") == remote::image_fetch_bounds(6248, 4176, 3).max_body_bytes);
+    // An ICameraV1 upstream does not say, so it may send three planes.
+    CHECK(cap_of_download("1", nullptr) == remote::image_fetch_bounds(6248, 4176, 3).max_body_bytes);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a Connect that relinks a lost link drops the image held before the loss",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();
+    check_image(c.get_image_array(), 8, 6);
+    REQUIRE(rig.upstream.calls("imagearray") == 1);
+    rig.http.refuse_next(1);
+    require_alpaca_error([&] { c.set_gain(5); }, AlpacaError::NotConnected);
+    REQUIRE_FALSE(c.get_connected());
+    rig.connect();  // no Disconnect between: only the Connect's store can drop it
+    REQUIRE(c.get_image_ready());
+    check_image(c.get_image_array(), 8, 6);
+    CHECK(rig.upstream.calls("imagearray") == 2);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - image_fetch_bounds takes the ceilings for a size it cannot cap and the edges",
+          "[remotealpaca][camera][unit]") {
+    // No width, no height or no planes: the ceilings (and no divide by zero).
+    for (const auto& bounds : {remote::image_fetch_bounds(0, 6, 1), remote::image_fetch_bounds(8, 0, 1),
+                               remote::image_fetch_bounds(8, 6, 0)}) {
+        CHECK(bounds.max_body_bytes == remote::kImageBodyCeiling);
+        CHECK(bounds.timeout == remote::kImageFetchTimeoutCeiling);
+    }
+    // room = (ceiling - 64 KiB) / 4 = 134201344 elements. A sensor of exactly floor(room / h) wide, or of
+    // floor(room / p) elements, is still capped by its size, which is 4 bytes below the ceiling.
+    CHECK(remote::image_fetch_bounds(44733781, 3, 1).max_body_bytes == std::size_t{44733781} * 3 * 4 + 65536);
+    CHECK(remote::image_fetch_bounds(44733781, 1, 3).max_body_bytes == std::size_t{44733781} * 12 + 65536);
+    // 8192 x 8192 passes the width check but its three planes do not fit.
+    const auto too_big = remote::image_fetch_bounds(8192, 8192, 3);
+    CHECK(too_big.max_body_bytes == remote::kImageBodyCeiling);
+    CHECK(too_big.timeout == remote::kImageFetchTimeoutCeiling);
+}
