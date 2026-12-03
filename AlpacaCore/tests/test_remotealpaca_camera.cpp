@@ -1476,3 +1476,148 @@ TEST_CASE(
     check_image(c.get_image_array(), 8, 6);
     CHECK(rig.upstream.calls("imagearray") == 2);
 }
+
+TEST_CASE("Remote Alpaca Camera Driver - a second exposure does not answer the first one's held image",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();
+    check_image(c.get_image_array(), 8, 6);
+    c.set_num_x(4);
+    c.start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();  // the first poll after the start already reads ready
+    check_image(c.get_image_array(), 4, 6);
+    CHECK(rig.upstream.calls("imagearray") == 2);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - PulseGuide takes West and the 0 and the maximum duration",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    c.pulse_guide(3, 100);
+    CHECK(rig.upstream.calls("pulseguide") == 1);
+    CHECK(c.get_is_pulse_guiding());
+    CHECK(error_code_of([&] { c.pulse_guide(0, 0); }) == 0);
+    CHECK(rig.upstream.calls("pulseguide") == 2);
+    CHECK(error_code_of([&] { c.pulse_guide(0, 60000); }) == 0);  // kDefaultMaxPulseGuideMs
+    CHECK(rig.upstream.calls("pulseguide") == 3);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - ReadoutMode is checked against a list the upstream may not answer",
+          "[remotealpaca][camera][unit]") {
+    SECTION("an upstream whose ReadoutModes read failed takes any index") {
+        Rig rig;
+        rig.upstream.set_error("readoutmodes", 0x400, "not implemented");
+        rig.connect();
+        rig.driver->set_readout_mode(std::numeric_limits<int>::max());  // past any list a mutant could read
+        CHECK(rig.driver->get_readout_mode() == std::numeric_limits<int>::max());
+        const auto puts = rig.puts();
+        CHECK(std::count(puts.begin(), puts.end(), "readoutmode") == 1);
+    }
+    SECTION("an index past the list names the length of the list") {
+        Rig rig;
+        rig.connect();
+        CHECK(alpaca_error_message([&] { rig.driver->set_readout_mode(2); }, AlpacaError::InvalidValue) ==
+              "ReadoutMode 2 is not one of the 2 ReadoutModes");
+    }
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - FastReadout is refused while the link is faulted",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.http.set_responder([&](const FakeHttpClient::Request& request) {
+        if (request.method == "PUT" && request.url.find("/fastreadout") != std::string::npos) {
+            return alpacacore::util::HttpResponse{
+                200, R"({"ClientTransactionID":0,"ServerTransactionID":1,"ErrorNumber":0,"ErrorMessage":""})", {}};
+        }
+        return rig.upstream.answer(request);
+    });
+    rig.connect();
+    rig.fault();
+    require_alpaca_error([&] { rig.driver->set_fast_readout(true); }, AlpacaError::DriverException);
+    const auto puts = rig.puts();
+    CHECK(std::count(puts.begin(), puts.end(), "fastreadout") == 0);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - SubExposureDuration refuses what is not finite and takes 0",
+          "[remotealpaca][camera][unit]") {
+    SECTION("disconnected: NaN and infinity are InvalidValue before the connection check") {
+        Rig rig;
+        auto& c = *rig.driver;
+        require_alpaca_error([&] { c.set_sub_exposure_duration(std::numeric_limits<double>::quiet_NaN()); },
+                             AlpacaError::InvalidValue);
+        require_alpaca_error([&] { c.set_sub_exposure_duration(std::numeric_limits<double>::infinity()); },
+                             AlpacaError::InvalidValue);
+    }
+    SECTION("connected: 0 is a valid duration") {
+        Rig rig;
+        rig.http.set_responder([&](const FakeHttpClient::Request& request) {
+            if (request.method == "PUT" && request.url.find("/subexposureduration") != std::string::npos) {
+                return alpacacore::util::HttpResponse{
+                    200, R"({"ClientTransactionID":0,"ServerTransactionID":1,"ErrorNumber":0,"ErrorMessage":""})", {}};
+            }
+            return rig.upstream.answer(request);
+        });
+        rig.connect();
+        rig.driver->set_sub_exposure_duration(0.0);
+        CHECK(rig.driver->get_sub_exposure_duration() == 0.0);
+    }
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a Can member the upstream refused answers its error once connected",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set_error("canabortexposure", 0x400, "not here");
+    rig.connect();
+    CHECK(alpaca_error_message([&] { (void)rig.driver->get_can_abort_exposure(); }, AlpacaError::NotImplemented) ==
+          kPrefix + "not here");
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a setter whose first version is the upstream's own is forwarded",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("interfaceversion", "3");
+    rig.connect();
+    rig.driver->set_offset(7);
+    CHECK(rig.driver->get_offset() == 7);
+    const auto puts = rig.puts();
+    CHECK(std::count(puts.begin(), puts.end(), "offset") == 1);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a bin is forwarded when the upstream's MaxBin read failed",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set_error("maxbinx", 0x400, "not here");
+    rig.connect();
+    rig.driver->set_bin_x(2);
+    CHECK(rig.driver->get_bin_x() == 2);
+    const auto puts = rig.puts();
+    CHECK(std::count(puts.begin(), puts.end(), "binx") == 1);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - SubExposureDuration on an ICameraV2 upstream is not implemented and not sent",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("interfaceversion", "2");
+    rig.connect();
+    CHECK(alpaca_error_message([&] { rig.driver->set_sub_exposure_duration(1.0); }, AlpacaError::NotImplemented) ==
+          "Upstream 127.0.0.1:11111 device 0 is an ICameraV2 and has no SubExposureDuration");
+    const auto puts = rig.puts();
+    CHECK(std::count(puts.begin(), puts.end(), "subexposureduration") == 0);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - SetCCDTemperature and SubExposureDuration are refused while faulted",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    rig.fault();
+    const std::size_t before = rig.puts().size();
+    require_alpaca_error([&] { rig.driver->set_set_ccd_temperature(-5.0); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { rig.driver->set_sub_exposure_duration(1.0); }, AlpacaError::DriverException);
+    CHECK(rig.puts().size() == before);
+}
