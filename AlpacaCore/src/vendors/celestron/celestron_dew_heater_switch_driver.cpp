@@ -332,6 +332,7 @@ public:
             ALPACA_LOG_INFO(kTag, "Dew heater connected on " + active_port_ + " (firmware " +
                                       get_device_firmware().value_or("unknown") + ")");
         } else {
+            fall_back_on_disconnect();
             teardown_locked();
             ALPACA_LOG_INFO(kTag, "Dew heater disconnected");
         }
@@ -353,8 +354,44 @@ public:
         return ports.front();
     }
 
+    // The disconnect exception: a clean Disconnect (or destruction) sends each regulating heater back to its captured
+    // setting before the port closes, never over a lost link. With no heater regulating it sends nothing and, as
+    // merged, never waits on command_mutex_ (a write in flight then reports NotConnected): regulation_closed_ refuses
+    // a Regulate on from here, so the view read in the same hold is final. Regulate is cleared in the same
+    // command_mutex_ hold as the fallback, so a poll that takes command_mutex_ after it (before teardown_locked()
+    // joins the poll) sends no regulator level after the fallback. A failed fallback is WARNed and the teardown goes
+    // on. Lock order: transition_mutex_ (the caller's), then command_mutex_, then the wrapper's.
+    void fall_back_on_disconnect() {
+        {
+            std::lock_guard<std::mutex> lock(regulation_view_mutex_);
+            regulation_closed_ = true;
+            if (std::none_of(regulation_view_.begin(), regulation_view_.end(),
+                             [](const RegulationView& view) { return view.regulate; })) {
+                return;
+            }
+        }
+        std::lock_guard<std::mutex> command(command_mutex_);
+        const bool live = connected_.load() && !link_lost() && protocol_.is_connected();
+        for (int heater = 0; heater < kHeaterCount; ++heater) {
+            auto& regulation = regulation_[static_cast<std::size_t>(heater)];
+            if (!regulation.regulate) continue;
+            regulation.regulate = false;
+            publish_regulation_locked(heater);
+            if (!live || !protocol_.link_alive()) continue;
+            try {
+                fall_back_locked(heater);
+            } catch (const std::exception& e) {
+                ALPACA_LOG_WARN(kTag, "Dew heater " + std::to_string(heater + 1) +
+                                          " fallback on disconnect was not acknowledged; it may still be at its "
+                                          "regulated level: " +
+                                          dew_heater_message(e.what()));
+            }
+        }
+    }
+
     // The disconnect body, shared by the explicit disconnect and the stale-link reconnect. Caller holds
-    // transition_mutex_. Sends nothing: the controller keeps running its own settings.
+    // transition_mutex_. Sends nothing: the controller keeps running its own settings (a regulating heater's
+    // fallback is fall_back_on_disconnect(), before this).
     void teardown_locked() {
         // Driver state first, transport close second (driver-lifecycle.instructions.md, issue #387).
         {
@@ -630,6 +667,10 @@ private:
         if (regulation.regulate == on) return;
         if (on) {
             const auto served = served_frame().heaters[static_cast<std::size_t>(heater)];
+            // Turned on and published in one regulation_view_mutex_ hold, refused once a Disconnect has begun: a
+            // Disconnect that read no heater regulating never has one turn on behind it (fall_back_on_disconnect()).
+            std::lock_guard<std::mutex> lock(regulation_view_mutex_);
+            if (regulation_closed_) throw AlpacaException("Dew heater not connected", AlpacaError::NotConnected);
             regulation.restore =
                 RestoreState{.automatic = served.automatic, .aggression = served.aggression, .power_pct = served.power};
             regulation.last_level_sent.reset();
@@ -638,7 +679,7 @@ private:
             regulation.integral_pct = 0.0;
             regulation.write_failing = false;
             regulation.regulate = true;
-            publish_regulation_locked(heater);
+            regulation_view_[static_cast<std::size_t>(heater)] = view_of(regulation);
             return;
         }
         const auto restored = restore_write(heater);
@@ -728,13 +769,17 @@ private:
 
     // Copies a heater's regulation_ into the view the getters read. Caller holds command_mutex_.
     void publish_regulation_locked(int heater) {
-        const auto& regulation = regulation_[static_cast<std::size_t>(heater)];
+        const auto view = view_of(regulation_[static_cast<std::size_t>(heater)]);
+        std::lock_guard<std::mutex> lock(regulation_view_mutex_);
+        regulation_view_[static_cast<std::size_t>(heater)] = view;
+    }
+
+    static RegulationView view_of(const HeaterRegulation& regulation) {
         RegulationView view{.regulate = regulation.regulate, .margin_c = regulation.margin_c, .power_pct = {}};
         if (regulation.regulate && regulation.restore && !regulation.restore->automatic) {
             view.power_pct = regulation.restore->power_pct;
         }
-        std::lock_guard<std::mutex> lock(regulation_view_mutex_);
-        regulation_view_[static_cast<std::size_t>(heater)] = view;
+        return view;
     }
 
     RegulationView regulation_view(int heater) const {
@@ -747,6 +792,8 @@ private:
         std::lock_guard<std::mutex> command(command_mutex_);
         regulation_ = {};
         for (int heater = 0; heater < kHeaterCount; ++heater) publish_regulation_locked(heater);
+        std::lock_guard<std::mutex> lock(regulation_view_mutex_);
+        regulation_closed_ = false;
     }
 
     // One write exchange. Caller holds command_mutex_. A lost poll reply must not fail this write; the resync only
@@ -1110,6 +1157,8 @@ private:
     // never take command_mutex_ (it is held across exchanges).
     mutable std::mutex regulation_view_mutex_;
     std::array<RegulationView, kHeaterCount> regulation_view_{};
+    // Under regulation_view_mutex_: set when a Disconnect begins, cleared at connect; refuses a Regulate on between.
+    bool regulation_closed_ = false;
     // Per port (heaters 1 and 2, then the 12 V port), whether the last poll saw it shorted; the probe's alone.
     std::array<std::atomic<bool>, kPortLayout.size()> shorted_{};
     util::OperationGeneration state_poll_generation_;
