@@ -308,6 +308,15 @@ unguarded_gate_lines() {
 
 # The single-quoted test strings are meant literally ($(...) must not expand).
 # shellcheck disable=SC2016
+# Keep each tidy invocation's diagnostics private while streaming them to the caller.
+check_tidy_diagnostics() (
+  log="$(mktemp "${TMPDIR:-/tmp}/preflight-tidy.XXXXXX")" || exit 1
+  trap 'rm -f -- "$log"' EXIT
+  "$@" 2>&1 | tee "$log" || exit 1
+  grep -qE ': (warning|error):' "$log"
+  [ "$?" -eq 1 ]
+)
+
 self_test() {
   local failed=0 out n
   st_fail() { echo "SELF-TEST FAIL: $1" >&2; failed=1; }
@@ -427,6 +436,23 @@ self_test() {
   else
     st_fail "unguarded_gate_lines fixture: expected '4:cmake --build AlpacaHTTP/build', got '${hits}'"
   fi
+  # Both jobs run at once and must classify only their own diagnostics.
+  local clean_pid diagnostic_pid clean_status diagnostic_status
+  check_tidy_diagnostics printf '%s\n' 'clean' >/dev/null &
+  clean_pid=$!
+  check_tidy_diagnostics printf '%s\n' 'fixture.cpp:1:1: warning: synthetic finding' >/dev/null &
+  diagnostic_pid=$!
+  clean_status=0
+  diagnostic_status=0
+  wait "${clean_pid}" || clean_status=$?
+  wait "${diagnostic_pid}" || diagnostic_status=$?
+  if [ "${clean_status}" -eq 0 ] && [ "${diagnostic_status}" -eq 1 ] &&
+     ! check_tidy_diagnostics false >/dev/null; then
+    st_ok "parallel tidy gates isolate their diagnostics and reject command failures"
+  else
+    st_fail "parallel tidy gates failed to isolate their diagnostics or detect a command failure"
+  fi
+
   # Gate 1 prefers clang-format 18, the version CI's format job runs (#1755).
   local stub_dir
   stub_dir="$(mktemp -d)"
@@ -776,15 +802,13 @@ elif ensure_tool clang-tidy clang-tidy; then
     echo "clang-tidy-diff.py not found."
     record FAIL "clang-tidy (helper missing)"
   else
-    git diff -U0 --no-color "${MERGE_BASE}" -- \
+    if git diff -U0 --no-color "${MERGE_BASE}" -- \
       AlpacaCore/src AlpacaCore/include AlpacaHTTP/src AlpacaHTTP/include \
-      | python3 "${tidy_diff}" -p1 -path AlpacaHTTP/build \
-          -clang-tidy-binary clang-tidy 2>&1 | tee /tmp/preflight-tidy.log
-    if grep -qE ': (warning|error):' /tmp/preflight-tidy.log; then
-      record FAIL "clang-tidy"
-    else
+      | check_tidy_diagnostics python3 "${tidy_diff}" -p1 -path AlpacaHTTP/build -clang-tidy-binary clang-tidy; then
       echo "clang-tidy OK."
       record PASS "clang-tidy"
+    else
+      record FAIL "clang-tidy"
     fi
   fi
 else
