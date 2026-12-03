@@ -159,8 +159,10 @@ author must do. Read the docstring before changing a gate.
   those two configuration alerts (`check_pr_profile_run()`); its report names the profile on its first line and
   `check_text()` refuses it in a commit, so a committed telescope report comes from the nightly or a dispatched run. On a PR the `runs` job keeps only the rows the PR's
   files reach: a shared file the `paths:` list names (the core, the HTTP layer, the server, the run list, the
-  workflow) runs every row, a vendor's sources, fakes (`fake_<vendor>_*.h`) or reports run that vendor's rows, and a
-  file the list does not name (a changelog fragment, docs, a test case) selects nothing, and so does a C/C++ file whose change is only comments or blank lines (`comment_only_change` in `scripts/check_contract_sweep.py`); the nightly run runs them all. The
+  workflow) runs every row. A vendor's sources, reports or fakes (`fake_<vendor>_*.h`) select that vendor's rows by
+  default. Celestron device-specific fakes select their corresponding rows, and `cgx_motion_bridge.h` and the CGX
+  mount fake select the Celestron telescope rows. Only rows marked `run` enter the matrix.
+  A file the list does not name (a changelog fragment, docs, a test case) selects nothing, and so does a C/C++ file whose change is only comments or blank lines (`comment_only_change` in `scripts/check_contract_sweep.py`); the nightly run runs them all. The
   server links each vendor that is built and compiles that vendor's hosts under `FAKE_CONFORMU_<VENDOR>`. The run list has one record per `kFakeConnectableRoster` row (`run`,
   or `pending` with a slice and the reason it does not run) and a `no-fake` record per driver with no fake;
   docs-drift check 30 holds it to the roster both ways, so a PR that adds a roster row adds its record. A row runs
@@ -168,7 +170,7 @@ author must do. Read the docstring before changing a gate.
   or tracks) stays `pending` with its parity gap as the reason, never behind a known-failures list. A new mount row's fake
   answers its own wire commands from the shared `FakeMountMotionModel` (`AlpacaCore/tests/fake_mount_motion_model.h`:
   GOTO travel time, tracking, pulses, MoveAxis, park, home, side of pier; #2614); the iOptron mount row is the first, in
-  `FakeIoptronMount`'s ConformU mode; the Bisque, Celestron NexStar, SynScan, ZWO AM and OnStep mount fakes use it too (`FakeBisqueMount`, `FakeCelestronHandset`, `FakeSynScanHandset`, `FakeZwoMount`, `FakeOnStepMount`), the two Celestron CGX fakes use it in their ConformU mode through `cgx_motion_bridge.h` but are not hosted yet (#2692), and the two Sky-Watcher rows keep `FakeSkyWatcherBoard`'s own motor-step model. It is not a job in `ci.yml`: it runs on a PR only when the PR touches the
+  `FakeIoptronMount`'s ConformU mode; the Bisque, Celestron NexStar, SynScan, ZWO AM and OnStep mount fakes use it too (`FakeBisqueMount`, `FakeCelestronHandset`, `FakeSynScanHandset`, `FakeZwoMount`, `FakeOnStepMount`), the two Celestron CGX fakes use it in their ConformU mode through `cgx_motion_bridge.h` in the test server (#2692, #2078), and the two Sky-Watcher rows keep `FakeSkyWatcherBoard`'s own motor-step model. It is not a job in `ci.yml`: it runs on a PR only when the PR touches the
   workflow's `paths:` list (the run rows' drivers and fakes, the server, the run rows' device interfaces, the HTTP
   layer, the run script, the run list, the roster header and `scripts/check_conformu_reports.py`, which decides
   whether a run passes), nightly on `main` at 04:47 UTC, and on dispatch. Keep that list in step with the

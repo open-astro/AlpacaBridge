@@ -1,0 +1,2538 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 111,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "from_chars writes value on every success; every failure path (including out_of_range) throws before value is read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 169,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "the same edit by hand aborts 'Contract sweep tier 2 - playerone_camera - Connecting semantics' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 176,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "apply_connected(false) on a camera already disconnected after shutdown_connection(): stop, abort, pulse stop and join are no-ops, then the idempotent early return."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 248,
+    "mutator": "cxx_remove_void_call",
+    "line": "session_.fail(exposure_stop_error);",
+    "classification": "misreport",
+    "reason": "Removing fail() by hand fails 'Player One Camera Driver - ImageReady raises the stop failure of a refused Disconnect at once' (#2959). Mull's IR edit at this range is another call (fail() takes the string by value): with Mull's mutant on, that case still sees the stop failure in ImageReady and passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 272,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "classification": "equivalent",
+    "reason": "When this differs, connected_ is false. The flag is recorded either way, stop_sdk_exposure gave '' on the disconnected camera, and the idempotency check (false==false) returns."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 295,
+    "mutator": "cxx_remove_void_call",
+    "line": "connect_in_flight_.store(true);",
+    "classification": "equivalent",
+    "reason": "connect_in_flight_ is write-only: there are two stores and no reader anywhere in the driver."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 301,
+    "mutator": "cxx_remove_void_call",
+    "line": "~ClearInFlight() { flag.store(false); }",
+    "classification": "equivalent",
+    "reason": "Same write-only connect_in_flight_ flag."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 343,
+    "mutator": "cxx_init_const",
+    "line": "int idx = info.index;",
+    "classification": "equivalent",
+    "reason": "Nothing reads camera_info_.index."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 345,
+    "mutator": "cxx_assign_const",
+    "line": "info.index = idx;",
+    "classification": "equivalent",
+    "reason": "Nothing reads camera_info_.index."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 412,
+    "mutator": "cxx_gt_to_ge",
+    "line": "const bool supported_bin = bin > 0 && std::find(info.supported_bins.begin(), info.supported_bins.end(),",
+    "classification": "equivalent",
+    "reason": "A bin of 0 is still refused by the find over supported_bins, which never contains 0."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 416,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (!supported_bin || info.max_width <= 0 || info.max_height <= 0 || w <= 0 || h <= 0 || sx < 0 ||",
+    "classification": "equivalent",
+    "reason": "max_width 0 gives binned_width 0, so a w>0 fails 'w > binned_width' and a w<=0 fails the w clause."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 416,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (!supported_bin || info.max_width <= 0 || info.max_height <= 0 || w <= 0 || h <= 0 || sx < 0 ||",
+    "classification": "equivalent",
+    "reason": "max_height 0 gives binned_height 0, so the h clauses throw either way."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 463,
+    "mutator": "cxx_assign_const",
+    "line": "camera_info_valid_ = false;",
+    "classification": "equivalent",
+    "reason": "camera_info_ was just reset to {} (camera_id -1, empty fields), so every reader answers the same whether the flag is true or false."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 606,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (pct < 0) pct = 0;",
+    "classification": "equivalent",
+    "reason": "pct<=0 assigns 0 only when pct is already 0."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 607,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (pct > 100) pct = 100;",
+    "classification": "equivalent",
+    "reason": "pct>=100 assigns 100 only when pct is already 100."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 629,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows under mutex_ with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 638,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 671,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 687,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 696,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 716,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows inside the locked block with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 728,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 743,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 749,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 757,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (!camera_info_valid_ || camera_info_.bit_depth <= 0) return 0;",
+    "classification": "equivalent",
+    "reason": "bit_depth 0 gives (1<<0)-1 = 0, the same as the early return."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 780,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 789,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 805,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 814,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 852,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (camera_info_valid_ && !camera_info_.sensor_model.empty()) {",
+    "classification": "equivalent",
+    "reason": "An empty sensor_model returns '', the same as the fallback."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 915,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows inside the locked block with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1000,
+    "mutator": "cxx_remove_void_call",
+    "line": "pulse_guide_failure_.clear();",
+    "classification": "equivalent",
+    "reason": "A non-empty pulse failure always comes with pulse_guiding_ true, so a new pulse is refused before this line."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1012,
+    "mutator": "cxx_remove_void_call",
+    "line": "pulse_guide_failure_.clear();",
+    "classification": "equivalent",
+    "reason": "The failure is already empty on the body's success path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1013,
+    "mutator": "cxx_remove_void_call",
+    "line": "active_pulse_direction_.reset();",
+    "classification": "equivalent",
+    "reason": "The direction is read only while a failure is set, and the next pulse overwrites it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1047,
+    "mutator": "cxx_remove_void_call",
+    "line": "pulse_guide_failure_.clear();",
+    "classification": "equivalent",
+    "reason": "The failure is already empty on the timer-start-failure path whose off succeeded."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1048,
+    "mutator": "cxx_remove_void_call",
+    "line": "active_pulse_direction_.reset();",
+    "classification": "equivalent",
+    "reason": "The stale direction is unread unless a failure is set."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1062,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "validate_exposure_request_locked() starts with ensure_connected_locked(), which has the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1064,
+    "mutator": "cxx_init_const",
+    "line": "long exposure_us_long = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten in the reservation block before any read, or the block throws."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1065,
+    "mutator": "cxx_init_const",
+    "line": "int id = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten in the reservation block before any read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1066,
+    "mutator": "cxx_init_const",
+    "line": "int active_bin = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten in the reservation block before any read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1067,
+    "mutator": "cxx_init_const",
+    "line": "int active_start_x = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten in the reservation block before any read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1068,
+    "mutator": "cxx_init_const",
+    "line": "int active_start_y = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten in the reservation block before any read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1069,
+    "mutator": "cxx_init_const",
+    "line": "int active_num_x = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten in the reservation block before any read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1070,
+    "mutator": "cxx_init_const",
+    "line": "int active_num_y = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten in the reservation block before any read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1071,
+    "mutator": "cxx_init_const",
+    "line": "int sensor_width = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten in the reservation block before any read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1072,
+    "mutator": "cxx_init_const",
+    "line": "int sensor_height = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten in the reservation block before any read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1073,
+    "mutator": "cxx_init_const",
+    "line": "bool dirty_format = false;",
+    "classification": "equivalent",
+    "reason": "Overwritten in the reservation block before any read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1074,
+    "mutator": "cxx_init_const",
+    "line": "bool dirty_roi = false;",
+    "classification": "equivalent",
+    "reason": "Overwritten in the reservation block before any read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1214,
+    "mutator": "cxx_init_const",
+    "line": "int sdk_frame_w = sdk_w;",
+    "classification": "equivalent",
+    "reason": "get_image_size always assigns it on success and throws otherwise."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1215,
+    "mutator": "cxx_init_const",
+    "line": "int sdk_frame_h = sdk_h;",
+    "classification": "equivalent",
+    "reason": "Same as sdk_frame_w."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1259,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!cancelled() && !readiness_failure.empty()) {",
+    "classification": "equivalent",
+    "reason": "With ready false and no readiness failure, wait_for returned false: the body was aborted, or the watchdog's fail_locked ran slot_.cancel(). Either way cancelled() is true, so the clause is false."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1314,
+    "mutator": "cxx_remove_void_call",
+    "line": "pulse_slot_.set_spawn_for_testing(std::move(spawn));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'Player One Camera Driver - a pulse timer that cannot start turns the output off or keeps the failure' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1369,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "Every caller runs the unlocked ensure_connected() first. The locked re-check differs only in a disconnect race that no fake hook can stage."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1392,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected_locked();  // connected under mutex_: camera_info_ is the validated connect geometry",
+    "classification": "equivalent",
+    "reason": "start_exposure has just run ensure_connected(). The difference exists only in a race that cannot be staged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1413,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_.load() || !camera_info_valid_ || camera_info_.camera_id < 0) {",
+    "classification": "equivalent",
+    "reason": "Every with_camera caller runs ensure_connected() first. preload can leave camera_info_valid_ true while disconnected, but the clause is reached disconnected only in a race with no seam."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1429,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (target_c.has_value() && caps.has_target_temp &&",
+    "classification": "equivalent",
+    "reason": "With no setpoint the mutant reads an empty optional (UB, indeterminate). At most a DEBUG line appears, depending on that garbage, and the else-if still needs has_value(), so no SDK write happens. No deterministic test."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1506,
+    "mutator": "cxx_remove_void_call",
+    "line": "pulse_guiding_.store(false);",
+    "classification": "equivalent",
+    "reason": "The reset runs after the pulse body was joined, which cleared pulse_guiding_ itself, or a kept failure aborted the disconnect first; at connect the flag is already clear."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1507,
+    "mutator": "cxx_remove_void_call",
+    "line": "pulse_guide_failure_.clear();",
+    "classification": "equivalent",
+    "reason": "A kept failure aborts the disconnect before the reset, or the successful retry already cleared it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1508,
+    "mutator": "cxx_remove_void_call",
+    "line": "active_pulse_direction_.reset();",
+    "classification": "equivalent",
+    "reason": "The direction is read only while a failure is set, and each failure comes with a fresh direction."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1520,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_.load() || !camera_info_valid_ || camera_info_.camera_id < 0 || !sdk_exposure_started_) {",
+    "classification": "equivalent",
+    "reason": "Every disconnect clears sdk_exposure_started_, so with connected_ false the last clause returns {} even when preload left camera_info_valid_ true."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1539,
+    "mutator": "cxx_init_const",
+    "line": "int camera_id = -1;",
+    "classification": "equivalent",
+    "reason": "The initial -1 is never read: camera_id is assigned under the lock before use, or the function returns."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1543,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (pulse_guide_failure_.empty() || !active_pulse_direction_) return;",
+    "classification": "equivalent",
+    "reason": "A non-empty failure always comes with an engaged direction."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1543,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (pulse_guide_failure_.empty() || !active_pulse_direction_) return;",
+    "classification": "equivalent",
+    "reason": "After cancel_all_and_join the state 'failure empty with a direction set' cannot occur."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1568,
+    "mutator": "cxx_remove_void_call",
+    "line": "active_pulse_direction_.reset();",
+    "classification": "equivalent",
+    "reason": "The stale direction is unread unless a failure is set."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1576,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_.load()) return;",
+    "classification": "equivalent",
+    "reason": "Only the destructor calls this, and only under connected_ true."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1579,
+    "mutator": "cxx_assign_const",
+    "line": "camera_info_valid_ = false;",
+    "classification": "equivalent",
+    "reason": "Runs in the destructor; nothing reads the flag afterwards."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1581,
+    "mutator": "cxx_remove_void_call",
+    "line": "reset_exposure_state_locked();",
+    "classification": "equivalent",
+    "reason": "Runs in the destructor; the state is destroyed right after."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1582,
+    "mutator": "cxx_remove_void_call",
+    "line": "connected_.store(false);",
+    "classification": "equivalent",
+    "reason": "Runs in the destructor; connected_ is never read again."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1615,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1643,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (width_opt) util::check_frame_size(*width_opt, kRequestTexts);",
+    "classification": "equivalent",
+    "reason": "Engaged values give the same result and are re-checked under the lock. nullopt is UB only."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1644,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (height_opt) util::check_frame_size(*height_opt, kRequestTexts);",
+    "classification": "equivalent",
+    "reason": "Same as 1643 for height_opt."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1645,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1665,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (sx_opt) util::check_frame_start(*sx_opt, kRequestTexts);",
+    "classification": "equivalent",
+    "reason": "Same as 1643 for sx_opt."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1666,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (sy_opt) util::check_frame_start(*sy_opt, kRequestTexts);",
+    "classification": "equivalent",
+    "reason": "Same as 1643 for sy_opt."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1667,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked() follows with the same code and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
+    "at": 1695,
+    "mutator": "cxx_remove_void_call",
+    "line": "playerone->set_pulse_spawn_for_testing(std::move(spawn));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'Player One Camera Driver - a pulse timer that cannot start turns the output off or keeps the failure' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_listing.cpp",
+    "at": 27,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_camera_lister(\"playerone\", [&sdk] {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_listing.cpp",
+    "at": 32,
+    "mutator": "cxx_init_const",
+    "line": "for (std::size_t i = 0; i < found.size(); ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_listing.cpp",
+    "at": 32,
+    "mutator": "cxx_lt_to_ge",
+    "line": "for (std::size_t i = 0; i < found.size(); ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_listing.cpp",
+    "at": 32,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (std::size_t i = 0; i < found.size(); ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_listing.cpp",
+    "at": 32,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (std::size_t i = 0; i < found.size(); ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_listing.cpp",
+    "at": 32,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "for (std::size_t i = 0; i < found.size(); ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_listing.cpp",
+    "at": 32,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "for (std::size_t i = 0; i < found.size(); ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_listing.cpp",
+    "at": 33,
+    "mutator": "cxx_remove_void_call",
+    "line": "cameras.push_back({static_cast<int>(i), found[i].name, found[i].serial_number});",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 36,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "static_cast<int>(config.get(kPlayerOneCameraIndex)));",
+    "classification": "equivalent",
+    "reason": "unreachable: The factory binds the real wrapper, and the stub SDK lists no cameras, so the index is invisible."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 36,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "static_cast<int>(config.get(kPlayerOneCameraIndex)));",
+    "classification": "equivalent",
+    "reason": "unreachable: Same; 0 is also the default."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 38,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(camera));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'Builtin catalog - register_builtin_factories makes the Player One devices available only when built' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 44,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "device_number, static_cast<int>(config.get(kPlayerOneFilterwheelIndex)));",
+    "classification": "equivalent",
+    "reason": "unreachable: The real wrapper with the stub SDK lists no wheels, so the index is invisible."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 44,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "device_number, static_cast<int>(config.get(kPlayerOneFilterwheelIndex)));",
+    "classification": "equivalent",
+    "reason": "unreachable: Same; 0 is also the default."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 48,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(wheel));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'Builtin catalog - register_builtin_factories makes the Player One devices available only when built' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 56,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "std::max(static_cast<int>(config.get(kPlayerOneSwitchCameraIndex)), util::kAutoThermalCamera),",
+    "classification": "equivalent",
+    "reason": "unreachable: No seam, and the stub SDK lists no cameras."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 56,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "std::max(static_cast<int>(config.get(kPlayerOneSwitchCameraIndex)), util::kAutoThermalCamera),",
+    "classification": "equivalent",
+    "reason": "unreachable: Same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 59,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(sw));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'Builtin catalog - register_builtin_factories makes the Player One devices available only when built' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 61,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_thermal_camera_lister(\"playerone\", [] { return vendor::playerone::list_playerone_thermal_cameras(); });",
+    "classification": "skipped-gap",
+    "reason": "the thermal lister registration: its only reader runs the real Player One SDK in alpacacore_tests, and the fake C API binary links no catalog (needs a new seam)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 74,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "static_cast<int>(config.get(kIoptronCameraIndex)));",
+    "classification": "equivalent",
+    "reason": "unreachable: The stub SDK lists no cameras."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 74,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "static_cast<int>(config.get(kIoptronCameraIndex)));",
+    "classification": "equivalent",
+    "reason": "unreachable: Same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 76,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(camera));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'Builtin catalog - register_builtin_factories makes the iOptron devices available only when built' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 53,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "the same edit by hand aborts 'Contract sweep tier 2 - playerone_filterwheel - Connecting semantics' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 54,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "set_connected(false) on a disconnected wheel after shutdown is an idempotent return."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 105,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "classification": "equivalent",
+    "reason": "With connected_ false the flag is recorded and the idempotency check returns anyway."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 127,
+    "mutator": "cxx_assign_const",
+    "line": "handle_ = -1;",
+    "classification": "equivalent",
+    "reason": "Only the sign of handle_ is used; -2 behaves like -1."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 142,
+    "mutator": "cxx_init_const",
+    "line": "int close_handle = -1;",
+    "classification": "equivalent",
+    "reason": "Assigned from handle_ before use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 146,
+    "mutator": "cxx_assign_const",
+    "line": "handle_ = -1;",
+    "classification": "equivalent",
+    "reason": "Only the sign is used."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 148,
+    "mutator": "cxx_assign_const",
+    "line": "wheel_info_valid_ = false;",
+    "classification": "equivalent",
+    "reason": "wheel_info_ was reset to {}, so both getters fall back either way."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 203,
+    "mutator": "cxx_init_const",
+    "line": "int handle = -1;",
+    "classification": "equivalent",
+    "reason": "Assigned under the lock before use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 238,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.set_offsets(offsets);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails a run of 'Player One PW Filter Wheel Driver - Disconnected Behavior' and 'Player One PW Filter Wheel Driver - a connected wheel expands shorthand and checks the names length' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 248,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.set_names(names);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails a run of 'Player One PW Filter Wheel Driver - Default names applied' and 'Player One PW Filter Wheel Driver - configured names beat the wheel's aliases' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 288,
+    "mutator": "cxx_init_const",
+    "line": "std::size_t slots = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned before use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 289,
+    "mutator": "cxx_init_const",
+    "line": "bool want_names = false;",
+    "classification": "equivalent",
+    "reason": "Assigned before use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 290,
+    "mutator": "cxx_init_const",
+    "line": "bool want_offsets = false;",
+    "classification": "equivalent",
+    "reason": "Assigned before use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 304,
+    "mutator": "cxx_remove_void_call",
+    "line": "aliases.assign(slots, std::string());",
+    "classification": "misreport",
+    "reason": "the same edit by hand crashes (SIGSEGV) 'Player One PW Filter Wheel Driver - connects over an injected SDK' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 333,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.seed_names(std::move(aliases));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'Player One PW Filter Wheel Driver - connects over an injected SDK' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
+    "at": 334,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.seed_offsets(std::move(offsets));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails a run of 'Player One PW Filter Wheel Driver - an unreadable focus offset reads 0' and 'Player One PW Filter Wheel Driver - connects over an injected SDK' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 42,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (code == PW_OK) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 80,
+    "mutator": "cxx_le_to_gt",
+    "line": "if (count <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 80,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (count <= 0) {",
+    "classification": "equivalent",
+    "reason": "A count of 0 gives the same empty result with no SDK call either way."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 84,
+    "mutator": "cxx_init_const",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 84,
+    "mutator": "cxx_lt_to_ge",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 84,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 84,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 86,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(POAGetPWProperties(i, &props), \"POAGetPWProperties\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 87,
+    "mutator": "cxx_remove_void_call",
+    "line": "result.push_back(convert_wheel_info(props));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 95,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (POAGetPWProperties(wheel_index, &props) != PW_OK) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 105,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (POAGetPWPropertiesByHandle(handle, &props) != PW_OK) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 115,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (usage.open_count == 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 117,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(POAOpenPW(handle), \"POAOpenPW\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 125,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++usage.open_count;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 131,
+    "mutator": "cxx_le_to_gt",
+    "line": "if (it == pimpl_->usage_.end() || it->second.open_count <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 131,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (it == pimpl_->usage_.end() || it->second.open_count <= 0) {",
+    "classification": "equivalent",
+    "reason": "A zero-count entry never persists: a failed open and the last close both erase it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 131,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (it == pimpl_->usage_.end() || it->second.open_count <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 131,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (it == pimpl_->usage_.end() || it->second.open_count <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 134,
+    "mutator": "cxx_pre_dec_to_pre_inc",
+    "line": "--it->second.open_count;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 135,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (it->second.open_count == 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 143,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(POAClosePW(handle), \"POAClosePW\");",
+    "classification": "misreport",
+    "reason": "killed by 'Phoenix SDK wrapper raises a refused last close and forgets the open' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 150,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(POAGetPWState(handle, &state), \"POAGetPWState\");",
+    "classification": "misreport",
+    "reason": "killed by 'Phoenix SDK wrapper raises each wheel call the SDK refuses' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 151,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (state == PW_STATE_MOVING) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 154,
+    "mutator": "cxx_init_const",
+    "line": "int position = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten on PW_OK; every other path returns -1 or throws."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 156,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (code == PW_ERROR_IS_MOVING) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 161,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(code, \"POAGetCurrentPosition\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 167,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(POAGotoPosition(handle, position), \"POAGotoPosition\");",
+    "classification": "misreport",
+    "reason": "killed by 'Phoenix SDK wrapper raises each wheel call the SDK refuses' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 173,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(POAGetPWState(handle, &state), \"POAGetPWState\");",
+    "classification": "misreport",
+    "reason": "killed by 'Phoenix SDK wrapper raises each wheel call the SDK refuses' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 174,
+    "mutator": "cxx_eq_to_ne",
+    "line": "return state == PW_STATE_MOVING;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 179,
+    "mutator": "cxx_init_const",
+    "line": "int one_way = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten on success; the error path throws first."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 180,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(POAGetOneWay(handle, &one_way), \"POAGetOneWay\");",
+    "classification": "misreport",
+    "reason": "killed by 'Phoenix SDK wrapper raises each wheel call the SDK refuses' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 181,
+    "mutator": "cxx_ne_to_eq",
+    "line": "return one_way != 0;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 186,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(POASetOneWay(handle, one_way ? 1 : 0), \"POASetOneWay\");",
+    "classification": "misreport",
+    "reason": "killed by 'Phoenix SDK wrapper raises each wheel call the SDK refuses' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 192,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(POAGetPWFilterAlias(handle, position, alias, MAX_NAME_LEN), \"POAGetPWFilterAlias\");",
+    "classification": "misreport",
+    "reason": "killed by 'Phoenix SDK wrapper raises each wheel call the SDK refuses' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 198,
+    "mutator": "cxx_init_const",
+    "line": "int focus_offset = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten on success; the error path throws first."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 199,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(POAGetPWFocusOffset(handle, position, &focus_offset), \"POAGetPWFocusOffset\");",
+    "classification": "misreport",
+    "reason": "killed by 'Phoenix SDK wrapper raises each wheel call the SDK refuses' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 205,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(POAResetPW(handle), \"POAResetPW\");",
+    "classification": "misreport",
+    "reason": "killed by 'Phoenix SDK wrapper raises each wheel call the SDK refuses' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 216,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int PlayerOnePWSDKWrapper::get_api_version() { return POAGetPWAPIVer(); }",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 216,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int PlayerOnePWSDKWrapper::get_api_version() { return POAGetPWAPIVer(); }",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_schema.cpp",
+    "at": 64,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'Builtin catalog - register_builtin_schemas describes the Player One devices in every build' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_schema.cpp",
+    "at": 70,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Camera, \"Player One Camera\", playerone_camera_fields());",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'Builtin catalog - register_builtin_schemas describes the Player One devices in every build' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_schema.cpp",
+    "at": 71,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::FilterWheel, \"Player One Phoenix Filter Wheel\", playerone_filterwheel_fields());",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'Builtin catalog - register_builtin_schemas describes the Player One devices in every build' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_schema.cpp",
+    "at": 72,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Switch, \"Player One Thermal Switch (dew heater/fan)\", playerone_switch_fields(),",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'Builtin catalog - Player One switch serial refuses control bytes and keeps a clean one' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 56,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (err == POA_OK) return;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 109,
+    "mutator": "cxx_assign_const",
+    "line": "info.index = index;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 110,
+    "mutator": "cxx_assign_const",
+    "line": "info.camera_id = p.cameraID;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 113,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (p.userCustomID[0] != '\\0') {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 120,
+    "mutator": "cxx_assign_const",
+    "line": "info.max_width = p.maxWidth;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 121,
+    "mutator": "cxx_assign_const",
+    "line": "info.max_height = p.maxHeight;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 122,
+    "mutator": "cxx_assign_const",
+    "line": "info.bit_depth = p.bitDepth;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 123,
+    "mutator": "cxx_assign_const",
+    "line": "info.is_color = (p.isColorCamera == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper enumerates with one count read and keeps all eight bins and formats' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 123,
+    "mutator": "cxx_eq_to_ne",
+    "line": "info.is_color = (p.isColorCamera == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 124,
+    "mutator": "cxx_assign_const",
+    "line": "info.is_usb3 = (p.isUSB3Speed == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper enumerates with one count read and keeps all eight bins and formats' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 124,
+    "mutator": "cxx_eq_to_ne",
+    "line": "info.is_usb3 = (p.isUSB3Speed == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 125,
+    "mutator": "cxx_assign_const",
+    "line": "info.bayer = translate_bayer(p.bayerPattern);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 126,
+    "mutator": "cxx_assign_const",
+    "line": "info.pixel_size_um = p.pixelSize;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 127,
+    "mutator": "cxx_assign_const",
+    "line": "info.has_st4_port = (p.isHasST4Port == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper enumerates with one count read and keeps all eight bins and formats' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 127,
+    "mutator": "cxx_eq_to_ne",
+    "line": "info.has_st4_port = (p.isHasST4Port == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 128,
+    "mutator": "cxx_assign_const",
+    "line": "info.has_cooler = (p.isHasCooler == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper enumerates with one count read and keeps all eight bins and formats' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 128,
+    "mutator": "cxx_eq_to_ne",
+    "line": "info.has_cooler = (p.isHasCooler == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 129,
+    "mutator": "cxx_init_const",
+    "line": "for (int i = 0; i < 8 && p.bins[i] != 0; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 129,
+    "mutator": "cxx_lt_to_ge",
+    "line": "for (int i = 0; i < 8 && p.bins[i] != 0; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 129,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < 8 && p.bins[i] != 0; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper enumerates with one count read and keeps all eight bins and formats' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 129,
+    "mutator": "cxx_ne_to_eq",
+    "line": "for (int i = 0; i < 8 && p.bins[i] != 0; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 129,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int i = 0; i < 8 && p.bins[i] != 0; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 130,
+    "mutator": "cxx_remove_void_call",
+    "line": "info.supported_bins.push_back(p.bins[i]);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 132,
+    "mutator": "cxx_init_const",
+    "line": "for (int i = 0; i < 8 && p.imgFormats[i] != POA_END; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 132,
+    "mutator": "cxx_lt_to_ge",
+    "line": "for (int i = 0; i < 8 && p.imgFormats[i] != POA_END; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 132,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < 8 && p.imgFormats[i] != POA_END; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper enumerates with one count read and keeps all eight bins and formats' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 132,
+    "mutator": "cxx_ne_to_eq",
+    "line": "for (int i = 0; i < 8 && p.imgFormats[i] != POA_END; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 132,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int i = 0; i < 8 && p.imgFormats[i] != POA_END; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 133,
+    "mutator": "cxx_remove_void_call",
+    "line": "info.supported_formats.push_back(translate_format(p.imgFormats[i]));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 167,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return POAGetAPIVersion();",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 167,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return POAGetAPIVersion();",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 172,
+    "mutator": "cxx_init_const",
+    "line": "int count = POAGetCameraCount();",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper enumerates with one count read and keeps all eight bins and formats' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 174,
+    "mutator": "cxx_gt_to_ge",
+    "line": "result.reserve(static_cast<std::size_t>(count > 0 ? count : 0));",
+    "classification": "equivalent",
+    "reason": "reserve() is a capacity hint; reserve(0) at count 0 either way."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 174,
+    "mutator": "cxx_gt_to_le",
+    "line": "result.reserve(static_cast<std::size_t>(count > 0 ? count : 0));",
+    "classification": "equivalent",
+    "reason": "Only the reserve hint changes; POAGetCameraCount never returns a negative count."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 175,
+    "mutator": "cxx_init_const",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 175,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper enumerates with one count read and keeps all eight bins and formats' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 175,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 178,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (err != POA_OK) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 181,
+    "mutator": "cxx_remove_void_call",
+    "line": "result.push_back(props_to_info(i, p));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 189,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (usage.open_count == 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 192,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++usage.open_count;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 200,
+    "mutator": "cxx_assign_const",
+    "line": "usage.initialized = true;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 207,
+    "mutator": "cxx_le_to_gt",
+    "line": "if (it == pimpl_->usage_.end() || it->second.open_count <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 207,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (it == pimpl_->usage_.end() || it->second.open_count <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper opens a camera again after a failed open and a close' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 207,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (it == pimpl_->usage_.end() || it->second.open_count <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 207,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (it == pimpl_->usage_.end() || it->second.open_count <= 0) {",
+    "classification": "equivalent",
+    "reason": "usage_ is a std::map. On libstdc++ end()->second.open_count aliases the high half of _M_node_count (0), so the <=0 test still returns. UB, but the same behaviour."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 210,
+    "mutator": "cxx_pre_dec_to_pre_inc",
+    "line": "--it->second.open_count;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 211,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (it->second.open_count == 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 228,
+    "mutator": "cxx_init_const",
+    "line": "int count = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten on success; the error path throws first."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 230,
+    "mutator": "cxx_init_const",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 230,
+    "mutator": "cxx_lt_to_ge",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 230,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the gain and offset limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 230,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 233,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (err != POA_OK) continue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 236,
+    "mutator": "cxx_assign_const",
+    "line": "caps.has_exposure = true;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 237,
+    "mutator": "cxx_assign_const",
+    "line": "caps.exposure_min_us = a.minValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 238,
+    "mutator": "cxx_assign_const",
+    "line": "caps.exposure_max_us = a.maxValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 239,
+    "mutator": "cxx_assign_const",
+    "line": "caps.exposure_default_us = a.defaultValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 242,
+    "mutator": "cxx_assign_const",
+    "line": "caps.has_gain = true;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 243,
+    "mutator": "cxx_assign_const",
+    "line": "caps.gain_writable = (a.isWritable == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the gain and offset limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 243,
+    "mutator": "cxx_eq_to_ne",
+    "line": "caps.gain_writable = (a.isWritable == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 244,
+    "mutator": "cxx_assign_const",
+    "line": "caps.gain_min = a.minValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the gain and offset limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 245,
+    "mutator": "cxx_assign_const",
+    "line": "caps.gain_max = a.maxValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the gain and offset limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 246,
+    "mutator": "cxx_assign_const",
+    "line": "caps.gain_default = a.defaultValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 247,
+    "mutator": "cxx_assign_const",
+    "line": "caps.gain_supports_auto = (a.isSupportAuto == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the gain and offset limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 247,
+    "mutator": "cxx_eq_to_ne",
+    "line": "caps.gain_supports_auto = (a.isSupportAuto == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 250,
+    "mutator": "cxx_assign_const",
+    "line": "caps.has_offset = true;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 251,
+    "mutator": "cxx_assign_const",
+    "line": "caps.offset_writable = (a.isWritable == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the gain and offset limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 251,
+    "mutator": "cxx_eq_to_ne",
+    "line": "caps.offset_writable = (a.isWritable == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the gain and offset limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 252,
+    "mutator": "cxx_assign_const",
+    "line": "caps.offset_min = a.minValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the gain and offset limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 253,
+    "mutator": "cxx_assign_const",
+    "line": "caps.offset_max = a.maxValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the gain and offset limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 254,
+    "mutator": "cxx_assign_const",
+    "line": "caps.offset_default = a.defaultValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 257,
+    "mutator": "cxx_assign_const",
+    "line": "caps.has_temperature = true;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 260,
+    "mutator": "cxx_assign_const",
+    "line": "caps.has_cooler = true;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 263,
+    "mutator": "cxx_assign_const",
+    "line": "caps.has_target_temp = true;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 264,
+    "mutator": "cxx_assign_const",
+    "line": "caps.target_temp_min = a.minValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 265,
+    "mutator": "cxx_assign_const",
+    "line": "caps.target_temp_max = a.maxValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 268,
+    "mutator": "cxx_assign_const",
+    "line": "caps.has_cooler_power = true;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the gain and offset limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 271,
+    "mutator": "cxx_assign_const",
+    "line": "caps.has_egain = true;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the fan and heater limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 274,
+    "mutator": "cxx_assign_const",
+    "line": "caps.has_usb_bandwidth = true;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 275,
+    "mutator": "cxx_assign_const",
+    "line": "caps.usb_bandwidth_min = a.minValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 276,
+    "mutator": "cxx_assign_const",
+    "line": "caps.usb_bandwidth_max = a.maxValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 279,
+    "mutator": "cxx_assign_const",
+    "line": "caps.has_fan_power = true;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 280,
+    "mutator": "cxx_assign_const",
+    "line": "caps.fan_power_writable = (a.isWritable == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the fan and heater limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 280,
+    "mutator": "cxx_eq_to_ne",
+    "line": "caps.fan_power_writable = (a.isWritable == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the fan and heater limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 281,
+    "mutator": "cxx_assign_const",
+    "line": "caps.fan_power_min = a.minValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the fan and heater limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 282,
+    "mutator": "cxx_assign_const",
+    "line": "caps.fan_power_max = a.maxValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the fan and heater limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 283,
+    "mutator": "cxx_assign_const",
+    "line": "caps.fan_power_default = a.defaultValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 286,
+    "mutator": "cxx_assign_const",
+    "line": "caps.has_heater_power = true;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 287,
+    "mutator": "cxx_assign_const",
+    "line": "caps.heater_power_writable = (a.isWritable == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the fan and heater limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 287,
+    "mutator": "cxx_eq_to_ne",
+    "line": "caps.heater_power_writable = (a.isWritable == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the fan and heater limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 288,
+    "mutator": "cxx_assign_const",
+    "line": "caps.heater_power_min = a.minValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reports the fan and heater limits and flags as the camera sets them' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 289,
+    "mutator": "cxx_assign_const",
+    "line": "caps.heater_power_max = a.maxValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 290,
+    "mutator": "cxx_assign_const",
+    "line": "caps.heater_power_default = a.defaultValue.intValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 296,
+    "mutator": "cxx_assign_const",
+    "line": "caps.has_guide_st4 = true;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 311,
+    "mutator": "cxx_assign_const",
+    "line": "if (is_auto) *is_auto = (a == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reads back the value and the manual flag a write set' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 311,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (is_auto) *is_auto = (a == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 321,
+    "mutator": "cxx_assign_const",
+    "line": "if (is_auto) *is_auto = (a == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reads back the value and the manual flag a write set' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 321,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (is_auto) *is_auto = (a == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reads back the value and the manual flag a write set' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 331,
+    "mutator": "cxx_assign_const",
+    "line": "if (is_auto) *is_auto = (a == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reads back the value and the manual flag a write set' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 331,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (is_auto) *is_auto = (a == POA_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reads back the value and the manual flag a write set' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 332,
+    "mutator": "cxx_eq_to_ne",
+    "line": "return v.boolValue == POA_TRUE;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 338,
+    "mutator": "cxx_assign_const",
+    "line": "v.intValue = value;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 347,
+    "mutator": "cxx_assign_const",
+    "line": "v.floatValue = value;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper reads back the value and the manual flag a write set' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 356,
+    "mutator": "cxx_assign_const",
+    "line": "v.boolValue = value ? POA_TRUE : POA_FALSE;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 372,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (f == POA_END) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 380,
+    "mutator": "cxx_assign_const",
+    "line": "width = 0;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper leaves a zero frame size and start after a failed readback' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 381,
+    "mutator": "cxx_assign_const",
+    "line": "height = 0;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper leaves a zero frame size and start after a failed readback' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 392,
+    "mutator": "cxx_assign_const",
+    "line": "start_x = 0;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper leaves a zero frame size and start after a failed readback' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 393,
+    "mutator": "cxx_assign_const",
+    "line": "start_y = 0;",
+    "classification": "misreport",
+    "reason": "killed by 'Player One camera wrapper leaves a zero frame size and start after a failed readback' in alpacacore_playerone_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 404,
+    "mutator": "cxx_init_const",
+    "line": "int bin = 1;",
+    "classification": "equivalent",
+    "reason": "The local bin is returned only after POAGetImageBin succeeds; on error it throws."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 444,
+    "mutator": "cxx_eq_to_ne",
+    "line": "return ready == POA_TRUE;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 453,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "POAErrors err = POAGetImageData(camera_id, buffer,",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 453,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "POAErrors err = POAGetImageData(camera_id, buffer,",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 455,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (err == POA_ERROR_TIMEOUT) return false;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 456,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(err, \"POAGetImageData\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 461,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_config_bool(camera_id, guide_to_config(dir), true, false);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 461,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "set_config_bool(camera_id, guide_to_config(dir), true, false);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 461,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "set_config_bool(camera_id, guide_to_config(dir), true, false);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 465,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_config_bool(camera_id, guide_to_config(dir), false, false);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 465,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "set_config_bool(camera_id, guide_to_config(dir), false, false);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 465,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "set_config_bool(camera_id, guide_to_config(dir), false, false);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 469,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return get_config_float(camera_id, POA_TEMPERATURE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 469,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return get_config_float(camera_id, POA_TEMPERATURE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 473,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return get_config_bool(camera_id, POA_COOLER);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 473,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return get_config_bool(camera_id, POA_COOLER);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 477,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_config_bool(camera_id, POA_COOLER, on);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 481,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return static_cast<int>(get_config_int(camera_id, POA_TARGET_TEMP));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 481,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return static_cast<int>(get_config_int(camera_id, POA_TARGET_TEMP));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 485,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_config_int(camera_id, POA_TARGET_TEMP, static_cast<long>(target_c));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 489,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return static_cast<int>(get_config_int(camera_id, POA_COOLER_POWER));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 489,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return static_cast<int>(get_config_int(camera_id, POA_COOLER_POWER));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 493,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return get_config_float(camera_id, POA_EGAIN);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 493,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return get_config_float(camera_id, POA_EGAIN);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 497,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return static_cast<int>(get_config_int(camera_id, POA_HEATER_POWER));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 497,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return static_cast<int>(get_config_int(camera_id, POA_HEATER_POWER));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 501,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_config_int(camera_id, POA_HEATER_POWER, static_cast<long>(percent));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 505,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return static_cast<int>(get_config_int(camera_id, POA_FAN_POWER));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 505,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return static_cast<int>(get_config_int(camera_id, POA_FAN_POWER));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 509,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_config_int(camera_id, POA_FAN_POWER, static_cast<long>(percent));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 514,
+    "mutator": "cxx_init_const",
+    "line": "int count = 0;",
+    "classification": "equivalent",
+    "reason": "Overwritten on success; on error the function returns a literal 0."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_sdk_wrapper.cpp",
+    "at": 516,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (err != POA_OK) return 0;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 94,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "candidates.reserve(cameras.size());",
+    "classification": "equivalent",
+    "reason": "reserve() is a capacity hint only."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 94,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "candidates.reserve(cameras.size());",
+    "classification": "equivalent",
+    "reason": "reserve() is a capacity hint only."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 150,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "the same edit by hand aborts 'Contract sweep tier 2 - playerone_switch - Connecting semantics' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 151,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "set_connected(false) on a disconnected driver after shutdown is an idempotent return."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 202,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "classification": "equivalent",
+    "reason": "With connected_ false the flag is recorded and the idempotency check returns."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 254,
+    "mutator": "cxx_init_const",
+    "line": "int close_id = -1;",
+    "classification": "equivalent",
+    "reason": "Assigned under the lock before use."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 258,
+    "mutator": "cxx_assign_const",
+    "line": "camera_id_ = -1;",
+    "classification": "equivalent",
+    "reason": "Every read of camera_id_ tests < 0 (camera_id_copy and the status refresh), so -2 and -1 act the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 259,
+    "mutator": "cxx_remove_void_call",
+    "line": "elements_.clear();",
+    "classification": "equivalent",
+    "reason": "Resolved from unsure. Single-threaded, every reader of elements_ is gated on connected_ (or the refill on camera_id_ -1), and a reconnect replaces the list. A stale list shows only in the ensure_connected/element_copy race, and no SDK call or log line lies in that window to stage it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 280,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_locked on the empty list throws the same NotConnected 'Switch not connected'."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 315,
+    "mutator": "cxx_init_const",
+    "line": "int camera_id = -1;",
+    "classification": "equivalent",
+    "reason": "Assigned under the lock before the first read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 341,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_copy on the empty list throws the same NotConnected and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 382,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_locked throws the same NotConnected and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 388,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_locked throws the same NotConnected and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 396,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_locked throws the same NotConnected and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 403,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_locked throws the same NotConnected and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 409,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_locked throws the same NotConnected and text."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 444,
+    "mutator": "cxx_remove_void_call",
+    "line": "validate_switch_id_locked(id);",
+    "classification": "equivalent",
+    "reason": "Every caller validates first, and the size check follows."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 445,
+    "mutator": "cxx_ge_to_gt",
+    "line": "if (static_cast<std::size_t>(id) >= elements_.size()) {",
+    "classification": "equivalent",
+    "reason": "Resolved from unsure. id==size reaches this line only when a disconnect lands between the caller's checks and the lock. No SDK call or log line lies in that window, so no test can stage it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
+    "at": 445,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (static_cast<std::size_t>(id) >= elements_.size()) {",
+    "classification": "equivalent",
+    "reason": "Resolved from unsure. The same race-only guard as 445:42, with no seam to stage it."
+  }
+]

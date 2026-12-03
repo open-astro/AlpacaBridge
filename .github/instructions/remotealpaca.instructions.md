@@ -443,13 +443,16 @@ a FilterWheel whose Position write reads -1 until `finish_wheel_move()`, `Kind::
 asynchronous writes run until `finish_async()` (`set_call_hook()` gives each upstream call a duration on the fake
 clock), `Kind::Telescope` a German mount whose slews land at once or, with
 `hold_motion(true)`, run until `finish_motion()` or AbortSlew, `Kind::Focuser` a Focuser whose Move runs until
-`finish_move()` or a Halt, `Kind::CoverCalibrator` a CoverCalibrator whose cover commands run until `finish_cover()` or
+`finish_move()` or a Halt in unit tests and reaches its target on the task clock in the ConformU host, `Kind::CoverCalibrator` a CoverCalibrator whose cover commands run until `finish_cover()` or
 a HaltCover and whose calibrator commands run until `finish_calibrator()`, `Kind::Dome` a Dome whose slews run until
 `finish_move()` or an AbortSlew and whose shutter moves until `finish_shutter()`, `Kind::Camera` an 8 x 6 camera whose
 exposures run until `finish_exposure()` or StopExposure and whose image it serves as ImageBytes) with the poll on
 `FakeTaskClock`. The contract sweep's snapshot
 rig for the SafetyMonitor states `IsSafe`'s lost answer in `SnapshotRig::lost_answer`.
 
-ConformU against the ASCOM Alpaca Simulators (OmniSim) runs on the rig host, never in CI. The fake ConformU row
-(`scripts/conformu_fake_runs.tsv`, #2696) runs the driver over `AlpacaUpstreamScript` through `FakeHttpClient`
-(`conformu_observingconditions_factories.h`), with the poll on the real task clock; it is fake evidence only.
+ConformU against the ASCOM Alpaca Simulators (OmniSim) runs on the rig host. The fake rows in
+`scripts/conformu_fake_runs.tsv` run the driver over `AlpacaUpstreamScript` through `FakeHttpClient`.
+The ObservingConditions and SafetyMonitor factories in `conformu_observingconditions_factories.h` run the
+driver's poll on the real task clock. The CoverCalibrator factory in `conformu_covercalibrator_factories.h`
+also supplies `util::default_task_clock()` to the upstream's independent cover and calibrator completion
+deadlines. These rows record fake evidence.

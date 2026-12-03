@@ -129,6 +129,16 @@ const std::vector<ConformuHost> kHosts = {
      [] { return cu::bisque_mount().server.ok(); }, driver_of(cu::make_bisque_telescope)},
 #endif
 #ifdef FAKE_CONFORMU_CELESTRON
+    {"celestron", "telescope", "fake_celestron_cgx_mount.h", alpacacore::DeviceType::Telescope, "celestron-fake",
+     "Celestron CGX (fake USB mount, test only)", "ALPACACORE_ENABLE_CELESTRON",
+     "FakeCelestronCgxMount (simulated AUX motor controllers over a pseudo-terminal)",
+     [] { return !cu::cgx_host<alpacacore::test::FakeCelestronCgxMount>().transport.slave_path().empty(); },
+     driver_of(cu::make_cgx_telescope)},
+    {"celestron", "telescope", "fake_celestron_aux_tcp_adapter.h", alpacacore::DeviceType::Telescope, "celestron-fake",
+     "Celestron CGX (fake WiFi adapter, test only)", "ALPACACORE_ENABLE_CELESTRON",
+     "FakeCelestronAuxTcpAdapter (simulated AUX motor controllers over loopback TCP)",
+     [] { return cu::cgx_host<alpacacore::test::FakeCelestronAuxTcpAdapter>().transport.ok(); },
+     driver_of(cu::make_cgx_tcp_telescope)},
     {"celestron", "telescope", "fake_mount_server.h", alpacacore::DeviceType::Telescope, "celestron-fake",
      "Celestron NexStar mount (fake, test only)", "ALPACACORE_ENABLE_CELESTRON",
      "FakeCelestronHandset (simulated NexStar hand controller over loopback TCP, motion from FakeMountMotionModel)",
@@ -139,6 +149,12 @@ const std::vector<ConformuHost> kHosts = {
      "SynScan mount (fake, test only)", "ALPACACORE_ENABLE_SYNSCAN",
      "FakeSynScanHandset (simulated SynScan hand controller over loopback TCP, motion from FakeMountMotionModel)",
      [] { return cu::synscan_mount().server.ok(); }, driver_of(cu::make_synscan_telescope)},
+#endif
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+    {"remotealpaca", "focuser", "fake_http_client.h", alpacacore::DeviceType::Focuser, "remotealpaca-fake",
+     "Remote Alpaca Focuser (fake upstream, test only)", "ALPACACORE_ENABLE_REMOTEALPACA",
+     "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca Focuser device, in process)",
+     [] { return true; }, driver_of(cu::make_remotealpaca_focuser)},
 #endif
 #ifdef FAKE_CONFORMU_ZWO
     {"zwo", "telescope", "fake_mount_server.h", alpacacore::DeviceType::Telescope, "zwo-fake",
@@ -261,6 +277,12 @@ const std::vector<ConformuHost> kHosts = {
      "gemini-fake", "Gemini Flat Panel Cover Lite (fake, test only)", "ALPACACORE_ENABLE_GEMINI",
      "FakeGeminiFlatPanelLite (simulated Astro Flat Panel Cover Lite firmware over a pseudo-terminal)",
      [] { return !cu::gemini_flatpanel_lite().slave_path().empty(); }, driver_of(cu::make_gemini_flatpanel_lite)},
+#endif
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+    {"remotealpaca", "covercalibrator", "fake_http_client.h", alpacacore::DeviceType::CoverCalibrator,
+     "remotealpaca-fake", "Remote Alpaca CoverCalibrator (fake upstream, test only)", "ALPACACORE_ENABLE_REMOTEALPACA",
+     "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca CoverCalibrator device, in process)",
+     [] { return true; }, driver_of(cu::make_remotealpaca_covercalibrator)},
 #endif
 #ifdef FAKE_CONFORMU_WANDERERASTRO
     {"wandererastro", "covercalibrator", "fake_serial_streamer.h", alpacacore::DeviceType::CoverCalibrator,
@@ -394,6 +416,10 @@ const std::vector<ConformuHost> kHosts = {
      "Remote Alpaca SafetyMonitor (fake upstream, test only)", "ALPACACORE_ENABLE_REMOTEALPACA",
      "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca SafetyMonitor device, in process)",
      [] { return true; }, driver_of(cu::make_remotealpaca_safetymonitor)},
+    {"remotealpaca", "filterwheel", "fake_http_client.h", alpacacore::DeviceType::FilterWheel, "remotealpaca-fake",
+     "Remote Alpaca FilterWheel (fake upstream, test only)", "ALPACACORE_ENABLE_REMOTEALPACA",
+     "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca FilterWheel device, in process)",
+     [] { return true; }, driver_of(cu::make_remotealpaca_filterwheel)},
 #endif
 #ifdef FAKE_CONFORMU_WEEWX
     {"weewx", "observingconditions", "fake_http_client.h", alpacacore::DeviceType::ObservingConditions, "weewx-fake",

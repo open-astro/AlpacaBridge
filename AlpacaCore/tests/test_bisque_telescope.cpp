@@ -2949,6 +2949,25 @@ TEST_CASE("Bisque MoveAxis - a jog that a failed AbortSlew restores is still sto
     CHECK(rig.mount.move_stops.load() > stops_before);
 }
 
+TEST_CASE("Bisque MoveAxis - an expired cap sends no second jog stop while AbortSlew verifies its stop",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.move(0, 0.5);
+    rig.clock.advance(std::chrono::seconds(59));
+    rig.abort();  // clears the jogging flag and sends the stop, but retains the cap until verification
+    REQUIRE(rig.mount.move_stops.load() == 1);
+
+    // At the deadline the cap wakes. The verifier cannot confirm stillness from its first position sample.
+    rig.clock.advance(std::chrono::seconds(1));
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    CHECK(rig.mount.move_stops.load() == 1);
+    rig.advance_caps(std::chrono::seconds(0));
+    CHECK(rig.mount.move_stops.load() == 1);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 // The same for a stop that goes out but does not verify (a jog over a running slew, a mount that ignores Abort()).
 TEST_CASE("Bisque MoveAxis - a jog that an unverified AbortSlew restores is still stopped at 60 s",
           "[bisque][telescope][goto-safety][taskclock]") {

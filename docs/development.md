@@ -208,7 +208,7 @@ The build and test gates are reported `[SKIP]` in that run, because CI runs them
 Line coverage says a line ran; a mutation run says whether a test fails when the line is wrong.
 [Mull](https://github.com/mull-project/mull) mutates one driver's sources, runs the whole test binary
 against each mutant and reports the mutants that no test killed (the survivors). Issue #2959 tried it on
-WeeWX and Astroasis and made it a weekly job; gphoto and SVBONY followed. It is not a pull request check.
+WeeWX and Astroasis and made it a weekly job; gphoto, SVBONY, ToupTek and Player One followed. It is not a pull request check.
 
 #### The weekly job
 
@@ -319,6 +319,22 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   `CMakeLists.txt` into a message; the tests use the fake SDK, so the stub is never called. Keep both
   out of the tree. As with gphoto, the wrapper's own cases are in a second binary,
   `alpacacore_svbony_c_api_tests`, and the baseline lists the wrapper mutants they kill as `misreport`.
+- ToupTek's SDK is an arm64 shared library (`libtoupcam.so`). On x86_64 the trial linked a stub library with
+  one empty function per `Toupcam_*` name and turned the architecture check in its `CMakeLists.txt` into a
+  message; the tests use the fake SDK, so the stub is never called. Keep both out of the tree. The
+  StellaVita Switch needs `libgpiod` 2 (the weekly job installs it for every row). The binary runs about
+  70 s, so pass `--timeout` above that (the trial used 205200 ms); its 1137 mutants took 285 minutes on 6
+  shared workers. As with gphoto and SVBONY, the SDK wrapper's own cases are in a second binary,
+  `alpacacore_touptek_c_api_tests`, which the Mull run of `alpacacore_tests` does not run: the wrapper
+  mutants those cases kill survive in that run, and the baseline lists them as `misreport` (or, for the
+  eleven that no `alpacacore_tests` case kills, `skipped-gap`).
+- Player One has 893 mutants and its binary runs about 52 s, so the trial used `--timeout 156600`
+  (156.6 s, 3 times the 52.2 s warm-up); the second run took 200 minutes on 6 shared x86_64 workers. Its camera and
+  filter wheel SDKs are arm64 shared libraries, so on x86_64 the trial linked a stub `.so` for each and
+  turned the architecture check in its `CMakeLists.txt` into a message; the tests use the fake SDKs.
+  Keep both out of the tree. Its two wrappers' cases are in a second binary,
+  `alpacacore_playerone_c_api_tests`, that the weekly job does not run. The baseline lists every
+  wrapper mutant that binary kills (170) as `misreport`, 46 of them by the cases of the Player One triage. The catalog's thermal lister registration is `skipped-gap`.
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 
@@ -571,7 +587,7 @@ The Debian package is built from the `debian/` directory. It installs:
 
 ## Link check
 
-`.github/workflows/link-check.yml` runs every Monday (06:41 UTC) and on manual dispatch (issue #1362). It checks the links in the repository's Markdown files with [lychee](https://github.com/lycheeverse/lychee) in two steps: relative links with `--offline`, then `http(s)` links, where HTTP 200, 206 and 429 count as alive; external results are cached in `.lycheecache` for 14 days, failures are never cached. A broken link fails the run and is listed in the job summary; the external step runs even when the offline one failed, so one run shows both. Link-check is one of the workflows `scheduled-failure.yml` watches, so a failing run opens the tracked `Scheduled run failing: Link check` issue and the next green run closes it. It is not a pull request check, because external hosts are flaky. `CHANGELOG.md` and `changelog.d/` are skipped: old entries are a record, and a fragment's links are relative to the repository root, where it lands in `CHANGELOG.md`. A host that cannot be checked (login only, blocks bots) goes in `.lycheeignore` with a comment line giving the reason. To run it locally with [lychee installed](https://lychee.cli.rs/guides/getting-started/): `lychee --offline --exclude-path CHANGELOG.md --exclude-path changelog.d './**/*.md' '.github/**/*.md' '.claude/**/*.md'`, and the same without `--offline` (add `--accept 200,206,429`) for the external links.
+`.github/workflows/link-check.yml` runs every Monday (06:41 UTC) and on manual dispatch (issue #1362). It checks the links in the repository's Markdown files with [lychee](https://github.com/lycheeverse/lychee) in two steps: relative links with `--offline`, then `http(s)` links, where HTTP 200, 206 and 429 count as alive; requests to one host go at most two at a time and one second apart, and a failed request is retried up to three times starting 10 s later, because github.com answers a burst of page requests with 503 (#3022); external results are cached in `.lycheecache` for 14 days, failures are never cached. A broken link fails the run and is listed in the job summary; the external step runs even when the offline one failed, so one run shows both. Link-check is one of the workflows `scheduled-failure.yml` watches, so a failing run opens the tracked `Scheduled run failing: Link check` issue and the next green run closes it. It is not a pull request check, because external hosts are flaky. `CHANGELOG.md` and `changelog.d/` are skipped: old entries are a record, and a fragment's links are relative to the repository root, where it lands in `CHANGELOG.md`. A host that cannot be checked (login only, blocks bots) goes in `.lycheeignore` with a comment line giving the reason. To run it locally with [lychee installed](https://lychee.cli.rs/guides/getting-started/): `lychee --offline --exclude-path CHANGELOG.md --exclude-path changelog.d './**/*.md' '.github/**/*.md' '.claude/**/*.md'`, and the same without `--offline` (add `--accept 200,206,429`) for the external links.
 
 ## APT install check
 

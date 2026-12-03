@@ -79,8 +79,8 @@ public:
     // Reverse false. A move runs until finish_move() (or a Halt) ends it, so a test sees IsMoving true on the upstream
     // for as long as it needs.
     // FilterWheel: a FilterWheel 3 upstream (Platform 7) named "Alpaca Simulator Filter Wheel" with four slots, Red,
-    // Green, Blue and Clear, offsets 100, 200, 300 and 0, at slot 0. A Position write starts a move that reads -1 until
-    // finish_wheel_move() ends it at the written slot, so a test sees the upstream moving for as long as it needs.
+    // Green, Blue and Clear, offsets 100, 200, 300 and 0, at slot 0. A Position write reads back -1 while moving.
+    // With a clock, the first request after the deadline completes the move. Otherwise, finish_wheel_move() ends it.
     // Switch: a Switch 3 upstream (Platform 7) named "Alpaca Simulator Switch" with three switches: 0 "Power" (0 to 1,
     // on), 1 "Dew Heater" (0 to 100 in steps of 1, at 40, asynchronous) and 2 "Sensor" (0 to 10 in steps of 0.5, at
     // 2.5, read-only). An asynchronous write leaves StateChangeComplete false until finish_async() applies it.
@@ -91,8 +91,9 @@ public:
     // finish_motion() or AbortSlew. A MoveAxis runs until MoveAxis(axis, 0) or AbortSlew; a pulse until
     // finish_pulse(). While parked a motion command, a sync and AbortSlew answer InvalidWhileParked (0x408).
     // Focuser: an absolute Focuser 4 upstream (Platform 7) named "Alpaca Simulator Focuser" at 25000 of MaxStep 50000,
-    // not moving, StepSize 20, 5.0 degrees, TempComp available and off. A Move runs until finish_move() (or a Halt).
-    // Camera: a Camera 4 upstream (Platform 7) named "Alpaca Simulator Camera": an 8 x 6 monochrome sensor
+    // not moving, StepSize 20, 5.0 degrees, TempComp available and off. Without a motion clock, a Move runs until
+    // finish_move() or a Halt. Camera: a Camera 4 upstream (Platform 7) named "Alpaca Simulator Camera": an 8 x 6
+    // monochrome sensor
     // ("IMX571"), MaxBin 2 with no asymmetric binning (a BinX write sets BinY too), ExposureMin 0.001 s, ExposureMax
     // 3600 s, Gain 10 in GainMin 0 to GainMax 100 (no Gains list), Offset 5 in 0 to 50, readout modes Normal and
     // Fast, a cooler (CCDTemperature 20, CoolerPower 0, SetCCDTemperature -10, CoolerOn false), no HeatSinkTemperature,
@@ -109,7 +110,9 @@ public:
     // finish_cover() (or a HaltCover, which leaves the cover Unknown), CalibratorOn and CalibratorOff until
     // finish_calibrator(), so a test sees CoverMoving and CalibratorChanging true on the upstream for as long as it
     // needs.
-    explicit AlpacaUpstreamScript(Kind kind = Kind::ObservingConditions) : kind_(kind) {
+    explicit AlpacaUpstreamScript(Kind kind = Kind::ObservingConditions, util::TaskClock* wheel_clock = nullptr)
+        : wheel_clock_(wheel_clock), kind_(kind) {
+        wheel_completion_.set_clock(wheel_clock_);
         set("connecting", "false");
         if (kind == Kind::Telescope) {
             telescope_ = true;
@@ -343,6 +346,9 @@ public:
         return connected_;
     }
 
+    // ConformU polls a running focuser until it reaches its target. Other users complete the move explicitly.
+    void set_focuser_motion_clock(util::TaskClock& clock) { focuser_completion_.emplace().set_clock(&clock); }
+
     // Ends the running move at its target, IsMoving false. A Rotator: Position the target, MechanicalPosition the
     // target less the Sync offset. A Focuser: Position the target. A Dome: ends the running slew, FindHome or Park
     // there (Slewing false; AtHome or AtPark true for those two).
@@ -368,28 +374,31 @@ public:
         }
         replies_[{"ismoving", ""}] = {"false", 0, {}};
         if (kind_ == Kind::Focuser) {
-            if (!focuser_target_.empty()) replies_[{"position", ""}] = {focuser_target_, 0, {}};
-            focuser_target_.clear();
+            finish_focuser_locked();
             return;
         }
         if (rotator_target_) finish_rotator_locked();
     }
 
+    // ConformU observes each part moving before it settles. Unit tests retain manual completion.
+    void set_cover_completion_clock(util::TaskClock& clock) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cover_completion_.set_clock(&clock);
+        calibrator_completion_.set_clock(&clock);
+        timed_cover_ = true;
+    }
+
     // A CoverCalibrator: ends the running OpenCover or CloseCover (CoverState Open or Closed, CoverMoving false).
     void finish_cover() {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (cover_target_) replies_[{"coverstate", ""}] = {std::to_string(*cover_target_), 0, {}};
-        replies_[{"covermoving", ""}] = {"false", 0, {}};
-        cover_target_.reset();
+        finish_cover_locked();
     }
 
     // A CoverCalibrator: ends the running CalibratorOn or CalibratorOff (CalibratorState Ready or Off,
     // CalibratorChanging false).
     void finish_calibrator() {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (calibrator_target_) replies_[{"calibratorstate", ""}] = {std::to_string(*calibrator_target_), 0, {}};
-        replies_[{"calibratorchanging", ""}] = {"false", 0, {}};
-        calibrator_target_.reset();
+        finish_calibrator_locked();
     }
 
     // A Dome: ends the shutter's transition (Opening to Open, Closing to Closed).
@@ -410,10 +419,16 @@ public:
     // A FilterWheel: ends the running move at its slot (Position is the written slot, no longer -1).
     void finish_wheel_move() {
         std::lock_guard<std::mutex> lock(mutex_);
+        finish_wheel_move_locked();
+    }
+
+private:
+    void finish_wheel_move_locked() {
         if (!wheel_target_.empty()) replies_[{"position", ""}] = {wheel_target_, 0, {}};
         wheel_target_.clear();
     }
 
+public:
     // A FilterWheel: the Position of the last Position PUT, as sent ("" before any).
     std::string last_position_put() const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -495,7 +510,13 @@ public:
         Reply reply{{}, 0x400, "Method " + member + " is not implemented"};
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (focuser_completion_ && !focuser_target_.empty() && focuser_completion_->ready()) {
+                finish_focuser_locked();
+            }
             ++calls_[member];
+            if (wheel_clock_ && !wheel_target_.empty() && wheel_completion_.ready()) {
+                finish_wheel_move_locked();
+            }
             if (request.method == "GET" && member == "imagearray" && camera_) {
                 return image_locked(request.accept == "application/imagebytes" && !image_json_, transaction);
             }
@@ -511,6 +532,10 @@ public:
                     if (member == "rightascension" && axis_rate_[0] != 0.0)
                         set_mount_locked(mount_ra_ + 0.01, mount_dec_);
                     if (member == "declination" && axis_rate_[1] != 0.0) set_mount_locked(mount_ra_, mount_dec_ + 0.1);
+                }
+                if (timed_cover_) {
+                    if (cover_target_ && cover_completion_.ready()) finish_cover_locked();
+                    if (calibrator_target_ && calibrator_completion_.ready()) finish_calibrator_locked();
                 }
                 const auto it = replies_.find({member, key_of(params)});
                 if (it != replies_.end()) reply = it->second;
@@ -528,6 +553,12 @@ private:
     void finish_rotator_locked() {
         set_rotator_locked(*rotator_target_, wrap(*rotator_target_ - (position_ - mechanical_)));
         rotator_target_.reset();
+        replies_[{"ismoving", ""}] = {"false", 0, {}};
+    }
+
+    void finish_focuser_locked() {
+        if (!focuser_target_.empty()) replies_[{"position", ""}] = {focuser_target_, 0, {}};
+        focuser_target_.clear();
         replies_[{"ismoving", ""}] = {"false", 0, {}};
     }
 
@@ -560,7 +591,7 @@ private:
         } else if (member == "averageperiod") {
             replies_[{"averageperiod", ""}] = {decode(field(params, "AveragePeriod")), 0, {}};
         } else if (kind_ == Kind::Focuser && member == "move") {
-            // The move runs until finish_move() or a Halt.
+            if (focuser_completion_) focuser_completion_->start(std::chrono::milliseconds(250));
             focuser_target_ = decode(field(params, "Position"));
             last_move_ = member + " " + focuser_target_;
             replies_[{"ismoving", ""}] = {"true", 0, {}};
@@ -586,8 +617,9 @@ private:
             // The offset moves; MechanicalPosition stays.
             set_rotator_locked(wrap(std::stod(decode(field(params, "Position")))), mechanical_);
         } else if (member == "position") {
-            // The wheel turns until finish_wheel_move(), reading -1 meanwhile (IFilterWheelV3).
+            // Position reads -1 until the clock deadline or the manual completion (IFilterWheelV3).
             wheel_target_ = last_position_put_ = decode(field(params, "Position"));
+            wheel_completion_.start(std::chrono::milliseconds(250));
             replies_[{"position", ""}] = {"-1", 0, {}};
         } else if (member == "slewtoazimuth" || member == "slewtoaltitude" || member == "findhome" ||
                    member == "park") {
@@ -615,6 +647,7 @@ private:
         } else if (member == "slaved") {
             replies_[{"slaved", ""}] = {lower(field(params, "Slaved")), 0, {}};
         } else if (member == "opencover" || member == "closecover") {
+            cover_completion_.start(std::chrono::seconds(2));
             cover_target_ = member == "opencover" ? 3 : 1;  // Open, Closed
             replies_[{"coverstate", ""}] = {"2", 0, {}};    // Moving
             replies_[{"covermoving", ""}] = {"true", 0, {}};
@@ -624,6 +657,7 @@ private:
             replies_[{"covermoving", ""}] = {"false", 0, {}};
         } else if (member == "calibratoron" || member == "calibratoroff") {
             const bool on = member == "calibratoron";
+            calibrator_completion_.start(std::chrono::seconds(1));
             calibrator_target_ = on ? 3 : 1;                   // Ready, Off
             replies_[{"calibratorstate", ""}] = {"2", 0, {}};  // NotReady
             replies_[{"calibratorchanging", ""}] = {"true", 0, {}};
@@ -841,6 +875,18 @@ private:
         replies_[{"slewing", ""}] = {moving ? "true" : "false", 0, {}};
         replies_[{"atpark", ""}] = {at_park_ ? "true" : "false", 0, {}};
         if (replies_.find({"sideofpier", ""}) == replies_.end()) replies_[{"sideofpier", ""}] = {"0", 0, {}};
+    }
+
+    void finish_cover_locked() {
+        if (cover_target_) replies_[{"coverstate", ""}] = {std::to_string(*cover_target_), 0, {}};
+        replies_[{"covermoving", ""}] = {"false", 0, {}};
+        cover_target_.reset();
+    }
+
+    void finish_calibrator_locked() {
+        if (calibrator_target_) replies_[{"calibratorstate", ""}] = {std::to_string(*calibrator_target_), 0, {}};
+        replies_[{"calibratorchanging", ""}] = {"false", 0, {}};
+        calibrator_target_.reset();
     }
 
     void set_mount_locked(double ra, double dec) {
@@ -1108,6 +1154,8 @@ private:
     bool timed_rotator_motion_ = false;
     std::string last_move_;
     std::map<std::string, double> pending_async_;  // a Switch's running asynchronous writes, by Id
+    util::TaskClock* wheel_clock_;
+    FakeTimedCompletion wheel_completion_;
     std::string wheel_target_;                     // a FilterWheel's running move; empty while none runs
     std::string last_position_put_;
     // A Telescope's motion, axes, park, targets and the PUTs it took.
@@ -1123,6 +1171,7 @@ private:
     std::optional<double> target_dec_;
     std::vector<std::string> puts_;
     const Kind kind_;
+    std::optional<FakeTimedCompletion> focuser_completion_;
     std::string focuser_target_;  // a Focuser's running move; empty while none runs
     // A Camera's exposure, its last StartExposure and its image (x-major, NumX x NumY when it finished).
     bool camera_ = false;
@@ -1141,6 +1190,9 @@ private:
     std::optional<DomeMotion> dome_motion_;
     double dome_park_ = 180.0;
     // A CoverCalibrator's running cover and calibrator commands: the state each ends in (none while none runs).
+    bool timed_cover_{false};
+    FakeTimedCompletion cover_completion_;
+    FakeTimedCompletion calibrator_completion_;
     std::optional<int> cover_target_;
     std::optional<int> calibrator_target_;
 };

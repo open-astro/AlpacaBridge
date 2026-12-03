@@ -1006,10 +1006,6 @@ public:
     void abort_exposure() override { stop_exposure(); }
 
     void pulse_guide(int direction, int duration) override {
-        ensure_connected();
-        if (!get_can_pulse_guide()) {
-            throw AlpacaException("Pulse guide not supported", AlpacaError::NotImplemented);
-        }
         if (direction < 0 || direction > 3) {
             throw AlpacaException("Invalid pulse guide direction", AlpacaError::InvalidValue);
         }
@@ -1019,6 +1015,10 @@ public:
         if (duration > kDefaultMaxPulseGuideMs) {  // #2292
             throw AlpacaException("Pulse guide duration must be <= " + std::to_string(kDefaultMaxPulseGuideMs) + " ms",
                                   AlpacaError::InvalidValue);
+        }
+        ensure_connected();
+        if (!get_can_pulse_guide()) {
+            throw AlpacaException("Pulse guide not supported", AlpacaError::NotImplemented);
         }
         ToupGuideDirection dir = ToupGuideDirection::North;
         switch (direction) {

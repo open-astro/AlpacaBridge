@@ -392,7 +392,8 @@ struct SnapshotMount {
 struct Rig {
     std::shared_ptr<SnapshotMount> mount = std::make_shared<SnapshotMount>();
     FakeTaskClock clock;
-    alpacacore::test::FakeMountServer server{[m = mount](const std::string& chunk) { return m->reply(chunk); }};
+    alpacacore::test::FakeMountServer server{alpacacore::test::FakeMountServer::hash_terminated(
+        [m = mount](const std::string& command) { return m->reply(command); })};
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
     onstep::ConnectionInfo info;
 
@@ -4314,7 +4315,8 @@ namespace {
 // #2495: the fake OnStepX of this file behind its loopback server, for alpacacore::test::PolledRig.
 struct PolledOnStep {
     std::shared_ptr<SnapshotMount> mount = std::make_shared<SnapshotMount>();
-    alpacacore::test::FakeMountServer server{[m = mount](const std::string& chunk) { return m->reply(chunk); }};
+    alpacacore::test::FakeMountServer server{alpacacore::test::FakeMountServer::hash_terminated(
+        [m = mount](const std::string& command) { return m->reply(command); })};
 };
 
 // The OnStep telescope on the PolledRig: 1 s poll, a site in the config, replies bounded at 300 ms.
@@ -4967,7 +4969,10 @@ TEST_CASE("OnStep snapshot - an AbortSlew stop that throws anything else fails t
     }
     CHECK(refused.first == alpacacore::AlpacaError::DriverException);
     CHECK(contains(refused.second, "AbortSlew stop failed: unknown exception"));
-    CHECK(rig.mount->count(":Qe#") == 1);  // the per-axis stops still went out
+    for (const char* stop : {":Qn#", ":Qs#", ":Qe#", ":Qw#"}) {
+        CAPTURE(stop);
+        CHECK(rig.mount->count(stop) == 1);
+    }
 }
 
 // AbortSlew's tracking decision reads :GU#; a read that throws something other than an AlpacaException gives the

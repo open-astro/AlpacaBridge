@@ -146,6 +146,12 @@ public:
     // What get_pixel_size() answers as {x, y} microns; unset = 3.76 square. The driver overwrites the
     // ToupCameraInfo pixel size with it at connect.
     std::optional<std::pair<float, float>> pixel_size_um;
+    // What get_size() answers as {width, height}; unset = the enumerated camera size. get_final_size() ignores it.
+    std::optional<std::pair<int, int>> size;
+    // What get_tec_voltage_deciV() and get_tec_voltage_max_deciV() answer; set before the driver exists (the thermal
+    // poller reads them).
+    int tec_voltage_deciV = 0;
+    int tec_voltage_max_deciV = 42;
     std::vector<std::uint8_t> frame_bytes;
     // Thread-safe view of `calls` (the driver's background threads hit the
     // fake concurrently with the test body).
@@ -169,6 +175,7 @@ public:
     // return 100000 so range validation is testable per action.
     std::map<std::pair<int, int>, int> aaf_range_script;
     bool taillight_supported = true;
+    int heat_max = 10;  // what get_heat_max() answers
     // What the version reads answer; set before the driver exists (the connect reads them, the SDK version is read
     // when the driver is built). An empty string is the wrapper's answer for a value the model refuses, and is the
     // default for the hardware, FPGA and production-date reads (decision 0015 item 4: the harsher answer; a case
@@ -183,6 +190,8 @@ public:
     std::map<int, std::function<void()>> aaf_get_fault;
     // What AAF ISMOVING answers; set before the driver reads it (the AAF registers are not synchronised).
     void set_aaf_moving(bool moving) { aaf_values_[vendor::touptek::ToupAAF::IsMoving] = moving ? 1 : 0; }
+    // What AAF GETTEMP answers, in 0.1 degrees C; set before the driver reads it.
+    void set_aaf_temperature_deciC(int deciC) { aaf_values_[vendor::touptek::ToupAAF::GetTemp] = deciC; }
 
     // --- observability -----------------------------------------------------
     std::map<std::string, int> calls;
@@ -414,6 +423,10 @@ public:
         hit("get_size");
         require_open(h);
         lookup_size(h, width, height);
+        if (size) {
+            width = size->first;
+            height = size->second;
+        }
     }
     void get_final_size(HToupcam h, int& width, int& height) override {
         hit("get_final_size");
@@ -468,12 +481,12 @@ public:
     int get_tec_voltage_deciV(HToupcam h) override {
         hit("get_tec_voltage_deciV");
         require_open(h);
-        return 0;
+        return tec_voltage_deciV;
     }
     int get_tec_voltage_max_deciV(HToupcam h) override {
         hit("get_tec_voltage_max_deciV");
         require_open(h);
-        return 42;
+        return tec_voltage_max_deciV;
     }
 
     int get_high_fullwell(HToupcam h) override {
@@ -515,7 +528,7 @@ public:
     int get_heat_max(HToupcam h) override {
         hit("get_heat_max");
         require_open(h);
-        return 10;
+        return heat_max;
     }
     int get_heat(HToupcam h) override {
         hit("get_heat");

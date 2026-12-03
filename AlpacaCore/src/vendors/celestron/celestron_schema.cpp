@@ -137,7 +137,7 @@ NormalizeResult normalize_celestron_dew_heater(const DeviceConfig& in, Source so
                 "Connection is Manual but no serial port path is set; set portPath or choose Auto-detect");
         }
     }
-    return result;
+    return NormalizeResult(std::move(result));
 }
 
 }  // namespace

@@ -1,0 +1,2802 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 229,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (unsigned i = 0; i < count; ++i) {",
+    "classification": "equivalent",
+    "reason": "arr[count] is value-initialised, so its null model hits the continue; only count==MAX would read out of bounds"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 253,
+    "mutator": "cxx_assign_const",
+    "line": "info.pixel_size_um_x = arr[i].model->xpixsz;",
+    "classification": "misreport",
+    "reason": "C-API case enumeration_converts_every_field checks pixel_size_um_x==3.76. It lives in alpacacore_touptek_c_api_tests, which Mull did not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 254,
+    "mutator": "cxx_assign_const",
+    "line": "info.pixel_size_um_y = arr[i].model->ypixsz;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): pixel_size_um_y==3.8"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 255,
+    "mutator": "cxx_assign_const",
+    "line": "info.max_fan_speed = arr[i].model->maxfanspeed;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): max_fan_speed==3"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 256,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (arr[i].model->preview > 0) {",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): Cam 8 has preview=0 and the case expects max_width==0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 258,
+    "mutator": "cxx_assign_const",
+    "line": "info.max_height = static_cast<int>(arr[i].model->res[0].height);",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): max_height==4176"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 260,
+    "mutator": "cxx_and_to_or",
+    "line": "info.is_color = (info.flags & Api::FLAG_MONO) == 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK(c.is_color) on Full Cam"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 261,
+    "mutator": "cxx_and_to_or",
+    "line": "info.supports_pulse_guide = (info.flags & Api::FLAG_ST4) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_pulse_guide)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 261,
+    "mutator": "cxx_assign_const",
+    "line": "info.supports_pulse_guide = (info.flags & Api::FLAG_ST4) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_pulse_guide)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 262,
+    "mutator": "cxx_and_to_or",
+    "line": "info.supports_cooler = (info.flags & Api::FLAG_TEC) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_cooler)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 262,
+    "mutator": "cxx_assign_const",
+    "line": "info.supports_cooler = (info.flags & Api::FLAG_TEC) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_cooler)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 262,
+    "mutator": "cxx_ne_to_eq",
+    "line": "info.supports_cooler = (info.flags & Api::FLAG_TEC) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK(c.supports_cooler)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 263,
+    "mutator": "cxx_and_to_or",
+    "line": "info.supports_tec_onoff = (info.flags & Api::FLAG_TEC_ONOFF) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_tec_onoff)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 263,
+    "mutator": "cxx_assign_const",
+    "line": "info.supports_tec_onoff = (info.flags & Api::FLAG_TEC_ONOFF) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_tec_onoff)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 263,
+    "mutator": "cxx_ne_to_eq",
+    "line": "info.supports_tec_onoff = (info.flags & Api::FLAG_TEC_ONOFF) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK(c.supports_tec_onoff)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 264,
+    "mutator": "cxx_and_to_or",
+    "line": "info.supports_trigger_software = (info.flags & Api::FLAG_TRIGGER_SOFTWARE) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_trigger_software)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 264,
+    "mutator": "cxx_assign_const",
+    "line": "info.supports_trigger_software = (info.flags & Api::FLAG_TRIGGER_SOFTWARE) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_trigger_software)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 264,
+    "mutator": "cxx_ne_to_eq",
+    "line": "info.supports_trigger_software = (info.flags & Api::FLAG_TRIGGER_SOFTWARE) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK(c.supports_trigger_software)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 265,
+    "mutator": "cxx_and_to_or",
+    "line": "info.supports_high_fullwell = (info.flags & Api::FLAG_HIGH_FULLWELL) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_high_fullwell)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 265,
+    "mutator": "cxx_assign_const",
+    "line": "info.supports_high_fullwell = (info.flags & Api::FLAG_HIGH_FULLWELL) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_high_fullwell)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 265,
+    "mutator": "cxx_ne_to_eq",
+    "line": "info.supports_high_fullwell = (info.flags & Api::FLAG_HIGH_FULLWELL) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK(c.supports_high_fullwell)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 266,
+    "mutator": "cxx_and_to_or",
+    "line": "info.supports_cghdr = (info.flags & Api::FLAG_CGHDR) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_cghdr)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 266,
+    "mutator": "cxx_assign_const",
+    "line": "info.supports_cghdr = (info.flags & Api::FLAG_CGHDR) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_cghdr)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 266,
+    "mutator": "cxx_ne_to_eq",
+    "line": "info.supports_cghdr = (info.flags & Api::FLAG_CGHDR) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK(c.supports_cghdr)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 267,
+    "mutator": "cxx_and_to_or",
+    "line": "info.supports_cg = info.supports_cghdr || (info.flags & Api::FLAG_CG) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE on Cam 12 supports_cg"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 267,
+    "mutator": "cxx_assign_const",
+    "line": "info.supports_cg = info.supports_cghdr || (info.flags & Api::FLAG_CG) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(cameras[2].supports_cg) on Cam 12"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 267,
+    "mutator": "cxx_ne_to_eq",
+    "line": "info.supports_cg = info.supports_cghdr || (info.flags & Api::FLAG_CG) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK(mono.supports_cg) on Cam 14 (FLAG_CG, no CGHDR)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 268,
+    "mutator": "cxx_and_to_or",
+    "line": "info.supports_blacklevel = (info.flags & Api::FLAG_BLACKLEVEL) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_blacklevel)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 268,
+    "mutator": "cxx_assign_const",
+    "line": "info.supports_blacklevel = (info.flags & Api::FLAG_BLACKLEVEL) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_blacklevel)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 268,
+    "mutator": "cxx_ne_to_eq",
+    "line": "info.supports_blacklevel = (info.flags & Api::FLAG_BLACKLEVEL) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK(c.supports_blacklevel)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 269,
+    "mutator": "cxx_and_to_or",
+    "line": "info.supports_heat = (info.flags & Api::FLAG_HEAT) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_heat)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 269,
+    "mutator": "cxx_assign_const",
+    "line": "info.supports_heat = (info.flags & Api::FLAG_HEAT) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_heat)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 269,
+    "mutator": "cxx_ne_to_eq",
+    "line": "info.supports_heat = (info.flags & Api::FLAG_HEAT) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK(c.supports_heat)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 270,
+    "mutator": "cxx_and_to_or",
+    "line": "info.supports_fan = (info.flags & Api::FLAG_FAN) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_fan)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 270,
+    "mutator": "cxx_assign_const",
+    "line": "info.supports_fan = (info.flags & Api::FLAG_FAN) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK_FALSE(mono.supports_fan)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 270,
+    "mutator": "cxx_ne_to_eq",
+    "line": "info.supports_fan = (info.flags & Api::FLAG_FAN) != 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): CHECK(c.supports_fan)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 277,
+    "mutator": "cxx_and_to_or",
+    "line": "if (info.flags & Api::FLAG_RAW16)",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): Cam 14 expects bit_depth_max 14"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 278,
+    "mutator": "cxx_assign_const",
+    "line": "info.bit_depth_max = 16;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): Full Cam bit_depth_max==16"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 279,
+    "mutator": "cxx_and_to_or",
+    "line": "else if (info.flags & Api::FLAG_RAW14)",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): Cam 12 expects 12"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 280,
+    "mutator": "cxx_assign_const",
+    "line": "info.bit_depth_max = 14;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): Cam 14 bit_depth_max==14"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 281,
+    "mutator": "cxx_and_to_or",
+    "line": "else if (info.flags & Api::FLAG_RAW12)",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): Cam 11 expects 11"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 282,
+    "mutator": "cxx_assign_const",
+    "line": "info.bit_depth_max = 12;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): Cam 12 bit_depth_max==12"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 283,
+    "mutator": "cxx_and_to_or",
+    "line": "else if (info.flags & Api::FLAG_RAW11)",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): Cam 10 expects 10"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 285,
+    "mutator": "cxx_and_to_or",
+    "line": "else if (info.flags & Api::FLAG_RAW10)",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): Cam 8 with no flags expects 8"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 286,
+    "mutator": "cxx_assign_const",
+    "line": "info.bit_depth_max = 10;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): Cam 10 bit_depth_max==10"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 288,
+    "mutator": "cxx_assign_const",
+    "line": "info.bit_depth_max = 8;  // FLAG_RAW8, or no raw-depth flag at all",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): Cam 8 bit_depth_max==8"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 357,
+    "mutator": "cxx_init_const",
+    "line": "unsigned value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 381,
+    "mutator": "cxx_init_const",
+    "line": "unsigned short value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 412,
+    "mutator": "cxx_init_const",
+    "line": "int value = 1;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 421,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_BITDEPTH, bitdepth), \"put_Option(BITDEPTH)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_bitdepth(1), then options[BITDEPTH]==1 (it was 3)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 421,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, Api::OPTION_BITDEPTH, bitdepth), \"put_Option(BITDEPTH)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_bitdepth write is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 426,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 427,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_BITDEPTH, &value), \"get_Option(BITDEPTH)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_bitdepth==3"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 427,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_BITDEPTH, &value), \"get_Option(BITDEPTH)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_bitdepth==3"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 433,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_RAW, enable), \"put_Option(RAW)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_raw(1), then options[RAW]==1 (it was 4)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 433,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, Api::OPTION_RAW, enable), \"put_Option(RAW)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_raw write is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 438,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 445,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, option, value), \"put_Option\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_option(HEAT_MAX,4), then the option reads 4 (it was 12)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 445,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, option, value), \"put_Option\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_option(HEAT_MAX,4) is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 451,
+    "mutator": "cxx_assign_const",
+    "line": "width = 0;",
+    "classification": "skipped-gap",
+    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 452,
+    "mutator": "cxx_assign_const",
+    "line": "height = 0;",
+    "classification": "skipped-gap",
+    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 458,
+    "mutator": "cxx_assign_const",
+    "line": "width = 0;",
+    "classification": "skipped-gap",
+    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 459,
+    "mutator": "cxx_assign_const",
+    "line": "height = 0;",
+    "classification": "skipped-gap",
+    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 467,
+    "mutator": "cxx_assign_const",
+    "line": "four_cc = 0;",
+    "classification": "skipped-gap",
+    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 468,
+    "mutator": "cxx_assign_const",
+    "line": "bits_per_pixel = 0;",
+    "classification": "skipped-gap",
+    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 476,
+    "mutator": "cxx_init_const",
+    "line": "short t = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: overwritten on success, and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 483,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_TEC, enable ? 1 : 0), \"put_Option(TEC)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_tec_enable(false), then options[TEC]==0 (it was 5)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 483,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, Api::OPTION_TEC, enable ? 1 : 0), \"put_Option(TEC)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_tec_enable is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 488,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 489,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_TEC, &value), \"get_Option(TEC)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): CHECK(get_tec_enable()) with the option at 5"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 489,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_TEC, &value), \"get_Option(TEC)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): CHECK(get_tec_enable())"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 490,
+    "mutator": "cxx_ne_to_eq",
+    "line": "return value != 0;",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): CHECK and CHECK_FALSE on get_tec_enable"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 495,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_TECTARGET, deci_c), \"put_Option(TECTARGET)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_tec_target_deciC(-150) is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 495,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, Api::OPTION_TECTARGET, deci_c), \"put_Option(TECTARGET)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_tec_target_deciC(-150) is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 500,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 501,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_TECTARGET, &value), \"get_Option(TECTARGET)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_tec_target_deciC==6"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 501,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_TECTARGET, &value), \"get_Option(TECTARGET)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_tec_target_deciC==6"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 507,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 508,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_TEC_VOLTAGE, &value), \"get_Option(TEC_VOLTAGE)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_tec_voltage_deciV==7"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 508,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_TEC_VOLTAGE, &value), \"get_Option(TEC_VOLTAGE)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_tec_voltage_deciV==7"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 514,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 515,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_TEC_VOLTAGE_MAX, &value), \"get_Option(TEC_VOLTAGE_MAX)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_tec_voltage_max_deciV==8"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 515,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_TEC_VOLTAGE_MAX, &value), \"get_Option(TEC_VOLTAGE_MAX)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_tec_voltage_max_deciV==8"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 524,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 525,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_HIGH_FULLWELL, &value), \"get_Option(HIGH_FULLWELL)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_high_fullwell==9"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 525,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_HIGH_FULLWELL, &value), \"get_Option(HIGH_FULLWELL)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_high_fullwell==9"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 531,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_HIGH_FULLWELL, enable ? 1 : 0), \"put_Option(HIGH_FULLWELL)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_high_fullwell true and false are checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 531,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, Api::OPTION_HIGH_FULLWELL, enable ? 1 : 0), \"put_Option(HIGH_FULLWELL)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_high_fullwell is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 538,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 539,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_CG, &value), \"get_Option(CG)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_cg==10"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 539,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_CG, &value), \"get_Option(CG)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_cg==10"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 545,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_CG, cg), \"put_Option(CG)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_cg(2) is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 545,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, Api::OPTION_CG, cg), \"put_Option(CG)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_cg(2) is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 554,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 555,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_BLACKLEVEL, &value), \"get_Option(BLACKLEVEL)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_blacklevel==11"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 555,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_BLACKLEVEL, &value), \"get_Option(BLACKLEVEL)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_blacklevel==11"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 561,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_BLACKLEVEL, value), \"put_Option(BLACKLEVEL)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_blacklevel(40) is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 561,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, Api::OPTION_BLACKLEVEL, value), \"put_Option(BLACKLEVEL)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_blacklevel(40) is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 570,
+    "mutator": "cxx_init_const",
+    "line": "int mode = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 575,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_BITDEPTH, &mode), \"get_Option(BITDEPTH)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): BITDEPTH 1 must give MAX<<4, and an erased option must give E_NOTIMPL"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 575,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_BITDEPTH, &mode), \"get_Option(BITDEPTH)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): the BITDEPTH read and its refusal are checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 576,
+    "mutator": "cxx_eq_to_ne",
+    "line": "int bits = (mode == 0) ? 8 : deep_bits;",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): both BITDEPTH 0 and BITDEPTH 1 are checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 576,
+    "mutator": "cxx_init_const",
+    "line": "int bits = (mode == 0) ? 8 : deep_bits;",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): exact get_blacklevel_max values"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 577,
+    "mutator": "cxx_lt_to_ge",
+    "line": "if (bits < 8) {",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): deep 12 expects <<4"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 577,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (bits < 8) {",
+    "classification": "equivalent",
+    "reason": "bits<=8 adds only bits==8, which assigns 8 to 8"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 578,
+    "mutator": "cxx_assign_const",
+    "line": "bits = 8;",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_blacklevel_max(h,6)==BLACKLEVEL8_MAX"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 580,
+    "mutator": "cxx_lshift_to_rshift",
+    "line": "return Api::BLACKLEVEL8_MAX << (bits - 8);",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_blacklevel_max(h,12)==MAX<<4"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 580,
+    "mutator": "cxx_sub_to_add",
+    "line": "return Api::BLACKLEVEL8_MAX << (bits - 8);",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): 8-bit mode and deep 12 are checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 587,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 588,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_HEAT_MAX, &value), \"get_Option(HEAT_MAX)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_heat_max==12"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 588,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_HEAT_MAX, &value), \"get_Option(HEAT_MAX)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_heat_max==12"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 594,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 595,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_HEAT, &value), \"get_Option(HEAT)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_heat==13"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 601,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_HEAT, level), \"put_Option(HEAT)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_heat(1) is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 601,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, Api::OPTION_HEAT, level), \"put_Option(HEAT)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_heat(1) is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 607,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 608,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_FAN, &value), \"get_Option(FAN)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_fan==14"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 614,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_FAN, speed), \"put_Option(FAN)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_fan(0), then 0 (it was 14)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 614,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, Api::OPTION_FAN, speed), \"put_Option(FAN)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_fan(0) is checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 622,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 623,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_TAILLIGHT, &value), \"get_Option(TAILLIGHT)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_taillight==15"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 623,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_TAILLIGHT, &value), \"get_Option(TAILLIGHT)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_taillight==15"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 629,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_TAILLIGHT, on ? 1 : 0), \"put_Option(TAILLIGHT)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_taillight false and true are checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 629,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, Api::OPTION_TAILLIGHT, on ? 1 : 0), \"put_Option(TAILLIGHT)\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): put_taillight false and true are checked"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 637,
+    "mutator": "cxx_lt_to_ge",
+    "line": "if (Api::get_SerialNumber(handle, sn) < 0) {",
+    "classification": "misreport",
+    "reason": "metadata_reads_and_their_refusals (C-API, not run): get_serial_number=='TP2026'"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 637,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (Api::get_SerialNumber(handle, sn) < 0) {",
+    "classification": "misreport",
+    "reason": "metadata_reads_and_their_refusals (C-API, not run): S_OK is 0, so <= returns an empty serial"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 687,
+    "mutator": "cxx_assign_const",
+    "line": "x = 0.0f;",
+    "classification": "equivalent",
+    "reason": "Dead store: every path overwrites x (an SDK success writes it, the failure branch zeroes it)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 688,
+    "mutator": "cxx_assign_const",
+    "line": "y = 0.0f;",
+    "classification": "equivalent",
+    "reason": "Dead store: every path overwrites y (an SDK success writes it, the failure branch zeroes it)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 689,
+    "mutator": "cxx_lt_to_ge",
+    "line": "if (Api::get_PixelSize(handle, resolution_index, &x, &y) < 0) {",
+    "classification": "misreport",
+    "reason": "metadata_reads_and_their_refusals (C-API, not run): get_pixel_size(h,0) must give 3.76 and 3.8"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 690,
+    "mutator": "cxx_assign_const",
+    "line": "x = 0.0f;",
+    "classification": "misreport",
+    "reason": "metadata_reads_and_their_refusals (C-API, not run): after the refused get_pixel_size(h,1), x==0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 691,
+    "mutator": "cxx_assign_const",
+    "line": "y = 0.0f;",
+    "classification": "misreport",
+    "reason": "metadata_reads_and_their_refusals (C-API, not run): after the refused read, y==0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 724,
+    "mutator": "cxx_init_const",
+    "line": "int focuser_index = 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): focusers[0].index==0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 725,
+    "mutator": "cxx_init_const",
+    "line": "for (unsigned i = 0; i < count; ++i) {",
+    "classification": "skipped-gap",
+    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 725,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (unsigned i = 0; i < count; ++i) {",
+    "classification": "equivalent",
+    "reason": "arr is zero-initialised, so arr[count] has a null model and is skipped; only count==MAX would read out of bounds"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 732,
+    "mutator": "cxx_assign_const",
+    "line": "info.index = focuser_index++;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): focusers[0].index==0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 732,
+    "mutator": "cxx_post_inc_to_post_dec",
+    "line": "info.index = focuser_index++;",
+    "classification": "skipped-gap",
+    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 736,
+    "mutator": "cxx_assign_const",
+    "line": "info.flags = flags;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): focusers[0].flags==FLAG_AUTOFOCUSER"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 761,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead store: AAF writes value on success, and the call throws on failure"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 769,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead store: AAF writes value on success, and the call throws on failure"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 770,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "throw_on_error(Api::AAF(handle, range_action, target_action, &value), context);",
+    "classification": "misreport",
+    "reason": "aaf_calls_pass_action_and_value (C-API, not run): aaf_range==60000"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 770,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "throw_on_error(Api::AAF(handle, range_action, target_action, &value), context);",
+    "classification": "misreport",
+    "reason": "aaf_calls_pass_action_and_value (C-API, not run): aaf_range==60000 and the E_NOTIMPL backlash range"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 781,
+    "mutator": "cxx_init_const",
+    "line": "int wheel_index = 0;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): wheels[0].index==0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 782,
+    "mutator": "cxx_init_const",
+    "line": "for (unsigned i = 0; i < count; ++i) {",
+    "classification": "skipped-gap",
+    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 782,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (unsigned i = 0; i < count; ++i) {",
+    "classification": "equivalent",
+    "reason": "arr is zero-initialised, so arr[count] has a null model and is skipped"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 789,
+    "mutator": "cxx_assign_const",
+    "line": "info.index = wheel_index++;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): wheels[0].index==0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 789,
+    "mutator": "cxx_post_inc_to_post_dec",
+    "line": "info.index = wheel_index++;",
+    "classification": "skipped-gap",
+    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 793,
+    "mutator": "cxx_assign_const",
+    "line": "info.flags = flags;",
+    "classification": "misreport",
+    "reason": "enumeration_converts_every_field (C-API, not run): wheels[0].flags==FLAG_FILTERWHEEL"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 813,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead store: get_Option writes value on success, and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 814,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_FILTERWHEEL_SLOT, &value), \"get_Option(FILTERWHEEL_SLOT)\");",
+    "classification": "misreport",
+    "reason": "filter_wheel_slot_home_and_position (C-API, not run): slot count==7"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 814,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_FILTERWHEEL_SLOT, &value), \"get_Option(FILTERWHEEL_SLOT)\");",
+    "classification": "misreport",
+    "reason": "filter_wheel_slot_home_and_position (C-API, not run): slot count==7"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 823,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_FILTERWHEEL_SLOT, slot_count), \"put_Option(FILTERWHEEL_SLOT)\");",
+    "classification": "misreport",
+    "reason": "filter_wheel_slot_home_and_position (C-API, not run): option SLOT==5 after the write"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 823,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, Api::OPTION_FILTERWHEEL_SLOT, slot_count), \"put_Option(FILTERWHEEL_SLOT)\");",
+    "classification": "misreport",
+    "reason": "filter_wheel_slot_home_and_position (C-API, not run): option SLOT==5 after the write"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 831,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_FILTERWHEEL_POSITION, -1),",
+    "classification": "misreport",
+    "reason": "filter_wheel_slot_home_and_position (C-API, not run): option POSITION==-1 after the reset"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 831,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::put_Option(handle, Api::OPTION_FILTERWHEEL_POSITION, -1),",
+    "classification": "misreport",
+    "reason": "filter_wheel_slot_home_and_position (C-API, not run): option POSITION==-1 after the reset"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 839,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "Dead store: get_Option writes value on success, and check() throws otherwise"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 840,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, Api::OPTION_FILTERWHEEL_POSITION, &value), \"get_Option(FILTERWHEEL_POSITION)\");",
+    "classification": "misreport",
+    "reason": "filter_wheel_slot_home_and_position (C-API, not run): position==-1 after the reset (the mutant reads 0)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 840,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, Api::OPTION_FILTERWHEEL_POSITION, &value), \"get_Option(FILTERWHEEL_POSITION)\");",
+    "classification": "misreport",
+    "reason": "filter_wheel_slot_home_and_position (C-API, not run): -1, then 3 for 0x0103"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 842,
+    "mutator": "cxx_lt_to_ge",
+    "line": "if (value < 0) {",
+    "classification": "misreport",
+    "reason": "filter_wheel_slot_home_and_position (C-API, not run): 0x0103 must read 3"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 842,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (value < 0) {",
+    "classification": "skipped-gap",
+    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 845,
+    "mutator": "cxx_and_to_or",
+    "line": "return value & 0xff;",
+    "classification": "misreport",
+    "reason": "filter_wheel_slot_home_and_position (C-API, not run): 0x0103 must read 3"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 855,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::put_Option(handle, Api::OPTION_FILTERWHEEL_POSITION, position & 0xff),",
+    "classification": "misreport",
+    "reason": "filter_wheel_slot_home_and_position (C-API, not run): set_filter_wheel_position(0x1104), then option==0x04"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 861,
+    "mutator": "cxx_ge_to_gt",
+    "line": "if (hr >= 0) {",
+    "classification": "misreport",
+    "reason": "aaf_calls_pass_action_and_value (C-API, not run): an S_OK AAF call must not throw"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 871,
+    "mutator": "cxx_ge_to_gt",
+    "line": "if (hr >= 0) {",
+    "classification": "misreport",
+    "reason": "Every C-API case (not run): check() would throw on S_OK"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 874,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(hr, (std::string(Api::kPrefix) + \"_\" + function).c_str());",
+    "classification": "misreport",
+    "reason": "every_error_code_reaches_the_client (C-API, not run): the message and Alpaca code are checked for each HRESULT"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 896,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "HToupcam h = Api::Open(id.empty() ? nullptr : id.c_str());",
+    "classification": "misreport",
+    "reason": "one_open_serves_every_holder (C-API, not run): id-none must fail with '_Open returned null'"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 896,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "HToupcam h = Api::Open(id.empty() ? nullptr : id.c_str());",
+    "classification": "misreport",
+    "reason": "one_open_serves_every_holder (C-API, not run): open_camera_by_id(\"\") must open unit 0; the fake's Open(\"\") finds no unit"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 918,
+    "mutator": "cxx_remove_void_call",
+    "line": "Api::Close(handle);",
+    "classification": "misreport",
+    "reason": "one_open_serves_every_holder (C-API, not run): Close count 0, then 1 after the last holder closes"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 105,
+    "mutator": "cxx_remove_void_call",
+    "line": "add(\"hardware\", hardware);",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:1312 (connect-time cache) expects the full string '... (hardware 4.0, ...)'"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 106,
+    "mutator": "cxx_remove_void_call",
+    "line": "add(\"FPGA\", fpga);",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:1312 expects 'FPGA 4.34' in the string"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 107,
+    "mutator": "cxx_remove_void_call",
+    "line": "add(\"production date\", production_date.empty() ? production_date : format_production_date(production_date));",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:1312 expects 'production date 2026-03-10' in the string"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 107,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "add(\"production date\", production_date.empty() ? production_date : format_production_date(production_date));",
+    "classification": "equivalent",
+    "reason": "format_production_date(\"\") returns \"\" and add() skips an empty value"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 165,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "test_touptek_fake_sdk.cpp:1395 ('a disconnect sent during a held SDK open ...') calls driver->connect() and then destroys the driver. The tier-2 contract sweep host touptek_camera also calls connect(). Without shutdown_connection the joinable connection_thread_ reaches ~std::thread and std::terminate runs. The whole alpacacore_tests binary ran (empty filter)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 179,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "set_connected(false) on a disconnected driver is a no-op; only a test seam installed on a disconnected driver would see it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 267,
+    "mutator": "cxx_assign_const",
+    "line": "format_dirty_ = true;",
+    "classification": "equivalent",
+    "reason": "The next connect publish overwrites format_dirty_, and nothing reads it while disconnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 268,
+    "mutator": "cxx_assign_const",
+    "line": "roi_dirty_ = true;",
+    "classification": "equivalent",
+    "reason": "The next connect publish overwrites roi_dirty_, and nothing reads it while disconnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 299,
+    "mutator": "cxx_assign_const",
+    "line": "closing_ = false;",
+    "classification": "equivalent",
+    "reason": "A stale closing_ matters only while disconnected, and every connect runs reset_connection_state_locked(), which clears it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 363,
+    "mutator": "cxx_init_const",
+    "line": "int width = 0;",
+    "classification": "equivalent",
+    "reason": "Dead store: get_size overwrites both or throws, and the guard needs both values positive"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 364,
+    "mutator": "cxx_init_const",
+    "line": "int height = 0;",
+    "classification": "equivalent",
+    "reason": "Dead store: get_size overwrites both or throws, and the guard needs both values positive"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 377,
+    "mutator": "cxx_init_const",
+    "line": "unsigned four_cc = 0;",
+    "classification": "equivalent",
+    "reason": "Dead store: get_raw_format writes it, or throws into a catch that does not read it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 378,
+    "mutator": "cxx_init_const",
+    "line": "unsigned bpp = 0;",
+    "classification": "equivalent",
+    "reason": "Dead store: get_raw_format writes it, or throws into a catch that does not read it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 382,
+    "mutator": "cxx_assign_const",
+    "line": "info.bayer = ToupBayerPattern::None;",
+    "classification": "equivalent",
+    "reason": "bayer is read only by the bayer offsets, which throw for a non-colour camera, and this branch sets is_color=false"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 396,
+    "mutator": "cxx_init_const",
+    "line": "float px = 0.0f;",
+    "classification": "equivalent",
+    "reason": "Dead store: get_pixel_size writes px, or throws into a catch that does not read it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 397,
+    "mutator": "cxx_init_const",
+    "line": "float py = 0.0f;",
+    "classification": "equivalent",
+    "reason": "Dead store: get_pixel_size writes py, or throws into a catch that does not read it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 576,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "with_handle() throws NotConnected too; only the message differs and no test checks it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 607,
+    "mutator": "cxx_init_const",
+    "line": "int v = 0;",
+    "classification": "equivalent",
+    "reason": "Dead store: the lambda assigns v, or the catch returns 0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 608,
+    "mutator": "cxx_init_const",
+    "line": "int vmax = 0;",
+    "classification": "equivalent",
+    "reason": "Dead store: the lambda assigns vmax, or the catch returns 0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 616,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (pct < 0.0) pct = 0.0;",
+    "classification": "equivalent",
+    "reason": "Differs only at pct==0, where it assigns 0 again"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 617,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (pct > 100.0) pct = 100.0;",
+    "classification": "equivalent",
+    "reason": "Differs only at pct==100, where it assigns 100 again"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 632,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "with_handle() throws NotConnected too; only the message differs"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 638,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "with_handle() throws NotConnected too; only the message differs"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 663,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "with_handle() throws NotConnected too; only the message differs"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 668,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "The !handle_ check right after throws the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 690,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "with_handle() throws NotConnected too; only the message differs"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 695,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "with_handle() throws NotConnected too; only the message differs"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 726,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_.load()) return false;",
+    "classification": "equivalent",
+    "reason": "Disconnected, it returns false either via pulse_guiding_ or via with_handle's NotConnected caught into false"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 739,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "The second ensure_connected() under mutex_ throws the same error"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 745,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "The second ensure_connected() under mutex_ throws the same error"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 753,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (!camera_info_valid_ || camera_info_.bit_depth_max <= 0) return 0;",
+    "classification": "equivalent",
+    "reason": "bit_depth_max==0 gives (1<<0)-1==0, the same as the early return"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 780,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "with_handle() throws NotConnected too; only the message differs"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 812,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "offset_max_value()'s with_handle throws NotConnected too; only the message differs"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 849,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();  // ASCOM: properties throw NotConnected when",
+    "classification": "equivalent",
+    "reason": "The locked !handle_ check throws the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 854,
+    "mutator": "cxx_init_const",
+    "line": "int cur_cg = 0;",
+    "classification": "equivalent",
+    "reason": "Dead store: assigned unconditionally in the locked block, or the block throws"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 855,
+    "mutator": "cxx_init_const",
+    "line": "bool cur_hfw = false;",
+    "classification": "equivalent",
+    "reason": "Dead store: assigned unconditionally in the locked block, or the block throws"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 879,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (specs.size() == 1) {",
+    "classification": "equivalent",
+    "reason": "A one-spec [Normal] list matches index 0 in the loop too"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 879,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (specs.size() == 1) {",
+    "classification": "equivalent",
+    "reason": "A one-spec [Normal] list matches index 0 in the loop too"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 951,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "names.reserve(specs.size());",
+    "classification": "equivalent",
+    "reason": "reserve() changes only capacity"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 951,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "names.reserve(specs.size());",
+    "classification": "equivalent",
+    "reason": "reserve() changes only capacity"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 960,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (camera_info_valid_ && !camera_info_.model_name.empty()) {",
+    "classification": "equivalent",
+    "reason": "With an empty model_name the mutant returns \"\", which is also the fallback"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 972,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "with_handle() throws the same NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 979,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "with_handle() throws the same NotConnected, after the same setpoint check"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1044,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "pulse_generation_.bump();",
+    "classification": "equivalent",
+    "reason": "pulse_slot_.start() bumps the same pulse_generation_; the explicit bump matters only if an old timer takes pulse_guide_mutex_ between it and start(), and no fake clock or SDK hook can hold either thread there"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1044,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "pulse_generation_.bump();",
+    "classification": "equivalent",
+    "reason": "pulse_slot_.start() bumps the same pulse_generation_. The explicit bump matters only if an old timer takes pulse_guide_mutex_ between line 1046 and start(). Neither the fake clock nor any SDK hook can hold either thread there"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1120,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!handle_ || !connected_.load()) return;",
+    "classification": "equivalent",
+    "reason": "handle_ and connected_ change together under mutex_, which the poller holds"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1141,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "with_handle() right after throws the same NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1156,
+    "mutator": "cxx_init_const",
+    "line": "int active_bin = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1157,
+    "mutator": "cxx_init_const",
+    "line": "int active_start_x = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1158,
+    "mutator": "cxx_init_const",
+    "line": "int active_start_y = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1159,
+    "mutator": "cxx_init_const",
+    "line": "int active_num_x = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1160,
+    "mutator": "cxx_init_const",
+    "line": "int active_num_y = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1163,
+    "mutator": "cxx_init_const",
+    "line": "int expected_w = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1164,
+    "mutator": "cxx_init_const",
+    "line": "int expected_h = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1166,
+    "mutator": "cxx_init_const",
+    "line": "unsigned roi_x = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1167,
+    "mutator": "cxx_init_const",
+    "line": "unsigned roi_y = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1168,
+    "mutator": "cxx_init_const",
+    "line": "unsigned roi_w = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1169,
+    "mutator": "cxx_init_const",
+    "line": "unsigned roi_h = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1170,
+    "mutator": "cxx_init_const",
+    "line": "bool dirty_format = false;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1171,
+    "mutator": "cxx_init_const",
+    "line": "bool dirty_roi = false;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1173,
+    "mutator": "cxx_init_const",
+    "line": "bool saved_stream_clean = false;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1174,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t generation = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned unconditionally in the locked snapshot before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1230,
+    "mutator": "cxx_assign_const",
+    "line": "if (span_w > even_max_w) span_w = even_max_w;",
+    "classification": "equivalent",
+    "reason": "Defensive clamp body is unreachable after validation"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1230,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (span_w > even_max_w) span_w = even_max_w;",
+    "classification": "equivalent",
+    "reason": "After validation span_w<=even_max, and at equality the assignment is the same value"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1231,
+    "mutator": "cxx_assign_const",
+    "line": "if (span_h > even_max_h) span_h = even_max_h;",
+    "classification": "equivalent",
+    "reason": "Defensive clamp body is unreachable after validation"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1231,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (span_h > even_max_h) span_h = even_max_h;",
+    "classification": "equivalent",
+    "reason": "At equality the assignment is the same value"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1273,
+    "mutator": "cxx_add_to_sub",
+    "line": "if (roi_x_i + span_w > even_max_w) roi_x_i = (even_max_w - span_w) & ~1;",
+    "classification": "equivalent",
+    "reason": "The shift clamp never fires: even roi and span with validation keep roi+span<=even_max"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1273,
+    "mutator": "cxx_and_to_or",
+    "line": "if (roi_x_i + span_w > even_max_w) roi_x_i = (even_max_w - span_w) & ~1;",
+    "classification": "equivalent",
+    "reason": "Body of a never-true clamp"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1273,
+    "mutator": "cxx_assign_const",
+    "line": "if (roi_x_i + span_w > even_max_w) roi_x_i = (even_max_w - span_w) & ~1;",
+    "classification": "equivalent",
+    "reason": "Body of a never-true clamp"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1273,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (roi_x_i + span_w > even_max_w) roi_x_i = (even_max_w - span_w) & ~1;",
+    "classification": "equivalent",
+    "reason": "At equality the shift recomputes the same roi"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1273,
+    "mutator": "cxx_sub_to_add",
+    "line": "if (roi_x_i + span_w > even_max_w) roi_x_i = (even_max_w - span_w) & ~1;",
+    "classification": "equivalent",
+    "reason": "Body of a never-true clamp"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1274,
+    "mutator": "cxx_add_to_sub",
+    "line": "if (roi_y_i + span_h > even_max_h) roi_y_i = (even_max_h - span_h) & ~1;",
+    "classification": "equivalent",
+    "reason": "The y shift clamp never fires"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1274,
+    "mutator": "cxx_and_to_or",
+    "line": "if (roi_y_i + span_h > even_max_h) roi_y_i = (even_max_h - span_h) & ~1;",
+    "classification": "equivalent",
+    "reason": "Body of a never-true clamp"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1274,
+    "mutator": "cxx_assign_const",
+    "line": "if (roi_y_i + span_h > even_max_h) roi_y_i = (even_max_h - span_h) & ~1;",
+    "classification": "equivalent",
+    "reason": "Body of a never-true clamp"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1274,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (roi_y_i + span_h > even_max_h) roi_y_i = (even_max_h - span_h) & ~1;",
+    "classification": "equivalent",
+    "reason": "At equality the shift recomputes the same value"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1274,
+    "mutator": "cxx_sub_to_add",
+    "line": "if (roi_y_i + span_h > even_max_h) roi_y_i = (even_max_h - span_h) & ~1;",
+    "classification": "equivalent",
+    "reason": "Body of a never-true clamp"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1275,
+    "mutator": "cxx_assign_const",
+    "line": "if (roi_x_i < 0) roi_x_i = 0;",
+    "classification": "equivalent",
+    "reason": "Unreachable: the start is never negative (check_frame_start)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1275,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (roi_x_i < 0) roi_x_i = 0;",
+    "classification": "equivalent",
+    "reason": "Differs only at 0, where it assigns 0 again"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1276,
+    "mutator": "cxx_assign_const",
+    "line": "if (roi_y_i < 0) roi_y_i = 0;",
+    "classification": "equivalent",
+    "reason": "Unreachable: roi_y_i is never negative"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1276,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (roi_y_i < 0) roi_y_i = 0;",
+    "classification": "equivalent",
+    "reason": "Differs only at 0, where it assigns 0 again"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1325,
+    "mutator": "cxx_init_const",
+    "line": "bool format_applied = false;",
+    "classification": "equivalent",
+    "reason": "Redundant per-stage re-mark: an unpublished body always goes through stop_own_stream, or a generation bump, and each of those marks both flags"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1326,
+    "mutator": "cxx_init_const",
+    "line": "bool roi_applied = false;",
+    "classification": "equivalent",
+    "reason": "Redundant per-stage re-mark (ROI stage)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1350,
+    "mutator": "cxx_assign_const",
+    "line": "format_applied = true;  // flag cleared at snapshot time",
+    "classification": "equivalent",
+    "reason": "Redundant per-stage re-mark"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1355,
+    "mutator": "cxx_assign_const",
+    "line": "roi_applied = true;  // flag cleared at snapshot time",
+    "classification": "equivalent",
+    "reason": "Redundant per-stage re-mark"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1385,
+    "mutator": "cxx_init_const",
+    "line": "unsigned got_w = 0;",
+    "classification": "equivalent",
+    "reason": "pull_image writes it whenever it returns true; on false the body throws first"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1386,
+    "mutator": "cxx_init_const",
+    "line": "unsigned got_h = 0;",
+    "classification": "equivalent",
+    "reason": "pull_image writes it whenever it returns true; on false the body throws first"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1406,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (got_w > static_cast<unsigned>(std::numeric_limits<int>::max()) ||",
+    "classification": "equivalent",
+    "reason": "A width of INT_MAX fails pull_image's row-pitch check (E_INVALIDARG, in the fake and the SDK) before line 1406"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1438,
+    "mutator": "cxx_assign_const",
+    "line": "published = true;",
+    "classification": "equivalent",
+    "reason": "published only guards stop_own_stream(), and stop_unclean_stream_locked() returns at once because the line above set stream_clean_"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1450,
+    "mutator": "cxx_assign_const",
+    "line": "if (dirty_format && !format_applied) format_dirty_ = true;",
+    "classification": "equivalent",
+    "reason": "Redundant per-stage re-mark"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1451,
+    "mutator": "cxx_assign_const",
+    "line": "if (dirty_roi && !roi_applied) roi_dirty_ = true;",
+    "classification": "equivalent",
+    "reason": "Redundant per-stage re-mark"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1462,
+    "mutator": "cxx_remove_void_call",
+    "line": "std::rethrow_exception(failure);  // kept by the session until the next StartExposure",
+    "classification": "misreport",
+    "reason": "Same test (test_touptek_fake_sdk.cpp:995): without the rethrow the dimension-limit text never reaches get_image_ready"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1472,
+    "mutator": "cxx_assign_const",
+    "line": "format_dirty_ = format_dirty_ || dirty_format;",
+    "classification": "equivalent",
+    "reason": "It differs only if restore_unstarted runs with both dirty flags clear. That needs the body thread spawn to be refused (the driver exposes no session spawn seam) or an abort racing a body that already published. Every reachable path (busy-body stop, disconnect then reconnect) already dirties or resets the flags"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1473,
+    "mutator": "cxx_assign_const",
+    "line": "roi_dirty_ = roi_dirty_ || dirty_roi;",
+    "classification": "equivalent",
+    "reason": "Same as 1472: no seam reaches restore_unstarted with roi_dirty_ and dirty_roi both false"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1475,
+    "mutator": "cxx_init_const",
+    "line": "bool aborted = false;",
+    "classification": "equivalent",
+    "reason": "Assigned in the try before any read, and a throw rethrows"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1488,
+    "mutator": "cxx_init_const",
+    "line": "bool exposing = false;",
+    "classification": "equivalent",
+    "reason": "Assigned in the locked block before any read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1535,
+    "mutator": "cxx_remove_void_call",
+    "line": "pulse_slot_.set_spawn_for_testing(std::move(spawn));",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:1622 ('a refused pulse timer thread fails PulseGuide') requires DriverException through this seam"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1735,
+    "mutator": "cxx_remove_void_call",
+    "line": "specs.push_back({\"HCG\", true, 1, true, false});",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:148 REQUIREs {HCG,LCG,High Full Well}"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1736,
+    "mutator": "cxx_remove_void_call",
+    "line": "specs.push_back({\"LCG\", true, 0, true, false});",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:148 asserts the LCG entry"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1737,
+    "mutator": "cxx_remove_void_call",
+    "line": "specs.push_back({\"High Full Well\", true, 0, true, true});",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:148 asserts High Full Well"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1739,
+    "mutator": "cxx_remove_void_call",
+    "line": "specs.push_back({\"HDR\", true, 2, true, false});",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:186 asserts the list with HDR"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1742,
+    "mutator": "cxx_remove_void_call",
+    "line": "specs.push_back({\"HCG\", true, 1, false, false});",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:1637 REQUIREs {HCG,LCG,HDR}"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1743,
+    "mutator": "cxx_remove_void_call",
+    "line": "specs.push_back({\"LCG\", true, 0, false, false});",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:1637 asserts LCG"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1745,
+    "mutator": "cxx_remove_void_call",
+    "line": "specs.push_back({\"HDR\", true, 2, false, false});",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:1644 REQUIREs HDR"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1748,
+    "mutator": "cxx_remove_void_call",
+    "line": "specs.push_back({\"Normal\", false, 0, true, false});",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'a High Full Well only camera lists Normal and High Full Well' (#2959); Mull's run still reports it survived"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1749,
+    "mutator": "cxx_remove_void_call",
+    "line": "specs.push_back({\"High Full Well\", false, 0, true, true});",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:1657 CHECKs {Normal,High Full Well}"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1751,
+    "mutator": "cxx_remove_void_call",
+    "line": "specs.push_back({\"Normal\", false, 0, false, false});",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:1674 REQUIREs {Normal}"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1785,
+    "mutator": "cxx_assign_const",
+    "line": "stream_clean_ = false;",
+    "classification": "equivalent",
+    "reason": "Connect sets stream_clean_=true right after; at disconnect handle_ is already null"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1855,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (width_opt) util::check_frame_size(*width_opt, kRequestTexts);",
+    "classification": "equivalent",
+    "reason": "Differs only by dereferencing a disengaged optional<int> (UB, indeterminate value). The resolved values are re-checked under the lock, and neither ASan nor UBSan flags it, so no test can kill it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1856,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (height_opt) util::check_frame_size(*height_opt, kRequestTexts);",
+    "classification": "equivalent",
+    "reason": "Same disengaged-optional UB read; no defined behaviour changes"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1883,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (sx_opt) util::check_frame_start(*sx_opt, kRequestTexts);",
+    "classification": "equivalent",
+    "reason": "Same disengaged-optional UB read; no defined behaviour changes"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1884,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (sy_opt) util::check_frame_start(*sy_opt, kRequestTexts);",
+    "classification": "equivalent",
+    "reason": "Same disengaged-optional UB read; no defined behaviour changes"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1949,
+    "mutator": "cxx_remove_void_call",
+    "line": "camera->set_disconnect_gap_hook_for_testing(std::move(hook));",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:1190 CHECKs gap_calls==1 and NotConnected through this hook"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1955,
+    "mutator": "cxx_remove_void_call",
+    "line": "camera->set_pulse_spawn_for_testing(std::move(spawn));",
+    "classification": "misreport",
+    "reason": "test_touptek_camera.cpp:1622 uses this free function and requires DriverException"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_listing.cpp",
+    "at": 25,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_camera_lister(\"touptek\", [&sdk] {",
+    "classification": "misreport",
+    "reason": "Killed by test_catalog_builtins.cpp 'ToupTek and Player One register a camera lister only when built' (CHECK has(\"touptek\"), main binary) and by the C-API lister case"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_listing.cpp",
+    "at": 27,
+    "mutator": "cxx_remove_void_call",
+    "line": "for (const auto& found : sdk.enumerate_cameras()) cameras.push_back({found.index, found.name, \"\"});",
+    "classification": "misreport",
+    "reason": "C-API case 'the camera lister lists every camera by displayname' (not run) REQUIREs 2 cameras"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
+    "at": 44,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "std::max(static_cast<int>(config.get(kTouptekThermalCameraIndex)), util::kAutoThermalCamera));",
+    "classification": "equivalent",
+    "reason": "The index matters only at connect on the real SDK singleton, whose stub lists no cameras, and choose_thermal_camera refuses an empty list the same way for any index"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
+    "at": 44,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "std::max(static_cast<int>(config.get(kTouptekThermalCameraIndex)), util::kAutoThermalCamera));",
+    "classification": "equivalent",
+    "reason": "Same: invisible with the stub SDK"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
+    "at": 58,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (auto pwm = record.find(kTouptekPortPwm)) ports[i].pwm_enabled = *pwm;",
+    "classification": "equivalent",
+    "reason": "A disengaged optional<bool> read (UB) that in practice gives the default false"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
+    "at": 78,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return vendor::touptek::create_touptek_camera(device_number, static_cast<int>(config.get(kTouptekCameraIndex)));",
+    "classification": "equivalent",
+    "reason": "cameraIndex matters only at connect on the stub SDK singleton, which refuses 'no cameras' before the index check"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
+    "at": 78,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return vendor::touptek::create_touptek_camera(device_number, static_cast<int>(config.get(kTouptekCameraIndex)));",
+    "classification": "equivalent",
+    "reason": "Same: only a connect through the real singleton reads the index"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
+    "at": 80,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(camera));",
+    "classification": "misreport",
+    "reason": "test_catalog_builtins.cpp:2972 CHECKs v->available and REQUIREs create(camera)!=nullptr. This is the systemic Mull remove_void_call misreport (also seen in other vendors' catalog.add survivors)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
+    "at": 86,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!id.empty()) return vendor::touptek::create_touptek_focuser_by_id(device_number, id);",
+    "classification": "equivalent",
+    "reason": "by_id(\"\") and by_index have the same pre-connect UniqueID, and connecting needs the real SDK"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
+    "at": 90,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(focuser));",
+    "classification": "misreport",
+    "reason": "test_catalog_builtins.cpp:2972 creates the focuser by key (REQUIRE != nullptr)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
+    "at": 98,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!id.empty()) {",
+    "classification": "equivalent",
+    "reason": "by_id(\"\") gives the same pre-connect UniqueID; a connect needs the real SDK"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
+    "at": 107,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(wheel));",
+    "classification": "misreport",
+    "reason": "test_catalog_builtins.cpp:2972 creates the wheel and checks the names pass through"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
+    "at": 112,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(sw));",
+    "classification": "misreport",
+    "reason": "test_catalog_builtins.cpp:2972 creates the thermal switch, the bad_thermal switch and the powerbox switch by key"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 66,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "test_touptek_filterwheel.cpp:500 calls driver->connect() and then destroys the driver. The joinable connection_thread_ reaches std::terminate. The tier-2 sweep also does this"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 67,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "set_connected(false) on a disconnected wheel is a no-op"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 126,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!connected && !connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "connecting_homing_ is never set on a connected wheel"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 144,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "classification": "equivalent",
+    "reason": "The record is made either way, and a disconnected wheel then returns at the idempotency check"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 156,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (consume_pending_disconnect(connected_.load())) {",
+    "classification": "equivalent",
+    "reason": "connected_ is false here, so passing false is identical"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 171,
+    "mutator": "cxx_init_const",
+    "line": "int slots = 0;",
+    "classification": "equivalent",
+    "reason": "Assigned before any read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 209,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "superseded = consume_pending_disconnect(connected_.load());",
+    "classification": "equivalent",
+    "reason": "connected_ is false here"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 249,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "consume_pending_disconnect(connected_.load());",
+    "classification": "equivalent",
+    "reason": "connected_ is false on this path"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 364,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.set_offsets(offsets);",
+    "classification": "misreport",
+    "reason": "test_touptek_filterwheel.cpp:417 CHECKs get_focus_offsets()=={1,2,3}"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 374,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.set_names(names);",
+    "classification": "misreport",
+    "reason": "test_touptek_filterwheel.cpp:417 CHECKs the LRGBH names and {L,R}"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 395,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return connected_.load() ? handle_ : nullptr;",
+    "classification": "equivalent",
+    "reason": "It differs only between connect's handle_ publish and connected_.store(true), after the I/O lock is released. No SDK call or hook falls in that window, so a set_position there is a scheduler race no test can pin"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 400,
+    "mutator": "cxx_assign_const",
+    "line": "connecting_homing_ = value;",
+    "classification": "equivalent",
+    "reason": "It is only ever called with true"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
+    "at": 525,
+    "mutator": "cxx_remove_void_call",
+    "line": "wheel->set_move_io_wait_hook_for_testing(std::move(hook));",
+    "classification": "misreport",
+    "reason": "test_touptek_filterwheel.cpp:631 installs the hook and CHECKs the disconnect count and NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_focuser_driver.cpp",
+    "at": 59,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "The tier-2 sweep host touptek_focuser (test_contract_sweep.cpp ~1713) calls connect() and then drops the driver, so a joinable thread reaches std::terminate. The full binary ran"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_focuser_driver.cpp",
+    "at": 60,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "set_connected(false) on a disconnected focuser is a no-op"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_focuser_driver.cpp",
+    "at": 125,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "classification": "equivalent",
+    "reason": "The record is made either way, and a disconnected focuser returns at the idempotency check"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_focuser_driver.cpp",
+    "at": 152,
+    "mutator": "cxx_assign_const",
+    "line": "max_step_limit_ = max_step;",
+    "classification": "equivalent",
+    "reason": "max_step_limit_ is never read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_focuser_driver.cpp",
+    "at": 154,
+    "mutator": "cxx_assign_const",
+    "line": "backlash_max_ = backlash_max;",
+    "classification": "equivalent",
+    "reason": "backlash_max_ is never read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_focuser_driver.cpp",
+    "at": 172,
+    "mutator": "cxx_remove_void_call",
+    "line": "max_step_current_.store(0);",
+    "classification": "equivalent",
+    "reason": "Read only after the connected_ check, and overwritten by the next connect"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_schema.cpp",
+    "at": 43,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "classification": "misreport",
+    "reason": "test_catalog_builtins.cpp:2933 REQUIREs all four views (systemic Mull remove_void_call misreport)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_schema.cpp",
+    "at": 50,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!result.rejection && result.config.get(kTouptekSwitchType) == \"thermal\" &&",
+    "classification": "equivalent",
+    "reason": "'thermal' never has a refusal, so !rejection is already true"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_schema.cpp",
+    "at": 68,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Camera, \"ToupTek Camera\", touptek_camera_fields());",
+    "classification": "misreport",
+    "reason": "test_catalog_builtins.cpp:2933 REQUIREs the camera view"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_schema.cpp",
+    "at": 69,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Focuser, \"ToupTek AAF Focuser\", touptek_focuser_fields());",
+    "classification": "misreport",
+    "reason": "test_catalog_builtins.cpp:2933 REQUIREs the focuser view"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_schema.cpp",
+    "at": 70,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::FilterWheel, \"ToupTek AFW Filter Wheel\", touptek_filterwheel_fields());",
+    "classification": "misreport",
+    "reason": "test_catalog_builtins.cpp:2933 REQUIREs the wheel view and its fields"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_schema.cpp",
+    "at": 71,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Switch, \"ToupTek Switch\", touptek_switch_fields(), normalize_touptek_switch);",
+    "classification": "misreport",
+    "reason": "test_catalog_builtins.cpp:2933 and the normalize cases need the switch view"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_listing.cpp",
+    "at": 25,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_thermal_camera_lister(\"touptek\", [] { return vendor::touptek::list_touptek_thermal_cameras(); });",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'Builtin catalog - ToupTek registers a thermal camera lister only when built' (#2959); Mull's run still reports it survived"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 63,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.reserve(cameras.size());",
+    "classification": "equivalent",
+    "reason": "reserve() changes only capacity"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 63,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "candidates.reserve(cameras.size());",
+    "classification": "equivalent",
+    "reason": "reserve() changes only capacity"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 63,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "candidates.reserve(cameras.size());",
+    "classification": "equivalent",
+    "reason": "reserve() changes only capacity"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 96,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "The tier-2 sweep host touptek_switch_thermal calls connect() and then drops the driver, so std::terminate runs. The full binary ran"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 97,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "set_connected(false) on a disconnected driver is a no-op"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 203,
+    "mutator": "cxx_remove_void_call",
+    "line": "camera_id_.clear();",
+    "classification": "equivalent",
+    "reason": "camera_id_ is never read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 204,
+    "mutator": "cxx_remove_void_call",
+    "line": "elements_.clear();",
+    "classification": "equivalent",
+    "reason": "Every reader checks connected_ first, and reconnect replaces the list"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 223,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "While connected, probed_element_count_ equals elements_.size()"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 234,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_copy throws the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 247,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_copy throws the same NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 254,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_copy throws the same NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 271,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_copy throws the same NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 298,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_.load() || !handle_) {",
+    "classification": "equivalent",
+    "reason": "A disconnect clears elements_ in the same hold as connected_=false, so the index check throws the same NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 304,
+    "mutator": "cxx_ge_to_gt",
+    "line": "if (index >= elements_.size() || elements_[index].kind != element.kind ||",
+    "classification": "equivalent",
+    "reason": "Needs elements_ to shrink between element_copy and the write. That takes a disconnect (plus a reconnect) winning a mutex race with no hook in the window, so it is an out-of-bounds read only a scheduler race reaches"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 304,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (index >= elements_.size() || elements_[index].kind != element.kind ||",
+    "classification": "equivalent",
+    "reason": "The same race window (between the 298 check and the 302 lock); no seam reaches it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 332,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_copy throws the same NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 360,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_copy throws the same NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 366,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked throws the same error"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 375,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "ensure_connected_locked throws the same error"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 384,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_copy throws the same NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 390,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "element_copy throws the same NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 423,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load() && handle_) {",
+    "classification": "equivalent",
+    "reason": "Empty elements already sends the refill to the closed path"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 427,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (elements.empty()) {",
+    "classification": "equivalent",
+    "reason": "An empty frame hits the size check and throws the same NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 430,
+    "mutator": "cxx_assign_const",
+    "line": "fresh.closed = true;",
+    "classification": "equivalent",
+    "reason": "An empty values vector still throws the same NotConnected"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 433,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "fresh.values.reserve(elements.size());",
+    "classification": "equivalent",
+    "reason": "reserve() changes only capacity"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 433,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "fresh.values.reserve(elements.size());",
+    "classification": "equivalent",
+    "reason": "reserve() changes only capacity"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 441,
+    "mutator": "cxx_ge_to_gt",
+    "line": "if (status.closed || static_cast<std::size_t>(id) >= status.values.size()) {",
+    "classification": "equivalent",
+    "reason": "Needs a refill from a reconnect to a smaller model between element_copy and the read (the cache resets on connect and disconnect). Only a race reaches it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 441,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (status.closed || static_cast<std::size_t>(id) >= status.values.size()) {",
+    "classification": "equivalent",
+    "reason": "The same reconnect race; no seam reaches it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 467,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_.load() || elements_.empty()) {",
+    "classification": "equivalent",
+    "reason": "connected_ false implies empty elements_ (cleared in the same hold)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 467,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!connected_.load() || elements_.empty()) {",
+    "classification": "equivalent",
+    "reason": "Connected implies non-empty elements_"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 478,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const int limit = connected_.load() ? static_cast<int>(elements_.size())",
+    "classification": "equivalent",
+    "reason": "While connected, the fallback count equals elements_.size()"
+  }
+]
