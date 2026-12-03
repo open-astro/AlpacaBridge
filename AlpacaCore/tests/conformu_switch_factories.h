@@ -26,6 +26,11 @@
 #include <chrono>
 #include <memory>
 
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_switch_driver.h>
+
+#include "alpaca_upstream_script.h"
+#endif
 #ifdef FAKE_CONFORMU_ZWO
 #include <alpacacore/vendor/zwo/zwo_asiair_plus_switch_driver.h>
 #include <alpacacore/vendor/zwo/zwo_asiair_switch_driver.h>
@@ -80,6 +85,24 @@
 #endif
 
 namespace alpacacore::test::conformu {
+
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+inline std::unique_ptr<SwitchDriver> make_remotealpaca_switch(int device_number) {
+    static AlpacaUpstreamScript upstream(AlpacaUpstreamScript::Kind::Switch);
+    static FakeHttpClient http;
+    static const bool installed = [] {
+        upstream.set_switch_clock(util::default_task_clock());
+        upstream.install(http);
+        return true;
+    }();
+    (void)installed;
+    vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 32323;
+    return vendor::remotealpaca::create_remotealpaca_switch(device_number, config, http.client(), {},
+                                                            util::default_task_clock());
+}
+#endif
 
 #ifdef FAKE_CONFORMU_ZWO
 // The dew heater of the fake ASI camera (its AntiDewHeater control), through the dew heater's own SDK seam.
