@@ -6192,6 +6192,12 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
     // A vendors-off build compiles no fake and so has no host; a build with any of them must have hosts.
     if (!enabled.empty()) REQUIRE_FALSE(hosts.empty());
 
+    // The iCAM is catalogued as iOptron but compiled by the Player One option in either partial build.
+    const auto compiled_id = [&](const std::string& id) {
+        if (id == "ioptron_camera") return enabled.contains("playerone");
+        return std::any_of(enabled.begin(), enabled.end(),
+                           [&](const std::string& vendor) { return id.starts_with(vendor + "_"); });
+    };
     using Row = std::tuple<std::string, std::string, std::string>;
     std::multiset<Row> from_roster;
     for (const auto& row : kFakeConnectableRoster) {
@@ -6203,7 +6209,8 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
         // Same for the iMate PowerBox.
         if (std::string(row.fake_header) == "fake_ioptron_gpio.h") continue;
 #endif
-        if (enabled.count(row.vendor) != 0) from_roster.emplace(row.vendor, row.device_type, row.fake_header);
+        if (compiled_id(std::string(row.vendor) + "_" + row.device_type))
+            from_roster.emplace(row.vendor, row.device_type, row.fake_header);
     }
     std::multiset<Row> from_hosts;
     std::set<std::string> registry_ids;
@@ -6243,12 +6250,10 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
     // #2257: every kProbeExemptions row names a real entry or host id of a compiled vendor and a real probe of that
     // id's device type (#2259: camera rows too), so a renamed probe or a mistyped id cannot leave a row that silently
     // matches nothing. Every kExposingRefusalExemptions row names a camera host and one of its good-value probes.
-    std::set<std::string> vendors;
     std::map<std::string, DeviceType> id_types;
     std::map<DeviceType, std::set<std::string>> probe_names;
     std::set<std::string> refusal_names;
     for (const auto& e : alpacacore::test::contract::contract_entries()) {
-        vendors.insert(e.vendor);
         id_types.emplace(e.id, e.type);
         if (probe_names.count(e.type) != 0) continue;
         auto d = e.make(0);
@@ -6263,11 +6268,6 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
         }
     }
     for (const auto& h : hosts) id_types.emplace(h.id, h.type);
-    const auto compiled_id = [&](const std::string& id) {
-        return std::any_of(vendors.begin(), vendors.end(), [&](const std::string& v) {
-            return id.rfind(v + "_", 0) == 0;  // a vendor name may itself contain '_'
-        });
-    };
     // #2360: a row is matched against the id list of its state, so it must name an id in that list: a disconnected
     // probe looks up ContractEntry::id, a connected, parked or exposing one Tier2Host::id, and a parked row's host must
     // be a telescope that reaches AtPark (the parked case is registered for telescopes only and returns early
