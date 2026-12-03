@@ -324,6 +324,11 @@ TEST_CASE("FakeCelestron CGX travel - both encoder distances decrease from home 
           "[celestron][cgx][fake][mount-model][unit]") {
     auto check = []<typename Fake>() {
         Rig<Fake> rig;
+        for (auto axis : {kRa, kDec}) {
+            (void)rig.ask(axis, 0x0b);
+            CHECK(rig.ask(axis, 0x12) == std::vector<std::uint8_t>{0x00});
+            REQUIRE(rig.ask(axis, 0x12) == std::vector<std::uint8_t>{0xff});
+        }
         rig.label_home();
         // #3124: the full suite's southern RA leg began approximately 2,097,152 counts from home.
         const auto ra = cel::kCgxRaHomeEncoder + 0x200000;
@@ -338,6 +343,16 @@ TEST_CASE("FakeCelestron CGX travel - both encoder distances decrease from home 
             const auto next_dec = std::abs(count_gap(rig.label(kDec), dec));
             REQUIRE(next_ra < ra_remaining);
             REQUIRE(next_dec < dec_remaining);
+            if (second == 0) {
+                // AbortSlew stops both motors. A subsequent GOTO resumes from those encoder readings.
+                (void)rig.ask(kRa, 0x24, {0});
+                (void)rig.ask(kDec, 0x24, {0});
+                rig.advance(seconds(2));
+                REQUIRE(std::abs(count_gap(rig.label(kRa), ra)) == next_ra);
+                REQUIRE(std::abs(count_gap(rig.label(kDec), dec)) == next_dec);
+                (void)rig.ask(kRa, 0x02, Rig<Fake>::u24(ra));
+                (void)rig.ask(kDec, 0x02, Rig<Fake>::u24(dec));
+            }
             ra_remaining = next_ra;
             dec_remaining = next_dec;
         }
