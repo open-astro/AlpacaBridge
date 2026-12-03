@@ -23,6 +23,10 @@
 #include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #include <atomic>
 #include <chrono>
@@ -690,6 +694,49 @@ TEST_CASE("Remote Alpaca self-loop check - loopback, local and wildcard addresse
     // An IPv4 address written as IPv6 (v4-mapped) is that IPv4 address.
     CHECK(remote::self_loop_refusal("::ffff:127.0.0.1", 6800, bound).has_value());
     CHECK_FALSE(remote::self_loop_refusal("::ffff:127.0.0.2", 6800, bound).has_value());
+}
+
+TEST_CASE("Remote Alpaca self-loop check - only the addresses of this host count as this server",
+          "[remotealpaca][observingconditions][unit]") {
+    const std::vector<remote::ServerAddress> wildcard{{"::", 6800}};
+    // An IPv6 address is not loopback or unspecified because it is IPv6, nor when it starts with four zero bytes.
+    CHECK_FALSE(remote::self_loop_refusal("2001:db8::1", 6800, wildcard).has_value());
+    CHECK_FALSE(remote::self_loop_refusal("::5", 6800, {{"127.0.0.1", 6800}}).has_value());
+    // A documentation address is not an address of this host.
+    CHECK_FALSE(remote::self_loop_refusal("192.0.2.1", 6800, wildcard).has_value());
+    // The text names the IPv6 address.
+    const auto v6 = remote::self_loop_refusal("::1", 6800, wildcard);
+    REQUIRE(v6.has_value());
+    CHECK(v6->find(": ::1 is one of its own addresses") != std::string::npos);
+    // A server host that is a name is not resolved: only an address literal binds.
+    CHECK_FALSE(remote::self_loop_refusal("127.0.0.1", 6800, {{"localhost", 6800}}).has_value());
+    // An empty server host is the wildcard.
+    CHECK(remote::self_loop_refusal("127.0.0.1", 6800, {{"", 6800}}).has_value());
+}
+
+TEST_CASE("Remote Alpaca self-loop check - an interface address of this host is this server behind a wildcard",
+          "[remotealpaca][observingconditions][unit]") {
+    std::string address;
+    ifaddrs* list = nullptr;
+    if (::getifaddrs(&list) == 0) {
+        for (const ifaddrs* it = list; it != nullptr && address.empty(); it = it->ifa_next) {
+            if (it->ifa_addr == nullptr || it->ifa_addr->sa_family != AF_INET) continue;
+            const auto* v4 = reinterpret_cast<const sockaddr_in*>(it->ifa_addr);
+            char text[INET_ADDRSTRLEN] = {};
+            // 127/8 is loopback and 0.0.0.0 unspecified: both are refused without the interface list.
+            if (v4->sin_addr.s_addr == 0 || (ntohl(v4->sin_addr.s_addr) >> 24) == 127) continue;
+            if (::inet_ntop(AF_INET, &v4->sin_addr, text, sizeof(text)) != nullptr) address = text;
+        }
+        ::freeifaddrs(list);
+    }
+    if (address.empty()) {
+        WARN("no non-loopback IPv4 interface address on this host");
+        return;
+    }
+    for (const char* bind : {"0.0.0.0", "::", ""}) {
+        INFO("bind \"" << bind << "\" upstream " << address);
+        CHECK(remote::self_loop_refusal(address, 6800, {{bind, 6800}}).has_value());
+    }
 }
 
 TEST_CASE("Remote Alpaca ObservingConditions Driver - the poll waits on the task clock and a disconnect ends it",
