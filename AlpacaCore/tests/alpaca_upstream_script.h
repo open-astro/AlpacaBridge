@@ -355,6 +355,11 @@ public:
     // Ends the running move at its target, IsMoving false. A Rotator: Position the target, MechanicalPosition the
     // target less the Sync offset. A Focuser: Position the target. A Dome: ends the running slew, FindHome or Park
     // there (Slewing false; AtHome or AtPark true for those two).
+    void set_rotator_motion_clock(util::TaskClock& clock) {
+        rotator_completion_.set_clock(&clock);
+        timed_rotator_motion_ = true;
+    }
+
     void finish_move() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (dome_motion_) {
@@ -375,8 +380,7 @@ public:
             finish_focuser_locked();
             return;
         }
-        if (rotator_target_) set_rotator_locked(*rotator_target_, *rotator_target_ - (position_ - mechanical_));
-        rotator_target_.reset();
+        if (rotator_target_) finish_rotator_locked();
     }
 
     // ConformU observes each part moving before it settles. Unit tests retain manual completion.
@@ -533,6 +537,9 @@ public:
             } else if (member == "connected") {
                 reply = {connected_ ? "true" : "false", 0, {}};
             } else {
+                if (timed_rotator_motion_ && rotator_target_ && rotator_completion_.ready()) {
+                    finish_rotator_locked();
+                }
                 if (telescope_ && move_positions_ && request.method == "GET") {
                     if (member == "rightascension" && axis_rate_[0] != 0.0)
                         set_mount_locked(mount_ra_ + 0.01, mount_dec_);
@@ -555,6 +562,12 @@ public:
     }
 
 private:
+    void finish_rotator_locked() {
+        set_rotator_locked(*rotator_target_, wrap(*rotator_target_ - (position_ - mechanical_)));
+        rotator_target_.reset();
+        replies_[{"ismoving", ""}] = {"false", 0, {}};
+    }
+
     void finish_focuser_locked() {
         if (!focuser_target_.empty()) replies_[{"position", ""}] = {focuser_target_, 0, {}};
         focuser_target_.clear();
@@ -605,6 +618,7 @@ private:
                                   : member == "moveabsolute" ? value
                                                              : value + (position_ - mechanical_);
             rotator_target_ = wrap(target);
+            rotator_completion_.start(std::chrono::milliseconds(250));
             replies_[{"targetposition", ""}] = {number(*rotator_target_), 0, {}};
             replies_[{"ismoving", ""}] = {"true", 0, {}};
         } else if (member == "halt") {
@@ -1161,6 +1175,8 @@ private:
     double position_ = 0.0;
     double mechanical_ = 0.0;
     std::optional<double> rotator_target_;
+    FakeTimedCompletion rotator_completion_;
+    bool timed_rotator_motion_ = false;
     std::string last_move_;
     std::map<std::string, double> pending_async_;  // a Switch's running asynchronous writes, by Id
     util::TaskClock* wheel_clock_;

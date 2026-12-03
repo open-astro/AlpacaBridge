@@ -45,7 +45,7 @@ bisque	telescope	fake_bisque_mount.h	run	6	AlpacaCore/conformu/Bisque/Fake/Fake-
 weewx	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/WeeWX/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
 remotealpaca	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
 remotealpaca	safetymonitor	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-safetymonitor-fake_http_client-Linux-arm64.txt	-
-remotealpaca	rotator	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
+remotealpaca	rotator	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-rotator-fake_http_client-Linux-arm64.txt	-
 remotealpaca	filterwheel	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-filterwheel-fake_http_client-Linux-arm64.txt	-
 remotealpaca	switch	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-switch-fake_http_client-Linux-arm64.txt	-
 remotealpaca	telescope	fake_http_client.h	pending	6	-	not yet tried: slice 6 decides whether the fake can pass ConformU on merit
