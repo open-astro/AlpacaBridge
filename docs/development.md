@@ -329,7 +329,7 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   mutants those cases kill survive in that run, and the baseline lists them as `misreport` (or, for the
   eleven that no `alpacacore_tests` case kills, `skipped-gap`).
 - Player One has 893 mutants and its binary runs about 52 s, so the trial used `--timeout 156600`
-  (3000 times the warm-up); the second run took 200 minutes on 6 shared x86_64 workers. Its camera and
+  (156.6 s, 3 times the 52.2 s warm-up); the second run took 200 minutes on 6 shared x86_64 workers. Its camera and
   filter wheel SDKs are arm64 shared libraries, so on x86_64 the trial linked a stub `.so` for each and
   turned the architecture check in its `CMakeLists.txt` into a message; the tests use the fake SDKs.
   Keep both out of the tree. Its two wrappers' cases are in a second binary,
