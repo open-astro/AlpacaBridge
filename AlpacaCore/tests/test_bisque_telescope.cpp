@@ -6026,3 +6026,191 @@ TEST_CASE("Bisque Telescope Driver - a refused slew stop start names the Abort f
     CHECK(contains(failure, "The slew stop could not start"));
     CHECK(contains(failure, "which failed: ") == abort_refused);
 }
+
+// Mull #2959: the 300 s bound stop ends the slew for good, so the status poll asks TheSkyX nothing more about it.
+TEST_CASE("Bisque Telescope Driver - a slew stopped at its 300 s bound is no longer polled",
+          "[bisque][telescope][unit][slew][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.clock.advance(std::chrono::seconds(301));
+    poll_now(*rig.driver);
+    rig.settle_slew_stop();
+    REQUIRE(contains(slewing_failure(*rig.driver), "The slew did not end within 300 s"));
+    const int queries = rig.mount.slew_complete_queries.load();
+    poll_now(*rig.driver);
+    CHECK(rig.mount.slew_complete_queries.load() == queries);
+}
+
+// Mull #2959: a Park that timed out and was stopped no longer blocks slews as a Park in flight.
+TEST_CASE("Bisque Telescope Driver - a slew is accepted after a Park timed out and was stopped",
+          "[bisque][telescope][unit][park][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.park_polls_needed = 100000;
+    rig.mount.abort_ends_park = true;
+    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    CHECK(advance_until(rig.clock, [&] { return ready(parked) && rig.mount.abort_commands.load() > 0; }));
+    CHECK(advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, 1, std::chrono::milliseconds(250)));
+    REQUIRE_NOTHROW(parked.get());
+    // The body clears parking_ as it exits, a moment after it kept the timeout.
+    CHECK(wait_real(
+        [&] {
+            try {
+                rig.driver->slew_to_coordinates_async(5.5, 20.0);
+                return true;
+            } catch (const alpacacore::AlpacaException&) {
+                return false;
+            }
+        },
+        std::chrono::seconds(2)));
+}
+
+// Mull #2959: once Park has seen the mount parked, AtPark is true and Slewing is false, also while the driver still
+// measures the parked position.
+TEST_CASE("Bisque Telescope Driver - Slewing is false once AtPark is true during the parked position read",
+          "[bisque][telescope][unit][park][taskclock]") {
+    alpacacore::test::Latch measuring;  // declared first: it outlives the driver the hook below is set on
+    ClockedBisque rig;
+    std::atomic<bool> held{false};
+    rig.mount.on_position_read = [&] {
+        if (rig.mount.park_polls.load() >= 1 && !held.exchange(true)) measuring.block();
+    };
+    REQUIRE_NOTHROW(rig.driver->park());
+    REQUIRE(measuring.wait_entered());
+    CHECK(rig.driver->get_at_park());
+    CHECK_FALSE(rig.driver->get_slewing());
+    measuring.release();
+    CHECK(wait_real([&] { return !rig.driver->get_slewing(); }));
+    rig.mount.on_position_read = nullptr;
+}
+
+// Mull #2959: a FindHome stopped at its 300 s bound is no longer homing, so PulseGuide is accepted again.
+TEST_CASE("Bisque Telescope Driver - PulseGuide is accepted after the 300 s FindHome stop",
+          "[bisque][telescope][unit][findhome][pulseguiding][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.find_home_ms = 100000000;  // TheSkyX homes until an Abort() ends it
+    REQUIRE_NOTHROW(rig.driver->find_home());
+    REQUIRE(wait_real([&] { return rig.mount.find_home_commands.load() == 1; }));
+    REQUIRE(advance_until(rig.clock, [&] { return rig.mount.abort_commands.load() > 0; }));
+    REQUIRE(
+        advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, 1, std::chrono::milliseconds(250)));
+    CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+}
+
+// Mull #2959: a motion command that retires a Park while its timeout stop is sent leaves the Park nothing to report.
+TEST_CASE("Bisque Telescope Driver - an AbortSlew during the Park timeout stop leaves no failure",
+          "[bisque][telescope][unit][park][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.park_polls_needed = 100000;
+    rig.mount.abort_ends_park = true;
+    std::atomic<bool> fired{false};
+    alpacacore::vendor::bisque::set_stop_sent_hook_for_testing(*rig.driver, [&] {
+        if (fired.exchange(true)) return;
+        try {
+            rig.driver->abort_slew();  // on the Park body's thread, with no driver lock held
+        } catch (...) {                // NOLINT(bugprone-empty-catch): the checks below decide
+        }
+    });
+    REQUIRE_NOTHROW(rig.driver->park());
+    REQUIRE(advance_until(rig.clock, [&] { return rig.virtual_elapsed() >= std::chrono::seconds(299); }));
+    REQUIRE(advance_until(rig.clock, [&] { return fired.load(); }, 400, 1, std::chrono::milliseconds(250)));
+    alpacacore::vendor::bisque::set_stop_sent_hook_for_testing(*rig.driver, nullptr);
+    rig.advance_caps(std::chrono::seconds(0));  // ends the AbortSlew's own stop check
+    CHECK_FALSE(wait_real([&] { return !slewing_failure(*rig.driver).empty(); }, std::chrono::milliseconds(300)));
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// Mull #2959: a verified MoveAxis cap stop leaves no axis jogging, so a later AbortSlew stops nothing again.
+TEST_CASE("Bisque Telescope Driver - a verified cap stop leaves no axis for AbortSlew to stop again",
+          "[bisque][telescope][unit][moveaxis][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    const int axis = GENERATE(0, 1);
+    rig.move(axis, 0.5);
+    rig.advance_caps(std::chrono::seconds(61));
+    REQUIRE(rig.mount.move_stops.load() == 1);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    CHECK(rig.mount.move_stops.load() == 1);
+}
+
+// Mull #2959: the cap stop of axis 1 stops both axes, so the cap of axis 0 has nothing left to stop or to read.
+TEST_CASE("Bisque Telescope Driver - the cap stop of axis 1 ends the cap of axis 0",
+          "[bisque][telescope][unit][moveaxis][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.move(1, 0.5);
+    rig.clock.advance(std::chrono::seconds(30));
+    rig.move(0, 0.5);
+    rig.advance_caps(std::chrono::seconds(31));  // axis 1 is past its cap
+    REQUIRE(rig.mount.move_stops.load() == 1);
+    std::atomic<int> reads{0};
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (has_text(command, "IsSlewComplete") || has_text(command, "GetRaDec")) ++reads;
+        return reply;
+    });
+    rig.advance_caps(std::chrono::seconds(30));  // axis 0's own 60 s
+    rig.set_edit(nullptr);
+    CHECK(reads.load() == 0);
+}
+
+// Mull #2959: an AbortSlew ends the cap body of the jogged axis at once.
+TEST_CASE("Bisque Telescope Driver - an AbortSlew ends the cap body of the jogged axis",
+          "[bisque][telescope][unit][moveaxis][taskclock]") {
+    std::atomic<int> finished{0};  // declared first: it outlives the driver whose cap threads count into it
+    ClockedBisque rig;
+    const int axis = GENERATE(0, 1);
+    alpacacore::vendor::bisque::set_move_axis_cap_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+        return std::thread([&finished, run = std::move(body)] {
+            run();
+            ++finished;
+        });
+    });
+    rig.move(axis, 0.5);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    CHECK(wait_real([&] { return finished.load() == 1; }, std::chrono::seconds(2)));
+}
+
+// Mull #2959: an AbortSlew disarms the cap window of its axis, so an older MoveAxis whose cap starts after it starts no
+// cap.
+TEST_CASE("Bisque Telescope Driver - an AbortSlew leaves no cap to an older MoveAxis that starts its cap after it",
+          "[bisque][telescope][unit][moveaxis][taskclock]") {
+    alpacacore::test::Latch older_held;  // declared first: it outlives the driver the hook below is set on
+    ClockedBisque rig;
+    const int axis = GENERATE(0, 1);
+    std::atomic<int> calls{0};
+    alpacacore::vendor::bisque::set_move_axis_cap_before_start_hook_for_testing(*rig.driver, [&] {
+        if (calls.fetch_add(1) == 0) older_held.block();
+    });
+    std::thread older([&] { rig.driver->move_axis(axis, 0.5); });
+    REQUIRE(older_held.wait_entered());
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    std::atomic<int> reads{0};
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (has_text(command, "IsSlewComplete") || has_text(command, "GetRaDec")) ++reads;
+        return reply;
+    });
+    older_held.release();
+    older.join();
+    alpacacore::vendor::bisque::set_move_axis_cap_before_start_hook_for_testing(*rig.driver, {});
+    rig.advance_caps(std::chrono::seconds(70));
+    rig.set_edit(nullptr);
+    CHECK(reads.load() == 0);
+}
+
+// Mull #2959: a disconnect joins the cap body of the jogged axis: it does not return while the body still runs.
+TEST_CASE("Bisque Telescope Driver - a disconnect waits for the cap body of the jogged axis",
+          "[bisque][telescope][unit][moveaxis][taskclock]") {
+    alpacacore::test::Latch body_held;  // declared first: it outlives the driver whose cap thread blocks on it
+    ClockedBisque rig;
+    const int axis = GENERATE(0, 1);
+    alpacacore::vendor::bisque::set_move_axis_cap_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+        return std::thread([&body_held, run = std::move(body)] {
+            run();
+            body_held.block();  // the body is done but its thread still runs
+        });
+    });
+    rig.move(axis, 0.5);
+    auto disconnected = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    REQUIRE(body_held.wait_entered());
+    CHECK(disconnected.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout);
+    body_held.release();
+    CHECK(disconnected.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+}
