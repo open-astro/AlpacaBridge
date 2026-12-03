@@ -6298,3 +6298,113 @@ TEST_CASE("Bisque protocol wrapper - a disconnect closes the socket so the peer 
     ::close(peer);
     ::close(listener);
 }
+
+// Mull #2959: the stale-bytes warning fires once per discard and says how many bytes went; a plain exchange is
+// silent. "|No error. Error = 0.R1#" is 24 bytes.
+TEST_CASE("Bisque protocol wrapper - a stale reply is discarded with one warning that counts its bytes",
+          "[bisque][wrapper][unit]") {
+    alpacacore::test::FakeMountServer server([](const std::string& command) -> std::string {
+        if (command.find("Out = 'R1#'") != std::string::npos) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));  // past the 100 ms timeout below
+            return "|No error. Error = 0.R1#";
+        }
+        return "|No error. Error = 0.R2#";
+    });
+    REQUIRE(server.ok());
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(loopback(server.port())));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+
+    {
+        const BisqueLogCount plain("stale bytes");
+        CHECK(wrapper.send_command("Out = 'R2#';", 0) == "R2");
+        CHECK(wrapper.send_command("Out = 'R2#';", 0) == "R2");
+        CHECK(plain.warn_or_worse.load() == 0);
+    }
+    require_alpaca_error([&] { (void)wrapper.send_command("Out = 'R1#';", 100); },
+                         alpacacore::AlpacaError::DriverException);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));  // the late reply is now in the socket
+    const BisqueLogCount stale("Discarded 24 stale bytes");
+    CHECK(wrapper.send_command("Out = 'R2#';", 0) == "R2");
+    CHECK(stale.warn_or_worse.load() == 1);
+}
+
+// Mull #2959: a peer that closed makes the next command fail with "connection closed" and does not hang the
+// stale-input discard (recv returns 0 for a closed peer, not -1).
+TEST_CASE("Bisque protocol wrapper - a command after the peer closed fails instead of hanging",
+          "[bisque][wrapper][unit]") {
+    const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(listener >= 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+    REQUIRE(::listen(listener, 1) == 0);
+    socklen_t length = sizeof(address);
+    REQUIRE(::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(loopback(ntohs(address.sin_port))));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+    const int peer = ::accept(listener, nullptr, nullptr);
+    REQUIRE(peer >= 0);
+    ::close(peer);
+    ::close(listener);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the FIN is in the socket
+
+    auto sent = std::async(std::launch::async, [&] {
+        try {
+            (void)wrapper.send_command("Out = '0#';", 0);
+            return std::string("no error");
+        } catch (const alpacacore::AlpacaException& error) {
+            return std::string(error.what());
+        }
+    });
+    if (sent.wait_for(std::chrono::seconds(3)) != std::future_status::ready) {
+        // A spinning discard holds the wrapper mutex for good: the disconnect and the future would hang too.
+        std::fputs("a command after the peer closed hangs\n", stderr);
+        std::_Exit(1);
+    }
+    CHECK_THAT(sent.get(), Catch::Matchers::ContainsSubstring("TheSkyX connection closed"));
+}
+
+// Mull #2959: a success reply with nothing after the prefix is an empty payload, not a TheSkyX error.
+TEST_CASE("Bisque protocol wrapper - an empty success payload is returned as an empty string",
+          "[bisque][wrapper][unit]") {
+    alpacacore::test::FakeMountServer server([](const std::string&) { return std::string("|No error. Error = 0.#"); });
+    REQUIRE(server.ok());
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(loopback(server.port())));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+
+    CHECK(wrapper.send_command("Out = '#';", 0).empty());
+}
+
+// Mull #2959: is_connected follows the connection: false before connect and after disconnect, true in between.
+TEST_CASE("Bisque protocol wrapper - is_connected follows connect and disconnect", "[bisque][wrapper][unit]") {
+    alpacacore::test::FakeMountServer server(answer_one);
+    REQUIRE(server.ok());
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE_FALSE(wrapper.is_connected());
+    REQUIRE(wrapper.connect(loopback(server.port())));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+    CHECK(wrapper.is_connected());
+    wrapper.disconnect();
+    CHECK_FALSE(wrapper.is_connected());
+}
+
+// Mull #2959: get_pier_side returns what TheSkyX answers to the Pier Side query, east and west alike.
+TEST_CASE("Bisque protocol wrapper - get_pier_side returns the pier side TheSkyX reports", "[bisque][wrapper][unit]") {
+    std::atomic<bool> west{true};
+    alpacacore::test::FakeMountServer server([&](const std::string& command) -> std::string {
+        if (command.find("Pier Side") == std::string::npos) return "1#";
+        return west.load() ? "|No error. Error = 0.1#" : "|No error. Error = 0.0#";
+    });
+    REQUIRE(server.ok());
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(loopback(server.port())));
+    const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+
+    CHECK(wrapper.get_pier_side() == 1);
+    west.store(false);
+    CHECK(wrapper.get_pier_side() == 0);
+}
