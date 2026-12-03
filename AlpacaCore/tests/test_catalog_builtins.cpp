@@ -5028,6 +5028,54 @@ TEST_CASE("Builtin catalog - the remotealpaca factory refuses each field out of 
     CHECK_FALSE(built.driver->get_connected());
 }
 
+TEST_CASE("Builtin catalog - the remotealpaca factory takes the ends of every field's range",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const BindContext context{Source::Api, {}};
+    const auto builds = [&](const DeviceConfig& config) {
+        return catalog.bind(kRemoteAlpacaKey, config, 0, context).driver != nullptr;
+    };
+    CHECK(builds(remote_config("127.0.0.1", 1)));
+    CHECK(builds(remote_config("127.0.0.1", 65535)));
+    for (const std::int64_t number : {std::int64_t{1}, std::int64_t{100}, std::int64_t{2147483647}}) {
+        INFO(number);
+        DeviceConfig config = remote_config("127.0.0.1", 32323);
+        config.set("upstreamDeviceNumber", number);
+        CHECK(builds(config));
+    }
+    DeviceConfig poll = remote_config("127.0.0.1", 32323);
+    poll.set("pollPeriodSeconds", std::int64_t{1});
+    CHECK(builds(poll));
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca factory asks the upstream for the configured device number",
+          "[catalog][remotealpaca][unit]") {
+    alpacacore::test::LoopbackHttpServer upstream;
+    std::mutex mutex;
+    std::vector<std::string> requests;
+    upstream.set_responder([&](const std::string& request) {
+        std::lock_guard<std::mutex> lock(mutex);
+        requests.push_back(request.substr(0, request.find("\r\n")));
+        return std::pair<std::string, std::string>{"200 OK", "{}"};
+    });
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config = remote_config("127.0.0.1", upstream.port());
+    config.set("upstreamDeviceNumber", std::int64_t{3});
+    const BindResult built = catalog.bind(kRemoteAlpacaKey, config, 0, BindContext{Source::Api, {}});
+    REQUIRE(built.driver != nullptr);
+    try {
+        built.driver->set_connected(true);  // the reply is no Alpaca answer: the Connect may refuse, the request stands
+    } catch (const std::exception&) {
+    }
+    built.driver->set_connected(false);
+    std::lock_guard<std::mutex> lock(mutex);
+    REQUIRE_FALSE(requests.empty());
+    for (const std::string& line : requests) {
+        INFO(line);
+        CHECK(line.find("/api/v1/observingconditions/3/") != std::string::npos);
+    }
+}
+
 TEST_CASE("Builtin catalog - the remotealpaca factory refuses an upstream that is this server at configure",
           "[catalog][remotealpaca][unit]") {
     const DeviceCatalog catalog = builtin_catalog();
