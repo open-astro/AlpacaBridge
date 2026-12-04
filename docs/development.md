@@ -320,6 +320,9 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   `CMakeLists.txt` into a message; the tests use the fake SDK, so the stub is never called. Keep both
   out of the tree. As with gphoto, the wrapper's own cases are in a second binary,
   `alpacacore_svbony_c_api_tests`, and the baseline lists the wrapper mutants they kill as `misreport`.
+- Altair also enables ToupTek because it uses the ToupTek camera driver. The weekly row instruments
+  only `AlpacaCore/src/vendors/altair/`. The catalog test checks factory availability without
+  constructing or connecting a camera.
 - ToupTek's SDK is an arm64 shared library (`libtoupcam.so`). On x86_64 the trial linked a stub library with
   one empty function per `Toupcam_*` name and turned the architecture check in its `CMakeLists.txt` into a
   message; the tests use the fake SDK, so the stub is never called. Keep both out of the tree. The

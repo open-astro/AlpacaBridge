@@ -13,13 +13,10 @@
 #                  in a debian:trixie container (the distribution we ship for)
 #   build-vendors-shard  stage in-tree vendor SDK .so libs, build with all
 #                  vendors ON, instrumented for gcov, and run every third test
-#                  (three shards); each uploads its raw coverage JSON, except
-#                  in the merge queue
-#   build-vendors  pass only when all three shards passed; merge their coverage
-#                  into per-component + combined line coverage in the job
-#                  summary, HTML/JSON artifact (no threshold), and on a PR
-#                  the coverage ratchet's report against main; in the merge
-#                  queue it only checks the shards
+#                  (three shards); each uploads its raw coverage JSON
+#   build-vendors  require all three shards and full per-file coverage of their
+#                  combined trace. PRs also compare with their base. PRs and
+#                  pushes publish the summary and HTML/JSON report.
 #   sanitizers     build+test under AddressSanitizer + UndefinedBehaviorSanitizer
 #   sanitizers-tsan  build all-vendors under ThreadSanitizer + run the [stress]
 #                  connect/disconnect/operate concurrency suite (issue #101) as
@@ -255,7 +252,7 @@ jobs:
     # cases wait on fake hardware in real time, so a third of them per runner
     # also means less contention for the ones that measure time. Each shard
     # uploads its raw gcovr JSON; build-vendors below merges the three into
-    # the report. The report is informational: no --fail-under threshold.
+    # the trace used to enforce the per-file coverage threshold.
     name: Build + test (all vendors, arm64, shard ${{ matrix.shard }}/3)
     needs: build-reach
     if: ${{ !cancelled() && needs.build-reach.outputs.build != 'false' }}
@@ -429,9 +426,6 @@ jobs:
           key: ccache-all-vendors-coverage-${{ github.sha }}
 
       - name: Collect this shard's coverage data
-        # Not in the merge queue, which needs pass or fail, not a report (the
-        # PR's own run already published it); about 30 s per shard.
-        if: github.event_name != 'merge_group'
         # Over the one tree run_all_tests.sh builds: AlpacaHTTP/build holds
         # AlpacaCore as a subdirectory, and both suites write the same .gcda
         # files there (issue #1251). Raw JSON only: build-vendors merges the
@@ -454,10 +448,8 @@ jobs:
             AlpacaHTTP/build
 
       - name: Upload this shard's coverage data
-        if: github.event_name != 'merge_group'
-        # Kept a day: re-running one failed shard re-runs build-vendors, which
-        # reads the other shards' files from the earlier attempt, so re-run a
-        # failed shard the same day. Stored artifacts are billed.
+        # Re-running one failed shard reads its siblings from the earlier attempt. All events,
+        # including merge queues, keep these intermediate traces for just one day.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: coverage-raw-${{ matrix.shard }}
@@ -489,25 +481,20 @@ jobs:
             exit 1
           fi
 
-      # The rest builds the coverage report, which the merge queue skips (see
-      # "Collect this shard's coverage data"); there the job only checks the shards.
       - name: Checkout
         # gcovr reads the sources for the HTML report; the coverage ratchet walks
         # up to 20 first parents back from the base for a push run's artifact.
-        if: github.event_name != 'merge_group'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 22
 
       - name: Install gcovr
-        if: github.event_name != 'merge_group'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcovr
 
       - name: Download the shards' coverage data
-        if: github.event_name != 'merge_group'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: coverage-raw-*
@@ -515,7 +502,6 @@ jobs:
           merge-multiple: true
 
       - name: Generate coverage report
-        if: github.event_name != 'merge_group'
         # The shards ran gcov over their own trees with the same filters and
         # excludes; adding their JSON (-a) sums each line's hits, so this is the
         # report one runner running every test would write. The combined JSON
@@ -530,10 +516,13 @@ jobs:
           fi
           tracefiles=()
           for f in "${shards[@]}"; do tracefiles+=(-a "$f"); done
-          gcovr --root . "${tracefiles[@]}" \
-            --filter 'AlpacaCore/(src|include)/' \
-            --filter 'AlpacaHTTP/(src|include)/' \
-            --json coverage/combined-raw.json \
+          combined=(gcovr --root . "${tracefiles[@]}"
+                    --filter 'AlpacaCore/(src|include)/' --filter 'AlpacaHTTP/(src|include)/')
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            "${combined[@]}" --json coverage/combined-raw.json
+            exit 0
+          fi
+          "${combined[@]}" --json coverage/combined-raw.json \
             --txt coverage/combined.txt \
             --json-summary-pretty --json-summary coverage/combined.json \
             --html-details coverage/html/index.html
@@ -584,13 +573,16 @@ jobs:
       - name: Coverage ratchet
         # scripts/coverage_ratchet.py (#2906): each file whose missed lines grew
         # against the nearest base-branch push run with a coverage artifact goes to the
-        # job summary and an annotation. Line coverage is not deterministic yet,
-        # so `report` never fails the job; `fail` makes a drop fail it.
+        # job summary and an error annotation. A new untested file or a per-file
+        # increase in missed lines fails the required all-vendors check.
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-          COVERAGE_RATCHET_MODE: report
+          COVERAGE_RATCHET_MODE: fail
         run: python3 -I scripts/coverage_ratchet.py --mode "${COVERAGE_RATCHET_MODE}" --pr coverage/combined-raw.json --find-base HEAD^1
+
+      - name: Require full per-file line coverage
+        run: python3 -I scripts/coverage_ratchet.py --pr coverage/combined-raw.json --require-full
 
   sanitizers:
     name: Sanitizers (ASan + UBSan, arm64)
