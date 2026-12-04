@@ -1428,6 +1428,19 @@ TEST_CASE("Gemini flat panel wrapper - an unplug during the handshake never publ
     CHECK(wrapper.link_fault().empty());
 }
 
+TEST_CASE("Gemini flat panel wrapper - the cover motion deadline is thirty seconds",
+          "[gemini][flatpanel][unit][fake][slow]") {
+    alpacacore::test::FakeGeminiFlatPanel fake(alpacacore::test::GeminiPanelFirmware::Pro);
+    gemini::GeminiFlatPanelProtocolWrapper wrapper;
+    auto config = panel_config(fake.slave_path(), gemini::FlatPanelModel::Pro);
+    REQUIRE(wrapper.connect(config) == "107");
+    // Leave the short test override off: the reply must land between the
+    // production 30-second deadline and the 31-second mutation.
+    fake.set_reply_delay(">O#", milliseconds(30500));
+    REQUIRE_THROWS_AS(wrapper.open_cover(), gemini::FlatPanelReplyTimeout);
+    CHECK(fake.count(">O#") == 1);
+}
+
 TEST_CASE("Gemini flat panel wrapper - a cover exchange restores the ordinary reply timeout",
           "[gemini][flatpanel][unit][fake]") {
     using gemini::FlatPanelModel;
@@ -1734,7 +1747,9 @@ TEST_CASE("Gemini Flat Panel Driver - calibrator commands refuse while the hands
     auto driver = pro ? gemini::create_gemini_flatpanel_pro(0, panel.slave_path())
                       : gemini::create_gemini_flatpanel(0, panel.slave_path());
     alpacacore::test::ConnectHoldGate gate;
-    std::jthread connecting([&] { driver->set_connected(true); });
+    std::atomic<int> connection_code{kNotConnected};
+    std::jthread connecting(
+        [&] { connection_code.store(alpacacore::test::worker_code_of([&] { driver->set_connected(true); })); });
     const bool handshake_held = gate.wait_entered(std::chrono::seconds(10));
     auto result = std::async(std::launch::async, [&] {
         return alpacacore::test::worker_code_of([&] {
@@ -1750,6 +1765,7 @@ TEST_CASE("Gemini Flat Panel Driver - calibrator commands refuse while the hands
     connecting.join();
 
     REQUIRE(handshake_held);
+    CHECK(connection_code.load() == 0);
     CHECK(returned_while_held);
     CHECK(result.get() == kNotConnected);
     CHECK(panel.count(">L#") == 0);
