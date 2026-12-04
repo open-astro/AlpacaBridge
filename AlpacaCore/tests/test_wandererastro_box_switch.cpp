@@ -1070,17 +1070,22 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - firmware before calibrated power
                                        });
     alpacacore::test::FakeTaskClock clock;
     wanderer::WandererBoxProtocolWrapper wrapper(clock);
-    alpacacore::test::FakeSerialStreamer box(
-        "ZXWBProV3A20240101A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n",
-        std::chrono::milliseconds(20));
+    const int firmware = GENERATE(20240101, wanderer::kBoxCalibratedPowerMinFirmware);
+    CAPTURE(firmware);
+    std::string frame = kBoxFrame;
+    const auto version_at = frame.find("20250410");
+    REQUIRE(version_at != std::string::npos);
+    frame.replace(version_at, 8, std::to_string(firmware));
+    alpacacore::test::FakeSerialStreamer box(frame, std::chrono::milliseconds(20));
     CHECK(wrapper.connect(box_config(box.slave_path())) == "ZXWBProV3");
     CHECK(wrapper.is_connected());
     wrapper.disconnect();
     CHECK_FALSE(wrapper.get_firmware_date().has_value());
     std::lock_guard<std::mutex> lock(mutex);
-    CHECK(std::find(warnings.begin(), warnings.end(),
-                    "WandererBox firmware 20240101 predates calibrated power readings (min 20240216); consider a "
-                    "firmware upgrade") != warnings.end());
+    const std::string expected = "WandererBox firmware " + std::to_string(firmware) +
+                                 " predates calibrated power readings (min 20240216); consider a firmware upgrade";
+    const bool warned = std::find(warnings.begin(), warnings.end(), expected) != warnings.end();
+    CHECK(warned == (firmware < wanderer::kBoxCalibratedPowerMinFirmware));
 }
 
 // Falsified by: wandererastro_box_protocol_wrapper.cpp format_firmware_date formatting an implausible firmware date
