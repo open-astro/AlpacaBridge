@@ -287,6 +287,10 @@ survivor on the same line.
 5. Check that the compare passes:
    `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --baseline scripts/mutation_baselines/<vendor>.json`.
 
+WandererAstro uses seven scopes for the Box and rotator protocol and driver
+sources, the cover and filter wheel sources, and the shared catalog files.
+All seven compare with `scripts/mutation_baselines/wandererastro.json`.
+
 #### Running it locally
 
 Debian 13, clang 18:

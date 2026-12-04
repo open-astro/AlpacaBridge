@@ -1,0 +1,103 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
+    "at": 47,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(focuser));",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
+    "at": 69,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(panel));",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
+    "at": 86,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(hub));",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
+    "at": 90,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity(",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes.",
+    "identity": [
+      1,
+      5,
+      1,
+      101,
+      "((void)(catalog), (void)(DeviceKey{\"gemini\", DeviceType::Focuser}), (void)(vendor::gemini::gemini_focuser_usb_tokens()))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
+    "at": 92,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity(",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes.",
+    "identity": [
+      2,
+      5,
+      1,
+      111,
+      "((void)(catalog), (void)(DeviceKey{\"gemini\", DeviceType::CoverCalibrator}), (void)(vendor::gemini::gemini_flatpanel_usb_tokens()))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
+    "at": 94,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity(",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes.",
+    "identity": [
+      3,
+      5,
+      1,
+      96,
+      "((void)(catalog), (void)(DeviceKey{\"gemini\", DeviceType::Switch}), (void)(vendor::gemini::gemini_pdh_usb_tokens()))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
+    "at": 43,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
+    "at": 49,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Focuser, \"Gemini Focuser\", gemini_focuser_fields());",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
+    "at": 50,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::CoverCalibrator, \"Gemini Flat Panel\", gemini_flatpanel_fields());",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
+    "at": 51,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Switch, \"Gemini Power & Data Hub\", gemini_switch_fields(), normalize_gemini_switch);",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
+  }
+]

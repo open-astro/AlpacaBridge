@@ -1,0 +1,88 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
+    "at": 64,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(cover));",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the WandererAstro devices available only when built' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
+    "at": 77,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(rotator));",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the WandererAstro devices available only when built' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
+    "at": 91,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(wheel));",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the WandererAstro devices available only when built' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
+    "at": 104,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(box));",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the WandererAstro devices available only when built' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
+    "at": 108,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({DeviceKey{\"wandererastro\", DeviceType::CoverCalibrator},",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - WandererAstro publishes each device USB scan identity' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
+    "at": 111,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({DeviceKey{\"wandererastro\", DeviceType::FilterWheel},",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - WandererAstro publishes each device USB scan identity' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
+    "at": 114,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity(",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - WandererAstro publishes each device USB scan identity' on arm64. Restoring it passes.",
+    "identity": [
+      1,
+      5,
+      1,
+      117,
+      "((void)(catalog), (void)(DeviceKey{\"wandererastro\", DeviceType::Rotator}), (void)(vendor::wandererastro::wanderer_rotator_usb_tokens()))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
+    "at": 116,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity(",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - WandererAstro publishes each device USB scan identity' on arm64. Restoring it passes.",
+    "identity": [
+      2,
+      5,
+      1,
+      111,
+      "((void)(catalog), (void)(DeviceKey{\"wandererastro\", DeviceType::Switch}), (void)(vendor::wandererastro::wandererbox_usb_tokens()))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_schema.cpp",
+    "at": 43,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_schemas describes the WandererAstro devices in every build' on arm64. Restoring it passes."
+  }
+]
