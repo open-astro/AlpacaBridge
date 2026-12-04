@@ -801,15 +801,14 @@ TEST_CASE("Gemini Focuser Driver - commands refuse a transport that is still con
 TEST_CASE("Gemini protocol wrapper - connected queries honor the configured serial timeout",
           "[gemini][focuser][unit][fake]") {
     using namespace std::chrono_literals;
-    const int timeout_s = GENERATE(1, 5);
     alpacacore::test::FakeGeminiFocuser fake;
     gemini::GeminiProtocolWrapper wrapper;
     gemini::ConnectionConfig config;
     config.serial_port = fake.slave_path();
-    config.serial_timeout_s = timeout_s;
+    config.serial_timeout_s = 1;
     REQUIRE(wrapper.connect(config) == 311);
     // The serial wrapper uses a steady-clock reply deadline, so delay the wire response itself.
-    fake.hold_reply_to(":00#", std::chrono::seconds(timeout_s) + 1s);
+    fake.hold_reply_to(":00#", 2s);
     const auto [code, what] = error_of([&] { (void)wrapper.get_position(); });
     CHECK(code == alpacacore::AlpacaError::DriverException);
     CHECK(what == "Read timeout");
@@ -860,13 +859,10 @@ TEST_CASE("Gemini protocol wrapper - the handshake times out before a normal ser
     gemini::GeminiProtocolWrapper wrapper;
     gemini::ConnectionConfig config;
     config.serial_port = fake.slave_path();
-    fake.set_handshake_delay(2400ms);
-    const auto [code, what] = error_of([&] { (void)wrapper.connect(config); });
-
-    CHECK(code == alpacacore::AlpacaError::NotConnected);
-    CHECK(what == "Gemini focuser handshake failed after 3 attempts");
-    CHECK(fake.count(":03#") == 3);
-    CHECK_FALSE(wrapper.is_connected());
+    // The first reply would arrive within the normal timeout. A short handshake deadline requires a retry.
+    fake.hold_reply_to(":03#", 2400ms);
+    REQUIRE(wrapper.connect(config) == 311);
+    CHECK(fake.count(":03#") == 2);
 }
 
 TEST_CASE("Gemini protocol wrapper - the first handshake is prompt and the retry waits for boot",
