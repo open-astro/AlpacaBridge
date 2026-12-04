@@ -13,7 +13,6 @@
 #include "alpacacore/util/atomic_file.h"
 
 #include <fcntl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -52,19 +51,15 @@ std::atomic<FsyncFn>& fsync_for_testing() {
 
 namespace {
 
-// Creates (or truncates) @p temp with exactly @p mode: open() applies the umask, so fchmod() sets the bits after.
+// Creates (or truncates) @p temp, empty, with exactly @p mode before any content reaches it: open() applies the umask
+// and keeps the mode of a stale temp, so the bits are set after (permissions() throws when it cannot).
 void create_with_mode(const std::filesystem::path& temp, std::filesystem::perms mode) {
-    const auto bits = static_cast<mode_t>(mode);
-    const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, bits);
+    const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, static_cast<mode_t>(mode));
     if (fd < 0) {
         throw std::runtime_error("cannot open " + temp.string() + " for writing: " + std::strerror(errno));
     }
-    const int rc = ::fchmod(fd, bits);
-    const int err = errno;
     ::close(fd);
-    if (rc != 0) {
-        throw std::runtime_error("cannot set the mode of " + temp.string() + ": " + std::strerror(err));
-    }
+    std::filesystem::permissions(temp, mode);
 }
 
 void write_file_atomic_impl(const std::filesystem::path& path, std::string_view content,

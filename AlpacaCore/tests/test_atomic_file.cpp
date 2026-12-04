@@ -136,8 +136,8 @@ TEST_CASE("write_file_atomic - a failed fsync keeps the old file and removes the
 
 // Issue #3195: a file written with a mode has exactly that mode, whatever the umask and whatever mode the old file or a
 // stale temp had, and the old file's mode does not carry over.
-// Falsified by: atomic_file.cpp create_with_mode() without its fchmod() (the stale temp keeps its 0777 through
-// O_TRUNC, and so does the file).
+// Falsified by: atomic_file.cpp create_with_mode() without its permissions() call (the stale temp keeps its 0777
+// through O_TRUNC, and so does the file).
 TEST_CASE("write_file_atomic - a mode is exact and does not carry the old file's", "[atomic-file][unit]") {
     const fs::path dir = fs::temp_directory_path() / "atomic_file_mode";
     fs::remove_all(dir);
