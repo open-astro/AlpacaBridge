@@ -867,6 +867,29 @@ TEST_CASE("Gemini protocol wrapper - the handshake times out before a normal ser
     CHECK_FALSE(wrapper.is_connected());
 }
 
+TEST_CASE("Gemini protocol wrapper - the first handshake is prompt and the retry waits for boot",
+          "[gemini][focuser][unit][fake]") {
+    using namespace std::chrono_literals;
+    using Clock = std::chrono::steady_clock;
+    alpacacore::test::FakeGeminiFocuser fake;
+    gemini::GeminiProtocolWrapper wrapper;
+    gemini::ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    Clock::time_point first;
+    Clock::time_point second;
+    fake.set_reply_override(":03#", "?x#");
+    fake.before_reply_to(":03#", [&] {
+        first = Clock::now();
+        fake.set_reply_override(":03#", "");
+        fake.before_reply_to(":03#", [&] { second = Clock::now(); });
+    });
+    const auto start = Clock::now();
+    REQUIRE(wrapper.connect(config) == 311);
+    REQUIRE(fake.count(":03#") == 2);
+    CHECK(first - start < 800ms);
+    CHECK(second - first >= 1800ms);
+}
+
 TEST_CASE("Gemini focuser deferred factory - an empty resolver is refused", "[gemini][focuser][unit]") {
     require_alpaca_error([] { (void)gemini::create_gemini_focuser_deferred(0, {}); },
                          alpacacore::AlpacaError::InvalidValue);
@@ -935,6 +958,10 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
             old_firmware_queued.store(true);
         }
     });
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point first_probe;
+    found_by_id.before_reply_to(":03#", [&] { first_probe = Clock::now(); });
+    const auto scan_started = Clock::now();
     const auto ports = gemini::enumerate_gemini_ports();
     send_old_firmware.join();
     pull.join();
@@ -956,6 +983,7 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     CHECK((after_probe.c_cflag & HUPCL) == 0);
     CHECK(cfgetospeed(&after_probe) == B9600);
     CHECK(found_by_id.count(":03#") == 1);  // the raw node of the same port was not probed again
+    CHECK(first_probe - scan_started >= std::chrono::milliseconds(1800));
     CHECK(garbage.count(":03#") == 2);      // two attempts, neither a firmware reply
     CHECK(sibling.count(":03#") == 1);      // the holder's own handshake only
     CHECK(other.count(":03#") == 0);
