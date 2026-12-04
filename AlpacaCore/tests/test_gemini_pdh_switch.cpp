@@ -325,6 +325,7 @@ TEST_CASE("Gemini PDH Protocol Wrapper - Status frame parsing", "[gemini][switch
 #include <alpacacore/util/device_location_store.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <fcntl.h>
 #include <time.h>
@@ -379,6 +380,17 @@ gemini::PdhConnectionConfig hub_config(const FakeGeminiPdh& hub) {
 // The wrapper's fd on the hub's port, given the fds open there before its connect.
 int wrapper_fd(const FakeGeminiPdh& hub, const std::set<int>& before) {
     return alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(hub.slave_path()));
+}
+
+// Fail one read on the wrapper's own descriptor without consuming the queued byte.
+std::atomic<int> pdh_invalid_read_fd{-1};
+ssize_t pdh_invalid_read_once(int fd, void* buffer, std::size_t size) {
+    int expected = fd;
+    if (pdh_invalid_read_fd.compare_exchange_strong(expected, -1)) {
+        errno = EINVAL;
+        return -1;
+    }
+    return ::read(fd, buffer, size);
 }
 
 // Restores the real scan when a case ends, however it ends.
@@ -1290,6 +1302,34 @@ TEST_CASE("Gemini PDH Protocol Wrapper - CR/LF, a stray reply and an unparseable
     hub.push_unsolicited("\r\n*G1111U111111A1T1D0M1D0M1B0C0S12.5H21.3V45.2P8.9D12.00C0.85B11.2#\r\n");
     CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.0; }, std::chrono::seconds(5)));
     CHECK(wrapper.get_state().valid);
+    CHECK_FALSE(wrapper.link_fault().has_value());
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini PDH Protocol Wrapper - A transient read error does not drop the link",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const auto before = alpacacore::test::fds_open_on(hub.slave_path());
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    const int fd = wrapper_fd(hub, before);
+    REQUIRE(fd >= 0);
+
+    auto& read_syscall = alpacacore::util::tty_read_syscall_for_testing();
+    struct RestoreRead {
+        std::atomic<alpacacore::util::TtyReadFn>& syscall;
+        alpacacore::util::TtyReadFn previous;
+        ~RestoreRead() {
+            syscall.store(previous);
+            pdh_invalid_read_fd.store(-1);
+        }
+    } restore{read_syscall, read_syscall.exchange(pdh_invalid_read_once)};
+    pdh_invalid_read_fd.store(fd);
+    hub.push_unsolicited("*G1111U111111A1T1D0M1D0M1B0C0S12.5H21.3V45.2P8.9D12.0C0.85B11.2#");
+
+    CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.0; }, std::chrono::seconds(2)));
+    CHECK(pdh_invalid_read_fd.load() == -1);
+    CHECK(wrapper.link_alive());
     CHECK_FALSE(wrapper.link_fault().has_value());
     wrapper.disconnect();
 }
