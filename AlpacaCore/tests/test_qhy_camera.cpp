@@ -4773,6 +4773,10 @@ TEST_CASE("QHY Camera Driver - a camera whose SDK id is empty starts no worker a
     clock.advance(seconds(3));
     CHECK(fake.call_count("control_temp") == 0);
     CHECK(fake.call_count("set_readout_mode") == 0);
+
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("close_camera") == 0);
 }
 
 TEST_CASE("QHY Camera Driver - a close that fails during Disconnect still disconnects", "[qhy][camera][unit]") {
