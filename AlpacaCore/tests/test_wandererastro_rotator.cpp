@@ -21,6 +21,7 @@
 #include <poll.h>
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -28,6 +29,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1261,6 +1263,62 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - malformed fields and old fir
         alpaca_error_message([&] { wrapper.connect(rotator_config(tty.slave_path())); },
                              alpacacore::AlpacaError::NotConnected) ==
         "WandererRotator firmware 20240101 is older than the minimum supported 20240226; please upgrade the firmware");
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(tty.slave_path()));
+}
+
+namespace {
+
+// One scripted read failure accounts for a missing field while leaving the later fields queued.
+thread_local std::optional<std::size_t> rotator_handshake_bytes_before_error;
+
+ssize_t rotator_handshake_read(int fd, void* buffer, std::size_t size) {
+    if (rotator_handshake_bytes_before_error == 0) {
+        rotator_handshake_bytes_before_error.reset();
+        errno = EINVAL;
+        return -1;
+    }
+    const auto n = ::read(fd, buffer, size);
+    if (n > 0 && rotator_handshake_bytes_before_error) {
+        *rotator_handshake_bytes_before_error -= static_cast<std::size_t>(n);
+    }
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - A failed handshake field refuses the connection",
+          "[wandererastro][rotator][serial][unit]") {
+    const std::size_t missing = GENERATE(0, 1, 2, 3);
+    CAPTURE(missing);
+    const std::array<std::string_view, 4> fields{"20250101A", "0A", "0A", "0A"};
+    std::string reply = "WandererRotatorMiniA";
+    std::size_t fail_after = reply.size();
+    for (std::size_t field = 0; field < fields.size(); ++field) {
+        if (field == missing) continue;
+        reply += fields[field];
+        if (field < missing) fail_after += fields[field].size();
+    }
+    if (missing == fields.size() - 1) reply += 'x';  // make poll readable before the injected failure
+    alpacacore::test::PtyResponder tty([&](const std::string& chunk) -> std::string {
+        return chunk.find("1500001") != std::string::npos ? reply : "";
+    });
+    auto& read_syscall = alpacacore::util::tty_read_syscall_for_testing();
+    struct RestoreRead {
+        std::atomic<alpacacore::util::TtyReadFn>& syscall;
+        alpacacore::util::TtyReadFn previous;
+        ~RestoreRead() {
+            syscall.store(previous);
+            rotator_handshake_bytes_before_error.reset();
+        }
+    } restore{read_syscall, read_syscall.exchange(rotator_handshake_read)};
+    rotator_handshake_bytes_before_error = fail_after;
+
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    CHECK(alpaca_error_message([&] { wrapper.connect(rotator_config(tty.slave_path())); },
+                               alpacacore::AlpacaError::NotConnected) ==
+          "No WandererRotator detected on " + tty.slave_path());
+    CHECK_FALSE(rotator_handshake_bytes_before_error.has_value());
     CHECK_FALSE(wrapper.is_connected());
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(tty.slave_path()));
 }
