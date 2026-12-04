@@ -21,6 +21,7 @@
 #include <alpacacore/vendor/gemini/gemini_flatpanel_protocol_wrapper.h>
 #include <alpacacore/version.h>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 
 #include <algorithm>
@@ -1616,6 +1617,21 @@ TEST_CASE("Gemini flat panel scan - the direct probe retunes the line and discar
     const auto before = alpacacore::test::fds_open_on(panel.slave_path());
     const auto started = std::chrono::steady_clock::now();
     std::atomic<bool> saw_open{false};
+    std::atomic<bool> queued_boot_input{false};
+    static std::atomic<int> pending_at_first_handshake{-1};
+    pending_at_first_handshake.store(-1);
+    struct RestoreWrite {
+        alpacacore::util::TtyWriteFn previous;
+        ~RestoreWrite() { alpacacore::util::tty_write_syscall_for_testing().store(previous); }
+    } restore{alpacacore::util::tty_write_syscall_for_testing().exchange(
+        [](int fd, const void* bytes, std::size_t size) -> ssize_t {
+            int waiting = -1;
+            if (::ioctl(fd, FIONREAD, &waiting) == 0) {
+                int unset = -1;
+                pending_at_first_handshake.compare_exchange_strong(unset, waiting);
+            }
+            return ::write(fd, bytes, size);
+        })};
     std::jthread inject([&] {
         saw_open.store(
             slot_wait_until([&] { return alpacacore::test::fds_open_on(panel.slave_path()).size() > before.size(); },
@@ -1624,6 +1640,12 @@ TEST_CASE("Gemini flat panel scan - the direct probe retunes the line and discar
             // The probe waits two seconds for the controller to boot; put its chatter inside that window.
             std::this_thread::sleep_for(milliseconds(250));
             panel.push_unsolicited("*XBooting#");
+            queued_boot_input.store(slot_wait_until(
+                [&] {
+                    int waiting = 0;
+                    return ::ioctl(panel.keepalive_fd(), FIONREAD, &waiting) == 0 && waiting >= 10;
+                },
+                milliseconds(500)));
         }
     });
     const bool matched = gemini::probe_gemini_flatpanel_port(panel.slave_path());
@@ -1631,6 +1653,8 @@ TEST_CASE("Gemini flat panel scan - the direct probe retunes the line and discar
     inject.join();
 
     REQUIRE(saw_open.load());
+    REQUIRE(queued_boot_input.load());
+    CHECK(pending_at_first_handshake.load() == 0);
     CHECK(matched);
     CHECK(elapsed >= milliseconds(1800));
     CHECK(panel.count(">H#") == 1);

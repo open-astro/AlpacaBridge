@@ -13,7 +13,7 @@ shard = int(sys.argv[1])
 compile_tests = ["cmake", "--build", str(build), "--target", "alpacacore_tests", "-j4"]
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 failures = []
-for name, file, old, new, test, index in cases[shard::3]:
+for name, file, old, new, test, index in cases:
     source = root / file
     original = source.read_text()
     offsets = [match.start() for match in re.finditer(re.escape(old), original)]
