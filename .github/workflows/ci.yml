@@ -1,4 +1,4 @@
-name: Native ARM64 flat-panel and corrected WandererAstro proofs
+name: Native ARM64 mutation source proofs
 on:
   workflow_dispatch:
 permissions:
@@ -15,24 +15,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config catch2 libusb-1.0-0-dev libudev-dev libsystemd-dev libgpiod-dev nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
-      - name: Build and test follow-up
+      - name: Build and test mutations
         run: |
           cmake -S AlpacaCore -B AlpacaCore/build-proof -G Ninja -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_GEMINI=ON -DALPACACORE_BUILD_TESTS=ON
           cmake --build AlpacaCore/build-proof -j4 --target alpacacore_tests
-          ctest --test-dir AlpacaCore/build-proof -R "Gemini.*[Ff]lat[ -]*[Pp]anel" -j4 --output-on-failure --no-tests=error
-  wanderer:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config catch2 libusb-1.0-0-dev libudev-dev libsystemd-dev libgpiod-dev nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
-      - name: Build and test follow-up
-        run: |
-          cmake -S AlpacaCore -B AlpacaCore/build-proof -G Ninja -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_WANDERERASTRO=ON -DALPACACORE_BUILD_TESTS=ON
-          cmake --build AlpacaCore/build-proof -j4 --target alpacacore_tests
-          bash scripts/temporary-wanderer-proofs.sh
+          python3 scripts/temporary-pdh-proofs.py

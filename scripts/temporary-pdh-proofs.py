@@ -32,6 +32,9 @@ cases = [
     (driver, 'bool auto_detected = false;', 'bool auto_detected = true;', '*Teardown is only called for a live configured link*', 'DeviceLocationStore::load'),
     (driver, '                    c.reset();', '                    (void)c;', '*Reconnect discards commanded values*', 'driver->get_switch(0)'),
 ]
+case = cases[7]
+assert "note_hangup_locked" in case[1]
+cases = [(*case[:4], "reason_latched_during_write.load()")]
 outdir = build.parent / 'manual-red'
 outdir.mkdir(exist_ok=True)
 failures = []

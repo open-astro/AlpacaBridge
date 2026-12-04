@@ -1389,10 +1389,12 @@ TEST_CASE("Gemini PDH Protocol Wrapper - a status frame after a write lost the p
     // status frame is already on the line when the read starts.
     std::atomic<bool> armed{true};
     std::atomic<int> write_code{0};
+    std::atomic<bool> reason_latched_during_write{false};
     gemini::GeminiPdhWrapperHooks hooks;
     hooks.reader_pass = [&] {
         if (!armed.exchange(false)) return;
         write_code.store(error_of([&] { wrapper.set_output(2, false); }).first);
+        reason_latched_during_write.store(wrapper.link_fault() == "Serial link lost (errno 9)");
         hub.set_input_voltage(9.9);
         hub.push_unsolicited("*G1111U111111A1T1D0M1D0M1B0C0S12.5H21.3V45.2P8.9D9.90C0.85B11.2#");
     };
@@ -1405,6 +1407,7 @@ TEST_CASE("Gemini PDH Protocol Wrapper - a status frame after a write lost the p
     CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(hub.slave_path()); },
                      std::chrono::seconds(5)));
     CHECK(write_code.load() == alpacacore::AlpacaError::NotConnected);
+    CHECK(reason_latched_during_write.load());
     CHECK_FALSE(wrapper.link_alive());
     CHECK_FALSE(wrapper.get_state().valid);  // the frame read after the loss was dropped
     CHECK(wrapper.get_state().input_voltage == 0.0);
