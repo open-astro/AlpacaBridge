@@ -3710,13 +3710,7 @@ std::vector<std::string> drop_unreadable_selectors(nlohmann::json& config,
 }  // namespace
 
 Response Router::handle_configure_device(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-    
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     try {
         // Parse JSON body
@@ -3724,26 +3718,14 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         try {
             config = nlohmann::json::parse(request.body());
         } catch (const nlohmann::json::exception& e) {
-            AlpacaResponse alpaca_response = make_error_response(
-                client_tx_id, server_tx_id,
-                util::ErrorCode::INVALID_VALUE,
-                "Invalid JSON: " + std::string(e.what())
-            );
-            response.set_body(alpaca_response);
-            return response;
+            return call.error(util::ErrorCode::INVALID_VALUE, "Invalid JSON: " + std::string(e.what()));
         }
 
         std::string vendor = catalog_json::get_string(config, "vendor");
         std::string device_type_str = catalog_json::get_string(config, "deviceType");
 
         if (vendor.empty() || device_type_str.empty()) {
-            AlpacaResponse alpaca_response = make_error_response(
-                client_tx_id, server_tx_id,
-                util::ErrorCode::INVALID_VALUE,
-                "Missing required fields: deviceType and vendor"
-            );
-            response.set_body(alpaca_response);
-            return response;
+            return call.error(util::ErrorCode::INVALID_VALUE, "Missing required fields: deviceType and vendor");
         }
 
         // open-astro#444: the opt-out flag is vendor-agnostic and consumed by
@@ -3752,23 +3734,18 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         // named to the caller, never left to throw from a later read) rather
         // than let sanitize_device_config() copy it verbatim into the file.
         if (catalog_json::has_value(config, "learnSiteFromClient") && !config["learnSiteFromClient"].is_boolean()) {
-            AlpacaResponse alpaca_response =
-                make_error_response(client_tx_id, server_tx_id, util::ErrorCode::INVALID_VALUE,
-                                    std::string("Device config field 'learnSiteFromClient' must be a boolean (got ") +
-                                        config["learnSiteFromClient"].type_name() + ")");
-            response.set_body(alpaca_response);
-            return response;
+            return call.error(util::ErrorCode::INVALID_VALUE,
+                              std::string("Device config field 'learnSiteFromClient' must be a boolean (got ") +
+                                  config["learnSiteFromClient"].type_name() + ")");
         }
 
         // Decision 0018 and open-astro#2292: the uniqueId this call keeps or mints,
         // and its slot under the entry cap, held until this call returns.
         const auto reservation = persisted_store_->reserve_unique_id(config);
         if (!reservation) {
-            response.set_body(
-                make_error_response(client_tx_id, server_tx_id, util::ErrorCode::INVALID_OPERATION,
-                                    "The server holds " + std::to_string(PersistedConfigStore::kMaxEntries) +
-                                        " configured devices, the most it keeps; remove one before adding another"));
-            return response;
+            return call.error(util::ErrorCode::INVALID_OPERATION,
+                              "The server holds " + std::to_string(PersistedConfigStore::kMaxEntries) +
+                                  " configured devices, the most it keeps; remove one before adding another");
         }
 
         std::string error_message;
@@ -3783,12 +3760,7 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
                 error_message.find("not enabled") != std::string::npos) {
                 error_code = util::ErrorCode::NOT_IMPLEMENTED;
             }
-            AlpacaResponse alpaca_response = make_error_response(
-                client_tx_id, server_tx_id,
-                error_code,
-                error_message
-            );
-            response.set_body(alpaca_response);
+            auto response = call.error(error_code, error_message);
             if (error_message.rfind(kHardwareConfigRefusal, 0) == 0) {
                 response.set_status(400, "Bad Request");
             }
@@ -3800,12 +3772,9 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         persisted_store_->add_or_replace(sanitize_device_config(stored_config));
         persisted_store_->save();
 
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
         // #1969: the web UI shows the text after "Warning: " (configureWarning() in format.js).
-        alpaca_response.value = warning.empty() ? std::string("Device registered successfully")
-                                                : "Device registered successfully. Warning: " + warning;
-        response.set_body(alpaca_response);
-        return response;
+        return call.ok(warning.empty() ? std::string("Device registered successfully")
+                                       : "Device registered successfully. Warning: " + warning);
     } catch (const std::exception& e) {
         // A config field the client typed wrong is InvalidValue: DEBUG, not ERROR (ADR 0007 rule 9).
         if (const auto* alpaca = dynamic_cast<const alpacacore::AlpacaException*>(&e)) {
@@ -3813,21 +3782,12 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         } else {
             util::log_error("Error configuring device: " + log_what(e));
         }
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::exception_to_error_code(e), e.what());
-        response.set_body(alpaca_response);
-        return response;
+        return call.failure("", e);
     }
 }
 
 Response Router::handle_remove_device(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-    
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     try {
         // Parse JSON body
@@ -3835,26 +3795,14 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
         try {
             config = nlohmann::json::parse(request.body());
         } catch (const nlohmann::json::exception& e) {
-            AlpacaResponse alpaca_response = make_error_response(
-                client_tx_id, server_tx_id,
-                util::ErrorCode::INVALID_VALUE,
-                "Invalid JSON: " + std::string(e.what())
-            );
-            response.set_body(alpaca_response);
-            return response;
+            return call.error(util::ErrorCode::INVALID_VALUE, "Invalid JSON: " + std::string(e.what()));
         }
 
         std::string device_type_str = catalog_json::get_string(config, "deviceType");
         int device_number = catalog_json::get_int(config, "deviceNumber", -1);
 
         if (device_type_str.empty() || device_number < 0) {
-            AlpacaResponse alpaca_response = make_error_response(
-                client_tx_id, server_tx_id,
-                util::ErrorCode::INVALID_VALUE,
-                "Missing required fields: deviceType and deviceNumber"
-            );
-            response.set_body(alpaca_response);
-            return response;
+            return call.error(util::ErrorCode::INVALID_VALUE, "Missing required fields: deviceType and deviceNumber");
         }
         
         // Convert device type string to enum
@@ -3862,13 +3810,7 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
         try {
             device_type = string_to_device_type(device_type_str);
         } catch (const std::exception& e) {
-            AlpacaResponse alpaca_response = make_error_response(
-                client_tx_id, server_tx_id,
-                util::ErrorCode::INVALID_VALUE,
-                "Invalid device type: " + device_type_str
-            );
-            response.set_body(alpaca_response);
-            return response;
+            return call.error(util::ErrorCode::INVALID_VALUE, "Invalid device type: " + device_type_str);
         }
         
         auto& registry = alpacacore::management::DeviceRegistry::instance();
@@ -3908,19 +3850,11 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
             if (was_persisted) {
                 persisted_store_->save();
             }
-            AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-            alpaca_response.value = std::string("Device removed successfully");
-            response.set_body(alpaca_response);
             util::log_info("Removed device: " + device_type_str + " #" + std::to_string(device_number));
-            return response;
+            return call.ok(std::string("Device removed successfully"));
         } else {
-            AlpacaResponse alpaca_response = make_error_response(
-                client_tx_id, server_tx_id,
-                util::ErrorCode::INVALID_VALUE,
-                "Device not found: " + device_type_str + " #" + std::to_string(device_number)
-            );
-            response.set_body(alpaca_response);
-            return response;
+            return call.error(util::ErrorCode::INVALID_VALUE,
+                              "Device not found: " + device_type_str + " #" + std::to_string(device_number));
         }
 
     } catch (const std::exception& e) {
@@ -3930,26 +3864,14 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
         } else {
             util::log_error("Error removing device: " + log_what(e));
         }
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::exception_to_error_code(e), e.what());
-        response.set_body(alpaca_response);
-        return response;
+        return call.failure("", e);
     }
 }
 
 Response Router::handle_update_device(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
+    const ManagementCall call(request, server_tx_id);
 
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
-
-    const auto refuse = [&](const std::string& message) {
-        response.set_body(make_error_response(client_tx_id, server_tx_id, util::ErrorCode::INVALID_VALUE, message));
-        return response;
-    };
+    const auto refuse = [&](const std::string& message) { return call.error(util::ErrorCode::INVALID_VALUE, message); };
     try {
         const auto config = nlohmann::json::parse(request.body(), nullptr, false);
         if (!config.is_object()) {
@@ -4013,18 +3935,14 @@ Response Router::handle_update_device(const Request& request, std::uint32_t serv
             util::log_warning("Telescope " + std::to_string(device_number) +
                               " optics are in use for this session but " + persisted_store_->not_saved_text());
         }
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = std::string("Device updated successfully");
-        response.set_body(alpaca_response);
-        return response;
+        return call.ok(std::string("Device updated successfully"));
     } catch (const std::exception& e) {
         if (const auto* alpaca = dynamic_cast<const alpacacore::AlpacaException*>(&e)) {
             log_alpaca_exception("Error updating device", *alpaca);
         } else {
             util::log_error("Error updating device: " + log_what(e));
         }
-        response.set_body(make_error_response(client_tx_id, server_tx_id, util::exception_to_error_code(e), e.what()));
-        return response;
+        return call.failure("", e);
     }
 }
 
