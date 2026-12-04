@@ -1400,6 +1400,32 @@ TEST_CASE("WandererAstro Box Switch Driver - a Disconnect recorded before the co
     CHECK(box.commands().empty());
 }
 
+// Falsified by: passing false as the live connection state when recording a synchronous Disconnect.
+TEST_CASE("WandererAstro Box Switch Driver - synchronous Disconnect releases a live port during a pending Connect",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    auto driver = wanderer::create_wandererastro_box_switch(0, box.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE(alpacacore::util::is_serial_port_in_use(box.slave_path()));
+
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(box.slave_path()));
+
+    held.release();
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(box.slave_path()));
+}
+
 // Falsified by: wandererastro_box_switch_driver.cpp live_value reading the 19 V current as the DC3-4 current.
 TEST_CASE("WandererAstro Box Switch Driver - every sensor reads its own frame field",
           "[wandererastro][switch][unit][fake]") {
