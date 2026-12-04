@@ -1297,6 +1297,53 @@ TEST_CASE("Gemini flat panel wrapper - a pending late cover acknowledgement is d
     CHECK(message == "Failed to parse brightness: *C#");
 }
 
+TEST_CASE("Gemini flat panel wrapper - handshake retry waits for the firmware to settle",
+          "[gemini][flatpanel][unit][fake]") {
+    const bool retry = GENERATE(false, true);
+    FakeGeminiFlatPanel panel;
+    if (retry) {
+        panel.set_reply_override(">H#", "*XBooting#");
+    }
+    using Level = alpacacore::logging::LogLevel;
+    alpacacore::test::CaseLogSink sink(Level::Warn, [&](Level level, std::string_view message) {
+        if (level == Level::Warn && message.starts_with("Flat panel handshake attempt 1 got a non-flat-panel reply")) {
+            panel.set_reply_override(">H#", "");
+        }
+    });
+    gemini::GeminiFlatPanelProtocolWrapper wrapper;
+    const auto config = panel_config(panel.slave_path(), gemini::FlatPanelModel::Pro);
+    const auto started = std::chrono::steady_clock::now();
+    REQUIRE(wrapper.connect(config) == "107");
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    CHECK(panel.count(">H#") == (retry ? 2 : 1));
+    // These bounds measure the real serial startup delays rather than a driver task-clock timer.
+    if (retry) {
+        CHECK(elapsed >= milliseconds(1900));
+    } else {
+        CHECK(elapsed < milliseconds(750));
+    }
+}
+
+TEST_CASE("Gemini flat panel wrapper - a successful handshake retry clears the transient loss",
+          "[gemini][flatpanel][unit][fake]") {
+    struct RestoreWrite {
+        ~RestoreWrite() { alpacacore::util::tty_write_syscall_for_testing().store(nullptr); }
+    } restore;
+    FakeGeminiFlatPanel panel;
+    gemini::GeminiFlatPanelProtocolWrapper wrapper;
+    const auto config = panel_config(panel.slave_path(), gemini::FlatPanelModel::Pro);
+    alpacacore::util::tty_write_syscall_for_testing().store([](int, const void*, std::size_t) -> ssize_t {
+        alpacacore::util::tty_write_syscall_for_testing().store(nullptr);
+        errno = EBADF;  // Only the first handshake write fails, while the wrapper still owns the port.
+        return -1;
+    });
+    REQUIRE(wrapper.connect(config) == "107");
+    CHECK(panel.count(">H#") == 1);
+    CHECK(wrapper.is_connected());
+    CHECK(wrapper.link_alive());
+    CHECK(wrapper.link_fault().empty());
+}
+
 TEST_CASE("Gemini flat panel wrapper - a successful handshake restores the configured reply timeout",
           "[gemini][flatpanel][unit][fake]") {
     FakeGeminiFlatPanel panel;
@@ -1485,6 +1532,44 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
     CHECK(other.count(">H#") == 0);
     CHECK(not_candidate.count(">H#") == 0);
     holder.disconnect();
+}
+
+TEST_CASE("Gemini flat panel scan - the direct probe retunes the line and discards boot input",
+          "[gemini][flatpanel][unit][fake][scan]") {
+    PanelScanReset reset;
+    gemini::set_gemini_flatpanel_scan_hooks_for_testing({});  // Exercise the default probe without a hook.
+    FakeGeminiFlatPanel panel;
+    struct termios tty {};
+    REQUIRE(tcgetattr(panel.keepalive_fd(), &tty) == 0);
+    REQUIRE(cfsetispeed(&tty, B38400) == 0);
+    REQUIRE(cfsetospeed(&tty, B38400) == 0);
+    tty.c_cflag |= HUPCL;
+    REQUIRE(tcsetattr(panel.keepalive_fd(), TCSANOW, &tty) == 0);
+
+    const auto before = alpacacore::test::fds_open_on(panel.slave_path());
+    const auto started = std::chrono::steady_clock::now();
+    std::atomic<bool> saw_open{false};
+    std::jthread inject([&] {
+        saw_open.store(
+            slot_wait_until([&] { return alpacacore::test::fds_open_on(panel.slave_path()).size() > before.size(); },
+                            milliseconds(1000)));
+        if (saw_open.load()) {
+            // The probe waits two seconds for the controller to boot; put its chatter inside that window.
+            std::this_thread::sleep_for(milliseconds(250));
+            panel.push_unsolicited("*XBooting#");
+        }
+    });
+    const bool matched = gemini::probe_gemini_flatpanel_port(panel.slave_path());
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    inject.join();
+
+    REQUIRE(saw_open.load());
+    CHECK(matched);
+    CHECK(elapsed >= milliseconds(1800));
+    CHECK(panel.count(">H#") == 1);
+    REQUIRE(tcgetattr(panel.keepalive_fd(), &tty) == 0);
+    CHECK(cfgetospeed(&tty) == B9600);
+    CHECK((tty.c_cflag & HUPCL) == 0);
 }
 
 TEST_CASE("Gemini flat panel scan - includes raw port zero and excludes port ten",
