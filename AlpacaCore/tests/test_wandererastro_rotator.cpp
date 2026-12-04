@@ -280,8 +280,8 @@ TEST_CASE("WandererAstro Rotator Driver - No completion report keeps Position an
 // carry until the 5 s budget ends, and IsMoving reports the check-DC-power text.
 TEST_CASE("WandererAstro Rotator Driver - NP and LIMIT replies end the move with a named fault",
           "[wandererastro][rotator][unit]") {
-    const auto [reply, cause, warns] =
-        GENERATE(table<std::string, std::string, bool>({{"NP\n", "motor power", true}, {"LIMIT\n", "limit", false}}));
+    const auto [reply, cause, warns] = GENERATE(table<std::string, std::string, bool>(
+        {{"NP\n", "motor power", true}, {"LIMIT\n", "limit", false}, {"NPA", "motor power", true}}));
     std::atomic<bool> warned{false};
     const auto previous_sink = alpacacore::logging::get_log_sink();
     alpacacore::logging::set_log_sink([&warned, cause = cause](auto level, auto, auto message) {
@@ -315,7 +315,11 @@ TEST_CASE("WandererAstro Rotator Driver - NP and LIMIT replies end the move with
 
     // The fault stays on the operation until it is acknowledged.
     require_alpaca_error([&]() { (void)driver->get_is_moving(); }, alpacacore::AlpacaError::DriverException);
-    driver->halt();
+    if (warns) {
+        driver->halt();
+    } else {
+        driver->sync(10.0);
+    }
     CHECK_FALSE(driver->get_is_moving());
     driver->set_connected(false);
 }
@@ -1299,6 +1303,9 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - handshake retains boundary a
     CHECK(wrapper.connect(rotator_config(tty.slave_path())) == "WandererRotatorMini");
     CHECK(wrapper.get_firmware_date() == "2025-12-31");
     const auto state = wrapper.get_state();
+    CHECK(state.valid);
+    CHECK(state.model == "WandererRotatorMini");
+    CHECK(state.firmware_version == 20251231);
     CHECK(state.mechanical_angle == 400.0);
     CHECK(state.backlash == 1.5);
     CHECK(state.reverse);
@@ -1375,6 +1382,25 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - garbage before the completio
     CHECK(wrapper.get_state().mechanical_angle == 12.0);
     CHECK_FALSE(wrapper.get_state().completion_missing);
     wrapper.disconnect();
+}
+
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a new move clears a previous limit fault",
+          "[wandererastro][rotator][serial][unit]") {
+    std::atomic<int> moves{0};
+    alpacacore::test::PtyResponder tty([&](const std::string& chunk) -> std::string {
+        if (chunk.find("1500001") != std::string::npos) return handshake_reply();
+        if (!is_move_command(chunk)) return "";
+        return ++moves == 1 ? "LIMITA" : "12000A";
+    });
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(tty.slave_path()));
+    wrapper.move_relative(12.0);
+    REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(3)));
+    CHECK(wrapper.get_state().move_fault.find("limit") != std::string::npos);
+    wrapper.move_relative(12.0);
+    REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(3)));
+    CHECK(wrapper.get_state().move_fault.empty());
+    CHECK(wrapper.get_state().mechanical_angle == 12.0);
 }
 
 // Falsified by: wandererastro_rotator_protocol_wrapper.cpp monitor_move reading a decimal completion report as V1
