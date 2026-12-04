@@ -1716,5 +1716,13 @@
       32,
       "((void)(link_lost_), (void)(false))"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp",
+    "at": 368,
+    "mutator": "cxx_remove_void_call",
+    "line": "~Impl() { disconnect(); }",
+    "classification": "misreport",
+    "reason": "The ARM64 source replay removed the same disconnect call. Destruction of the live wrapper aborted with a joinable reader in the existing destruction test. Restoring the call passed the test and repeated runs. Evidence: 3146-box-dtor-proof.log."
   }
 ]
