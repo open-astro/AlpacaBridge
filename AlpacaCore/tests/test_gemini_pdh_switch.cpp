@@ -322,6 +322,7 @@ TEST_CASE("Gemini PDH Protocol Wrapper - Status frame parsing", "[gemini][switch
 // ---------------------------------------------------------------------------
 
 #include <alpacacore/util/auto_detect.h>
+#include <alpacacore/util/device_location_store.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_port_registry.h>
@@ -1442,8 +1443,8 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     tree.add_by_id_link("usb-1a86_USB_Serial_F-if00-port0", other.slave_path());
     tree.add_by_id_link("usb-1a86_USB_Serial_G-if00-port0", pulled_path);
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00-port0", found_raw.slave_path());  // not a candidate name
-    tree.add_linked_port("ttyUSB0", found_by_id.slave_path(), "1a86", "", "USB Serial");
-    tree.add_linked_port("ttyUSB1", found_raw.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB0", found_raw.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB1", found_by_id.slave_path(), "1a86", "", "USB Serial");
     std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
     tree.add_linked_port("ttyUSB10", out_of_range.slave_path(), "1a86", "", "USB Serial");
     gemini::GeminiPdhScanHooks hooks;
@@ -1479,6 +1480,13 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     CHECK(other.count(">H#") == 0);
     CHECK(not_candidate.count(">H#") == 0);
     holder.disconnect();
+}
+
+TEST_CASE("Gemini PDH probe - A real handshake works without scan hooks", "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    gemini::set_gemini_pdh_scan_hooks_for_testing({});
+    CHECK(gemini::probe_gemini_pdh_port(hub.slave_path()));
+    CHECK(hub.count(">H#") == 1);
 }
 
 TEST_CASE("Gemini PDH Switch Driver - auto-detect refuses an empty scan and an index past it",
@@ -1565,6 +1573,63 @@ TEST_CASE("Gemini PDH Protocol Wrapper - a port the reader released before the v
     CHECK(what == "Gemini power hub serial port is not open");
     CHECK_FALSE(wrapper.is_connected());
     CHECK(wrapper.link_alive());  // a connect that never completed keeps no loss
+}
+
+TEST_CASE("Gemini PDH Protocol Wrapper - Losing the port while waiting for firmware reports a lost link",
+          "[gemini][switch][unit][fake][link-lost]") {
+    FakeGeminiPdh hub;
+    gemini::GeminiPdhWrapperHooks hooks;
+    hooks.before_version_request = [&] { hub.set_muted(true); };
+    gemini::set_gemini_pdh_wrapper_hooks_for_testing(std::move(hooks));
+    struct Unhook {
+        ~Unhook() { gemini::set_gemini_pdh_wrapper_hooks_for_testing({}); }
+    } unhook;
+    std::atomic<bool> pulled{false};
+    std::jthread pull([&] {
+        if (wait_until([&] { return hub.received(">V#"); }, std::chrono::seconds(5))) {
+            hub.sever_link();
+            pulled.store(true);
+        }
+    });
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    const auto [code, what] = error_of([&] { wrapper.connect(hub_config(hub)); });
+    pull.join();
+    REQUIRE(pulled.load());
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what == "Gemini power hub link lost during connect");
+    CHECK_FALSE(wrapper.is_connected());
+}
+
+TEST_CASE("Gemini PDH Switch Driver - Teardown is only called for a live configured link",
+          "[gemini][switch][unit][fake]") {
+    alpacacore::test::TempLocationDir store;
+    FakeGeminiPdh hub;
+    std::atomic<int> disconnects{0};
+    gemini::GeminiPdhWrapperHooks hooks;
+    hooks.on_disconnect = [&] { ++disconnects; };
+    gemini::set_gemini_pdh_wrapper_hooks_for_testing(std::move(hooks));
+    struct Unhook {
+        ~Unhook() { gemini::set_gemini_pdh_wrapper_hooks_for_testing({}); }
+    } unhook;
+
+    auto driver = gemini::create_gemini_pdh_switch(0, hub.slave_path(), 19200);
+    auto never_connected = gemini::create_gemini_pdh_switch(1, hub.slave_path(), 19200);
+    never_connected.reset();
+    CHECK(disconnects.load() == 0);
+
+    driver->set_connected(false);
+    CHECK(disconnects.load() == 0);
+    driver->assign_unique_id("f2c8de77-b7cd-40fd-807c-504c4a2d5ffc");
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(disconnects.load() == 0);
+    CHECK_FALSE(alpacacore::util::DeviceLocationStore::load(alpacacore::util::location_key(driver->get_unique_id(), -1))
+                    .has_value());
+    driver->set_connected(false);
+    CHECK(disconnects.load() == 1);
+    driver->set_connected(false);
+    driver.reset();
+    CHECK(disconnects.load() == 1);
 }
 
 TEST_CASE("Gemini PDH Switch Driver - destroying a connected hub whose disconnect throws logs it and does not throw",
