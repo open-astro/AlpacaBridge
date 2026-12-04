@@ -1600,6 +1600,21 @@ TEST_CASE("Remote Alpaca Camera Driver - a bin is forwarded when the upstream's 
     CHECK(std::count(puts.begin(), puts.end(), "binx") == 1);
 }
 
+// A MaxBin the Connect could not read sets no local bound: any bin goes to the upstream, and its own refusal comes
+// back. The largest int stands for what the check would read from the empty limit if it ignored that the read failed.
+// Falsified by: remotealpaca_camera_driver.cpp:616 `if (limit.value && bin > *limit.value)` with the `limit.value &&`
+// test dropped (the empty limit is dereferenced, and the bin is refused here with the local text, never sent).
+TEST_CASE("Remote Alpaca Camera Driver - the upstream judges the largest bin when its MaxBin read failed",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set_error("maxbinx", 0x400, "not here");
+    rig.connect();
+    CHECK(alpaca_error_message([&] { rig.driver->set_bin_x(std::numeric_limits<int>::max()); },
+                               AlpacaError::InvalidValue) == "127.0.0.1:11111: Bin 2147483647 is above MaxBin");
+    const auto puts = rig.puts();
+    CHECK(std::count(puts.begin(), puts.end(), "binx") == 1);
+}
+
 TEST_CASE("Remote Alpaca Camera Driver - SubExposureDuration on an ICameraV2 upstream is not implemented and not sent",
           "[remotealpaca][camera][unit]") {
     Rig rig;
