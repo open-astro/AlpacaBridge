@@ -104,7 +104,7 @@ public:
     std::string get_description() const override {
         std::lock_guard<std::mutex> lock(identity_mutex_);
         std::string d = "PrimaLuceLab ARCO rotator";
-        if (!host_.empty()) d += " on a " + host_;
+        if (!host_.empty()) d += " plugged into the " + host_;
         if (!port_.empty()) d += " (" + port_ + ")";
         if (!serial_.empty()) d += ", SN " + serial_;
         return d;

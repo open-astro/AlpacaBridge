@@ -92,7 +92,7 @@ TEST_CASE("PrimaLuceLab ARCO Rotator Driver - Device specifics once connected", 
     CHECK(driver->get_step_size() == Catch::Approx(1.0 / 3600.0));    // 1 arcsec per step
     CHECK(driver->get_reverse() == false);
     CHECK(driver->get_is_moving() == false);
-    CHECK(driver->get_description().find("on a ESATTO") != std::string::npos);
+    CHECK(driver->get_description().find("plugged into the ESATTO") != std::string::npos);
     CHECK(driver->get_description().find("SN ARC00042") != std::string::npos);
 
     const auto state = driver->get_device_state();
