@@ -1240,6 +1240,10 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - malformed fields and old fir
         reply = text;
     };
     wanderer::WandererRotatorProtocolWrapper wrapper;
+    set_reply("A20250101A0A0A0A");  // Both names are explicitly empty, even though the remaining fields parse.
+    CHECK(alpaca_error_message([&] { wrapper.connect(rotator_config(tty.slave_path())); },
+                               alpacacore::AlpacaError::NotConnected) ==
+          "No WandererRotator detected on " + tty.slave_path());
     set_reply("WandererRotatorMiniAabcA0A0A0A");
     CHECK(alpaca_error_message([&] { wrapper.connect(rotator_config(tty.slave_path())); },
                                alpacacore::AlpacaError::NotConnected) ==
