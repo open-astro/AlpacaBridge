@@ -36,6 +36,9 @@ PY
  run_case "$name"
 }
 compile
-proof wandererastro_protocol_wrapper.cpp 'line.outcome == util::ReadOutcome::Timeout && line.err != 0' 'line.outcome == util::ReadOutcome::Timeout && line.err == 0' '*a transient read error does not end the probe'
-proof wandererastro_protocol_wrapper.cpp 'line.outcome == util::ReadOutcome::Timeout && line.err != 0' 'line.outcome != util::ReadOutcome::Timeout && line.err != 0' '*a transient read error does not end the probe'
-for ((repeat=1; repeat<=20; repeat++)); do run_case '*a transient read error does not end the probe'; done
+for pair in 'box Box' 'filterwheel FilterWheel'; do
+    read -r wrapper label <<< "$pair"
+    proof "wandererastro_${wrapper}_protocol_wrapper.cpp" '            if (ec) continue;
+            probed.insert(resolved);' '            if (false && ec) continue;
+            probed.insert(resolved);' "*WandererAstro $label scan - lists *"
+done
