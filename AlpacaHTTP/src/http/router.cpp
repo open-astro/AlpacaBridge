@@ -2099,12 +2099,7 @@ Response Router::handle_description(const Request& request, std::uint32_t server
 }
 
 Response Router::handle_configured_devices(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     try {
         // A snapshot, so the iteration below (which calls into the device
@@ -2228,27 +2223,15 @@ Response Router::handle_configured_devices(const Request& request, std::uint32_t
             devices.push_back(device);
         }
 
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = devices;
-        response.set_body(alpaca_response);
+        return call.ok(devices);
     } catch (const std::exception& e) {
         util::log_error("Error getting configured devices: " + log_what(e));
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::exception_to_error_code(e), e.what());
-        response.set_body(alpaca_response);
+        return call.failure("", e);
     }
-
-    return response;
 }
 
 Response Router::handle_failed_devices(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     try {
         const std::vector<nlohmann::json> persisted_snapshot = persisted_store_->snapshot();
@@ -2280,17 +2263,11 @@ Response Router::handle_failed_devices(const Request& request, std::uint32_t ser
             }
         }
 
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = devices;
-        response.set_body(alpaca_response);
+        return call.ok(devices);
     } catch (const std::exception& e) {
         util::log_error("Error getting failed devices: " + log_what(e));
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::exception_to_error_code(e), e.what());
-        response.set_body(alpaca_response);
+        return call.failure("", e);
     }
-
-    return response;
 }
 
 Response Router::handle_device(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id) {
@@ -2950,42 +2927,24 @@ Response Router::handle_root(const Request& request, std::uint32_t server_tx_id)
 }
 
 Response Router::handle_api_versions(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-    
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     try {
         // Alpaca API versions endpoint returns array of supported API versions
         // Currently only version 1 is defined
         nlohmann::json versions = nlohmann::json::array({1});
 
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = versions;
-        response.set_body(alpaca_response);
-        
+        auto response = call.ok(versions);
         util::log_info("API versions response: " + versions.dump());
+        return response;
     } catch (const std::exception& e) {
         util::log_error("Error getting API versions: " + log_what(e));
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::exception_to_error_code(e), e.what());
-        response.set_body(alpaca_response);
+        return call.failure("", e);
     }
-
-    return response;
 }
 
 Response Router::handle_build_info(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     // Independent of the ASCOM-spec description payload's ManufacturerVersion
     // (a static release number from VERSION) -- this reflects the actual git
@@ -2999,33 +2958,18 @@ Response Router::handle_build_info(const Request& request, std::uint32_t server_
     info["GitIsRelease"] = alpacahttp::kGitIsRelease;
     info["GitRemoteUrl"] = alpacahttp::kGitRemoteUrl;
 
-    AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-    alpaca_response.value = info;
-    response.set_body(alpaca_response);
-    return response;
+    return call.ok(info);
 }
 
 Response Router::handle_device_catalog(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     try {
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = catalog_json::describe_json(catalog_);
-        response.set_body(alpaca_response);
+        return call.ok(catalog_json::describe_json(catalog_));
     } catch (const std::exception& e) {
         util::log_error("Error getting device catalog: " + log_what(e));
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::exception_to_error_code(e), e.what());
-        response.set_body(alpaca_response);
+        return call.failure("", e);
     }
-
-    return response;
 }
 
 // The cameras a vendor's camera-attached thermal switch can bind to, for the web
@@ -3033,23 +2977,14 @@ Response Router::handle_device_catalog(const Request& request, std::uint32_t ser
 // (registered in the catalog when the vendor is built) may open cameras through
 // the vendor's ref-counted wrapper to read their controls and serial.
 Response Router::handle_thermal_cameras(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     const std::string vendor = request.get_query_param("vendor");
     try {
         const auto cameras = catalog_.list_thermal_cameras(vendor);
         if (!cameras.has_value()) {
-            AlpacaResponse alpaca_response = make_error_response(
-                client_tx_id, server_tx_id, util::ErrorCode::INVALID_VALUE,
-                "No thermal switch camera listing for vendor '" + util::escape_for_log(vendor) + "' in this build");
-            response.set_body(alpaca_response);
-            return response;
+            return call.error(util::ErrorCode::INVALID_VALUE, "No thermal switch camera listing for vendor '" +
+                                                                  util::escape_for_log(vendor) + "' in this build");
         }
         nlohmann::json list = nlohmann::json::array();
         for (const auto& camera : *cameras) {
@@ -3058,17 +2993,11 @@ Response Router::handle_thermal_cameras(const Request& request, std::uint32_t se
                             {"Serial", camera.serial},
                             {"HasThermal", camera.has_thermal}});
         }
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = std::move(list);
-        response.set_body(alpaca_response);
+        return call.ok(list);
     } catch (const std::exception& e) {
         util::log_error("Error listing thermal switch cameras: " + log_what(e));
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::exception_to_error_code(e), e.what());
-        response.set_body(alpaca_response);
+        return call.failure("", e);
     }
-
-    return response;
 }
 
 // The cameras a vendor's camera entry can bind to, for the web UI's camera
@@ -3076,39 +3005,24 @@ Response Router::handle_thermal_cameras(const Request& request, std::uint32_t se
 // thermal listing, the lister may open each camera through the vendor's shared
 // open table to read its serial.
 Response Router::handle_attached_cameras(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     const std::string vendor = request.get_query_param("vendor");
     try {
         const auto cameras = catalog_.list_cameras(vendor);
         if (!cameras.has_value()) {
-            AlpacaResponse alpaca_response = make_error_response(
-                client_tx_id, server_tx_id, util::ErrorCode::INVALID_VALUE,
-                "No camera listing for vendor '" + util::escape_for_log(vendor) + "' in this build");
-            response.set_body(alpaca_response);
-            return response;
+            return call.error(util::ErrorCode::INVALID_VALUE,
+                              "No camera listing for vendor '" + util::escape_for_log(vendor) + "' in this build");
         }
         nlohmann::json list = nlohmann::json::array();
         for (const auto& camera : *cameras) {
             list.push_back({{"Index", camera.index}, {"Name", camera.name}, {"Serial", camera.serial}});
         }
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = std::move(list);
-        response.set_body(alpaca_response);
+        return call.ok(list);
     } catch (const std::exception& e) {
         util::log_error("Error listing attached cameras: " + log_what(e));
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::exception_to_error_code(e), e.what());
-        response.set_body(alpaca_response);
+        return call.failure("", e);
     }
-
-    return response;
 }
 
 // The adapters a vendor's network devices announce on the LAN, for the web form's "Find adapter" button:
@@ -3116,29 +3030,17 @@ Response Router::handle_attached_cameras(const Request& request, std::uint32_t s
 // built) listens for its whole window on this worker and sends nothing. No router lock is held across it, so
 // every other request is served meanwhile; one search runs at a time, so repeated clicks cannot pin the pool.
 Response Router::handle_network_adapters(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     // The vendor first: an unknown vendor is refused without claiming the one-search flag (#2542).
     const std::string vendor = request.get_query_param("vendor");
     if (!catalog_.has_network_adapter_finder(vendor)) {
-        AlpacaResponse alpaca_response = make_error_response(
-            client_tx_id, server_tx_id, util::ErrorCode::INVALID_VALUE,
-            "No network adapter search for vendor '" + util::escape_for_log(vendor) + "' in this build");
-        response.set_body(alpaca_response);
-        return response;
+        return call.error(util::ErrorCode::INVALID_VALUE,
+                          "No network adapter search for vendor '" + util::escape_for_log(vendor) + "' in this build");
     }
     if (network_adapter_search_.exchange(true)) {
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::ErrorCode::INVALID_OPERATION,
-                                "A search for network adapters is already running; try again when it ends");
-        response.set_body(alpaca_response);
-        return response;
+        return call.error(util::ErrorCode::INVALID_OPERATION,
+                          "A search for network adapters is already running; try again when it ends");
     }
     struct SearchEnd {
         std::atomic<bool>& running;
@@ -3153,18 +3055,12 @@ Response Router::handle_network_adapters(const Request& request, std::uint32_t s
         for (const auto& adapter : adapters) {
             list.push_back({{"Host", adapter.host}, {"Ssid", adapter.ssid}, {"Module", adapter.module}});
         }
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = std::move(list);
-        response.set_body(alpaca_response);
+        return call.ok(list);
     } catch (const std::exception& e) {
         // INFO, not ERROR: any LAN host can start a search (decision 0007 rule 9).
         util::log_info("Search for network adapters failed: " + log_what(e));
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::exception_to_error_code(e), e.what());
-        response.set_body(alpaca_response);
+        return call.failure("", e);
     }
-
-    return response;
 }
 
 namespace {
@@ -3185,13 +3081,7 @@ const char* attached_kind_name(alpacacore::catalog::AttachedKind kind) {
 // with the config a configuredevice call needs. A lister that throws is
 // reported in Errors beside what the others found.
 Response Router::handle_attached_devices(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     try {
         const std::vector<nlohmann::json> persisted_snapshot = persisted_store_->snapshot();
@@ -3264,17 +3154,11 @@ Response Router::handle_attached_devices(const Request& request, std::uint32_t s
             errors.push_back({{"Source", error.source}, {"Message", error.message}});
         }
 
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = nlohmann::json{{"Devices", std::move(devices)}, {"Errors", std::move(errors)}};
-        response.set_body(alpaca_response);
+        return call.ok(nlohmann::json{{"Devices", std::move(devices)}, {"Errors", std::move(errors)}});
     } catch (const std::exception& e) {
         util::log_error("Error listing attached devices: " + log_what(e));
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::exception_to_error_code(e), e.what());
-        response.set_body(alpaca_response);
+        return call.failure("", e);
     }
-
-    return response;
 }
 
 void Router::set_registration_warning(alpacacore::DeviceType type, int device_number, std::string warning) {
