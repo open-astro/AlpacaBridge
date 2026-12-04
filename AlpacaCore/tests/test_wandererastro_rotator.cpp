@@ -282,6 +282,7 @@ TEST_CASE("WandererAstro Rotator Driver - NP and LIMIT replies end the move with
           "[wandererastro][rotator][unit]") {
     const auto [reply, cause, warns] = GENERATE(table<std::string, std::string, bool>(
         {{"NP\n", "motor power", true}, {"LIMIT\n", "limit", false}, {"NPA", "motor power", true}}));
+    alpacacore::test::TempSyncOffsetDir dir;
     std::atomic<bool> warned{false};
     const auto previous_sink = alpacacore::logging::get_log_sink();
     alpacacore::logging::set_log_sink([&warned, cause = cause](auto level, auto, auto message) {
