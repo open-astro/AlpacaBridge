@@ -25,6 +25,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -35,6 +36,7 @@
 #include "connect_hold_gate.h"
 #include "driver_rig.h"
 #include "fake_gemini_focuser.h"
+#include "fake_pty_write.h"
 #include "fake_usb_serial_tree.h"
 
 namespace {
@@ -990,6 +992,36 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     CHECK(not_candidate.count(":03#") == 0);
     CHECK(found_raw.count(":03#") == 1);  // not through its FTDI-named by-id link
     holder.disconnect();
+}
+
+TEST_CASE("Gemini focuser scan - retains a live probe after 42 held ports", "[gemini][focuser][unit][fake][scan]") {
+    constexpr int held_count = 42;
+    alpacacore::test::FakeUsbSerialTree tree;
+    std::vector<std::unique_ptr<alpacacore::test::PtyPair>> held_ports;
+    std::vector<alpacacore::util::SerialPortClaim> claims;
+    for (int i = 0; i < held_count; ++i) {
+        auto port = std::make_unique<alpacacore::test::PtyPair>("Gemini focuser scan");
+        tree.add_by_id_link("usb-1a86_USB_Serial_" + std::to_string(100 + i), port->slave_path());
+        auto claim = alpacacore::util::SerialPortClaim::acquire(
+            port->slave_path(), alpacacore::util::SerialClaimKind::Link, "Gemini focuser");
+        REQUIRE(claim.held());
+        held_ports.push_back(std::move(port));
+        claims.push_back(std::move(claim));
+    }
+
+    alpacacore::test::FakeGeminiFocuser probe;
+    tree.add_by_id_link("usb-1a86_USB_Serial_probe", probe.slave_path());
+    FocuserScanRoots roots(tree);
+    const auto ports = gemini::enumerate_gemini_ports();
+
+    REQUIRE(ports.size() == held_ports.size() + 1);
+    for (std::size_t i = 0; i < held_ports.size(); ++i) {
+        CHECK(ports[i].port_path == held_ports[i]->slave_path());
+        CHECK(ports[i].firmware_version == 0);
+    }
+    CHECK(ports.back().port_path == probe.slave_path());
+    CHECK(ports.back().firmware_version == 311);
+    CHECK(probe.count(":03#") == 1);
 }
 
 TEST_CASE("Gemini focuser auto-detect - resolves the focuser at its index, refuses none and an index past the scan",
