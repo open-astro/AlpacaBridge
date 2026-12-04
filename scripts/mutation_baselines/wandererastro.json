@@ -1678,5 +1678,20 @@
     ],
     "classification": "misreport",
     "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_schemas describes the WandererAstro devices in every build' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp",
+    "at": 138,
+    "mutator": "cxx_remove_void_call",
+    "line": "connected_.store(false);",
+    "classification": "equivalent",
+    "reason": "The destructor shuts down and joins connection work before disconnecting and then writes the private atomic immediately before destroying it. The protocol reader has already joined and does not access the driver flag. No valid observer can read this final write.",
+    "identity": [
+      1,
+      13,
+      0,
+      36,
+      "((void)(connected_), (void)(false))"
+    ]
   }
 ]
