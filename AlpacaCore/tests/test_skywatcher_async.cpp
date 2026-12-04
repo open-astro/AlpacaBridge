@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <functional>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <string_view>
 #include <thread>
@@ -2223,20 +2224,45 @@ namespace {
 // can let a replaced body run its whole tail before the new body takes mutex_
 // (the order that exposes a tail which writes without checking ownership).
 // Declare it before the driver: the driver joins the gated threads.
-struct SlotGate {
+// The destructor opens the gate and waits until every spawned thread has left
+// it, since the driver may still hold threads that have not reached or left
+// the gate when a helper's gate goes out of scope (open-astro#3180).
+struct FakeSlotGate {
     std::mutex m;
     std::condition_variable cv;
     bool open = true;
+    int inside = 0;  // threads spawned that have not left the gate yet; guarded by m
+    // Test-only, null by default: runs on a spawned thread before it takes m.
+    std::function<void()> before_enter;
+
+    ~FakeSlotGate() {
+        release();
+        std::unique_lock<std::mutex> lock(m);
+        cv.wait(lock, [this] { return inside == 0; });
+    }
 
     std::function<std::thread(std::function<void()>)> spawn() {
         return [this](std::function<void()> f) {
-            return std::thread([this, f = std::move(f)]() mutable {
-                {
-                    std::unique_lock<std::mutex> lock(m);
-                    cv.wait(lock, [this] { return open; });
-                }
-                f();
-            });
+            {
+                std::lock_guard<std::mutex> lock(m);
+                ++inside;  // counted before the thread exists, so the destructor waits for one not yet started
+            }
+            try {
+                return std::thread([this, f = std::move(f)]() mutable {
+                    if (before_enter) before_enter();
+                    {
+                        std::unique_lock<std::mutex> lock(m);
+                        cv.wait(lock, [this] { return open; });
+                        --inside;
+                        cv.notify_all();
+                    }
+                    f();
+                });
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(m);
+                --inside;
+                throw;
+            }
         };
     }
     void close() {
@@ -2259,7 +2285,7 @@ struct SlotGate {
 // stopped (stage 1). Stage 2 also requires that a rate write does not start
 // the RA axis.
 bool slewing_after_replaced_body_finishes(int settle_s, int offset_ms) {
-    SlotGate gate;
+    FakeSlotGate gate;
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
@@ -2317,6 +2343,26 @@ bool slewing_after_replaced_body_finishes(int settle_s, int offset_ms) {
 }
 
 }  // namespace
+
+// open-astro#3180: refused_start_after_wait() let its gate go out of scope while
+// the driver still held gated threads; a thread that reached the gate later
+// locked a destroyed mutex and the process aborted.
+TEST_CASE("SkyWatcher FakeSlotGate - destroying the gate waits for a spawned thread that has not reached it",
+          "[skywatcher][async][slot]") {
+    std::atomic<bool> entered{false};
+    std::atomic<bool> ran{false};
+    auto gate = std::make_unique<FakeSlotGate>();
+    gate->close();
+    gate->before_enter = [&entered] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        entered = true;
+    };
+    std::thread body = gate->spawn()([&ran] { ran = true; });
+    gate.reset();  // the helper returns; the driver still owns the thread
+    CHECK(entered.load());
+    body.join();
+    CHECK(ran.load());
+}
 
 TEST_CASE("SkyWatcher slot - a slew started in the landing polls of another keeps Slewing true",
           "[skywatcher][async][slot]") {
@@ -6064,7 +6110,7 @@ TEST_CASE("SkyWatcher slot - a refused goto start on an idle tracking mount keep
 // belongs to a session that is gone: it must leave the new session's drive and Tracking alone.
 TEST_CASE("SkyWatcher slot - a delayed Park refusal leaves the next connection tracking (#3071)",
           "[skywatcher][async][slot]") {
-    SlotGate gate;
+    FakeSlotGate gate;
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
@@ -6154,7 +6200,7 @@ std::string refused_start_after_wait(FakeTaskClock& clock, FakeSkyWatcherMount& 
                                      alpacacore::TelescopeDriver& driver,
                                      const std::function<void(alpacacore::TelescopeDriver&)>& second,
                                      const std::function<void(alpacacore::TelescopeDriver&)>& during_wait) {
-    SlotGate gate;
+    FakeSlotGate gate;
     driver.set_tracking(true);
     gate.close();
     sw::set_slew_spawn_for_testing(driver, gate.spawn());
@@ -6262,7 +6308,7 @@ TEST_CASE(
     driver->set_right_ascension_rate(-0.5);
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // the check is parked in its settle
 
-    SlotGate gate;
+    FakeSlotGate gate;
     gate.close();
     sw::set_slew_spawn_for_testing(*driver, gate.spawn());
     driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() - 1.0 + 24.0, 24.0), 35.0);
