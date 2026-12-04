@@ -592,7 +592,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - silence invalidates the cached f
     CHECK_FALSE(wrapper.get_state().valid);
 
     box.set_muted(false);
-    REQUIRE(wait_until([&] { return wrapper.get_state().valid; }, std::chrono::seconds(2)));
+    REQUIRE(alpacacore::test::wait_until([&] { return wrapper.get_state().valid; }, std::chrono::seconds(2)));
     CHECK_FALSE(wrapper.link_fault().has_value());
     wrapper.disconnect();
 }
