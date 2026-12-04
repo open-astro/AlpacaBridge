@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -132,6 +133,45 @@ TEST_CASE("driver_rig - wait_until returns false after the bound when the predic
     CHECK_FALSE(held);
     CHECK(spent >= std::chrono::milliseconds(50));
     CHECK(spent < std::chrono::seconds(5));
+}
+
+// Falsified by: snapshotting only parked threads lets a worker between waits step the clock.
+TEST_CASE("driver_rig - a previously seen thread cannot step a caller held in real time", "[driver_rig]") {
+    using namespace std::chrono_literals;
+    FakeTaskClock clock;
+    std::promise<void> park_again;
+    auto resume = park_again.get_future();
+    std::promise<void> repark_finished;
+    auto finished = repark_finished.get_future();
+    std::thread poller([&] {
+        clock.sleep_for(1ms);
+        resume.wait();
+        clock.sleep_for(50ms);
+        repark_finished.set_value();
+    });
+
+    const bool first_wait = clock.wait_for_waiter_thread(poller.get_id(), 2s);
+    clock.advance(1ms);
+    const bool left_first_wait = wait_until([&] { return clock.waiter_count() == 0; }, 2s);
+    bool parked_again = false;
+    bool stepped = false;
+    call_stepping(clock, [&] {
+        park_again.set_value();
+        parked_again = clock.wait_for_waiter_thread(poller.get_id(), 2s);
+        if (parked_again) {
+            // Give the helper a chance to step while this caller is held outside the clock.
+            stepped = finished.wait_for(200ms) == std::future_status::ready;
+        }
+    });
+    while (finished.wait_for(20ms) != std::future_status::ready) {
+        clock.advance(50ms);
+    }
+    poller.join();
+
+    REQUIRE(first_wait);
+    REQUIRE(left_first_wait);
+    REQUIRE(parked_again);
+    CHECK_FALSE(stepped);
 }
 
 // Falsified by: parse_timestamp() dropping the milliseconds or reading the month as zero-based.

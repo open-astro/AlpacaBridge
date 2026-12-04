@@ -159,9 +159,8 @@ public:
             std::lock_guard<std::mutex> guard(mutex_);
             deadline = saturating_deadline(timeout);
             id = next_id_++;
-            waiters_.emplace(id, Entry{deadline, lock.mutex(), &cv, std::this_thread::get_id()});
+            waiters_.emplace(id, Entry{deadline, lock.mutex(), &cv, std::this_thread::get_id(), note_registered(id)});
             ++wait_count_;
-            note_registered();
             count_cv_.notify_all();
         }
         // The deadline is not checked before the first block. It can only be
@@ -212,9 +211,8 @@ public:
         }
         const auto deadline = saturating_deadline(duration);
         const auto id = next_id_++;
-        waiters_.emplace(id, Entry{deadline, nullptr, nullptr, std::this_thread::get_id()});
+        waiters_.emplace(id, Entry{deadline, nullptr, nullptr, std::this_thread::get_id(), note_registered(id)});
         ++wait_count_;
-        note_registered();
         count_cv_.notify_all();
         sleep_cv_.wait(guard, [this, deadline] { return now_ >= deadline; });
         waiters_.erase(id);
@@ -339,6 +337,18 @@ public:
         });
     }
 
+    /// Snapshot before a stepping call starts. Each live thread keeps the ID of its first registered wait.
+    std::uint64_t waiter_snapshot() const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return next_id_;
+    }
+
+    bool has_new_waiter_since(std::uint64_t snapshot) const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return std::any_of(waiters_.begin(), waiters_.end(),
+                           [snapshot](const auto& waiter) { return waiter.second.first_wait >= snapshot; });
+    }
+
     /// The number of waiters (wait_for and sleep_for) registered now.
     std::size_t waiter_count() const {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -359,6 +369,7 @@ private:
         std::mutex* mutex;            // the caller's mutex; null for a sleep_for waiter
         std::condition_variable* cv;  // the caller's cv; null for a sleep_for waiter
         std::thread::id thread;       // the thread that registered it
+        std::uint64_t first_wait;     // first wait ID for this thread on this clock
     };
 
     // The threads advance() woke that have not yet registered their next
@@ -368,6 +379,7 @@ private:
         std::mutex mutex;
         std::condition_variable cv;
         std::set<std::thread::id> woken;
+        std::map<std::thread::id, std::uint64_t> first_waits;
     };
 
     // Erases the thread from every live tracker it waited on when it exits.
@@ -382,6 +394,7 @@ private:
                 if (const auto tracker = weak.lock()) {
                     std::lock_guard<std::mutex> guard(tracker->mutex);
                     tracker->woken.erase(thread);
+                    tracker->first_waits.erase(thread);
                     tracker->cv.notify_all();
                 }
             }
@@ -390,7 +403,7 @@ private:
 
     // Caller holds mutex_. The calling thread has registered a wait: it is
     // no longer between waits, and its exit is hooked.
-    void note_registered() {
+    std::uint64_t note_registered(std::uint64_t id) {
         thread_local ExitHook hook;
         std::erase_if(hook.trackers, [](const auto& weak) { return weak.expired(); });
         bool hooked = false;
@@ -404,6 +417,7 @@ private:
         if (tracker_->woken.erase(std::this_thread::get_id()) != 0) {
             tracker_->cv.notify_all();
         }
+        return tracker_->first_waits.try_emplace(hook.thread, id).first->second;
     }
 
     // Caller holds mutex_.
