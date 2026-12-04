@@ -214,8 +214,8 @@ Bisque and RemoteAlpaca have baselines but no weekly row yet (#3166).
 #### The weekly job
 
 `.github/workflows/mutation-weekly.yml` ("Mutation testing (weekly)") runs every Saturday at 03:17 UTC,
-and on demand from the Actions tab (`workflow_dispatch`). It has one matrix row per driver, on the arm64
-runner. Each row installs clang 18 and Mull 0.39.1 (`mull-18`) from the Mull project's Cloudsmith
+and on demand from the Actions tab (`workflow_dispatch`). Each driver runs on an arm64
+runner. Larger drivers can use multiple matrix rows with disjoint source scopes. Each row installs clang 18 and Mull 0.39.1 (`mull-18`) from the Mull project's Cloudsmith
 repository, builds `alpacacore_tests` with only that driver on and the Mull plugin in the compiler, runs
 `mull-runner-18` over the whole binary, uploads the report as the `mull-report-<vendor>` artifact (kept
 30 days) and runs `scripts/mutation_survivors.py`.
@@ -250,6 +250,15 @@ For each new survivor:
 
 Add a misreport or an equivalent mutant to the baseline with its reason. A failed build or a failed Mull
 run is not a survivor: read the step log.
+
+#### Splitting a large driver run
+
+Set each row's `scope` to a source path regex and give it a distinct `shard` suffix.
+The compiler instruments that scope, and each shard runs the entire test executable.
+Use the same driver baseline for all shards. The comparison checks that the report
+contains only in-scope mutations and reports baseline entries that disappeared within
+that scope. When adding or changing shards, verify that the union of their mutation
+IDs matches an unsharded build and that no ID appears twice.
 
 #### Pruning a baseline
 
