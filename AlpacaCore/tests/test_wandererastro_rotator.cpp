@@ -1078,7 +1078,8 @@ TEST_CASE("WandererRotator scan - lists rotators by-id and by raw node and skips
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00", unnamed.slave_path());
     // Both endpoints respond, but the raw fallback stops before ttyUSB10.
     tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB2.0-Serial");
-    tree.add_linked_port("ttyUSB10", unnamed.slave_path(), "1a86", "", "USB Serial");
+    alpacacore::test::PtyResponder outside_range(answer("20250101"));
+    tree.add_linked_port("ttyUSB10", outside_range.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB3", unnamed.slave_path(), "0403", "FTDI", "FT232R USB UART");
     tree.add_linked_port("ttyUSB5", other_held.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB6", sibling.slave_path(), "1a86", "", "USB Serial");
