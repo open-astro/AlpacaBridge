@@ -72,6 +72,11 @@ jobs:
             packages: ""
             mutant_timeout_ms: 190000
             minutes: 330
+          - vendor: altair
+            option: ALTAIR
+            packages: ""
+            mutant_timeout_ms: 240000
+            minutes: 120
           - vendor: touptek
             option: TOUPTEK
             packages: ""
@@ -129,8 +134,13 @@ jobs:
         run: |
           printf 'mutators: [cxx_all]\nincludePaths: ["vendors/%s/"]\ntimeout: %s\n' "${VENDOR}" "${MUTANT_TIMEOUT_MS}" > "${RUNNER_TEMP}/mull.yml"
           export MULL_CONFIG="${RUNNER_TEMP}/mull.yml"
+          # Altair links the ToupTek camera driver. Keep the mutation filter on Altair sources.
+          vendor_options=("-DALPACACORE_ENABLE_${OPTION}=ON")
+          if [ "$OPTION" = ALTAIR ]; then
+            vendor_options+=("-DALPACACORE_ENABLE_TOUPTEK=ON")
+          fi
           CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "-DALPACACORE_ENABLE_${OPTION}=ON" \
+            -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "${vendor_options[@]}" \
             -DALPACACORE_BUILD_TESTS=ON \
             "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
           ninja -C AlpacaCore/build-mull alpacacore_tests
