@@ -683,7 +683,7 @@ inline ContractEntry contract_entry_celestron_switch() {
                              },
                              kSrcAgents),
                          DisconnectedRead::Static, DisconnectedRead::Static, 0,
-                         "CelestronDewHeaterSwitchDriver: the fixed 2x layout, MaxSwitch 16; CanWrite and CanAsync "
+                         "CelestronDewHeaterSwitchDriver: the fixed 2x layout, MaxSwitch 20; CanWrite and CanAsync "
                          "after validate_id only; id 0 (Dew Heater 1 Power, 0..100) is writable"),
         100.0);
 }
