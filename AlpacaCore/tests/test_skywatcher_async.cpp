@@ -2237,6 +2237,8 @@ struct FakeSlotGate {
 
     ~FakeSlotGate() {
         release();
+        std::unique_lock<std::mutex> lock(m);
+        cv.wait(lock, [this] { return inside == 0; });
     }
 
     std::function<std::thread(std::function<void()>)> spawn() {
