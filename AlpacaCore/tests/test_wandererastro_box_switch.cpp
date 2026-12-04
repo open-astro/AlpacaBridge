@@ -131,7 +131,13 @@ TEST_CASE("WandererAstro Box Switch Driver - Connect failure on invalid port", "
     require_alpaca_error([&]() { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     // set_connected(false) while already disconnected is an idempotent no-op.
+    std::atomic<bool> logged_disconnect{false};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "WandererBox disconnected") logged_disconnect.store(true);
+                                       });
     CHECK_NOTHROW(driver->set_connected(false));
+    CHECK_FALSE(logged_disconnect.load());
 }
 
 TEST_CASE("WandererAstro Box Protocol Wrapper - Defaults and disconnected state", "[wandererastro][switch][unit]") {

@@ -977,6 +977,9 @@ TEST_CASE("WandererAstro FilterWheel Driver - a write or read that fails on a li
     REQUIRE(fd >= 0);
     REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));
 
+    // The cached slot is already the requested slot. A wire write here would fail on the eventfd.
+    CHECK_NOTHROW(driver->set_position(2));
+
     CHECK(alpaca_error_message([&] { driver->set_position(5); }, alpacacore::AlpacaError::DriverException) ==
           "Serial write failed: " + alpacacore::util::errno_string(EINVAL));
     CHECK(driver->get_position() == 2);  // not -1: no move was started
