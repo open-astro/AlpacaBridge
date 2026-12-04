@@ -126,6 +126,8 @@ constexpr double kRegulatorTiS = 300.0;  // s
 constexpr double kRegulatorDeadbandC = 0.5;
 constexpr double kRegulatorOffAboveC = 5.0;
 constexpr double kRegulatorDtS = std::chrono::duration<double>(kStatePollPeriod).count();
+// Inputs are implausible (regulation pauses) when the reported dew point is more than this above ambient.
+constexpr double kDewPointAboveAmbientC = 1.0;
 
 bool is_regulation(int id) { return id >= kRegulate1; }
 bool is_margin(int id) { return is_regulation(id) && (id - kRegulate1) % 2 == 1; }
@@ -621,7 +623,8 @@ private:
     };
 
     // One write on the wire, then the commanded values (and the mode the write selects) published at once. Regulate
-    // sends only when it turns off; Power while regulating sends nothing; Aggression also turns Regulate off.
+    // sends only when it turns off; Power while regulating sends only while the regulation is paused; Aggression also
+    // turns Regulate off.
     void write(int id, int value) {
         std::lock_guard<std::mutex> command(command_mutex_);
         if (is_regulation(id)) {
@@ -632,10 +635,7 @@ private:
         const int heater = id / kSwitchesPerHeater;
         const bool regulating = id != k12VOutput && regulation_[static_cast<std::size_t>(heater)].regulate;
         if (regulating && id % kSwitchesPerHeater == kHeaterPower) {
-            auto& regulation = regulation_[static_cast<std::size_t>(heater)];
-            const int aggression = regulation.restore ? regulation.restore->aggression : 0;
-            regulation.restore = RestoreState{.automatic = false, .aggression = aggression, .power_pct = value};
-            publish_regulation_locked(heater);
+            set_restore_power_locked(heater, value, session);
             return;
         }
         // Aggression while regulating: the client takes the heater back, with no fallback. Regulate turns off only
@@ -647,6 +647,34 @@ private:
         }
         if (regulating) regulation_[static_cast<std::size_t>(heater)].regulate = false;
         publish_then_view(id, value, session, regulating ? heater : -1);
+    }
+
+    // Power while regulating sets the restore to Manual at `value`. While the regulator runs nothing is sent (its own
+    // level is on the heater); while it is paused the restore is what the heater should be at, so the new one is sent
+    // and published as the Power write it is, its error reaching the client. A send that fails puts the old restore
+    // back, as any failed write leaves the value it did not change, and leaves the fallback pending: unknown whether
+    // the new level landed, the next paused poll sends the old restore again, so the heater ends at what Power reads.
+    // Caller holds command_mutex_.
+    void set_restore_power_locked(int heater, int value, std::uint64_t session) {
+        auto& regulation = regulation_[static_cast<std::size_t>(heater)];
+        const auto previous = regulation.restore;
+        const int aggression = previous ? previous->aggression : 0;
+        regulation.restore = RestoreState{.automatic = false, .aggression = aggression, .power_pct = value};
+        if (regulation.inputs_valid) {
+            publish_regulation_locked(heater);
+            return;
+        }
+        const int id = heater * kSwitchesPerHeater + kHeaterPower;
+        try {
+            send_locked(id, value, session);
+        } catch (const AlpacaException& e) {
+            regulation.restore = previous;
+            regulation.fallback_pending = true;
+            rethrow_as_dew_heater(e);
+        }
+        regulation.fallback_pending = false;
+        regulation.last_level_sent.reset();
+        publish_then_view(id, value, session, heater);
     }
 
     // publish_write(), then the regulation view of `heater` (none at -1) whether or not the publish throws, so a
@@ -1032,6 +1060,8 @@ private:
             sanitize(kDewPoint, frame.dew_point_c) == kNoTemperature) {
             return "no ambient sensor";
         }
+        // Dew point cannot exceed the air temperature; more than 1 degC above it is a sensor fault, not weather.
+        if (frame.dew_point_c > frame.ambient_c + kDewPointAboveAmbientC) return "dew point above ambient";
         if (shorted_[static_cast<std::size_t>(heater)].load()) return "the heater is shorted";
         return std::nullopt;
     }
@@ -1087,12 +1117,14 @@ private:
 
     // Invalid inputs: WARN once per valid-to-invalid transition and fall back to the captured setting, Regulate kept
     // on. A fallback that fails (or a link already gone) is tried again at the next invalid poll, never on a port
-    // that is lost. Caller holds command_mutex_.
+    // that is lost; one that fails because the cable was pulled ends the poll as a lost link. Caller holds
+    // command_mutex_.
     void pause_heater_locked(int heater, const std::string& reason) {
         auto& regulation = regulation_[static_cast<std::size_t>(heater)];
         if (regulation.inputs_valid) {
             regulation.inputs_valid = false;
             regulation.fallback_pending = true;
+            regulation.write_failing = false;
             ALPACA_LOG_WARN(kTag, "Dew heater " + std::to_string(heater + 1) + " regulation paused (" + reason +
                                       "); back to its setting from before Regulate until it can resume");
         }
@@ -1104,6 +1136,8 @@ private:
         } catch (const AlpacaException& e) {
             // Unknown whether it landed: on resume the regulator sends its level again, even an unchanged one.
             regulation.last_level_sent.reset();
+            // A pulled cable ends the poll in this tick (decision 0009 rule 2a), as in regulate_locked().
+            if (!protocol_.link_alive()) throw;
             ALPACA_LOG_DEBUG(kTag,
                              "Dew heater " + std::to_string(heater + 1) +
                                  " fallback not acknowledged; retried next poll: " + dew_heater_message(e.what()));
