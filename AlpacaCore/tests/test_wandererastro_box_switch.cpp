@@ -981,14 +981,26 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - garbage and a malformed frame be
     wrapper.disconnect();
 }
 
-// Falsified by: keeping the cached frame valid when check_link_silence latches a fault.
+// Falsified by: keeping the cached frame valid when check_link_silence latches a fault,
+// or logging recovery on every received frame.
 TEST_CASE("WandererAstro Box Protocol Wrapper - silence invalidates the cached frame until the stream resumes",
           "[wandererastro][switch][unit][fake]") {
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(100));
+    std::atomic<unsigned> frames{0};
+    std::atomic<unsigned> recovery_messages{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.find("serial link restored") != std::string_view::npos) {
+                                               recovery_messages.fetch_add(1);
+                                           }
+                                       });
     wanderer::WandererBoxProtocolWrapper wrapper(clock);
+    wrapper.set_frame_hook_for_testing([&] { frames.fetch_add(1); });
     wrapper.connect(box_config(box.slave_path()));
     REQUIRE(wrapper.get_state().valid);
+    REQUIRE(wait_until([&] { return frames.load() >= 3; }, std::chrono::seconds(2)));
+    CHECK(recovery_messages.load() == 0);
 
     box.set_muted(true);
     REQUIRE(drain_after_mute(box, clock));
@@ -997,10 +1009,13 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - silence invalidates the cached f
     REQUIRE(wrapper.link_fault().has_value());
     CHECK_FALSE(wrapper.get_state().valid);
 
+    const auto before_recovery = frames.load();
     box.set_muted(false);
     REQUIRE(alpacacore::test::wait_until([&] { return wrapper.get_state().valid; }, std::chrono::seconds(2)));
     CHECK_FALSE(wrapper.link_fault().has_value());
+    REQUIRE(wait_until([&] { return frames.load() >= before_recovery + 3; }, std::chrono::seconds(2)));
     wrapper.disconnect();
+    CHECK(recovery_messages.load() == 1);
 }
 
 // Falsified by: removing the destructor's disconnect, leaving the reader thread joinable.
