@@ -844,7 +844,7 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     alpacacore::test::FakeGeminiFocuser pulled;         // unplugged while the probe waits for the boot
     alpacacore::test::FakeGeminiFocuser not_candidate;  // a raw node with no USB descriptor
     garbage.set_reply_override(":03#", "F0#");
-    found_raw.set_reply_override(":03#", "F1234#");
+    found_raw.set_reply_override(":03#", "F12345#");  // The probe parses only its first five bytes.
     struct termios before_probe {};
     REQUIRE(tcgetattr(found_raw.keepalive_fd(), &before_probe) == 0);
     before_probe.c_cflag |= HUPCL;
