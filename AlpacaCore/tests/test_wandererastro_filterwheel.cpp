@@ -676,6 +676,11 @@ TEST_CASE("FakeSerialStreamer - SFW mode moves the wheel after the travel time",
     CHECK(wait_until_sfw([&] { return wheel.received("2006"); }, std::chrono::milliseconds(5000)));
     CHECK(driver->get_position() == -1);  // still travelling: the frame has not changed yet
     CHECK(wait_until_sfw([&] { return driver->get_position() == 5; }, std::chrono::milliseconds(5000)));
+    REQUIRE(wheel.wait_for_quiet(std::chrono::seconds(5)));
+    const auto commands_after_move = wheel.commands();
+    driver->set_position(5);
+    REQUIRE(wheel.wait_for_quiet(std::chrono::seconds(5)));
+    CHECK(wheel.commands() == commands_after_move);
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
