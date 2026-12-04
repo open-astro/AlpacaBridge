@@ -247,6 +247,57 @@ TEST_CASE("QHY Camera Driver - Connects over the SDK seam", "[qhy][camera][unit]
     CHECK(fake.underflow_closes == 0);
 }
 
+// Falsified by: replacing the connection state passed to either pending-disconnect gate with a constant.
+TEST_CASE("QHY Camera Driver - a Disconnect takes precedence over a held Connect", "[qhy][camera][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+
+    SECTION("synchronous Disconnect closes an already open camera before Connect resumes") {
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        driver->connect();
+        REQUIRE(held.wait_entered());
+        driver->set_connected(false);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(fake.physical_closes == 1);
+
+        held.release();
+        REQUIRE(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+        CHECK_FALSE(driver->get_connected());
+        CHECK(fake.physical_opens == 1);
+    }
+
+    SECTION("queued Disconnect keeps a previously disconnected camera from opening") {
+        driver->connect();
+        REQUIRE(held.wait_entered());
+        driver->disconnect();
+
+        held.release();
+        REQUIRE(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+        CHECK_FALSE(driver->get_connected());
+        CHECK(fake.physical_opens == 0);
+    }
+
+    SECTION("redundant Connect leaves a queued Disconnect for the task tail") {
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        driver->connect();
+        REQUIRE(held.wait_entered());
+        driver->disconnect();
+
+        held.release();
+        REQUIRE(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+        CHECK_FALSE(driver->get_connected());
+        CHECK(fake.physical_closes == 1);
+    }
+}
+
 TEST_CASE("QHY Camera Driver - A failed connect rolls back the ref-counted open", "[qhy][camera][unit]") {
     // An unmatched open pins the handle for the life of the process: the CFW
     // driver shares the same open_count, so CloseQHYCCD would never fire.
