@@ -1604,6 +1604,13 @@ TEST_CASE("WandererAstro Rotator Driver - a Disconnect recorded before the conne
     alpacacore::test::TempSyncOffsetDir dir;
     alpacacore::test::FakeWandererRotator rotator;
     auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    const bool already_connected = GENERATE(false, true);
+    CAPTURE(already_connected);
+    if (already_connected) {
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+    }
+    const auto handshakes_before_reconnect = rotator.handshakes();
     alpacacore::test::Latch held;
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
@@ -1612,8 +1619,10 @@ TEST_CASE("WandererAstro Rotator Driver - a Disconnect recorded before the conne
     driver->connect();
     REQUIRE(held.wait_entered());
     driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rotator.slave_path()));
     held.release();
     CHECK(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
     CHECK_FALSE(driver->get_connected());
-    CHECK(rotator.handshakes() == 0);
+    CHECK(rotator.handshakes() == handshakes_before_reconnect);
 }

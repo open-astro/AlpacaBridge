@@ -23,7 +23,7 @@ PY
  output=$(mktemp)
  run_case "$name" >"$output" 2>&1 || rc=$?
  cat "$output"
- if [[ "$rc" == 0 ]] || ! grep -q 'FAILED:' "$output"; then
+ if [[ "$rc" == 0 ]] || ! grep -Eq 'FAILED:|terminate called without an active exception' "$output"; then
    echo "Unexpected mutation test result: $rc" >&2
    return 1
  fi
@@ -36,5 +36,5 @@ PY
  run_case "$name"
 }
 compile
-proof wandererastro_filterwheel_driver.cpp 'record_disconnect_if_connect_in_flight(connected_.load())' 'record_disconnect_if_connect_in_flight(false)' '*FilterWheel Driver - a Disconnect recorded before the connect task runs keeps it down'
-proof wandererastro_filterwheel_driver.cpp 'target_slot_ = prev_target;' 'target_slot_ = ((void)prev_target, 42);' '*a failed command preserves the previous move target'
+proof wandererastro_box_protocol_wrapper.cpp '~Impl() { disconnect(); }' '~Impl() {}' '*destruction joins the reader and releases the port'
+proof wandererastro_rotator_driver.cpp 'record_disconnect_if_connect_in_flight(connected_.load())' 'record_disconnect_if_connect_in_flight(false)' '*Rotator Driver - a Disconnect recorded before the connect task runs keeps it down'
