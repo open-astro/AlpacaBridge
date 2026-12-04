@@ -12522,6 +12522,24 @@ int main() {
     }
 
     {
+        // case: description validation names the field spelling supplied by the client
+        const ScopedCwd scratch;
+        alpacahttp::Router router;
+        const auto location = route_request(router, "PUT", "/management/v1/description", R"({"location":5})");
+        EXPECT(location.status_code() == 400);
+        const auto location_body = nlohmann::json::parse(location.body(), nullptr, false);
+        EXPECT(!location_body.is_discarded() && location_body.value("ErrorNumber", 0) == 0x401);
+        EXPECT(location_body.value("ErrorMessage", "") == "Invalid value for location");
+
+        const auto host_check =
+            route_request(router, "PUT", "/management/v1/description", R"({"host_check_enabled":5})");
+        EXPECT(host_check.status_code() == 400);
+        const auto host_body = nlohmann::json::parse(host_check.body(), nullptr, false);
+        EXPECT(!host_body.is_discarded() && host_body.value("ErrorNumber", 0) == 0x401);
+        EXPECT(host_body.value("ErrorMessage", "") == "Invalid value for host_check_enabled");
+    }
+
+    {
         // case: a missing or unparsable parameter is HTTP 400 text/plain naming it, never a driver call (#1476)
         // Alpaca API Reference s2.5: "All information required present?" NO -> 400. A parsed value
         // the device refuses (out of range) stays 200 + InvalidValue.

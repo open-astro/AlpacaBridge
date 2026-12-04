@@ -124,6 +124,22 @@ int main() {
         EXPECT(ManagementCall(*array, kServerTx).json_field({"level"}) == nullptr);
     }
     {
+        // case: JSON field lookup reports the actual spelling and clears it on a miss
+        auto request = make("PUT", "/x", R"({"Level":"INFO","Other":1})");
+        const ManagementCall call(*request, kServerTx);
+        const char* matched = nullptr;
+        const auto* level = call.json_field({"level", "Level"}, &matched);
+        EXPECT(level != nullptr && *level == "INFO");
+        EXPECT(matched != nullptr && std::string_view(matched) == "Level");
+        EXPECT(call.json_field({"LEVEL"}, &matched) == nullptr);
+        EXPECT(matched == nullptr);
+
+        auto empty = make("PUT", "/x");
+        matched = "stale";
+        EXPECT(ManagementCall(*empty, kServerTx).json_field({"level"}, &matched) == nullptr);
+        EXPECT(matched == nullptr);
+    }
+    {
         // case: management ok and error carry both transaction ids in the JSON envelope
         auto request = make("GET", "/x?ClientTransactionID=9");
         const ManagementCall call(*request, kServerTx);
