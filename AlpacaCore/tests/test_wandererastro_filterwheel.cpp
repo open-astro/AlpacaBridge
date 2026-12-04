@@ -1000,6 +1000,39 @@ TEST_CASE("WandererAstro FilterWheel Driver - a write or read that fails on a li
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
+// Falsified by: restoring a different target slot when a new command write fails.
+TEST_CASE("WandererAstro FilterWheel Driver - a failed command preserves the previous move target",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    const auto port = wheel.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    auto driver = wanderer::create_wandererastro_filterwheel(0, port, 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_position() == 2);
+
+    driver->set_position(5);
+    REQUIRE(wait_until_sfw([&] { return wheel.received("2006"); }, std::chrono::seconds(5)));
+    REQUIRE(driver->get_position() == -1);
+
+    std::string arrived = kSfwFrame;
+    const auto position = arrived.find("A3A");
+    REQUIRE(position != std::string::npos);
+    arrived[position + 1] = '6';
+    wheel.set_frame(arrived);
+    REQUIRE(alpacacore::test::wanderer::wait_for_frames(wheel, 2));
+    wheel.set_muted(true);
+    REQUIRE(drain_after_mute(wheel, clock));
+
+    // The reader has seen slot 6, but no Position read has cleared the move latch.
+    const int fd = wheel_fd(port, before);
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_position() == 5);
+    driver->set_connected(false);
+}
+
 // Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp reader_loop not re-checking link_lost_ before it feeds
 // a byte, so the position read across a write's loss refills the cleared cache.
 TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a slot read across a write's loss leaves the cache cleared",
