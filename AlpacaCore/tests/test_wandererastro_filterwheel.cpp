@@ -1198,6 +1198,8 @@ TEST_CASE("WandererAstro FilterWheel Driver - a Disconnect recorded before the c
         driver->set_connected(true);
         REQUIRE(driver->get_connected());
     }
+    REQUIRE(wheel.wait_for_quiet(std::chrono::seconds(5)));
+    const auto commands_before_reconnect = wheel.commands();
     alpacacore::test::Latch held;
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
@@ -1212,5 +1214,5 @@ TEST_CASE("WandererAstro FilterWheel Driver - a Disconnect recorded before the c
     CHECK(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
     CHECK_FALSE(driver->get_connected());
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(wheel.slave_path()));
-    CHECK(wheel.commands().empty());
+    CHECK(wheel.commands() == commands_before_reconnect);
 }
