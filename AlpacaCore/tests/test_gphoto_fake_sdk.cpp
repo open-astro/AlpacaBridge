@@ -1735,10 +1735,9 @@ TEST_CASE("GPhoto camera fake - LastExposureDuration of a bulb exposure leaves o
     fake.skip_sleeps = true;
     const std::size_t shutter_press_index = mechanism == 3 ? 2 : 0;  // MLU: the first pair only raises the mirror
     fake.before_call = [&](const std::string& name) {
-        const bool shutter_open =
-            (name == "set_toggle_value" && fake.bulb_toggle_history.empty()) ||
-            (name == "set_choice_value" && fake.current_widget == "eosremoterelease" &&
-             fake.remote_release_history.size() == shutter_press_index);
+        const bool shutter_open = (name == "set_toggle_value" && fake.bulb_toggle_history.empty()) ||
+                                  (name == "set_choice_value" && fake.current_widget == "eosremoterelease" &&
+                                   fake.remote_release_history.size() == shutter_press_index);
         if (shutter_open) clock.advance(std::chrono::milliseconds(80));  // the command's USB round trip
         if (name == "drain_events") clock.advance(std::chrono::milliseconds(100));
         if (name == "poll_bulb_file_and_download") clock.advance(std::chrono::seconds(7));
