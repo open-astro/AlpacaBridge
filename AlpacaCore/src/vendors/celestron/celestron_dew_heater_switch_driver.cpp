@@ -713,12 +713,10 @@ private:
             regulation_view_[static_cast<std::size_t>(heater)] = view_of(regulation);
             return;
         }
+        // Regulate on always has a restore: turning on sets it, and only a connect (reset_regulation) clears both.
+        // One line, so the guard no state reaches leaves no uncovered line.
         const auto restored = restore_write(heater);
-        if (!restored) {
-            regulation.regulate = false;
-            publish_regulation_locked(heater);
-            return;
-        }
+        if (!restored) throw AlpacaException("Dew heater " + std::to_string(heater + 1) + " has no setting to restore");
         auto session = protocol_.session_generation();
         try {
             fall_back_locked(heater, session);

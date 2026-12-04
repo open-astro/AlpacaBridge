@@ -65,6 +65,18 @@
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #endif
 
+#ifdef ALPACACORE_ENABLE_GEMINI
+#include <alpacacore/vendor/gemini/gemini_flatpanel_protocol_wrapper.h>
+#include <alpacacore/vendor/gemini/gemini_pdh_protocol_wrapper.h>
+#include <alpacacore/vendor/gemini/gemini_protocol_wrapper.h>
+
+#include "device_location_test_dir.h"
+#include "fake_gemini_flatpanel_lite.h"
+#include "fake_gemini_focuser.h"
+#include "fake_gemini_pdh.h"
+#include "fake_usb_serial_tree.h"
+#endif
+
 using namespace alpacacore;
 using namespace alpacacore::catalog;
 using alpacacore::test::require_alpaca_error;
@@ -409,6 +421,19 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the SVBONY camera 
     } catch (const std::runtime_error& e) {
         CHECK(std::string(e.what()).find("ALPACACORE_ENABLE_SVBONY") != std::string::npos);
     }
+#endif
+}
+
+TEST_CASE("Builtin catalog - the Altair camera factory is available only when built", "[catalog][altair][unit]") {
+    const DeviceKey key{"altair", DeviceType::Camera};
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const DescriptorView* view = find_view(views, key);
+    REQUIRE(view != nullptr);
+#ifdef ALPACACORE_ENABLE_ALTAIR
+    CHECK(view->available);
+#else
+    CHECK_FALSE(view->available);
 #endif
 }
 
@@ -3523,6 +3548,100 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the Gemini devices
 #endif
 }
 
+#ifdef ALPACACORE_ENABLE_GEMINI
+TEST_CASE("Builtin catalog - Gemini publishes the USB scan tokens for each device", "[catalog][gemini][unit]") {
+    namespace gemini = alpacacore::vendor::gemini;
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto& identities = catalog.usb_serial_identities();
+    const auto check_tokens = [&](const DeviceKey& key, const std::vector<std::string>& expected) {
+        CAPTURE(static_cast<int>(key.type));
+        const auto found = std::find_if(identities.begin(), identities.end(),
+                                        [&](const UsbSerialIdentity& row) { return row.key == key; });
+        REQUIRE(found != identities.end());
+        CHECK(found->tokens == expected);
+    };
+    check_tokens(kGeminiFocuserKey, gemini::gemini_focuser_usb_tokens());
+    check_tokens(kGeminiPanelKey, gemini::gemini_flatpanel_usb_tokens());
+    check_tokens(kGeminiSwitchKey, gemini::gemini_pdh_usb_tokens());
+}
+TEST_CASE("Builtin catalog - Gemini focuser connects to the configured serial path or index",
+          "[catalog][gemini][unit]") {
+    namespace gemini = alpacacore::vendor::gemini;
+    const int route = GENERATE(0, 1, 2);
+    CAPTURE(route);
+    alpacacore::test::FakeGeminiFocuser first;
+    alpacacore::test::FakeGeminiFocuser second;
+    alpacacore::test::FakeUsbSerialTree tree;
+    tree.add_by_id_link("usb-1a86_USB_Serial_A-if00-port0", first.slave_path());
+    if (route == 1) tree.add_by_id_link("usb-1a86_USB_Serial_B-if00-port0", second.slave_path());
+    gemini::set_gemini_focuser_scan_hooks_for_testing({tree.roots()});
+    struct ResetScan {
+        ~ResetScan() { gemini::set_gemini_focuser_scan_hooks_for_testing({}); }
+    } reset_scan;
+
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    config.set("focuserIndex", std::int64_t{route == 1 ? 1 : 0});
+    if (route == 2) config.set("portPath", second.slave_path());
+    auto driver = builtin_catalog().create(kGeminiFocuserKey, config, 0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(first.count(":08#") == (route == 0 ? 1 : 0));
+    CHECK(second.count(":08#") == (route == 0 ? 0 : 1));
+    driver->set_connected(false);
+}
+
+TEST_CASE("Builtin catalog - Gemini flat panel scans only when the serial path is empty", "[catalog][gemini][unit]") {
+    namespace gemini = alpacacore::vendor::gemini;
+    const bool explicit_port = GENERATE(false, true);
+    alpacacore::test::TempLocationDir store;
+    alpacacore::test::FakeGeminiFlatPanelLite scanned;
+    alpacacore::test::FakeGeminiFlatPanelLite configured;
+    gemini::GeminiFlatPanelScanHooks hooks;
+    hooks.enumerate = [&] { return std::vector<gemini::GeminiFlatPanelPortInfo>{{scanned.slave_path(), ""}}; };
+    gemini::set_gemini_flatpanel_scan_hooks_for_testing(std::move(hooks));
+    struct ResetScan {
+        ~ResetScan() { gemini::set_gemini_flatpanel_scan_hooks_for_testing({}); }
+    } reset_scan;
+
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    if (explicit_port) config.set("portPath", configured.slave_path());
+    auto driver = builtin_catalog().create(kGeminiPanelKey, config, 0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK((scanned.count(">H#") > 0) == !explicit_port);
+    CHECK((configured.count(">H#") > 0) == explicit_port);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Builtin catalog - Gemini PDH connects to the configured hub index", "[catalog][gemini][unit]") {
+    namespace gemini = alpacacore::vendor::gemini;
+    const int index = GENERATE(0, 1);
+    CAPTURE(index);
+    alpacacore::test::TempLocationDir store;
+    alpacacore::test::FakeGeminiPdh first;
+    alpacacore::test::FakeGeminiPdh second;
+    gemini::GeminiPdhScanHooks hooks;
+    hooks.enumerate = [&] {
+        return std::vector<gemini::GeminiPdhPortInfo>{{first.slave_path(), ""}, {second.slave_path(), ""}};
+    };
+    gemini::set_gemini_pdh_scan_hooks_for_testing(std::move(hooks));
+    struct ResetScan {
+        ~ResetScan() { gemini::set_gemini_pdh_scan_hooks_for_testing({}); }
+    } reset_scan;
+
+    DeviceConfig config;
+    config.set("hubIndex", std::int64_t{index});
+    auto driver = builtin_catalog().create(kGeminiSwitchKey, config, 0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK((first.count(">G#") > 0) == (index == 0));
+    CHECK((second.count(">G#") > 0) == (index == 1));
+    driver->set_connected(false);
+}
+#endif
+
 TEST_CASE("Builtin catalog - Gemini switch normalize refuses a bad switchType, a missing port or a negative hubIndex",
           "[catalog][gemini][unit]") {
     DeviceCatalog catalog;
@@ -3545,6 +3664,9 @@ TEST_CASE("Builtin catalog - Gemini switch normalize refuses a bad switchType, a
     const auto no_port_saved = catalog.normalize(kGeminiSwitchKey, no_port, Source::Persisted);
     CHECK_FALSE(no_port_saved.rejection.has_value());
     REQUIRE(no_port_saved.warnings.size() == 1);
+
+    no_port.set("portPath", std::string{"/dev/ttyUSB-gemini"});
+    CHECK_FALSE(catalog.normalize(kGeminiSwitchKey, no_port, Source::Api).rejection.has_value());
 
     DeviceConfig negative;
     negative.set("hubIndex", std::int64_t{-1});

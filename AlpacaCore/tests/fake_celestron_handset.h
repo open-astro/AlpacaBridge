@@ -130,6 +130,7 @@ public:
     /// `t` answers EQ North (2) when on, Off (0) when not.
     std::atomic<bool> tracking_on{false};
     /// The `m` reply: 24 is a GEM id (CGX-L family).
+    static constexpr unsigned char kCpcModel = 9;
     std::atomic<unsigned char> model_id{24};
     /// The `V` reply, chr(major) chr(minor): 5.35. 0.0 is no usable HC (the driver uses MC_GOTO_FAST / MC_SLEW_DONE).
     std::atomic<unsigned char> firmware_major{5};
@@ -430,7 +431,8 @@ private:
                 return std::string(aligned.load() ? "\x01#" : "\x00#", 2);
             case 'p':  // pier side: 'W' or 'E' '#'
                 hold_for(pier_hold_ms, &pier_hold_entered, nullptr);
-                if (motion_) return std::string(1, motion_->pier_side() == 0 ? 'W' : 'E') + "#";  // 'W' = pierEast
+                if (motion_ && model_id.load() != kCpcModel)
+                    return std::string(1, motion_->pier_side() == 0 ? 'W' : 'E') + "#";  // 'W' = pierEast
                 return std::string(1, pier_side.load()) + "#";
             case 'e':
             case 'E':
@@ -565,7 +567,7 @@ private:
         if (code == 0x26) {
             const double rate = static_cast<signed char>(chunk[4]) / 100.0 * FakeMountMotionModel::kSiderealDegPerSec;
             const auto duration = std::chrono::milliseconds(10 * static_cast<unsigned char>(chunk[5]));
-            const bool west_pier = motion_->pier_side() == 0;
+            const bool west_pier = model_id.load() != kCpcModel && motion_->pier_side() == 0;
             motion_->pulse(axis, axis == Axis::Ra ? -rate : (west_pier ? -rate : rate), duration);
             return;
         }
