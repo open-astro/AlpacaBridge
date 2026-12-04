@@ -284,6 +284,7 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - Connect with empty serial port
 // puts back line settings another program changed.
 // ---------------------------------------------------------------------------
 
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 
 #include "wandererastro_serial_ownership_helpers.h"
@@ -771,6 +772,35 @@ TEST_CASE("WandererAstro Cover scan - lists covers by-id and by raw node and ski
     CHECK_FALSE(util::is_serial_port_in_use(not_a_tty));
     CHECK(connected->get_connected());  // the scan never touched the connected cover's stream
     connected->set_connected(false);
+}
+
+// Falsified by: treating a non-hangup read error as the probe's final timeout.
+TEST_CASE("WandererAstro Cover scan - a transient read error does not end the probe",
+          "[wandererastro][covercalibrator][autodetect]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    tree.add_linked_port("ttyUSB0", cover.slave_path(), "1a86", "", "USB Serial");
+
+    static std::atomic<int> reads{0};
+    reads.store(0);
+    struct RestoreRead {
+        util::TtyReadFn previous;
+        ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
+    } restore{util::tty_read_syscall_for_testing().exchange([](int fd, void* buffer, std::size_t size) -> ssize_t {
+        if (reads.fetch_add(1) < 2) {
+            errno = EINVAL;
+            return -1;
+        }
+        return ::read(fd, buffer, size);
+    })};
+
+    const auto found = wanderer::enumerate_wanderer_ports();
+    REQUIRE(found.size() == 1);
+    CHECK(reads.load() > 2);
+    CHECK(found[0].port_path == cover.slave_path());
+    CHECK(found[0].model == "WandererCoverV4Pro");
 }
 
 // Falsified by: wandererastro_protocol_wrapper.cpp probe_port() breaking out on a LinkDead read instead of backing
