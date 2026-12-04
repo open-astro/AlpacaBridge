@@ -598,9 +598,24 @@ TEST_CASE("Gemini PDH Switch Driver - Stale cache is re-polled when the hub does
 TEST_CASE("Gemini PDH Switch Driver - Silent hub faults the link, and frames restore it",
           "[gemini][switch][unit][fake]") {
     FakeGeminiPdh hub;
+    std::mutex logs_mutex;
+    std::vector<std::string> silent_warnings;
+    std::atomic<int> silent_faults{0};
+    using alpacacore::logging::LogLevel;
+    CaseLogSink sink(LogLevel::Warn, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Warn && message.find("Power hub: no status frame") != std::string_view::npos) {
+            std::lock_guard<std::mutex> lock(logs_mutex);
+            silent_warnings.emplace_back(message);
+        }
+        if (level == LogLevel::Error &&
+            message.find("serial link faulted (no status frame after a >G# poll (3 consecutive failures))") !=
+                std::string_view::npos) {
+            ++silent_faults;
+        }
+    });
+
     auto driver = connect_fake_hub(hub);
     CHECK(driver->get_switch_value(15) == 13.1);
-
     hub.set_muted(true);
     // Reads keep answering (from cache) until the fault latches, then throw.
     auto value_read_throws = [&] {
@@ -618,6 +633,15 @@ TEST_CASE("Gemini PDH Switch Driver - Silent hub faults the link, and frames res
     require_alpaca_error([&]() { (void)driver->get_switch(0); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { driver->set_switch_value(0, 0.0); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { (void)driver->get_max_switch_value(11); }, alpacacore::AlpacaError::DriverException);
+    const int off_commands = hub.count(">C6#");
+    require_alpaca_error([&]() { driver->set_switch(0, false); }, alpacacore::AlpacaError::DriverException);
+    CHECK(hub.count(">C6#") == off_commands);
+    CHECK(wait_until([&] { return silent_faults.load() == 1; }, std::chrono::milliseconds(500)));
+    {
+        std::lock_guard<std::mutex> lock(logs_mutex);
+        REQUIRE(silent_warnings.size() == 1);
+        CHECK(silent_warnings.front().ends_with("(2/3 before the link is faulted)"));
+    }
     // Static metadata does not depend on the hub and keeps answering.
     CHECK(driver->get_switch_name(0) == "USB A");
     CHECK(driver->get_can_write(0));
@@ -1376,6 +1400,12 @@ TEST_CASE("Gemini PDH Protocol Wrapper - status polls that fail without losing t
     CHECK(wrapper.link_fault() ==
           std::optional<std::string>("status poll write failed: " + alpacacore::util::errno_string(EINVAL) +
                                      " (3 consecutive failures)"));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        REQUIRE_FALSE(records.empty());
+        CHECK(records.front().first == alpacacore::logging::LogLevel::Warn);
+        CHECK(records.front().second.ends_with("(1/3 before the link is faulted)"));
+    }
     CHECK_FALSE(wrapper.get_state().valid);
     CHECK(wait_until(debug_seen, std::chrono::seconds(6)));
     CHECK(wrapper.link_alive());  // a fault, not a loss
@@ -1393,6 +1423,14 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     FakeGeminiPdh other;          // another kind of device holds it
     FakeGeminiPdh pulled;         // unplugged while the probe waits for its reply
     FakeGeminiPdh not_candidate;  // a raw node with no USB descriptor
+    FakeGeminiPdh out_of_range;
+    std::atomic<int> rejected_box_warnings{0};
+    using alpacacore::logging::LogLevel;
+    CaseLogSink sink(LogLevel::Warn, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Warn && message.find("not the Advanced 3") != std::string_view::npos) {
+            ++rejected_box_warnings;
+        }
+    });
     other_box.set_handshake("*HGeminiPowerBoxPlusV3#");
     pulled.set_muted(true);
     const std::string pulled_path = pulled.slave_path();
@@ -1407,6 +1445,7 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     tree.add_linked_port("ttyUSB0", found_by_id.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB1", found_raw.slave_path(), "1a86", "", "USB Serial");
     std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
+    tree.add_linked_port("ttyUSB10", out_of_range.slave_path(), "1a86", "", "USB Serial");
     gemini::GeminiPdhScanHooks hooks;
     hooks.roots = tree.roots();
     gemini::set_gemini_pdh_scan_hooks_for_testing(std::move(hooks));
@@ -1434,6 +1473,8 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     CHECK(found_by_id.count(">H#") == 1);  // the raw node of the same port was not probed again
     CHECK(found_raw.count(">H#") == 1);    // not through its FTDI-named by-id link
     CHECK(other_box.count(">H#") == 2);    // two attempts, each refused as another power box
+    CHECK(out_of_range.count(">H#") == 0);
+    CHECK(rejected_box_warnings.load() == 2);
     CHECK(sibling.count(">H#") == 1);      // the holder's own handshake only
     CHECK(other.count(">H#") == 0);
     CHECK(not_candidate.count(">H#") == 0);
