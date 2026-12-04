@@ -1476,6 +1476,50 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a new move clears a previous
 
 // Falsified by: wandererastro_rotator_protocol_wrapper.cpp monitor_move reading a decimal completion report as V1
 // milli-degrees.
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - Estimated position advances from start toward target",
+          "[wandererastro][rotator][serial][unit]") {
+    alpacacore::test::PtyResponder tty([](const std::string& chunk) -> std::string {
+        return chunk.find("1500001") != std::string::npos ? handshake_reply("20250101", "20000") : "";
+    });
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(tty.slave_path()));
+    REQUIRE(wrapper.get_state().mechanical_angle == 20.0);
+    wrapper.move_relative(10.0);
+
+    // Wait for observed progress rather than sampling at a fixed wall time.
+    // The fake withholds the completion report until the estimate reaches its target.
+    CHECK(wait_until(
+        [&] {
+            const auto state = wrapper.get_state();
+            return state.moving && state.mechanical_angle > 21.0 && state.mechanical_angle < 29.0;
+        },
+        std::chrono::seconds(2)));
+    CHECK(wait_until(
+        [&] {
+            const auto state = wrapper.get_state();
+            return state.moving && state.mechanical_angle == 30.0;
+        },
+        std::chrono::seconds(4)));
+
+    tty.push("30000A");
+    REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(3)));
+    CHECK_FALSE(wrapper.get_state().completion_missing);
+    CHECK(wrapper.get_state().mechanical_angle == 30.0);
+}
+
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - Completion budget covers a full slow sweep",
+          "[wandererastro][rotator][serial][unit]") {
+    alpacacore::test::FakeWandererRotator rotator(240.0);
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(rotator.slave_path()));
+    // The fake takes ~11 s to report arrival. Reducing the budget to about 5 s
+    // or to half the sweep plus 5 s would give up before the real report.
+    wrapper.move_relative(46.0);
+    REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(16)));
+    CHECK_FALSE(wrapper.get_state().completion_missing);
+    CHECK(wrapper.get_state().mechanical_angle == 46.0);
+}
+
 TEST_CASE("WandererAstro Rotator Protocol Wrapper - a V2 report is the distance travelled from the move start",
           "[wandererastro][rotator][serial][unit]") {
     alpacacore::test::PtyResponder tty([](const std::string& chunk) -> std::string {
