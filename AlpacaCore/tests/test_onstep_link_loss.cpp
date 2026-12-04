@@ -14,38 +14,54 @@
 // re-enumerated adapter reads as not connected, operations fail NotConnected
 // at once, a Connected=true reconnects instead of short-circuiting, and the
 // reconnect after a link loss stops the motion that ran unattended (#521, #2406).
-// The existing OnStep tests use the TCP seam, which has no device node to
-// remove, so these run the driver over a pty reached through a symlink.
-// The write-side loss mapping (fail_write_locked) has no case of its own: on
-// a severed pty the removed-node check before every write fires first, so a
-// pty cannot make the write itself return EIO with the node still present.
+// The serial cases run the driver over a pty reached through a symlink, which
+// an unplug removes. The network cases at the end (#2220) run it over the TCP
+// command channel against a loopback FakeMountServer, where a hangup is the
+// loss (decision 0009 rule 2a).
+// The write-side loss mapping (fail_write_locked) is pinned by the EBADF case
+// (#2262): on a severed pty the removed-node check before every write fires
+// first, so a pty cannot make the write itself return EIO with the node still
+// present, but a read-only stand-in on the same tty makes it return EBADF.
 
+#include <alpacacore/catalog/builtin_catalog.h>
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_policy.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
 #include <alpacacore/vendor/onstep/onstep_telescope_driver.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
 #include "driver_rig.h"
+#include "fake_mount_server.h"
 #include "fake_pty_write.h"
 #include "fake_task_clock.h"
 
@@ -73,6 +89,13 @@ public:
     FakeOnStepSerialMount& operator=(const FakeOnStepSerialMount&) = delete;
 
     std::string slave_path() const { return pty_.slave_path(); }
+
+    /// The line speed the driver set on the pty (the master reads the slave's termios).
+    speed_t output_speed() const {
+        struct termios tty {};
+        ::tcgetattr(pty_.master_fd(), &tty);
+        return ::cfgetospeed(&tty);
+    }
 
     /// USB unplug: stop answering and close both pty ends, so the slave node
     /// is gone, writes fail with EIO and reads see the hang-up.
@@ -271,22 +294,6 @@ ConnectionInfo serial_info(const PortLink& link) {
     return info;
 }
 
-// The wrapper is a process-wide singleton: leave it disconnected and with no
-// loss stamp, so the next case's first connect is a fresh one.
-// Reset on entry too, in case an earlier OnStep test left it connected.
-struct WrapperReset {
-    WrapperReset() { reset(); }
-    ~WrapperReset() { reset(); }
-    WrapperReset(const WrapperReset&) = delete;
-    WrapperReset& operator=(const WrapperReset&) = delete;
-    static void reset() {
-        auto& protocol = OnStepProtocolWrapper::instance();
-        protocol.disconnect();
-        (void)protocol.consume_link_lost_at();
-        (void)protocol.consume_last_alive_before_loss();
-    }
-};
-
 // Joins a thread on every way out of a scope, so a failed REQUIRE while it
 // runs fails the case instead of terminating the test binary.
 struct JoinOnExit {
@@ -331,7 +338,6 @@ struct LossHookReset {
 
 TEST_CASE("OnStep link loss - Connected drops when the adapter is pulled with no client I/O",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
     auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, serial_info(link));
@@ -356,16 +362,19 @@ TEST_CASE("OnStep link loss - Connected drops when the adapter is pulled with no
     CHECK(driver->get_link_fault().empty());
     // With no link at all the wrapper answers NotConnected too, not a
     // generic driver error.
-    require_alpaca_error([] { (void)OnStepProtocolWrapper::instance().send_command(":GVP#"); },
-                         alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error(
+        [] {
+            OnStepProtocolWrapper none;  // never connected
+            (void)none.send_command(":GVP#");
+        },
+        alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("OnStep link loss - a reply cut off by the unplug fails NotConnected before the timeout",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
-    auto& protocol = OnStepProtocolWrapper::instance();
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
     auto info = serial_info(link);
     info.response_timeout_ms = 5000;
     REQUIRE(protocol.connect(info));
@@ -385,15 +394,69 @@ TEST_CASE("OnStep link loss - a reply cut off by the unplug fails NotConnected b
     CHECK(protocol.consume_link_lost_at().has_value());
 }
 
+// Issue #2262: over serial the verdict is the shared util::SerialLink one. A hangup mid-reply is a lost link (the
+// read's own errno text), and only the next connect on the same wrapper clears the loss and its reason, here to a
+// replugged adapter behind the same path.
+TEST_CASE("OnStep link loss - a hangup mid-reply is a lost link until the next connect",
+          "[onstep][serial][connected][link-lost][issue2262]") {
+    FakeOnStepSerialMount mount;
+    PortLink link(mount.slave_path());
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
+    const auto info = serial_info(link);
+    REQUIRE(protocol.connect(info));
+    mount.sever_on(":GRa#");
+    require_alpaca_error([&] { (void)protocol.send_command(":GRa#"); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(protocol.link_alive());
+    CHECK(protocol.link_lost_reason().find("read failed") != std::string::npos);
+    require_alpaca_error([&] { (void)protocol.send_command(":GU#"); }, alpacacore::AlpacaError::NotConnected);
+
+    FakeOnStepSerialMount replugged;
+    link.repoint(replugged.slave_path());
+    REQUIRE(protocol.connect(info));
+    CHECK(protocol.link_alive());
+    CHECK(protocol.link_lost_reason().empty());
+    CHECK_FALSE(protocol.send_command(":GRa#").empty());
+    protocol.disconnect();
+}
+
+// Issue #2262: EBADF on the controller's own fd is a lost link, on the command's write and on its reply read alike
+// (the util::SerialLink verdict; the wrapper's own errno list is gone), with the node still present, and a
+// Disconnect then a Connect clears it.
+TEST_CASE("OnStep link loss - EBADF on the controller's fd is a lost link until the next connect",
+          "[onstep][serial][connected][link-lost][issue2262]") {
+    FakeOnStepSerialMount mount;
+    PortLink link(mount.slave_path());
+    OnStepProtocolWrapper protocol;
+    const auto info = serial_info(link);
+    const auto before = alpacacore::test::fds_open_on(mount.slave_path());
+    REQUIRE(protocol.connect(info));
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(mount.slave_path()));
+    REQUIRE(fd >= 0);
+    REQUIRE_FALSE(protocol.send_command(":GRa#").empty());
+
+    const bool on_write = GENERATE(true, false);
+    INFO((on_write ? "EBADF on the command's write" : "EBADF on the reply read"));
+    REQUIRE(alpacacore::test::replace_fd_on_tty(fd, mount.slave_path(), on_write ? O_RDONLY : O_WRONLY));
+    require_alpaca_error([&] { (void)protocol.send_command(":GRa#"); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(protocol.link_alive());
+    CHECK(protocol.link_lost_reason().find(on_write ? "write failed" : "read failed") != std::string::npos);
+
+    protocol.disconnect();
+    CHECK(protocol.link_lost_reason().empty());
+    REQUIRE(protocol.connect(info));
+    CHECK(protocol.link_alive());
+    CHECK_FALSE(protocol.send_command(":GRa#").empty());
+    protocol.disconnect();
+}
+
 // #1430: FindHome reads :GE# right after :hC#. A link lost in between must
 // fail that read (NotConnected), not read as "no code": FindHome would then
 // report success on a dead link.
 TEST_CASE("OnStep link loss - a link lost before the :GE# read fails it instead of reading no code",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
-    auto& protocol = OnStepProtocolWrapper::instance();
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
     REQUIRE(protocol.connect(serial_info(link)));
     REQUIRE(protocol.link_alive());
 
@@ -406,15 +469,13 @@ TEST_CASE("OnStep link loss - a link lost before the :GE# read fails it instead 
 // #1430: on a link that is closed rather than lost, the :GE# read fails too,
 // instead of reading as "no code".
 TEST_CASE("OnStep link loss - the :GE# read fails NotConnected while disconnected", "[onstep][serial][connected]") {
-    WrapperReset reset;
-    auto& protocol = OnStepProtocolWrapper::instance();
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
     REQUIRE_FALSE(protocol.is_connected());
     require_alpaca_error([&] { (void)protocol.get_last_command_error(); }, alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("OnStep link loss - Connected=true on a lost link reconnects instead of short-circuiting",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     FakeOnStepSerialMount first;
     PortLink link(first.slave_path());
     auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, serial_info(link));
@@ -445,7 +506,6 @@ TEST_CASE("OnStep link loss - Connected=true on a lost link reconnects instead o
 // connect. The relink drops it first, so the lost session's Connected cannot
 // show through the new link's warm-up while Connecting is still true.
 TEST_CASE("OnStep link loss - Connected stays false through the relink's warm-up", "[onstep][serial][connected]") {
-    WrapperReset reset;
     FakeOnStepSerialMount first;
     PortLink link(first.slave_path());
     auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, serial_info(link));
@@ -482,9 +542,8 @@ TEST_CASE("OnStep link loss - Connected stays false through the relink's warm-up
 // that lands between the stat() and the record must not leave a loss behind,
 // or the next Connect sends the #521 stops to a mount nobody lost.
 TEST_CASE("OnStep link loss - a Disconnect during the node check records no loss", "[onstep][serial][connected]") {
-    WrapperReset reset;
     LossHookReset hook_reset;
-    auto& protocol = OnStepProtocolWrapper::instance();
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
     REQUIRE(protocol.connect(serial_info(link)));
@@ -509,9 +568,8 @@ TEST_CASE("OnStep link loss - a Disconnect during the node check records no loss
 // down but not yet closed the port when link_alive() goes to record. The
 // snapshot link_alive() took before it must not match by then.
 TEST_CASE("OnStep link loss - a Disconnect still closing the port records no loss", "[onstep][serial][connected]") {
-    WrapperReset reset;
     LossHookReset hook_reset;
-    auto& protocol = OnStepProtocolWrapper::instance();
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
     REQUIRE(protocol.connect(serial_info(link)));
@@ -554,9 +612,8 @@ TEST_CASE("OnStep link loss - a Disconnect still closing the port records no los
 // #1289 item 3, the relink half: a reconnect to the replugged adapter that
 // lands in the same window must not see its new link marked lost and closed.
 TEST_CASE("OnStep link loss - a reconnect during the node check keeps the new link", "[onstep][serial][connected]") {
-    WrapperReset reset;
     LossHookReset hook_reset;
-    auto& protocol = OnStepProtocolWrapper::instance();
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
     FakeOnStepSerialMount first;
     PortLink link(first.slave_path());
     REQUIRE(protocol.connect(serial_info(link)));
@@ -591,9 +648,8 @@ TEST_CASE("OnStep link loss - a reconnect during the node check keeps the new li
 // closes the port: the close must not take the fresh link down with it.
 TEST_CASE("OnStep link loss - a reconnect after the loss is recorded keeps the new link",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     LossHookReset hook_reset;
-    auto& protocol = OnStepProtocolWrapper::instance();
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
     FakeOnStepSerialMount first;
     PortLink link(first.slave_path());
     REQUIRE(protocol.connect(serial_info(link)));
@@ -628,7 +684,6 @@ TEST_CASE("OnStep link loss - a reconnect after the loss is recorded keeps the n
 // alive after a short outage.
 TEST_CASE("OnStep link loss - the reconnect after a link loss stops motion whatever the outage length",
           "[onstep][serial][connected][goto-safety]") {
-    WrapperReset reset;
     // The loss stamps read the driver's clock (decision 0005); declared before the driver.
     alpacacore::test::FakeTaskClock clock;
     FakeOnStepSerialMount first;
@@ -686,13 +741,12 @@ TEST_CASE("OnStep link loss - the reconnect after a link loss stops motion whate
     driver->set_connected(false);
 }
 
-// #1460: the process-wide wrapper takes its loss stamps on the clock of the
-// driver that connected last. A stamp taken on one driver's clock means
-// nothing on the next driver's, so it goes with the clock instead of being
-// timed as an outage there.
+// #1460: a link takes its loss stamps on the clock of the telescope that holds
+// it, and the stamps stay with that driver when it lets go (#2223). A stamp
+// taken on one driver's clock means nothing on the next driver's, so it goes
+// with that driver instead of being timed as an outage there.
 TEST_CASE("OnStep link loss - a loss stamped on one driver's clock is not timed on the next driver's",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock first_clock;
     alpacacore::test::FakeTaskClock second_clock;
     FakeOnStepSerialMount first;
@@ -717,19 +771,10 @@ TEST_CASE("OnStep link loss - a loss stamped on one driver's clock is not timed 
 // #1460: setting another clock, or releasing the one in use, forgets the
 // loss and last-alive stamps taken on the old one.
 TEST_CASE("OnStep link loss - a change of clock forgets the wrapper's loss stamps", "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock first_clock;
     alpacacore::test::FakeTaskClock second_clock;
-    auto& protocol = OnStepProtocolWrapper::instance();
-    struct ClockReset {
-        alpacacore::test::FakeTaskClock& a;
-        alpacacore::test::FakeTaskClock& b;
-        ~ClockReset() {
-            auto& wrapper = OnStepProtocolWrapper::instance();
-            wrapper.release_task_clock(a);
-            wrapper.release_task_clock(b);
-        }
-    } clock_reset{first_clock, second_clock};
+    // A link of its own, outside the registry (#2223), declared after the clocks so it goes first.
+    OnStepProtocolWrapper protocol;
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
     protocol.set_task_clock(first_clock);
@@ -748,7 +793,6 @@ TEST_CASE("OnStep link loss - a change of clock forgets the wrapper's loss stamp
 // lost driver's own reconnect still times its outage.
 TEST_CASE("OnStep link loss - a driver that does not own the clock leaves the loss stamps alone",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock fake_clock;
     alpacacore::test::FakeTaskClock other_clock;
     FakeOnStepSerialMount first;
@@ -776,11 +820,10 @@ TEST_CASE("OnStep link loss - a driver that does not own the clock leaves the lo
 
 TEST_CASE("OnStep link loss - a loss found during an exchange closes the fd once the exchange ends",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     FakeOnStepSerialMount first;
     FakeOnStepSerialMount second;
     PortLink link(first.slave_path());
-    auto& protocol = OnStepProtocolWrapper::instance();
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
     REQUIRE(protocol.connect(serial_info(link)));
 
     // An exchange holds the link while the path is re-pointed to another
@@ -789,7 +832,7 @@ TEST_CASE("OnStep link loss - a loss found during an exchange closes the fd once
     std::thread exchange([&] {
         try {
             (void)protocol.send_command(":GRa#");
-        } catch (...) {  // NOLINT(bugprone-empty-catch)
+        } catch (...) {  // NOLINT(bugprone-empty-catch): only the held link matters
         }
     });
     JoinOnExit join_exchange{exchange};
@@ -821,7 +864,6 @@ TEST_CASE("OnStep link loss - a loss found during an exchange closes the fd once
 
 TEST_CASE("OnStep link loss - a reconnect that auto-detects a new port still stops motion after a link loss",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     FakeOnStepSerialMount first;
     PortLink old_port(first.slave_path());
     FakeOnStepSerialMount replugged;
@@ -850,10 +892,9 @@ TEST_CASE("OnStep link loss - a reconnect that auto-detects a new port still sto
 
 TEST_CASE("OnStep link loss - a command after an unnoticed unplug fails NotConnected at once",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
-    auto& protocol = OnStepProtocolWrapper::instance();
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
     REQUIRE(protocol.connect(serial_info(link)));
 
     // Nothing has looked since the unplug; the path is still there (now
@@ -870,7 +911,6 @@ TEST_CASE("OnStep link loss - a command after an unnoticed unplug fails NotConne
 // with the fault text instead of serving the frame; the next good tick clears it.
 TEST_CASE("OnStep link loss - a mount that stops answering latches a fault and a reply clears it",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock clock;  // the poll and the fault run on it (decision 0005)
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
@@ -989,7 +1029,6 @@ TEST_CASE("OnStep link loss - a mount that stops answering latches a fault and a
 // the status and position reads do, without asking the mount.
 TEST_CASE("OnStep link loss - a site the connect could not read throws the fault while faulted",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock clock;
     FakeOnStepSerialMount mount;
     mount.set_reply(":Gt#", "x#");  // the connect's site read fails
@@ -1038,7 +1077,6 @@ TEST_CASE("OnStep link loss - a site the connect could not read throws the fault
 // Sky-Watcher, and answer again once a reply clears the fault.
 TEST_CASE("OnStep link loss - the reads that ask the mount nothing throw the fault while faulted",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock clock;
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
@@ -1049,7 +1087,7 @@ TEST_CASE("OnStep link loss - the reads that ask the mount nothing throw the fau
     const double latitude = driver->get_site_latitude();  // the connect read the site
     driver->set_target_right_ascension(7.25);
     driver->set_target_declination(-30.25);
-    driver->pulse_guide(0, 5000);                         // commanded state the driver tracks
+    driver->pulse_guide(0, 5000);  // commanded state the driver tracks
     REQUIRE(driver->get_is_pulse_guiding());
 
     latch_fault(*driver, mount);
@@ -1097,7 +1135,6 @@ TEST_CASE("OnStep link loss - the reads that ask the mount nothing throw the fau
 // asking the mount, so it refuses a latched fault itself, as its pending-Park
 // answer does.
 TEST_CASE("OnStep link loss - Slewing within the slew grace throws the fault", "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock clock;  // not moved: the grace stays open
     FakeOnStepSerialMount mount;
     mount.set_reply(":GU#", "NpEo190#");  // tracking, idle: the slew goes out
@@ -1124,7 +1161,6 @@ TEST_CASE("OnStep link loss - Slewing within the slew grace throws the fault", "
 // not a silent mount: it does not count toward the fault.
 TEST_CASE("OnStep link loss - a lost link during the failed reads is not latched as a fault",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock clock;
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
@@ -1153,8 +1189,7 @@ TEST_CASE("OnStep link loss - a lost link during the failed reads is not latched
 // #1414: the wrapper records a loss only for a link it still holds.
 TEST_CASE("OnStep link loss - declaring a lost link while disconnected records nothing",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
-    auto& protocol = OnStepProtocolWrapper::instance();
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
     REQUIRE_FALSE(protocol.is_connected());
     protocol.declare_link_lost("test");
     CHECK(protocol.link_lost_reason().empty());
@@ -1166,7 +1201,6 @@ TEST_CASE("OnStep link loss - declaring a lost link while disconnected records n
 // client's Connect relinks.
 TEST_CASE("OnStep link loss - a fault standing past the staleness bound loses the link",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock clock;  // the fault's age and the outage run on it (decision 0005)
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
@@ -1188,13 +1222,14 @@ TEST_CASE("OnStep link loss - a fault standing past the staleness bound loses th
     REQUIRE(driver->get_connected());
     clock.advance(std::chrono::seconds(2));  // the fault has now stood past the bound
     // A getter takes no operation lock, so it only throws the fault; the poll's next tick finds the bound.
-    CHECK_THROWS_AS((void)driver->get_right_ascension(), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)driver->get_right_ascension(); }, alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(tick(*driver));
     require_alpaca_error([&] { (void)driver->get_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().find("lost") != std::string::npos);
     CHECK(driver->get_device_state().empty());
     require_alpaca_error([&] { (void)driver->get_tracking(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_alignment_mode(); }, alpacacore::AlpacaError::NotConnected);
 
     mount.mute(false);
     REQUIRE_FALSE(mount.received_any_stop());
@@ -1212,7 +1247,6 @@ TEST_CASE("OnStep link loss - a fault standing past the staleness bound loses th
 // every read (decision 0009 rule 1); one failed read alone still keeps
 // reporting the move.
 TEST_CASE("OnStep link loss - Slewing reports a latched fault during a MoveAxis", "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock clock;
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
@@ -1242,7 +1276,6 @@ TEST_CASE("OnStep link loss - Slewing reports a latched fault during a MoveAxis"
 // idle is not sent the tracking start (:ST60.164275#) at the next slew end
 // the driver sees.
 TEST_CASE("OnStep link loss - a faulted AbortSlew does not restore tracking later", "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock clock;
     FakeOnStepSerialMount mount;
     mount.set_reply(":GU#", "NpEo190#");  // tracking, idle: a slew is refused while a GOTO runs (#1379)
@@ -1278,10 +1311,10 @@ TEST_CASE("OnStep link loss - a faulted AbortSlew does not restore tracking late
     driver->set_connected(false);
 }
 
-// #1414: a client that only writes after the fault latched still sees the
-// link lost once the fault has stood past the bound, as a read would.
-TEST_CASE("OnStep link loss - a write refused past the staleness bound loses the link", "[onstep][serial][connected]") {
-    WrapperReset reset;
+// #1414, #2495: a client that only writes after the fault latched sees the fault, and the link lost once the poll
+// has found the bound: PolledState's probe judges it, not the write (before #2495 the refused write lost the link).
+TEST_CASE("OnStep link loss - a write past the staleness bound throws the fault until the poll loses the link",
+          "[onstep][serial][connected]") {
     alpacacore::test::FakeTaskClock clock;
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
@@ -1299,6 +1332,8 @@ TEST_CASE("OnStep link loss - a write refused past the staleness bound loses the
         CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);  // faulted, not yet stale
     }
     clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));  // no reads meanwhile
+    require_alpaca_error([&] { driver->set_tracking(true); }, alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(tick(*driver));  // the poll's next probe finds the bound
     require_alpaca_error([&] { driver->set_tracking(true); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().find("lost") != std::string::npos);
@@ -1309,7 +1344,6 @@ TEST_CASE("OnStep link loss - a write refused past the staleness bound loses the
 // too. A :GU# read tells them apart: a silent mount fails FindHome instead
 // of reporting it accepted.
 TEST_CASE("OnStep link loss - FindHome fails when the mount goes silent after :hC#", "[onstep][serial][connected]") {
-    WrapperReset reset;
     FakeOnStepSerialMount mount;
     mount.set_reply(":GU#", "nNpEo190#");  // not at home
     PortLink link(mount.slave_path());
@@ -1349,7 +1383,6 @@ TEST_CASE("OnStep link loss - FindHome fails when the mount goes silent after :h
 // retried in the background, so Park returned success to a silent mount.
 TEST_CASE("OnStep link loss - Park fails when the mount goes silent after its :hP# reply",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     FakeOnStepSerialMount mount;
     mount.set_reply(":GU#", "nNpEo190#");  // not parked
     mount.set_reply(":hP#", "0");
@@ -1374,7 +1407,6 @@ TEST_CASE("OnStep link loss - Park fails when the mount goes silent after its :h
 // goes out used to be swallowed with every other failure, so AbortSlew reported success on a gone link; it is
 // NotConnected now, as for any command.
 TEST_CASE("OnStep link loss - AbortSlew reports a link lost at its tracking restore", "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock clock;  // not moved: the status poll never ticks
     FakeOnStepSerialMount mount;
     mount.set_reply(":GU#", "NpEo190#");  // tracking, idle: the slew goes out and owes a restore
@@ -1386,9 +1418,9 @@ TEST_CASE("OnStep link loss - AbortSlew reports a link lost at its tracking rest
     mount.set_reply(":GU#", "nNpEo190#");  // the GOTO ended with tracking off: the abort restores it
     // The adapter goes after AbortSlew's :GU# read, before the restore (:ST60.164275#) is sent: the link
     // check another caller makes meanwhile (a Connected read) records the loss, so the restore's write finds it.
-    mount.run_once_on(":GU#", [&link] {
+    mount.run_once_on(":GU#", [&link, &driver] {
         link.remove();
-        (void)OnStepProtocolWrapper::instance().link_alive();
+        (void)driver->get_connected();
     });
     require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::NotConnected);
     CHECK(mount.received(":Q#"));                  // the stops went out first
@@ -1399,7 +1431,6 @@ TEST_CASE("OnStep link loss - AbortSlew reports a link lost at its tracking rest
 // leave a connect that returned success while Connected read false. It fails the connect now.
 TEST_CASE("OnStep link loss - a link lost during the connect's first reads fails the connect",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     FakeOnStepSerialMount mount;
     PortLink link(mount.slave_path());
     auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, serial_info(link));
@@ -1412,21 +1443,37 @@ TEST_CASE("OnStep link loss - a link lost during the connect's first reads fails
     }
     CHECK(message.find("lost during the connect") != std::string::npos);
     CHECK_FALSE(driver->get_connected());
-    CHECK_FALSE(OnStepProtocolWrapper::instance().is_connected());
+    // The failed connect let go of the link, its only holder, so the link closed (#2223).
+    CHECK(alpacacore::vendor::onstep::detail::registered_link_for_testing(serial_info(link)) == nullptr);
     require_alpaca_error([&] { (void)driver->get_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
+}
+
+// Decision 0016 rule 3 and decision 0024: the name the connect read from :GVC# is published only once the connect
+// can no longer fail on the link. Falsified by: onstep_telescope_driver.cpp storing model_cache_ before the
+// link-lost check at the end of the connect.
+TEST_CASE("OnStep link loss - a connect that loses the link keeps the earlier name", "[onstep][serial][connected]") {
+    FakeOnStepSerialMount mount;
+    mount.set_reply(":GVN#", "10.24a#");  // a release that answers :GVC# (10.23a is not asked)
+    mount.set_reply(":GVC#", "Example Mount 7#");
+    PortLink link(mount.slave_path());
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, serial_info(link));
+    mount.sever_on(":GRa#");  // after the :GVC# read, before the connect's last link check
+    CHECK_THROWS(driver->set_connected(true));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(mount.received(":GVC#"));  // the description was read, so the check below is not vacuous
+    CHECK(driver->get_name() == "OnStep Telescope");
 }
 
 // #1895 with #521: failing the connect disconnects the link, which must not consume the loss stamp, or the next
 // Connect would not time the outage and would leave the motion that ran unattended.
 TEST_CASE("OnStep link loss - a link lost during the connect's first reads keeps its loss time for the next connect",
           "[onstep][serial][connected]") {
-    WrapperReset reset;
     alpacacore::test::FakeTaskClock clock;
     FakeOnStepSerialMount first;
     PortLink link(first.slave_path());
     auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, serial_info(link), clock);
     first.sever_on(":GRa#");
-    CHECK_THROWS_AS(driver->set_connected(true), alpacacore::AlpacaException);
+    require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::DriverException);
     REQUIRE_FALSE(driver->get_connected());
 
     clock.advance(std::chrono::milliseconds(2000));
@@ -1448,7 +1495,6 @@ TEST_CASE("OnStep link loss - a link lost during the connect's first reads keeps
 // connect is the only time write.
 TEST_CASE("OnStep host clock - a relink the pre-lock link check missed ends the old session's re-sync",
           "[onstep][serial][clock]") {
-    WrapperReset reset;
     LossHookReset hook_reset;
     alpacacore::test::HostClockTrustGuard trusted(true);
     alpacacore::test::FakeTaskClock clock;
@@ -1503,4 +1549,998 @@ TEST_CASE("OnStep host clock - a relink the pre-lock link check missed ends the 
     CHECK_FALSE(alpacacore::vendor::onstep::clock_resync_running_for_testing(*driver));
     CHECK(time_writes() == 2);
     driver->set_connected(false);
+}
+
+// ── Network link (#2220) ──────────────────────────────────────────────────────────────────────────────────────────
+
+namespace {
+
+// A minimal OnStepX on a TCP command channel: the pty fake's replies, every command recorded, the :GU# reply
+// settable. `port` 0 is ephemeral; a later instance can take an earlier one's port (the controller coming back).
+class NetworkOnStep {
+public:
+    explicit NetworkOnStep(std::uint16_t port = 0)
+        : state_(std::make_shared<State>()),
+          server(alpacacore::test::FakeMountServer::hash_terminated(
+                     [state = state_](const std::string& command) { return state->reply(command); }),
+                 INADDR_LOOPBACK, port) {}
+
+    int port() const { return server.port(); }
+    void set_status(const std::string& reply) {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->status = reply;
+    }
+    bool received(const std::string& command) const {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return std::find(state_->commands.begin(), state_->commands.end(), command) != state_->commands.end();
+    }
+    bool received_any_stop() const {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return std::any_of(state_->commands.begin(), state_->commands.end(),
+                           [](const std::string& c) { return c.rfind(":Q", 0) == 0; });
+    }
+
+private:
+    struct State {
+        std::mutex mutex;
+        std::string status = "nNpHEo190#";
+        std::vector<std::string> commands;
+        std::string reply(const std::string& chunk) {
+            std::lock_guard<std::mutex> lock(mutex);
+            commands.push_back(chunk);
+            if (chunk == ":GVP#") return "On-Step#";
+            if (chunk == ":GVN#") return "10.23a#";
+            if (chunk == ":GU#") return status;
+            if (chunk == ":GRa#") return "01:00:00.0000#";
+            if (chunk == ":GDe#") return "+10*00:00.000#";
+            if (chunk == ":GA#") return "+40*00:00#";
+            if (chunk == ":GZ#") return "000*00:00#";
+            if (chunk.rfind(":Q", 0) == 0 || chunk.rfind(":R", 0) == 0) return "";
+            if (chunk.rfind(":S", 0) == 0 || chunk == ":GXEE#") return "1";
+            return "0#";
+        }
+    };
+    std::shared_ptr<State> state_;
+
+public:
+    alpacacore::test::FakeMountServer server;
+};
+
+ConnectionInfo network_info(int port, int response_timeout_ms = 2000) {
+    ConnectionInfo info;
+    info.type = ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = port;
+    info.response_timeout_ms = response_timeout_ms;
+    return info;
+}
+
+// The message and error code of a throwing call, and how long it took.
+struct Thrown {
+    std::string message;
+    int code = 0;
+    std::chrono::steady_clock::duration took{};
+};
+Thrown thrown_by(const std::function<void()>& fn) {
+    Thrown t;
+    const auto start = std::chrono::steady_clock::now();
+    try {
+        fn();
+    } catch (const alpacacore::AlpacaException& e) {
+        t.message = e.what();
+        t.code = e.error_code();
+    }
+    t.took = std::chrono::steady_clock::now() - start;
+    return t;
+}
+
+// A loopback listener that answers no new connect: its accept queue (backlog 0) is filled by connects that are never
+// accepted, so the kernel drops the next SYN and a connect to it waits, as one to a controller that is off the
+// network does. ok() is false when the queue could not be seen to fill.
+class SilentListener {
+public:
+    SilentListener() {
+        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t len = sizeof(addr);
+        if (listen_fd_ < 0 || ::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+            ::listen(listen_fd_, 0) != 0 || ::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
+            return;
+        }
+        port_ = ntohs(addr.sin_port);
+        for (int i = 0; i < 8 && !full_; ++i) {
+            const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+            if (fd < 0) return;
+            fillers_.push_back(fd);
+            (void)::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+            struct pollfd pfd {};
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            full_ = ::poll(&pfd, 1, 300) == 0;  // this one got no answer: the queue is full
+        }
+    }
+    ~SilentListener() {
+        for (const int fd : fillers_) ::close(fd);
+        if (listen_fd_ >= 0) ::close(listen_fd_);
+    }
+    SilentListener(const SilentListener&) = delete;
+    SilentListener& operator=(const SilentListener&) = delete;
+    bool ok() const { return full_; }
+    int port() const { return port_; }
+
+private:
+    int listen_fd_ = -1;
+    int port_ = 0;
+    bool full_ = false;
+    std::vector<int> fillers_;
+};
+
+const alpacacore::catalog::DeviceKey kOnStepTelescope{"onstep", alpacacore::DeviceType::Telescope};
+
+alpacacore::catalog::DeviceCatalog onstep_catalog() {
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_builtin_schemas(catalog);
+    alpacacore::catalog::register_builtin_factories(catalog);
+    return catalog;
+}
+
+}  // namespace
+
+// Falsified by: onstep_protocol_wrapper.cpp link_alive() not polling the socket for a hangup (the TCP link has no
+// node, so it was never lost and Connected stayed true on a closed connection)
+TEST_CASE("OnStep network - Connected drops when the controller hangs up with no client I/O",
+          "[onstep][network][connected]") {
+    NetworkOnStep mount;
+    REQUIRE(mount.server.ok());
+    // The fake clock is never advanced and the poll is paused, so no status tick runs: only link_alive() can see
+    // the hangup (decision 0005 rule 2).
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, network_info(mount.port()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    pause_poll(*driver);
+    CHECK(std::fabs(driver->get_right_ascension() - 1.0) < 1e-6);
+    REQUIRE(driver->get_link_fault().empty());
+
+    REQUIRE(mount.server.drop_connections());
+
+    // The management listing alone notices the hangup: no exchange runs. The real-time wait is for the kernel to
+    // deliver the controller's FIN to the driver's socket, not for any driver timer.
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_link_fault().empty(); },
+                                         std::chrono::milliseconds(2000)));
+    const std::string fault = driver->get_link_fault();
+    INFO("fault: " << fault);
+    CHECK(fault.find("127.0.0.1:" + std::to_string(mount.port())) != std::string::npos);
+    CHECK(fault.find("closed the connection") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    const auto t = thrown_by([&] { (void)driver->get_right_ascension(); });
+    CHECK(t.code == alpacacore::AlpacaError::NotConnected);
+    CHECK(t.took < std::chrono::milliseconds(500));
+
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+}
+
+// Falsified by: onstep_protocol_wrapper.cpp connect_network() waiting a fixed 7000 ms instead of the response
+// timeout, or last_connect_error_ left empty (the refusal named neither the host nor the port)
+TEST_CASE(
+    "OnStep network - an unreachable controller fails Connect within the response timeout, naming the host "
+    "and port",
+    "[onstep][network][connected]") {
+    SilentListener silent;
+    REQUIRE(silent.ok());  // the accept queue filled: a connect to it gets no answer
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, network_info(silent.port(), 1000));
+    const auto t = thrown_by([&] { driver->set_connected(true); });
+    INFO("message: " << t.message);
+    CHECK(t.took >= std::chrono::milliseconds(900));
+    CHECK(t.took < std::chrono::milliseconds(2500));
+    CHECK(t.message.find("127.0.0.1:" + std::to_string(silent.port())) != std::string::npos);
+    CHECK(t.message.find("no answer within 1000 ms") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: onstep_protocol_wrapper.cpp connect_network() returning false without setting last_connect_error_
+// (Connect failed with "Failed to connect to OnStep mount" alone)
+TEST_CASE("OnStep network - a refused connect fails at once, naming the host and port",
+          "[onstep][network][connected]") {
+    int port = 0;
+    {
+        alpacacore::test::FakeMountServer gone;  // its port, now closed
+        REQUIRE(gone.ok());
+        port = gone.port();
+    }
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, network_info(port, 3000));
+    const auto t = thrown_by([&] { driver->set_connected(true); });
+    INFO("message: " << t.message);
+    CHECK(t.took < std::chrono::milliseconds(1000));
+    CHECK(t.message.find("could not connect to 127.0.0.1:" + std::to_string(port)) != std::string::npos);
+    CHECK(t.message.find("refused") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Decision 0009 rule 2a and #521/#1289 over TCP: the hangup is a loss stamped at once, a reconnect the controller
+// refuses keeps the stamps, and the reconnect that gets through stops the motion that ran unattended whatever the
+// outage length (#2406; 21 s here, from the last time the link was seen alive, only logged), and never while the
+// mount parks. A refused reconnect that dropped the stamps would stop nothing.
+// Falsified by: onstep_protocol_wrapper.cpp link_alive() not polling the socket for a hangup (no stamp, so the
+// reconnect stops nothing)
+TEST_CASE("OnStep network - the reconnect after a hangup stops motion whatever the outage length, never while parking",
+          "[onstep][network][connected]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto first = std::make_unique<NetworkOnStep>();
+    REQUIRE(first->server.ok());
+    const int port = first->port();
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, network_info(port), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(first->received_any_stop());
+
+    REQUIRE(first->server.drop_connections());
+    REQUIRE_FALSE(driver->get_connected());  // the loss is seen, and stamped, here
+    first.reset();                           // the controller is off the network: the reconnect is refused
+    clock.advance(std::chrono::seconds(20));
+    const auto refused = thrown_by([&] { driver->set_connected(true); });
+    CHECK(refused.message.find("refused") != std::string::npos);
+    REQUIRE_FALSE(driver->get_connected());
+
+    NetworkOnStep back(static_cast<std::uint16_t>(port));  // the controller is back, on the same port
+    REQUIRE(back.server.ok());
+    clock.advance(std::chrono::seconds(1));  // the outage is now 21 s; 1 s since the refused reconnect
+    SECTION("AbortSlew's stops are sent") {
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        CHECK(back.received(":Q#"));
+        CHECK(back.received(":Qn#"));
+        CHECK(back.received(":Qs#"));
+        CHECK(back.received(":Qe#"));
+        CHECK(back.received(":Qw#"));
+    }
+    SECTION("while the mount parks: the park is left to finish (#1289)") {
+        back.set_status("nIEo190#");
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        CHECK_FALSE(back.received_any_stop());
+    }
+    driver->set_connected(false);
+}
+
+// Decisions 0007 and 0023: a reply is bounded in length. One that reaches the bound without its '#' fails its read at
+// once (no wait for the response timeout), counts toward the decision 0009 fault latch like a silent reply (three in
+// a row latch it; it is not a lost link), and its rest is discarded before the next command, so the next good reply
+// clears the fault.
+// Falsified by: onstep_protocol_wrapper.cpp kMaxReplyLen at 65536 (a 2000-byte unterminated reply waits out the 3 s
+// response timeout on every tick)
+TEST_CASE("OnStep network - a reply that overruns the length bound fails at once and counts toward the link fault",
+          "[onstep][network][connected]") {
+    NetworkOnStep mount;
+    REQUIRE(mount.server.ok());
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, network_info(mount.port(), 3000));
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    pause_poll(*driver);
+
+    mount.set_status(std::string(2000, 'x'));  // no '#'
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 3; ++i) {
+        (void)tick(*driver);
+    }
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+    const std::string fault = driver->get_link_fault();
+    INFO("fault: " << fault);
+    CHECK(fault.find("not answering") != std::string::npos);  // PolledState's text, not the exchange's (#2495)
+    CHECK(driver->get_connected());                           // a fault, not a loss
+
+    mount.set_status("nNpHEo190#");
+    CHECK(tick(*driver));
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// #2220 through the catalog: an API entry with the host and port connects to them; a saved entry with no host or a
+// port out of range is normalized with a warning, builds its driver (it stays registered) and refuses to connect,
+// naming the field.
+// Falsified by: onstep_schema.cpp normalize_onstep() refusing "network" (the API entry is rejected), or
+// onstep_catalog.cpp building a serial ConnectionInfo for it
+TEST_CASE("OnStep network - a network entry from the catalog connects to its host and port",
+          "[onstep][network][connected][catalog]") {
+    NetworkOnStep mount;
+    REQUIRE(mount.server.ok());
+    const auto catalog = onstep_catalog();
+    alpacacore::catalog::DeviceConfig config;
+    config.set("connectionType", std::string{"network"});
+    config.set("host", std::string{"127.0.0.1"});
+    config.set("tcpPort", static_cast<std::int64_t>(mount.port()));
+    const auto normalized = catalog.normalize(kOnStepTelescope, config, alpacacore::catalog::Source::Api);
+    REQUIRE_FALSE(normalized.rejection.has_value());
+    auto driver = catalog.create(kOnStepTelescope, normalized.config, 0);
+    REQUIRE(driver != nullptr);
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(mount.received(":GVP#"));
+    driver->set_connected(false);
+}
+
+// The catalog factory injects the configured optics and site elevation (#2885): a connected telescope reads them.
+TEST_CASE("OnStep network - a catalog entry's optics and site elevation reach the telescope",
+          "[onstep][network][connected][catalog]") {
+    NetworkOnStep mount;
+    REQUIRE(mount.server.ok());
+    const auto catalog = onstep_catalog();
+    alpacacore::catalog::DeviceConfig config;
+    config.set("connectionType", std::string{"network"});
+    config.set("host", std::string{"127.0.0.1"});
+    config.set("tcpPort", static_cast<std::int64_t>(mount.port()));
+    config.set("apertureDiameter", 0.2);
+    config.set("focalLength", 1.0);
+    config.set("siteElevation", 120.0);
+    const auto normalized = catalog.normalize(kOnStepTelescope, config, alpacacore::catalog::Source::Api);
+    REQUIRE_FALSE(normalized.rejection.has_value());
+    auto driver = catalog.create(kOnStepTelescope, normalized.config, 0);
+    auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(driver.get());
+    REQUIRE(telescope != nullptr);
+    telescope->set_connected(true);
+    REQUIRE(telescope->get_connected());
+    CHECK(telescope->get_aperture_diameter() == 0.2);
+    CHECK(telescope->get_focal_length() == 1.0);
+    CHECK(telescope->get_site_elevation() == 120.0);
+    telescope->set_connected(false);
+}
+
+// Falsified by: onstep_protocol_wrapper.cpp endpoint_fault() not checking the host or the port (an empty host reaches
+// getaddrinfo, a port out of range is cast and tried)
+TEST_CASE(
+    "OnStep network - a saved entry with no host or a port out of range stays registered and refuses to "
+    "connect",
+    "[onstep][network][connected][catalog]") {
+    const auto catalog = onstep_catalog();
+    struct Case {
+        const char* what;
+        std::string host;
+        std::int64_t port;
+        const char* field;
+    };
+    for (const Case& c :
+         {Case{"empty host", "", 9998, "(host)"}, Case{"port 0", "127.0.0.1", 0, "(tcpPort)"},
+          Case{"port 65536", "127.0.0.1", 65536, "(tcpPort)"},
+          Case{"port 2^32 + 1, which an int cast wraps to 1", "127.0.0.1", 4294967297LL, "(tcpPort)"}}) {
+        INFO(c.what);
+        alpacacore::catalog::DeviceConfig config;
+        config.set("connectionType", std::string{"network"});
+        config.set("host", c.host);
+        config.set("tcpPort", c.port);
+        const auto normalized = catalog.normalize(kOnStepTelescope, config, alpacacore::catalog::Source::Persisted);
+        CHECK_FALSE(normalized.rejection.has_value());
+        CHECK_FALSE(normalized.warnings.empty());
+        auto driver = catalog.create(kOnStepTelescope, normalized.config, 0);
+        REQUIRE(driver != nullptr);
+        const auto t = thrown_by([&] { driver->set_connected(true); });
+        INFO("message: " << t.message);
+        CHECK(t.message.find(c.field) != std::string::npos);
+        CHECK(t.took < std::chrono::milliseconds(500));
+        CHECK_FALSE(driver->get_connected());
+    }
+}
+
+// ── The protocol wrapper on its own (#2885): replies it refuses, arguments it refuses, the line settings, the
+// failures of a write and the serial auto-detect scan. Each drives a standalone wrapper, outside the registry, unless
+// it is about the registry. ─────────────────────────────────────────────────────────────────────────────────────
+
+namespace {
+
+using alpacacore::vendor::onstep::detail::SerialScanForTesting;
+
+// A loopback controller that answers each command from a table (exact command -> reply, "0#" for anything else) and
+// logs what it got.
+class WireFake {
+public:
+    WireFake()
+        : state_(std::make_shared<State>()),
+          server([state = state_](const std::string& chunk) { return state->reply(chunk); }) {}
+
+    void answer(const std::string& command, const std::string& reply) {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->replies[command] = reply;
+    }
+    std::size_t received() const {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return state_->log.size();
+    }
+    bool got(const std::string& command) const {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return std::find(state_->log.begin(), state_->log.end(), command) != state_->log.end();
+    }
+    ConnectionInfo info(int response_timeout_ms = 300) const {
+        return network_info(server.port(), response_timeout_ms);
+    }
+
+private:
+    struct State {
+        std::mutex mutex;
+        std::map<std::string, std::string> replies;
+        std::vector<std::string> log;
+        std::string reply(const std::string& chunk) {
+            std::lock_guard<std::mutex> lock(mutex);
+            log.push_back(chunk);
+            const auto it = replies.find(chunk);
+            return it == replies.end() ? std::string("0#") : it->second;
+        }
+    };
+    std::shared_ptr<State> state_;
+
+public:
+    alpacacore::test::FakeMountServer server;
+};
+
+struct DisconnectOnExit {
+    OnStepProtocolWrapper& wrapper;
+    ~DisconnectOnExit() { wrapper.disconnect(); }
+};
+
+// A loopback listener that accepts one connection and never reads it, so a large enough write fills both socket
+// buffers and the wrapper's send times out (SO_SNDTIMEO). reset() closes the accepted connection with a RST.
+class DeafListener {
+public:
+    DeafListener() {
+        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t len = sizeof(addr);
+        if (listen_fd_ < 0 || ::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+            ::listen(listen_fd_, 1) != 0 || ::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
+            return;
+        }
+        port_ = ntohs(addr.sin_port);
+        accept_thread_ = std::thread([this] { accepted_fd_ = ::accept(listen_fd_, nullptr, nullptr); });
+    }
+    ~DeafListener() {
+        if (accept_thread_.joinable()) {
+            ::shutdown(listen_fd_, SHUT_RDWR);
+            accept_thread_.join();
+        }
+        reset();
+        if (listen_fd_ >= 0) ::close(listen_fd_);
+    }
+    DeafListener(const DeafListener&) = delete;
+    DeafListener& operator=(const DeafListener&) = delete;
+
+    int port() const { return port_; }
+    void wait_accepted() {
+        if (accept_thread_.joinable()) accept_thread_.join();
+    }
+    void reset() {
+        if (accepted_fd_ < 0) return;
+        const linger hard{1, 0};
+        ::setsockopt(accepted_fd_, SOL_SOCKET, SO_LINGER, &hard, sizeof(hard));
+        ::close(accepted_fd_);
+        accepted_fd_ = -1;
+    }
+
+private:
+    int listen_fd_ = -1;
+    int port_ = 0;
+    int accepted_fd_ = -1;
+    std::thread accept_thread_;
+};
+
+// Records the log lines while it lives; restores the previous sink.
+class LogCapture {
+public:
+    LogCapture() : previous_(alpacacore::logging::get_log_sink()) {
+        alpacacore::logging::set_log_sink([this](alpacacore::logging::LogLevel, std::string_view, std::string_view m) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            lines_.emplace_back(m);
+        });
+    }
+    ~LogCapture() { alpacacore::logging::set_log_sink(previous_); }
+    LogCapture(const LogCapture&) = delete;
+    LogCapture& operator=(const LogCapture&) = delete;
+    bool saw(const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return std::any_of(lines_.begin(), lines_.end(),
+                           [&](const std::string& l) { return l.find(text) != std::string::npos; });
+    }
+
+private:
+    alpacacore::logging::LogSink previous_;
+    std::mutex mutex_;
+    std::vector<std::string> lines_;  // under mutex_
+};
+
+// A command that cannot fit in the socket or pty buffers of a peer that does not read.
+std::string oversized_command() { return ":" + std::string(std::size_t{32} << 20, 'x') + "#"; }
+
+// Runs `action` once at the first `point` the hook reaches on any thread, then clears itself.
+struct OneShotHook {
+    OneShotHook(LinkLossHookPoint point, std::function<void()> action) {
+        alpacacore::vendor::onstep::detail::set_link_loss_hook(
+            [point, action = std::move(action),
+             fired = std::make_shared<std::atomic<bool>>(false)](LinkLossHookPoint at) {
+                if (at == point && !fired->exchange(true)) action();
+            });
+    }
+    ~OneShotHook() { alpacacore::vendor::onstep::detail::set_link_loss_hook(nullptr); }
+    OneShotHook(const OneShotHook&) = delete;
+    OneShotHook& operator=(const OneShotHook&) = delete;
+};
+
+}  // namespace
+
+TEST_CASE("OnStep protocol wrapper - a step count or decimal that does not fit its reply is no reading",
+          "[onstep][network][wrapper]") {
+    WireFake fake;
+    REQUIRE(fake.server.ok());
+    OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(fake.info()));
+    DisconnectOnExit disconnect{wrapper};
+    fake.answer(":F1g#", "1234567890#");  // ten digits: a reading
+    CHECK(wrapper.focuser_position(1) == 1234567890L);
+    fake.answer(":F1g#", "-12345678901#");  // eleven
+    CHECK_FALSE(wrapper.focuser_position(1).has_value());
+    fake.answer(":F1g#", "12a4#");
+    CHECK_FALSE(wrapper.focuser_position(1).has_value());
+    fake.answer(":F1u#", "0.00000000000000000000001#");  // 25 characters
+    CHECK_FALSE(wrapper.focuser_microns_per_step(1).has_value());
+    fake.answer(":F1u#", "0.0000000000000000000001#");  // 24
+    CHECK(wrapper.focuser_microns_per_step(1).has_value());
+}
+
+TEST_CASE("OnStep protocol wrapper - an argument outside a command's table is refused before anything is sent",
+          "[onstep][network][wrapper]") {
+    WireFake fake;
+    REQUIRE(fake.server.ok());
+    OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(fake.info()));
+    DisconnectOnExit disconnect{wrapper};
+    const std::size_t sent_before = fake.received();
+    require_alpaca_error([&] { (void)wrapper.focuser_status(7); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { (void)wrapper.focuser_status(0); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { (void)wrapper.aux_feature(9); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { (void)wrapper.aux_feature_value(0); }, alpacacore::AlpacaError::InvalidValue);
+    for (const auto& call : std::vector<std::function<void()>>{
+             [&] { wrapper.set_tracking_rate(4); }, [&] { wrapper.set_tracking_rate(-1); },
+             [&] { wrapper.move_axis_start(4, 0.5); }, [&] { wrapper.move_axis_stop(-1); },
+             [&] { wrapper.pulse_guide(4, 100); }}) {
+        CHECK_THROWS_AS(call(), alpacacore::AlpacaException);
+    }
+    CHECK(fake.received() == sent_before);
+}
+
+TEST_CASE("OnStep protocol wrapper - a set command the mount rejects throws", "[onstep][network][wrapper]") {
+    WireFake fake;
+    REQUIRE(fake.server.ok());
+    OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(fake.info()));
+    DisconnectOnExit disconnect{wrapper};
+    fake.answer(":Gh#", "x#");  // no limit in the reply
+    using Call = std::pair<std::string, std::function<void()>>;
+    alpacacore::vendor::onstep::TimeInfo time;
+    time.year = 2026;
+    time.month = 11;
+    time.day = 29;
+    for (const auto& [text, call] :
+         std::vector<Call>{{"Mount rejected target right ascension", [&] { wrapper.set_target_ra(1.0); }},
+                           {"Mount rejected target declination", [&] { wrapper.set_target_dec(10.0); }},
+                           {"Mount rejected site longitude", [&] { wrapper.set_longitude(-74.0); }},
+                           {"Invalid OnStep altitude limit response", [&] { (void)wrapper.get_altitude_limits(); }}}) {
+        CAPTURE(text);
+        try {
+            call();
+            FAIL("no throw");
+        } catch (const alpacacore::AlpacaException& e) {
+            CHECK(std::string(e.what()) == text);
+        }
+    }
+    // :SL# accepted, :SC# with no reply at all: the date is refused.
+    fake.answer(":SL00:00:00#", "1");
+    fake.answer(":SC11/29/26#", "");
+    try {
+        wrapper.set_time(time);
+        FAIL("no throw");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(std::string(e.what()) == "Mount rejected local date");
+    }
+    // :SC# accepted (any reply), :SG# not.
+    fake.answer(":SC11/29/26#", "1");
+    try {
+        wrapper.set_time(time);
+        FAIL("no throw");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(std::string(e.what()) == "Mount rejected UTC offset");
+    }
+}
+
+// :SG# takes whole hours, or :30 or :45 past (Command.ino's integer parser): a fraction rounds into one of the three.
+TEST_CASE("OnStep protocol wrapper - set_time sends the UTC offset as whole hours, :30 or :45",
+          "[onstep][network][wrapper]") {
+    WireFake fake;
+    REQUIRE(fake.server.ok());
+    OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(fake.info()));
+    DisconnectOnExit disconnect{wrapper};
+    fake.answer(":SL00:00:00#", "1");
+    fake.answer(":SC11/29/26#", "1");
+    alpacacore::vendor::onstep::TimeInfo time;
+    time.year = 2026;
+    time.month = 11;
+    time.day = 29;
+    for (const auto& [offset, command] :
+         std::vector<std::pair<double, std::string>>{{5.75, ":SG+5:45#"}, {-3.5, ":SG-3:30#"}, {2.2, ":SG+2#"}}) {
+        CAPTURE(offset);
+        fake.answer(command, "1");
+        time.utc_offset_hours = offset;
+        CHECK_NOTHROW(wrapper.set_time(time));
+        CHECK(fake.got(command));
+    }
+}
+
+TEST_CASE("OnStep protocol wrapper - replies the wrapper does not take as an answer read as none",
+          "[onstep][network][wrapper]") {
+    WireFake fake;
+    REQUIRE(fake.server.ok());
+    OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(fake.info()));
+    DisconnectOnExit disconnect{wrapper};
+    // The base slew rate needs both readings above 0.
+    fake.answer(":GX93#", "100.000#");
+    fake.answer(":GXE4#", "0#");
+    CHECK_FALSE(wrapper.get_base_slew_degrees_per_second().has_value());
+    fake.answer(":GXE4#", "10000#");
+    CHECK(wrapper.get_base_slew_degrees_per_second() == Catch::Approx(1.0));
+    // Temperature compensation: a bare 1 or 0, nothing else.
+    fake.answer(":F1c#", "1");
+    CHECK(wrapper.focuser_temp_comp(1) == true);
+    fake.answer(":F1c#", "x");
+    CHECK_FALSE(wrapper.focuser_temp_comp(1).has_value());
+    // The rotator: a status flag set it does not know, an angle too short or without its digits.
+    fake.answer(":rT#", "SX3#");
+    CHECK_FALSE(wrapper.rotator_status().has_value());
+    fake.answer(":rG#", "+1*#");
+    CHECK_FALSE(wrapper.rotator_angle().has_value());
+    fake.answer(":rG#", "+**:*#");
+    CHECK_FALSE(wrapper.rotator_angle().has_value());
+    // The auxiliary features: a bitmap with a character that is not 0 or 1, a slot with no purpose.
+    fake.answer(":GXY0#", "0120#");
+    CHECK_FALSE(wrapper.aux_feature_slots().has_value());
+    fake.answer(":GXY1#", "Camera#");
+    CHECK_FALSE(wrapper.aux_feature(1).has_value());
+    fake.answer(":GXY1#", "Camera,100#");
+    CHECK_FALSE(wrapper.aux_feature(1).has_value());
+    fake.answer(":GXY1#", "Camera,1#");
+    CHECK(wrapper.aux_feature(1).has_value());
+}
+
+TEST_CASE("OnStep protocol wrapper - a second connect of a connected link is refused", "[onstep][network][wrapper]") {
+    WireFake fake;
+    REQUIRE(fake.server.ok());
+    OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(fake.info()));
+    DisconnectOnExit disconnect{wrapper};
+    try {
+        (void)wrapper.connect(fake.info());
+        FAIL("no throw");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(std::string(e.what()) == "This OnStep link is already connected");
+    }
+    CHECK(wrapper.link_alive());
+}
+
+// A link set to a response timeout of 0 or less waits the 5 s default for a reply (ConnectionInfo), not 0: a command
+// the controller does not answer fails no sooner than that. A lower bound only, so a slow runner cannot fail it.
+TEST_CASE("OnStep protocol wrapper - a response timeout of 0 waits the default for a reply",
+          "[onstep][network][wrapper]") {
+    WireFake fake;
+    REQUIRE(fake.server.ok());
+    fake.answer(":GVC#", "");  // no reply at all, as a firmware without :GVC#
+    OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(fake.info(0)));
+    DisconnectOnExit disconnect{wrapper};
+    const auto t = thrown_by([&] { (void)wrapper.get_product_description(); });
+    CHECK(t.took >= std::chrono::milliseconds(4900));
+}
+
+// A send that cannot go out on a link that is still there (a controller that stopped reading) fails the command as a
+// DriverException and keeps the link; one whose connection the controller reset meanwhile loses the link.
+TEST_CASE("OnStep network - a send that times out fails the command, one the controller reset loses the link",
+          "[onstep][network][wrapper]") {
+    SECTION("a timed-out send keeps the link") {
+        DeafListener deaf;
+        REQUIRE(deaf.port() > 0);
+        OnStepProtocolWrapper wrapper;
+        REQUIRE(wrapper.connect(network_info(deaf.port())));
+        DisconnectOnExit disconnect{wrapper};
+        deaf.wait_accepted();
+        auto t = thrown_by([&] { (void)wrapper.send_command(oversized_command()); });
+        CHECK(t.message == "Failed to send command to mount");
+        CHECK(t.code == alpacacore::AlpacaError::DriverException);
+        CHECK(wrapper.link_alive());
+        t = thrown_by([&] { wrapper.send_command_blind(oversized_command()); });  // a blind command, the same
+        CHECK(t.message == "Failed to send command to mount");
+        CHECK(wrapper.link_alive());
+    }
+    SECTION("a send the controller reset loses the link") {
+        DeafListener deaf;
+        REQUIRE(deaf.port() > 0);
+        OnStepProtocolWrapper wrapper;
+        REQUIRE(wrapper.connect(network_info(deaf.port())));
+        DisconnectOnExit disconnect{wrapper};
+        deaf.wait_accepted();
+        OneShotHook hook(LinkLossHookPoint::WriteFailed, [&] { deaf.reset(); });
+        const auto t = thrown_by([&] { (void)wrapper.send_command(oversized_command()); });
+        CHECK(t.code == alpacacore::AlpacaError::NotConnected);
+        CHECK(t.message.find("closed the connection") != std::string::npos);
+        CHECK_FALSE(wrapper.link_alive());
+    }
+}
+
+// The configured baud rate reaches the line; one the wrapper does not know opens at 9600.
+TEST_CASE("OnStep protocol wrapper - each supported baud rate reaches the line", "[onstep][serial][wrapper]") {
+    FakeOnStepSerialMount mount;
+    PortLink link(mount.slave_path());
+    for (const auto& [baud, speed] : std::vector<std::pair<int, speed_t>>{
+             {19200, B19200}, {38400, B38400}, {57600, B57600}, {115200, B115200}, {230400, B230400}, {4800, B9600}}) {
+        CAPTURE(baud);
+        ConnectionInfo info = serial_info(link);
+        info.baud_rate = baud;
+        OnStepProtocolWrapper wrapper;
+        REQUIRE(wrapper.connect(info));
+        CHECK(mount.output_speed() == speed);
+        CHECK(wrapper.get_product_name() == "On-Step");
+        wrapper.disconnect();
+    }
+}
+
+TEST_CASE("OnStep protocol wrapper - a device joining the open link at another baud rate is warned",
+          "[onstep][serial][wrapper]") {
+    FakeOnStepSerialMount mount;
+    PortLink link(mount.slave_path());
+    LogCapture warns;
+    const auto first = OnStepProtocolWrapper::acquire(serial_info(link));
+    REQUIRE(first);
+    ConnectionInfo faster = serial_info(link);
+    faster.baud_rate = 19200;
+    const auto joined = OnStepProtocolWrapper::acquire(faster);
+    CHECK(joined == first);
+    CHECK(warns.saw("Joining the open link on " + link.path.string() + " at its 9600 baud, not the 19200"));
+}
+
+// A serial write that times out on a pty nobody reads is a failed command; if the adapter's node went meanwhile, the
+// link is lost (the node check behind every failed write).
+TEST_CASE("OnStep link loss - a write that fails after the adapter's node went loses the link",
+          "[onstep][serial][connected]") {
+    alpacacore::test::PtyPair pty("OnStep #2885 deaf pty");
+    PortLink link(pty.slave_path());
+    OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(serial_info(link)));
+    DisconnectOnExit disconnect{wrapper};
+    // The write has timed out (nobody reads the pty); closing the master now removes the slave's node, with no
+    // error on any call the wrapper has made.
+    OneShotHook hook(LinkLossHookPoint::WriteFailed, [&] { pty.sever(); });
+    const auto t = thrown_by([&] { (void)wrapper.send_command(oversized_command()); });
+    CHECK(t.code == alpacacore::AlpacaError::NotConnected);
+    CHECK(t.message.find("the adapter was removed") != std::string::npos);
+    CHECK_FALSE(wrapper.link_alive());
+}
+
+// A serial read that ends on silence checks the adapter's node, as a failed write does: a node gone with no error on
+// the read itself loses the link.
+TEST_CASE("OnStep link loss - a read that times out after the adapter's node went loses the link",
+          "[onstep][serial][connected]") {
+    alpacacore::test::PtyPair pty("OnStep #2885 silent pty");
+    PortLink link(pty.slave_path());
+    OnStepProtocolWrapper wrapper;
+    ConnectionInfo info = serial_info(link);
+    info.response_timeout_ms = 50;
+    REQUIRE(wrapper.connect(info));
+    DisconnectOnExit disconnect{wrapper};
+    // Nobody answers, so the reply's read times out; closing the master now removes the slave's node, after the read
+    // returned and with no error on it.
+    OneShotHook hook(LinkLossHookPoint::ReadEndedQuiet, [&] { pty.sever(); });
+    const auto t = thrown_by([&] { (void)wrapper.send_command(":GVP#"); });
+    CHECK(t.code == alpacacore::AlpacaError::NotConnected);
+    CHECK(t.message.find("the adapter was removed") != std::string::npos);
+    CHECK_FALSE(wrapper.link_alive());
+}
+
+// A loss link_alive() found while an exchange held the port leaves the port open (it closes it once nothing holds
+// it); acquire() on that key then closes the lost link before it opens a fresh one (decision 0009 rule 5).
+TEST_CASE("OnStep link loss - acquire closes a lost link an exchange kept open before it opens a fresh one",
+          "[onstep][serial][connected]") {
+    FakeOnStepSerialMount mount;
+    FakeOnStepSerialMount other;
+    PortLink link(mount.slave_path());
+    ConnectionInfo info = serial_info(link);
+    info.response_timeout_ms = 5000;
+    const auto lost = OnStepProtocolWrapper::acquire(info);
+    REQUIRE(lost);
+
+    // An exchange that holds the port until the case lets the reply go.
+    alpacacore::test::Latch reply_may_go;
+    mount.run_once_on(":GVN#", [&] { reply_may_go.block(); });
+    std::atomic<bool> exchange_done{false};
+    std::thread exchange([&] {
+        try {
+            (void)lost->get_version_number();
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the case checks the links, not this
+        }
+        exchange_done.store(true);
+    });
+    JoinOnExit join{exchange};
+    REQUIRE(reply_may_go.wait_entered());
+
+    // The adapter re-enumerates and comes back: link_alive() records the loss but cannot close the port.
+    link.repoint(other.slave_path());
+    CHECK_FALSE(lost->link_alive());
+    link.repoint(mount.slave_path());
+
+    // The exchange ends while acquire() holds the lost link, before it closes it.
+    OneShotHook hook(LinkLossHookPoint::AcquireFoundLost, [&] {
+        reply_may_go.release();
+        CHECK(alpacacore::test::wait_until([&] { return exchange_done.load(); }));
+    });
+    const auto fresh = OnStepProtocolWrapper::acquire(info);
+    REQUIRE(fresh);
+    CHECK(fresh != lost);
+    CHECK(fresh->link_alive());
+    CHECK_FALSE(lost->link_alive());
+}
+
+// ── The serial auto-detect scan (#2885), over the scan seam: a temporary /dev, /dev/serial/by-id and sysfs tty tree
+// whose nodes link to pseudo-terminals, with no boot wait. ─────────────────────────────────────────────────────
+
+namespace {
+
+class ScanTree {
+public:
+    ScanTree() {
+        static std::atomic<int> counter{0};
+        root_ = std::filesystem::temp_directory_path() /
+                ("alpacacore-onstep-scan-" + std::to_string(::getpid()) + "-" + std::to_string(counter++));
+        std::filesystem::remove_all(root_);
+        std::filesystem::create_directories(root_ / "by-id");
+        std::filesystem::create_directories(root_ / "dev");
+        std::filesystem::create_directories(root_ / "sys" / "class" / "tty");
+        SerialScanForTesting scan;
+        scan.by_id_dir = (root_ / "by-id").string();
+        scan.dev_dir = (root_ / "dev").string();
+        scan.tty_class_dir = (root_ / "sys" / "class" / "tty").string();
+        scan.boot_wait = std::chrono::milliseconds(0);
+        scan.retry_wait = std::chrono::milliseconds(0);
+        alpacacore::vendor::onstep::detail::set_serial_scan_for_testing(scan);
+    }
+    ~ScanTree() {
+        alpacacore::vendor::onstep::detail::set_serial_scan_for_testing(std::nullopt);
+        std::error_code ec;
+        std::filesystem::remove_all(root_, ec);
+    }
+    ScanTree(const ScanTree&) = delete;
+    ScanTree& operator=(const ScanTree&) = delete;
+
+    void by_id(const std::string& name, const std::string& target) {
+        std::filesystem::create_symlink(target, root_ / "by-id" / name);
+    }
+    void dev(const std::string& name, const std::string& target) {
+        std::filesystem::create_symlink(target, root_ / "dev" / name);
+    }
+    // The sysfs layout of a USB-serial adapter for the node `target` resolves to (its filename): the tty class entry's
+    // device link to the port directory under the USB interface, and the USB device two levels up with its descriptor.
+    void usb_descriptor(const std::string& target, const std::string& vendor_id, const std::string& product) {
+        const std::string node = std::filesystem::path(target).filename().string();
+        const auto usb_device = root_ / "sys" / "devices" / "usb1" / ("1-" + node);
+        const auto port_dir = usb_device / ("1-" + node + ":1.0") / node;
+        std::filesystem::create_directories(port_dir);
+        std::ofstream(usb_device / "idVendor") << vendor_id << "\n";
+        std::ofstream(usb_device / "product") << product << "\n";
+        const auto class_dir = root_ / "sys" / "class" / "tty" / node;
+        std::filesystem::create_directories(class_dir);
+        std::filesystem::create_directory_symlink(port_dir, class_dir / "device");
+    }
+    std::string missing() const { return (root_ / "gone").string(); }
+
+private:
+    std::filesystem::path root_;
+};
+
+bool has_port(const std::vector<alpacacore::vendor::onstep::OnStepPortInfo>& ports, const std::string& path,
+              const std::string& version) {
+    return std::any_of(ports.begin(), ports.end(),
+                       [&](const auto& p) { return p.port_path == path && p.version_string == version; });
+}
+
+}  // namespace
+
+// Which candidates the scan probes, which it skips and which it lists without a probe, in scan order: the by-id
+// names first, then the raw /dev nodes the by-id pass did not reach.
+TEST_CASE("OnStep auto-detect - the scan probes each candidate once and lists the OnStep controllers",
+          "[onstep][serial][autodetect]") {
+    ScanTree tree;
+    FakeOnStepSerialMount onstep_by_id;
+    FakeOnStepSerialMount lx200;
+    lx200.set_reply(":GVP#", "LX200#");  // answers, but not as an OnStep
+    alpacacore::test::PtyPair held_by_other_pty("OnStep #2885 held by another device");
+    FakeOnStepSerialMount held_by_sibling;
+    FakeOnStepSerialMount onstep_raw;
+    alpacacore::test::PtyPair no_descriptor_pty("OnStep #2885 raw node with no USB descriptor");
+
+    // A port another kind of connected device holds, and one a connected OnStep link holds.
+    std::string error;
+    alpacacore::util::SerialLink other = alpacacore::util::SerialLink::open(
+        held_by_other_pty.slave_path(), alpacacore::util::SerialClaimKind::Link, "Gemini focuser",
+        [](struct termios&) {}, &error);
+    REQUIRE(other);
+    OnStepProtocolWrapper sibling;
+    ConnectionInfo sibling_info;
+    sibling_info.type = ConnectionType::Serial;
+    sibling_info.port_path = held_by_sibling.slave_path();
+    REQUIRE(sibling.connect(sibling_info));
+    DisconnectOnExit sibling_disconnect{sibling};
+
+    tree.by_id("usb-1a86_USB_Serial-if00-port0", onstep_by_id.slave_path());
+    tree.by_id("usb-FTDI_FT232R_USB_UART-if00-port0", lx200.slave_path());
+    tree.by_id("usb-Silicon_Labs_CP2102-if00-port0", held_by_other_pty.slave_path());
+    tree.by_id("usb-Arduino__www.arduino.cc__Mega-if00", held_by_sibling.slave_path());
+    tree.by_id("usb-Prolific_PL2303-if00-port0", tree.missing());  // unplugged after the listing
+    tree.by_id("usb-1a86_CH340_not_a_tty-if00", "/dev/null");      // opens, but is no serial port
+    tree.by_id("usb-Garmin_GPS_18x-if00", "/dev/null");            // not a candidate name
+    tree.dev("ttyUSB0", onstep_by_id.slave_path());                // the by-id pass probed it
+    tree.usb_descriptor(onstep_by_id.slave_path(), "1a86", "USB Serial");
+    tree.dev("ttyACM0", onstep_raw.slave_path());
+    tree.usb_descriptor(onstep_raw.slave_path(), "1a86", "USB Serial");
+    tree.dev("ttyUSB1", no_descriptor_pty.slave_path());  // no USB descriptor: never opened
+    tree.dev("ttyUSB9", tree.missing());
+    tree.dev("console", onstep_raw.slave_path());  // not a ttyUSB or ttyACM name
+
+    const auto ports = alpacacore::vendor::onstep::enumerate_onstep_ports();
+    CHECK(ports.size() == 3);
+    CHECK(has_port(ports, onstep_by_id.slave_path(), "10.23a"));
+    CHECK(has_port(ports, held_by_sibling.slave_path(), ""));  // listed in its place, not probed
+    REQUIRE_FALSE(ports.empty());
+    CHECK(ports.back().port_path == onstep_raw.slave_path());
+    CHECK(ports.back().version_string == "10.23a");
+    CHECK(lx200.received(":GVP#"));
+    CHECK_FALSE(lx200.received(":GVN#"));
+    CHECK(onstep_by_id.commands().size() == 2);  // :GVP# and :GVN#, once: the raw pass skipped the node
+    CHECK(held_by_sibling.commands().empty());
+}
+
+// A controller unplugged at the probe's first :GVP#: that read sees the hangup and the retry's write fails, so the
+// probe gives up on the port with no identity.
+TEST_CASE("OnStep auto-detect - a port unplugged during its probe is not listed", "[onstep][serial][autodetect]") {
+    ScanTree tree;
+    FakeOnStepSerialMount mount;
+    mount.sever_on(":GVP#");
+    tree.by_id("usb-1a86_USB_Serial-if00-port0", mount.slave_path());
+    const auto ports = alpacacore::vendor::onstep::enumerate_onstep_ports();
+    CHECK(ports.empty());
+    CHECK(mount.commands().size() == 1);  // the first :GVP#; the retry's never reached the fake
+}
+
+TEST_CASE("OnStep auto-detect - the mount index picks a found port, and a scan that finds none refuses",
+          "[onstep][serial][autodetect]") {
+    ScanTree tree;
+    try {
+        (void)alpacacore::vendor::onstep::resolve_onstep_serial_auto(0);
+        FAIL("no throw");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(std::string(e.what()) == "No OnStep mount found on any serial port.");
+    }
+    FakeOnStepSerialMount mount;
+    tree.by_id("usb-1a86_USB_Serial-if00-port0", mount.slave_path());
+    const ConnectionInfo found = alpacacore::vendor::onstep::resolve_onstep_serial_auto(0);
+    CHECK(found.type == ConnectionType::Serial);
+    CHECK(found.port_path == mount.slave_path());
+    const auto probes = mount.commands().size();
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope_auto(0, 1);
+    CHECK(mount.commands().size() == probes);
+    try {
+        driver->set_connected(true);
+        FAIL("The second mount is absent");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(std::string(e.what()) == "Mount index 1 out of range (found 1 mount(s))");
+    }
+    CHECK(mount.commands().size() > probes);
+    CHECK_FALSE(driver->get_connected());
 }

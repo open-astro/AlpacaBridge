@@ -95,6 +95,17 @@ public:
         after_wake_ = std::move(stored);
     }
 
+    /// Test-only hook, null by default: called at the start of each
+    /// sleep_for(), on the sleeping thread, before the fake's mutex is taken.
+    /// The SkyWatcher cases on a lock refused after a stop-wait (#2889) fill
+    /// that thread's lock table from it. The same lifetime rule as
+    /// set_before_block(): clear it once no thread can still be sleeping.
+    void set_before_sleep(std::function<void()> hook) {
+        auto stored = hook ? std::make_shared<const std::function<void()>>(std::move(hook)) : nullptr;
+        std::lock_guard<std::mutex> guard(mutex_);
+        before_sleep_ = std::move(stored);
+    }
+
     /// The virtual time. Each call is counted (now_calls()) under the same
     /// lock that reads the time, so a call counted after an advance() has
     /// returned saw the advanced time.
@@ -204,6 +215,14 @@ public:
     /// Blocks until the virtual time reaches now() + duration, on the fake's
     /// own mutex and condition variable. It counts as a waiter.
     void sleep_for(std::chrono::nanoseconds duration) override {
+        std::shared_ptr<const std::function<void()>> before_sleep;
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            before_sleep = before_sleep_;
+        }
+        if (before_sleep) {
+            (*before_sleep)();
+        }
         std::unique_lock<std::mutex> guard(mutex_);
         if (duration <= std::chrono::nanoseconds::zero()) {
             return;
@@ -325,6 +344,18 @@ public:
         });
     }
 
+    /// Blocks the test thread until a thread outside `others` has a wait registered on this clock, or until
+    /// `real_timeout` of real time passes; returns whether one did. `others` is the threads that were parked before
+    /// the operation started (waiter_threads()), such as a driver's status poll, so a stepping loop advances only
+    /// while the operation's own thread waits, whichever thread runs it.
+    bool wait_for_waiter_other_than(const std::set<std::thread::id>& others, std::chrono::milliseconds real_timeout) {
+        std::unique_lock<std::mutex> guard(mutex_);
+        return count_cv_.wait_for(guard, real_timeout, [this, &others] {
+            return std::any_of(waiters_.begin(), waiters_.end(),
+                               [&others](const auto& waiter) { return others.count(waiter.second.thread) == 0; });
+        });
+    }
+
     /// The number of waiters (wait_for and sleep_for) registered now.
     std::size_t waiter_count() const {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -431,8 +462,30 @@ private:
     std::uint64_t next_id_ = 0;
     std::map<std::uint64_t, Entry> waiters_;
     std::shared_ptr<WokenTracker> tracker_ = std::make_shared<WokenTracker>();
-    std::shared_ptr<const BeforeBlock> before_block_;  // guarded by mutex_
-    std::shared_ptr<const AfterWake> after_wake_;      // guarded by mutex_
+    std::shared_ptr<const BeforeBlock> before_block_;            // guarded by mutex_
+    std::shared_ptr<const std::function<void()>> before_sleep_;  // guarded by mutex_
+    std::shared_ptr<const AfterWake> after_wake_;                // guarded by mutex_
+};
+
+// Run a hook on the test thread after sampling time. A hook can remove itself or call the driver
+// again. Other threads delegate directly to the fake so its poll can run while the hook is armed.
+struct TaskClockWithReadHook final : alpacacore::util::TaskClock {
+    const std::thread::id owner{std::this_thread::get_id()};
+    FakeTaskClock inner;
+    std::function<void()> on_now;
+    clock::time_point now() const override {
+        const auto t = inner.now();
+        if (std::this_thread::get_id() == owner) {
+            const auto hook = on_now;
+            if (hook) hook();
+        }
+        return t;
+    }
+    bool wait_for(std::unique_lock<std::mutex>& l, std::condition_variable& cv, std::chrono::nanoseconds t,
+                  const std::function<bool()>& p) override {
+        return inner.wait_for(l, cv, t, p);
+    }
+    void sleep_for(std::chrono::nanoseconds d) override { inner.sleep_for(d); }
 };
 
 }  // namespace alpacacore::test

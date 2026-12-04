@@ -25,9 +25,13 @@
 
 #include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_focuser_driver.h>
+#include <alpacacore/vendor/ioptron/ioptron_ieaf_protocol_wrapper.h>
+#include <alpacacore/vendor/ioptron/ioptron_iefw_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_focuser_driver.h>
+#include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_rotator_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_iguider_camera_driver.h>
+#include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #ifdef ALPACACORE_IOPTRON_POWERBOX
 #include <alpacacore/vendor/ioptron/ioptron_switch_driver.h>
@@ -66,7 +70,7 @@ std::unique_ptr<AlpacaDriver> create_telescope(const DeviceConfig& config, int d
         if (type == "network") {
             info.type = vendor::ioptron::ConnectionType::Network;
             info.host = config.get(kIoptronHost);
-            info.tcp_port = static_cast<int>(config.get(kIoptronTcpPort));
+            info.tcp_port = network_port_or_zero(config.get(kIoptronTcpPort));
         } else {
             info.type = vendor::ioptron::ConnectionType::Serial;
             info.port_path = config.get(kIoptronPortPath);
@@ -83,9 +87,12 @@ std::unique_ptr<AlpacaDriver> create_telescope(const DeviceConfig& config, int d
     if (const double focal = config.get(kIoptronFocalLength); focal > 0.0) {
         telescope->set_focal_length(focal);
     }
+    telescope->set_allow_raw_motion_commands(config.get(kIoptronAllowRawMotionCommands));
+    vendor::ioptron::set_accept_low_altitude_limit(*telescope, config.get(kIoptronAcceptLowAltitudeLimit));
     if (elevation) {
         telescope->set_site_elevation(*elevation);
     }
+    apply_motion_limit_settings(*telescope, config);  // #2642
     return telescope;
 }
 
@@ -215,6 +222,15 @@ void register_ioptron_factory(DeviceCatalog& catalog) {
         ifr.create = entry.create;
         catalog.add(std::move(ifr));
     }
+
+    // The attacheddevices listing (#2312): each serial device's USB identity is the
+    // token list its raw-node scan filter matches, read from the wrapper.
+    namespace io = vendor::ioptron;
+    catalog.add_usb_serial_identity({{"ioptron", DeviceType::Telescope}, io::ioptron_mount_usb_tokens(), {}});
+    catalog.add_usb_serial_identity({{"ioptron", DeviceType::Focuser}, io::ieaf_usb_tokens(), {}});
+    catalog.add_usb_serial_identity({{"ioptron", DeviceType::FilterWheel}, io::iefw_usb_tokens(), {}});
+    catalog.add_usb_serial_identity({{"ifr", DeviceType::Focuser}, io::ifr_usb_tokens(), {}});
+    catalog.add_usb_serial_identity({{"ifr", DeviceType::Rotator}, io::ifr_usb_tokens(), {}});
 }
 
 }  // namespace alpacacore::catalog

@@ -13,7 +13,7 @@ Test results are organized by vendor/driver:
 - Each subdirectory contains ConformU test output files for a specific driver
 - Files are named `Linux-arm64.txt` (or `Linux-arm64-<transport>.txt` for drivers tested over multiple connection types, e.g. USB vs Wi-Fi). Sky-Watcher reports, which two drivers share, put the driver first: `Linux-arm64-<synscan|direct>[-<transport>].txt`; SUPPORTED-DRIVERS.md lists them under `### Sky-Watcher (SynScan hand controller)` and `### Sky-Watcher (EQMOD direct)`
 - AlpacaBridge is arm64-only; amd64/x64 ConformU reports are no longer produced or retained
-- A report against a test double belongs under a `Fake` folder (`Sky-Watcher/Fake/Fake-Linux-arm64.txt`) and its first line starts `FAKE REPORT:`; `scripts/check_conformu_reports.py` requires both. The `ConformU fake Sky-Watcher` workflow (`.github/workflows/conformu-fake.yml`, `scripts/run_fake_conformu.sh`; it runs on PRs that touch its `paths:`, nightly and on demand) makes it as a CI artifact, and a copy is committed there. It is never hardware validation
+- A report against a test double belongs under a `Fake` folder and its first line starts `FAKE REPORT:`; `scripts/check_conformu_reports.py` requires both. The `ConformU fake Sky-Watcher` workflow (`.github/workflows/conformu-fake.yml`, `scripts/run_fake_conformu.sh`; it runs on PRs that touch its `paths:`, nightly and on demand) makes one per `run` row of `scripts/conformu_fake_runs.tsv` (one matrix job per row) as a CI artifact, and a copy is committed at the row's report path: `<Vendor>/Fake/Fake-<deviceType>-<fakeStem>-Linux-arm64.txt`, except the first one, `Sky-Watcher/Fake/Fake-Linux-arm64.txt`. It is never hardware validation
 
 ## Current Test Results
 
@@ -21,18 +21,19 @@ One folder per vendor, one subfolder per tested model. See [SUPPORTED-DRIVERS.md
 
 - **Altair** - ALTAIR178M3, ALTAIR662M2 cameras (ToupTek OEM, served by the ToupTek camera driver over the Altair SDK)
 - **Astroasis** - Oasis Focuser
-- **Celestron** - Focus Motor 94155-A for SCT and EdgeHD (focuser, its own USB port; ConformU run from a Windows x64 client against AlpacaBridge on arm64); CGX-L telescope (NexStar hand controller); CGX telescope (direct USB AUX, northern firmware 7.17.25; site and latitude-derived Sync coordinates privacy-rounded with residuals preserved)
+- **Celestron** - Focus Motor 94155-A for SCT and EdgeHD (focuser, its own USB port; ConformU run from a Windows x64 client against AlpacaBridge on arm64); CGX-L telescope (NexStar hand controller); CGX telescope (direct USB AUX, northern firmware 7.17.25; site and latitude-derived Sync coordinates privacy-rounded with residuals preserved); Smart DewHeater Controller 2x (Switch, USB)
 - **Gemini** - Astro Flat Panel Cover Lite, Astro Automatic FlatPanel v2, Motorized Flat Panel V3 (CoverCalibrator); Astro Focuser Pro (Focuser); Power & Data Hubs Advanced 3 (Switch)
 - **GPhoto** - Nikon D5300, D3200, D3300 and Canon EOS 4000D, 70D, 250D, 600D cameras (libgphoto2, USB)
 - **iOptron** - HEM27, HAE43, HAE29C, HAE16 telescopes; iCAM178M, iCAM462C, iCAM464C cameras; iEFW-15, iEFW-18 filter wheels; iEAF, iAFS2 focusers; iMate PowerBox switch
 - **OnStep** - TeSeek HM-17 telescope
 - **Player One** - Ceres 462M, Uranus-C PRO, Mars-C II cameras; PW8 filter wheel; Uranus-C PRO thermal switch
 - **QHY** - QHY268C, miniCam8M cameras; miniCam8M CFW filter wheel
+- **Remote Alpaca** - no hardware report. A fake report for the ObservingConditions proxied device over a scripted upstream (`Remote Alpaca/Fake/`), and reports of proxied devices run against the ASCOM Alpaca Simulators (OmniSim) through this server (`Remote Alpaca/OmniSim/OmniSim-<deviceType>-Linux-arm64.txt`); a simulator is not hardware
 - **Sky-Watcher** - two drivers share `Sky-Watcher/`. Direct motor controller (EQMOD): Wave 100i telescope (USB and Wi-Fi reports); EQM-35 Pro telescope (built-in USB; site coordinates rounded to whole degrees). SynScan V3/V4 hand controller (serial): HEQ5 PRO and EQM-35 Pro telescopes; site coordinates rounded to whole degrees
 - **SVBONY** - SV905C2 camera; SC715C camera (rebadged ToupTek G3M715C, served by the ToupTek driver); SC571CC camera (rebadged ToupTek ATR2600C, served by the ToupTek driver)
 - **ToupTek** - GPCMOS01200KPF, GPCMOS02000KPA, ATR2600M, GPM662M, ATR585M, G3M678C cameras (also G3M715C and ATR2600C, whose reports are filed under `SVBONY/SC715C/` and `SVBONY/SC571CC/` after the badges they were validated under); AFW-M filter wheel; AAF focuser; ATR2600M and ATR585M thermal switches; StellaVita PowerBox switch
 - **WandererAstro** - WandererCover V4 (CoverCalibrator); SFW36S filter wheel; WandererRotator Mini V2 (Rotator); WandererBox Pro V3 (Switch)
-- **WeeWX** - HTTP JSON ObservingConditions source
+- **WeeWX** - HTTP JSON ObservingConditions source; fake report under `WeeWX/Fake/` (a scripted feed)
 - **ZWO** - ASI120MM Mini, ASI174MM Mini, ASI178MC, ASI290MM Mini, ASI294MC Pro, ASI462MM, ASI533MC Pro, ASI585MC Pro, ASI662MC, ASI2600MC Pro, ASI2600MM Pro, ASI6200MM Pro cameras; EFW filter wheel; EAF, EAFN focusers; CAA rotator; Dew Heater, ASIAIR Pro, ASIAIR Plus (Pi CM4 and RK3568) switches; AM3, AM5N telescopes
 
 ## Notes

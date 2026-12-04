@@ -47,8 +47,10 @@ std::unique_ptr<FocuserDriver> create_ieaf_focuser_deferred(int device_number,
                                                             const std::string& model = "ieaf",
                                                             util::TaskClock& clock = util::default_task_clock());
 
-/// The serial scan behind create_ieaf_focuser_by_index(); throws when nothing answers.
-IeafConnectionConfig resolve_ieaf_focuser_by_index(int focuser_index, const std::string& model);
+/// The serial scan behind create_ieaf_focuser_by_index(); throws when nothing answers. @p roots is where the scan
+/// looks (enumerate_ieaf_ports()); tests point it at a fake tree.
+IeafConnectionConfig resolve_ieaf_focuser_by_index(int focuser_index, const std::string& model,
+                                                   const catalog::AttachedDeviceRoots& roots = {});
 
 /**
  * @brief Create an iOptron iEAF / iAFS2/3 focuser driver by auto-detecting the serial port.

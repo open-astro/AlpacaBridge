@@ -80,10 +80,13 @@ TEST_CASE("WandererAstro Box Switch Driver - Unsupported actions", "[wandererast
     CHECK(driver->get_supported_actions().empty());
     CHECK_FALSE(driver->can_action("anything"));
 
-    CHECK_THROWS_AS(driver->action("test", ""), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_blind("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_bool("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_string("test", false), alpacacore::AlpacaException);
+    require_alpaca_error([&]() { (void)driver->action("test", ""); }, alpacacore::AlpacaError::ActionNotImplemented);
+    require_alpaca_error([&]() { driver->command_blind("test", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&]() { (void)driver->command_bool("test", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&]() { (void)driver->command_string("test", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
 }
 
 TEST_CASE("WandererAstro Box Switch Driver - Value range validation", "[wandererastro][switch][unit]") {
@@ -179,22 +182,12 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Defaults and disconnected state"
 
 #include "fake_serial_streamer.h"
 #include "fake_task_clock.h"
+#include "wandererastro_streamer_helpers.h"
 
 namespace {
 
-// Moves the fake clock by @p d, then waits (bounded, real time) for the
-// reader thread's next pass: its silence check is the one clock read a muted
-// or severed link makes per pass, taken under the lock the driver's getters
-// also take, so a getter called after this returns sees that pass's verdict.
-bool advance_one_pass(alpacacore::test::FakeTaskClock& clock, std::chrono::nanoseconds d) {
-    clock.advance(d);
-    return clock.wait_for_now_calls(clock.now_calls() + 1, std::chrono::milliseconds(2000));
-}
-
-// set_muted() can land just after the streamer committed one more frame to the
-// pty; give the reader time to take it at the current virtual time before the
-// clock moves, or it would restart the silence window.
-void drain_after_mute() { std::this_thread::sleep_for(std::chrono::milliseconds(200)); }
+using alpacacore::test::wanderer::advance_one_pass;
+using alpacacore::test::wanderer::drain_after_mute;
 
 template <typename Pred>
 bool wait_until_box(Pred pred, std::chrono::milliseconds limit) {
@@ -236,19 +229,23 @@ TEST_CASE("WandererAstro Box Switch Driver - Silent link faults reads, frames re
             return true;
         }
     };
-    drain_after_mute();
+    REQUIRE(drain_after_mute(box, clock));
     // Reads keep answering from cache through exactly 10 s of silence (the
     // limit is inclusive); one millisecond more latches the fault.
     REQUIRE(advance_one_pass(clock, std::chrono::seconds(10)));
     CHECK(driver->get_switch_value(14) == 13.1);
     REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(1)));
+    const auto sent_before = box.commands().size();
     CHECK(value_read_throws());
-    CHECK(driver->get_connected());  // the client decides whether to reconnect
+    CHECK(driver->get_connected());                 // the client decides whether to reconnect
     CHECK_FALSE(driver->get_link_fault().empty());  // surfaced to the management listing
     require_alpaca_error([&]() { (void)driver->get_switch_value(14); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { (void)driver->get_switch(7); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { driver->set_switch(7, false); }, alpacacore::AlpacaError::DriverException);
-    CHECK_FALSE(box.received("200"));  // nothing went on the wire while faulted
+    // Nothing went on the wire while faulted.
+    REQUIRE(box.wait_for_quiet(std::chrono::seconds(5)));  // the streamer has read whatever was written
+    CHECK_FALSE(box.received("200"));
+    CHECK(box.commands().size() == sent_before);
     // Static metadata does not depend on the box and keeps answering.
     CHECK(driver->get_can_write(7));
     CHECK_FALSE(driver->get_switch_name(14).empty());
@@ -262,21 +259,8 @@ TEST_CASE("WandererAstro Box Switch Driver - Silent link faults reads, frames re
     CHECK(driver->get_switch_value(14) == 13.1);
     CHECK(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
-
-    // A dead fd (EIO) is silence too, and the reason names the read error.
-    box.sever_link();
-    // Two passes: the second starts after the first counted one returned, so
-    // its reads hit the dead fd and the reason can name the read error.
-    REQUIRE(clock.wait_for_now_calls(clock.now_calls() + 2, std::chrono::milliseconds(4000)));
-    REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(10001)));
-    CHECK(value_read_throws());
-    try {
-        (void)driver->get_switch_value(14);
-        FAIL("Expected AlpacaException");
-    } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
-        CHECK(std::string(ex.what()).find("Input/output error") != std::string::npos);
-    }
+    // A dead fd is no longer silence: see "a cable pulled with the stream
+    // running loses the link at once" (decision 0009, issue #1988).
     CHECK_NOTHROW(driver->set_connected(false));
     CHECK_FALSE(driver->get_connected());
 }
@@ -368,7 +352,7 @@ TEST_CASE("WandererAstro Box Switch Driver - Disconnect returns after the port i
     // A silent link under a blocking-read retune: a VTIME-paced reader would
     // park in read() and never see its stop flag.
     box.set_muted(true);
-    drain_after_mute();
+    REQUIRE(box.wait_for_quiet(std::chrono::seconds(5)));
     alpacacore::test::wanderer::retune_to_blocking_read(box.keepalive_fd());
     std::this_thread::sleep_for(std::chrono::milliseconds(1200));
 
@@ -389,7 +373,7 @@ TEST_CASE("WandererAstro Box Switch Driver - Link fault restores retuned line se
     // Bytes keep arriving but no frame parses (the wrong baud's garbage), so no
     // read ever times out and tty_read()'s own restore never runs.
     box.set_frame("garbageA");
-    drain_after_mute();
+    REQUIRE(alpacacore::test::wanderer::wait_for_frames(box, 1));
     alpacacore::test::wanderer::set_line_speed(box.keepalive_fd(), B9600);
     std::this_thread::sleep_for(std::chrono::milliseconds(700));
     REQUIRE(alpacacore::test::wanderer::line_speed(box.keepalive_fd()) == B9600);
@@ -511,4 +495,649 @@ TEST_CASE("WandererAstro Box Switch Driver - another Box product is refused (#22
     auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path());
     CHECK_THROWS_AS(driver->set_connected(true), alpacacore::AlpacaException);
     CHECK_FALSE(driver->get_connected());
+}
+
+// ---------------------------------------------------------------------------
+// Decision 0009 (issue #1988): a hangup is a lost link at once, a silence fault
+// standing for util::kLinkStalenessBound is one too, the loss reason is the one
+// fault text until the next Connect or Disconnect, and only the client relinks.
+// ---------------------------------------------------------------------------
+
+#include <alpacacore/util/link_health.h>
+
+namespace {
+
+// kBoxFrame with another input voltage (12.4 V), so a reconnect shows which box answered.
+const char* const kReplugBoxFrame =
+    "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A12.40A1A1A1A1A1A1A0A0A0A1A1A120A\n";
+
+// Every operational member answers NotConnected over a lost link, before any
+// cache or fault check; MaxSwitch is static and keeps answering, and
+// DeviceState is the empty list.
+void require_box_lost(alpacacore::SwitchDriver& driver) {
+    CHECK_FALSE(driver.get_connected());
+    require_alpaca_error([&]() { (void)driver.get_switch_value(14); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { (void)driver.get_switch(7); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver.set_switch(7, true); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver.set_switch_value(10, 128.0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { (void)driver.get_can_write(7); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(driver.get_max_switch() == 24);
+    CHECK(driver.get_device_state().empty());
+}
+
+}  // namespace
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp reader_loop treating a
+// hangup errno as a plain read error for the silence latch (no end_link_from_reader call).
+TEST_CASE("WandererAstro Box Switch Driver - a cable pulled with the stream running loses the link at once (#1988)",
+          "[wandererastro][switch][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // never advanced: only the hangup can end the link
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(300));
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE(driver->get_switch_value(14) == 13.1);
+    const std::string port = box.slave_path();  // emptied by the cut
+
+    box.sever_link();
+    // Real time: the reader meets the hangup on its next read.
+    CHECK(wait_until_box([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    require_box_lost(*driver);
+    CHECK(driver->get_link_fault().find("Serial link lost") != std::string::npos);
+    CHECK(wait_until_box([&] { return !alpacacore::util::is_serial_port_in_use(port); },
+                         std::chrono::milliseconds(2000)));
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp get_connected returning
+// connected_.load() alone.
+TEST_CASE("WandererAstro Box Switch Driver - a command on a pulled cable fails NotConnected (#1988)",
+          "[wandererastro][switch][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // never advanced
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(300));
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    box.sever_link();
+    // The write meets the dead port, or the reader already has: either way
+    // the command is NotConnected, never DriverException.
+    require_alpaca_error([&]() { driver->set_switch(7, false); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(driver->get_link_fault().empty());
+    CHECK_NOTHROW(driver->set_connected(false));
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp check_link_silence never
+// asking link_.fault_stale(now), so the fault stands with Connected true.
+TEST_CASE("WandererAstro Box Switch Driver - a silence fault standing 30 s loses the link (#1988)",
+          "[wandererastro][switch][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(300));
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const std::string port = box.slave_path();
+
+    box.set_muted(true);
+    REQUIRE(drain_after_mute(box, clock));
+    REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    // Faulted, not lost: Connected stays true and reads refuse with DriverException.
+    CHECK(driver->get_connected());
+    require_alpaca_error([&]() { (void)driver->get_switch_value(14); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE(advance_one_pass(clock, alpacacore::util::kLinkStalenessBound - std::chrono::milliseconds(1)));
+    CHECK(driver->get_connected());
+    require_alpaca_error([&]() { (void)driver->get_switch_value(14); }, alpacacore::AlpacaError::DriverException);
+    CHECK(alpacacore::util::is_serial_port_in_use(port));
+
+    // The fault has now stood for the bound: the link is lost.
+    REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(1)));
+    CHECK(wait_until_box([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    require_box_lost(*driver);
+    CHECK(driver->get_link_fault().find("no status frame") != std::string::npos);
+    CHECK(wait_until_box([&] { return !alpacacore::util::is_serial_port_in_use(port); },
+                         std::chrono::milliseconds(2000)));
+    CHECK_NOTHROW(driver->set_connected(false));
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp disconnect not clearing
+// loss_reason_, so the reason outlives the Disconnect.
+TEST_CASE("WandererAstro Box Switch Driver - the loss reason stays until the next Disconnect or Connect (#1988)",
+          "[wandererastro][switch][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(300));
+    alpacacore::test::FakeSerialStreamer replugged(kReplugBoxFrame, std::chrono::milliseconds(300));
+    alpacacore::test::ReplugPort port(box);
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, port.path.string(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_link_fault().empty());
+
+    box.sever_link();
+    REQUIRE(wait_until_box([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    const std::string reason = driver->get_link_fault();
+    CHECK(reason.find("Serial link lost") != std::string::npos);
+    clock.advance(std::chrono::minutes(5));  // nothing ages the kept reason away
+    CHECK(driver->get_link_fault() == reason);
+
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp set_connected keeping the
+// idempotency check `connected == connected_.load()`, so a Connect over a lost link returns as already connected.
+TEST_CASE("WandererAstro Box Switch Driver - a Connect over a lost link reopens without a Disconnect (#1988)",
+          "[wandererastro][switch][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(300));
+    alpacacore::test::FakeSerialStreamer replugged(kReplugBoxFrame, std::chrono::milliseconds(300));
+    alpacacore::test::ReplugPort port(box);
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, port.path.string(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_switch_value(14) == 13.1);
+
+    box.sever_link();
+    REQUIRE(wait_until_box([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+
+    // No Disconnect: a Connect while the raw flag is still set must not be taken as already connected.
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_switch_value(14) == 12.4);  // the replugged box's frame, not the old cache
+    CHECK(driver->get_link_fault().empty());
+
+    // A Disconnect over a lost link completes and clears the reason.
+    const std::string replugged_port = replugged.slave_path();
+    replugged.sever_link();
+    REQUIRE(wait_until_box([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    CHECK_FALSE(driver->get_link_fault().empty());
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(replugged_port));
+}
+
+namespace {
+// Real time: what the case waits for is the reader thread meeting the dead fd.
+template <typename Pred>
+bool wait_for_2262(Pred pred, std::chrono::milliseconds limit) {
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return pred();
+}
+}  // namespace
+
+// Issue #2262: EBADF on the device's own fd is a lost link, as on every serial vendor (the shared util::SerialLink
+// verdict). Before #2262 the wrapper said "EBADF is not one": its reader counted the read as a silent one and
+// Connected kept reading true until the silence fault, then the staleness bound, caught up.
+TEST_CASE("WandererAstro Box Switch Driver - EBADF on the device's fd loses the link at once",
+          "[wandererastro][switch][unit][fake][link-lost][issue2262]") {
+    alpacacore::test::FakeTaskClock clock;  // never advanced: only the EBADF can end the link
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(300));
+    const std::string port = box.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, port, 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::make_fd_unusable(fd));  // the reader's read and a command's write both meet EBADF
+
+    CHECK(wait_for_2262([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    CHECK(driver->get_link_fault() == "Serial link lost (errno 9)");
+    CHECK(
+        wait_for_2262([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::milliseconds(2000)));
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(driver->get_link_fault().empty());  // decision 0009 rule 5: a Disconnect clears the reason
+}
+
+// ---------------------------------------------------------------------------
+// FakeSerialStreamer WandererBox mode (#2905): the opt-in box_outputs argument makes each output command the box
+// takes rewrite that output's frame field, so a switch write can be read back from the stream.
+// ---------------------------------------------------------------------------
+
+#include <fcntl.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+// A box-mode streamer: the frame follows the box's output commands.
+alpacacore::test::FakeSerialStreamer box_mode_streamer(const char* frame) {
+    return {frame, std::chrono::milliseconds(50), std::chrono::milliseconds(0), std::chrono::milliseconds(0), 0.0,
+            true};
+}
+
+// Writes each command, '\n'-terminated, on @p streamer's slave as the driver would, and waits until the fake has
+// recorded every one (a box-mode command is applied under the lock that records it).
+bool send_box_commands(const alpacacore::test::FakeSerialStreamer& streamer, const std::vector<std::string>& commands) {
+    const int fd = ::open(streamer.slave_path().c_str(), O_RDWR | O_NOCTTY);
+    if (fd < 0) return false;
+    termios tio{};
+    bool ok = ::tcgetattr(fd, &tio) == 0;
+    ::cfmakeraw(&tio);
+    ok = ok && ::tcsetattr(fd, TCSANOW, &tio) == 0;
+    for (const auto& command : commands) {
+        const std::string line = command + "\n";
+        ok = ok && ::write(fd, line.data(), line.size()) == static_cast<ssize_t>(line.size());
+    }
+    ::close(fd);
+    return ok && alpacacore::test::wait_until(
+                     [&] {
+                         return std::all_of(commands.begin(), commands.end(),
+                                            [&](const std::string& c) { return streamer.received(c); });
+                     },
+                     std::chrono::seconds(5));
+}
+
+}  // namespace
+
+// Falsified by: fake_serial_streamer.h apply_box_command writing a three-digit command to field family + 1.
+TEST_CASE("FakeSerialStreamer - box mode rewrites each output's frame field", "[wandererastro][switch][unit][fake]") {
+    auto box = box_mode_streamer(kBoxFrame);
+    REQUIRE(send_box_commands(
+        box, {"110", "120", "130", "140", "150", "100", "5010", "6128", "7255", "200", "210", "20095"}));
+    CHECK(
+        box.frame() ==
+        "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A0A0A0A0A0A0A10A128A255A0A0A95A\n");
+
+    REQUIRE(send_box_commands(box, {"111", "121", "131", "141", "151", "101", "5000", "201", "211", "20132"}));
+    CHECK(
+        box.frame() ==
+        "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A128A255A1A1A132A\n");
+}
+
+// Falsified by: fake_serial_streamer.h apply_box_command dropping the PWM value <= 255 check.
+TEST_CASE("FakeSerialStreamer - box mode ignores a value the box refuses", "[wandererastro][switch][unit][fake]") {
+    auto box = box_mode_streamer(kBoxFrame);
+    // PWM above 255, setpoints under 5.0 and over 13.2 V, a switch state of 2, unknown families and channels,
+    // a non-digit code; then one command the box takes, so every refused one has been read first.
+    REQUIRE(send_box_commands(box, {"5256", "20049", "20133", "102", "160", "220", "4100", "8100", "11x", "6077"}));
+    CHECK(box.frame() ==
+          "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A77A0A1A1A120A\n");
+}
+
+// Falsified by: fake_serial_streamer.h FakeSerialStreamer constructor defaulting box_outputs to true.
+TEST_CASE("FakeSerialStreamer - the fixed frame ignores a box command by default",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(50));
+    REQUIRE(send_box_commands(box, {"110", "5128", "20095"}));
+    CHECK(box.frame() == kBoxFrame);
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp:506 set_usb sending
+//   12 + group in place of 11 + group.
+TEST_CASE("WandererAstro Box Switch Driver - each output write comes back in the next frame",
+          "[wandererastro][switch][unit][fake]") {
+    auto box = box_mode_streamer(kBoxFrame);
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    // Every writable output (ids 2-13) to a value the fixed frame does not hold.
+    const std::vector<std::pair<int, double>> writes{{2, 0.0}, {3, 9.5}, {4, 10.0}, {5, 128.0}, {6, 255.0}, {7, 0.0},
+                                                     {8, 0.0}, {9, 0.0}, {10, 0.0}, {11, 0.0},  {12, 0.0},  {13, 0.0}};
+    for (const auto& [id, value] : writes) {
+        driver->set_switch_value(id, value);
+    }
+    REQUIRE(alpacacore::test::wait_until([&] { return box.received("150"); },
+                                         std::chrono::seconds(5)));  // the last write's command, USB2.0 4-6 off
+
+    // A reconnect drops the commanded values, so each read below is the box's streamed frame.
+    driver->set_connected(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    for (const auto& [id, value] : writes) {
+        INFO("switch " << id);
+        CHECK(driver->get_switch_value(id) == value);
+    }
+    CHECK(driver->get_switch_value(14) == 13.1);  // a sensor no write touches
+    driver->set_connected(false);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #2893: every line of the WandererBox wrapper and driver, through
+// fakes: the auto-detect scan over a fake /dev and sysfs tree, the frame
+// parser's resynchronisation, writes and reads that fail without losing the
+// port, and the loss and connect races held at a test seam.
+// ---------------------------------------------------------------------------
+
+#include <alpacacore/util/serial_io.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_box_protocol_wrapper.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <set>
+
+#include "deferred_connect_cases.h"
+
+namespace {
+
+namespace wanderer = alpacacore::vendor::wandererastro;
+using alpacacore::test::alpaca_error_message;
+using alpacacore::test::wait_until;
+
+// kBoxFrame from another box: firmware 20250501, input 12.0 V.
+const char* const kOtherBoxFrame =
+    "ZXWBProV3A20250501A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A12.00A1A1A1A1A1A1A0A0A0A1A1A120A\n";
+
+wanderer::BoxConnectionConfig box_config(const std::string& port, int timeout_s = 3) {
+    wanderer::BoxConnectionConfig config;
+    config.serial_port = port;
+    config.serial_timeout_s = timeout_s;
+    return config;
+}
+
+int box_fd(const std::string& port, const std::set<int>& before) {
+    return alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
+}
+
+}  // namespace
+
+// Falsified by: wandererastro_box_protocol_wrapper.cpp enumerate_wandererbox_ports() not adding a by-id port to
+// `probed`, so its raw node is probed again and the box is listed twice.
+TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips what it must not open",
+          "[wandererastro][switch][autodetect]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
+    alpacacore::test::FakeSerialStreamer by_id(kBoxFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer raw(kOtherBoxFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer unnamed(kBoxFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer ftdi(kBoxFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer cover("WandererCoverV4ProA20240301A10.0A270.0A10.0A12.5A0A0A0\n",
+                                               std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer other_held(kBoxFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer sibling(kBoxFrame, std::chrono::milliseconds(20));
+
+    tree.add_linked_port("ttyUSB0", by_id.slave_path(), "1a86", "", "USB Serial", "usb-1a86_USB_Serial-if00-port0");
+    const std::string not_a_tty = tree.add_port("ttyUSB2", "1a86", "", "USB Serial", "usb-1a86_CH340_file-if00");
+    tree.add_by_id_link("usb-1a86_USB_Serial_gone-if00", (tree.dev() / "ttyUSB_gone").string());
+    tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00", unnamed.slave_path());
+    tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB2.0-Serial");
+    tree.add_linked_port("ttyUSB3", ftdi.slave_path(), "0403", "FTDI", "FT232R USB UART");
+    tree.add_linked_port("ttyUSB4", cover.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB5", other_held.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB6", sibling.slave_path(), "1a86", "", "USB Serial");
+    auto claim = util::SerialPortClaim::acquire(other_held.slave_path(), util::SerialClaimKind::Link, "Other device");
+    REQUIRE(claim);
+    auto connected = wanderer::create_wandererastro_box_switch(1, sibling.slave_path());
+    connected->set_connected(true);
+    REQUIRE(connected->get_connected());
+
+    const auto found = wanderer::enumerate_wandererbox_ports();
+    REQUIRE(found.size() == 3);
+    CHECK(found[0].port_path == by_id.slave_path());
+    CHECK(found[0].device_id == "usb-1a86_USB_Serial-if00-port0");
+    CHECK(found[0].model == "ZXWBProV3");
+    CHECK(found[0].firmware_version == 20250410);
+    CHECK(found[1].port_path == raw.slave_path());
+    CHECK(found[1].device_id.empty());
+    CHECK(found[1].firmware_version == 20250501);
+    CHECK(found[2].port_path == sibling.slave_path());
+    CHECK(found[2].model.empty());
+    CHECK_FALSE(util::is_serial_port_in_use(not_a_tty));
+    CHECK(connected->get_connected());
+    connected->set_connected(false);
+}
+
+// Falsified by: wandererastro_box_switch_driver.cpp set_connected not assigning the auto-detected port to
+// effective.serial_port, so the connect refuses an empty portPath.
+TEST_CASE("WandererAstro Box Switch Driver - auto-detect picks the indexed box and names what it found",
+          "[wandererastro][switch][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
+    auto none = wanderer::create_wandererastro_box_switch_by_index(0, 0);
+    none->connect();
+    REQUIRE(alpacacore::test::wait_connect_task_done(*none));
+    CHECK(none->get_last_connect_error().find("No WandererBox Pro V3 found on any serial port.") != std::string::npos);
+    CHECK_FALSE(none->get_connected());
+
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
+    auto second = wanderer::create_wandererastro_box_switch_by_index(0, 1);
+    CHECK(alpaca_error_message([&] { second->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
+          "Box index 1 out of range (detected 1)");
+    auto first = wanderer::create_wandererastro_box_switch_by_index(0, 0);
+    first->set_connected(true);
+    CHECK(first->get_connected());
+    CHECK(first->get_switch_value(14) == 13.1);
+    first->set_connected(false);
+}
+
+// Falsified by: wandererastro_box_protocol_wrapper.cpp await_frame breaking out on an Overflow token instead of
+// reading past it.
+TEST_CASE("WandererAstro Box Protocol Wrapper - garbage and a malformed frame before a good one, at connect and after",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    wanderer::WandererBoxProtocolWrapper wrapper(clock);
+    // An overlong token, then a frame with a malformed field (its probe 1 reads "x"), then kBoxFrame.
+    const std::string malformed =
+        "ZXWBProV3A20250410AxA-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n";
+    alpacacore::test::FakeSerialStreamer box(std::string(80, 'B') + "A" + malformed + kBoxFrame,
+                                             std::chrono::milliseconds(20));
+    CHECK(wrapper.connect(box_config(box.slave_path())) == "ZXWBProV3");
+    CHECK(wrapper.get_state().input_voltage == 13.1);
+
+    // The connected reader skips the same garbage and keeps the last good frame until the next one.
+    box.set_frame(std::string(80, 'B') + "A" + malformed);
+    REQUIRE(alpacacore::test::wanderer::wait_for_frames(box, 3));
+    CHECK(wrapper.get_state().input_voltage == 13.1);
+    CHECK(wrapper.get_state().valid);
+    box.set_frame(kOtherBoxFrame);
+    CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.0; }, std::chrono::seconds(5)));
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_box_protocol_wrapper.cpp connect() not warning about firmware below
+// kBoxCalibratedPowerMinFirmware.
+TEST_CASE("WandererAstro Box Protocol Wrapper - firmware before calibrated power readings connects with a warning",
+          "[wandererastro][switch][unit][fake]") {
+    std::vector<std::string> warnings;
+    std::mutex mutex;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           std::lock_guard<std::mutex> lock(mutex);
+                                           warnings.emplace_back(message);
+                                       });
+    alpacacore::test::FakeTaskClock clock;
+    wanderer::WandererBoxProtocolWrapper wrapper(clock);
+    alpacacore::test::FakeSerialStreamer box(
+        "ZXWBProV3A20240101A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n",
+        std::chrono::milliseconds(20));
+    CHECK(wrapper.connect(box_config(box.slave_path())) == "ZXWBProV3");
+    CHECK(wrapper.is_connected());
+    wrapper.disconnect();
+    std::lock_guard<std::mutex> lock(mutex);
+    CHECK(std::find(warnings.begin(), warnings.end(),
+                    "WandererBox firmware 20240101 predates calibrated power readings (min 20240216); consider a "
+                    "firmware upgrade") != warnings.end());
+}
+
+// Falsified by: wandererastro_box_protocol_wrapper.cpp format_firmware_date formatting an implausible firmware date
+// as YYYY-MM-DD.
+TEST_CASE("WandererAstro Box Protocol Wrapper - a second connect is refused and the firmware date is read",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    wanderer::WandererBoxProtocolWrapper wrapper(clock);
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    wrapper.connect(box_config(box.slave_path()));
+    CHECK(wrapper.get_firmware_date() == "2025-04-10");
+    require_alpaca_error([&] { wrapper.connect(box_config(box.slave_path())); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    CHECK(wrapper.is_connected());
+    wrapper.disconnect();
+
+    alpacacore::test::FakeSerialStreamer odd(
+        "ZXWBProV3A20251399A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n",
+        std::chrono::milliseconds(20));
+    wrapper.connect(box_config(odd.slave_path()));
+    CHECK(wrapper.get_firmware_date() == "20251399");
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_box_switch_driver.cpp set_switch_value recording the commanded value before
+// dispatch_write() succeeds.
+TEST_CASE("WandererAstro Box Switch Driver - a write or read that fails on a live port changes nothing it reports",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(300));
+    const std::string port = box.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    auto driver = wanderer::create_wandererastro_box_switch(0, port, 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_switch_value(2) == 1.0);
+    const int fd = box_fd(port, before);
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));
+
+    CHECK(alpaca_error_message([&] { driver->set_switch_value(2, 0.0); }, alpacacore::AlpacaError::DriverException) ==
+          "Serial write failed: " + alpacacore::util::errno_string(EINVAL));
+    CHECK(driver->get_switch_value(2) == 1.0);  // the frame's value: nothing was commanded
+    CHECK(driver->get_connected());
+
+    const std::uint64_t one = 1;
+    REQUIRE(::write(fd, &one, sizeof(one)) == static_cast<ssize_t>(sizeof(one)));  // the reads fail with EINVAL now
+    REQUIRE(clock.wait_for_now_calls(clock.now_calls() + 2, std::chrono::seconds(5)));
+    REQUIRE(alpacacore::test::wanderer::advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    CHECK(driver->get_link_fault().find("last read error: " + alpacacore::util::errno_string(EINVAL)) !=
+          std::string::npos);
+    CHECK(driver->get_connected());
+    CHECK_NOTHROW(driver->set_connected(false));
+}
+
+// Falsified by: wandererastro_box_protocol_wrapper.cpp reader_loop not re-checking link_lost_ before it stores a
+// frame, so a frame read across a write's loss refills the cleared cache.
+TEST_CASE("WandererAstro Box Protocol Wrapper - a frame read across a write's loss leaves the cache cleared",
+          "[wandererastro][switch][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    const std::string port = box.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    wanderer::WandererBoxProtocolWrapper wrapper(clock);
+    std::atomic<int> fd{-1};
+    std::atomic<bool> armed{false};
+    std::atomic<int> write_code{0};
+    std::atomic<bool> fired{false};
+    wrapper.set_frame_hook_for_testing([&] {
+        if (!armed.exchange(false)) return;
+        alpacacore::test::replace_fd_on_tty(fd.load(), port, O_RDONLY);
+        write_code.store(alpacacore::test::worker_code_of([&] { wrapper.set_dc3_4(true); }));
+        fired.store(true);
+    });
+    wrapper.connect(box_config(port));
+    fd.store(box_fd(port, before));
+    REQUIRE(fd.load() >= 0);
+    armed.store(true);
+
+    REQUIRE(wait_until([&] { return fired.load(); }, std::chrono::seconds(5)));
+    CHECK(write_code.load() == alpacacore::AlpacaError::NotConnected);
+    REQUIRE(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK_FALSE(wrapper.get_state().valid);
+    CHECK(wrapper.link_fault() == "Serial link lost (errno 9)");
+    CHECK(alpaca_error_message([&] { wrapper.set_dc3_4(true); }, alpacacore::AlpacaError::NotConnected) ==
+          "WandererBox link lost; Connect again once the box is back");
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_box_switch_driver.cpp set_connected not checking protocol_.link_alive() after the
+// wrapper connect, so a session that died on the way up is published.
+TEST_CASE("WandererAstro Box Switch Driver - a link lost between the wrapper connect and the publish fails it",
+          "[wandererastro][switch][unit][fake][link-lost]") {
+    // An unlisted Pro version: the driver warns on the connect thread after the wrapper connect, with no lock held.
+    alpacacore::test::FakeSerialStreamer box(
+        "ZXWBProV4A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n",
+        std::chrono::milliseconds(20));
+    const std::string port = box.slave_path();
+    auto driver = wanderer::create_wandererastro_box_switch(0, port);
+    std::atomic<bool> cut{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.rfind("Box reports an unlisted model", 0) != 0) return;
+            box.sever_link();
+            cut.store(wait_until([&] { return !driver->get_link_fault().empty(); }, std::chrono::seconds(5)));
+        });
+    CHECK(alpaca_error_message([&] { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
+          "WandererBox link lost during connect");
+    CHECK(cut.load());
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
+// Falsified by: wandererastro_box_switch_driver.cpp set_switch_value not refusing a value outside the switch range.
+TEST_CASE("WandererAstro Box Switch Driver - a connected write outside the switch range is refused untouched",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    CHECK(alpaca_error_message([&] { driver->set_switch_value(5, std::nan("")); },
+                               alpacacore::AlpacaError::InvalidValue) == "Switch value must be a finite number");
+    CHECK(alpaca_error_message([&] { driver->set_switch_value(5, 256.0); }, alpacacore::AlpacaError::InvalidValue) ==
+          "Switch value out of range [0.000000, 255.000000]");
+    CHECK(driver->get_switch_value(5) == 0.0);
+    driver->set_connected(false);
+    CHECK(box.commands().empty());
+}
+
+// Falsified by: wandererastro_box_switch_driver.cpp set_connected not returning when the connect task consumes a
+// pending disconnect.
+TEST_CASE("WandererAstro Box Switch Driver - a Disconnect recorded before the connect task runs keeps it down",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_box_switch(0, box.slave_path());
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    driver->set_connected(false);
+    held.release();
+    CHECK(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(box.slave_path()));
+    CHECK(box.commands().empty());
+}
+
+// Falsified by: wandererastro_box_switch_driver.cpp live_value reading the 19 V current as the DC3-4 current.
+TEST_CASE("WandererAstro Box Switch Driver - every sensor reads its own frame field",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_switch_value(14) == 13.1);  // input V
+    CHECK(driver->get_switch_value(15) == 1.5);   // total A
+    CHECK(driver->get_switch_value(16) == 0.2);   // 19 V A
+    CHECK(driver->get_switch_value(17) == 0.3);   // DC3-4 A
+    CHECK(driver->get_switch_value(18) == 21.3);  // ambient
+    CHECK(driver->get_switch_value(19) == 45.2);  // humidity
+    const double dew = driver->get_switch_value(20);
+    CHECK(dew > 8.0);
+    CHECK(dew < 9.5);  // Magnus at 21.3 C and 45.2 %: about 8.9 C
+    for (int id = 21; id <= 23; ++id) CHECK(driver->get_switch_value(id) == -127.0);  // probes 1-3 unconnected
+    driver->set_connected(false);
 }

@@ -12,9 +12,11 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -117,6 +119,15 @@ struct BoxState {
  */
 std::vector<BoxPortInfo> enumerate_wandererbox_ports();
 
+/// Test seam for enumerate_wandererbox_ports(): @p roots is where the scan looks. A default-constructed value
+/// restores the real paths.
+void set_wandererbox_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
+
+/// The USB descriptor tokens of a WandererBox adapter: the raw-node filter of the scan above
+/// matches them, and the catalog registers them as the device's USB identity
+/// for the attacheddevices listing (#2312), so the two read one list.
+const std::vector<std::string>& wandererbox_usb_tokens();
+
 /**
  * @brief Protocol wrapper for the WandererBox Pro V3 power box.
  *
@@ -173,10 +184,23 @@ public:
      * unplugged cable, port stolen) the link is latched faulted, the cache is
      * invalidated and this returns the reason (naming the last read error if
      * there was one); the driver turns that into a DriverException on every
-     * value read and write. Clears on its own when frames resume. Connected
-     * stays true: the client decides whether to reconnect.
+     * value read and write. Clears on its own when frames resume. Once the
+     * link is lost (link_alive() false) this returns the loss reason and
+     * keeps it until the next connect() or disconnect() (decision 0009
+     * point 5).
      */
     std::optional<std::string> link_fault() const;
+
+    /**
+     * @brief False once the link is lost (decision 0009, issue #1988).
+     *
+     * A hangup (EIO, ENXIO or ENODEV on a read or a write) loses the link at
+     * once, and so does a silence fault that has stood for
+     * util::kLinkStalenessBound. The wrapper then clears its cached state
+     * and firmware date, releases the port and stops reading. Lock-free.
+     * Cleared by the next connect() or disconnect().
+     */
+    bool link_alive() const;
 
     /**
      * @brief Get the device firmware date (YYYY-MM-DD), if known.
@@ -213,6 +237,10 @@ public:
      * @param on Desired state
      */
     void set_usb(int group, bool on);
+
+    /// Test seam: @p hook runs on the reader thread once a status frame has parsed, before the cache takes it, with
+    /// no lock held, so a test can latch a loss in that window. Set it before connect(); null clears it.
+    void set_frame_hook_for_testing(std::function<void()> hook);
 
 private:
     class Impl;

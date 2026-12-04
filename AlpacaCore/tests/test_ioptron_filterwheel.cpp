@@ -10,8 +10,12 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/catalog/builtin_catalog.h>
+#include <alpacacore/catalog/device_catalog.h>
+#include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_iefw_protocol_wrapper.h>
@@ -19,19 +23,26 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <future>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <variant>
 #include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_ioptron_ieaf.h"
 #include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
 
 namespace {
 
@@ -258,6 +269,42 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - two Position reads inside the TTL 
     CHECK(wheel.fake.count(":WP#") == before + 2);
 }
 
+TEST_CASE("iOptron wheel Position refuses a disconnect between entering the cache and reading the port",
+          "[ioptron][filterwheel][unit][position-cache]") {
+    struct RefillClock final : alpacacore::util::TaskClock {
+        alpacacore::test::FakeTaskClock inner;
+        mutable alpacacore::test::Latch refill;
+        mutable std::atomic<bool> hold{false};
+        clock::time_point now() const override {
+            if (hold.exchange(false)) refill.block();
+            return inner.now();
+        }
+        bool wait_for(std::unique_lock<std::mutex>& lock, std::condition_variable& cv, std::chrono::nanoseconds time,
+                      const std::function<bool()>& pred) override {
+            return inner.wait_for(lock, cv, time, pred);
+        }
+        void sleep_for(std::chrono::nanoseconds time) override { inner.sleep_for(time); }
+    } clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw15", clock);
+    driver->set_connected(true);
+    clock.inner.advance(kPastTtl);
+    const int reads = fake.count(":WP#");
+    clock.hold = true;
+    auto position = std::async(std::launch::async, [&] { return driver->get_position(); });
+    const bool in_cache = clock.refill.wait_entered();
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    const bool closed = alpacacore::test::wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(1));
+    clock.refill.release();
+    disconnect.get();
+    REQUIRE(in_cache);
+    REQUIRE(closed);
+    require_alpaca_error([&] { (void)position.get(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(fake.count(":WP#") == reads);
+    CHECK(driver->get_link_fault().empty());
+}
+
 // Falsified by: ioptron_filterwheel_driver.cpp set_position() without status_cache_.invalidate() after
 // :WM (the read after the move is served from the pre-move frame: one :WP#, and the latch reads -1 over the cached
 // old slot instead of the target 4).
@@ -286,14 +333,14 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a reconnect clears the Position li
     ConnectedIefw wheel;
     wheel.fake.set_wheel_slot(3);
     wheel.fake.fail_wheel_position(true);
-    CHECK_THROWS_AS(wheel.driver->get_position(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(wheel.driver->get_position(), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, alpacacore::AlpacaError::DriverException);
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, alpacacore::AlpacaError::DriverException);
     wheel.fake.fail_wheel_position(false);
 
     wheel.driver->set_connected(false);
     wheel.driver->set_connected(true);
     wheel.fake.fail_wheel_position(true);
-    CHECK_THROWS_AS(wheel.driver->get_position(), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, alpacacore::AlpacaError::DriverException);
     try {
         wheel.driver->get_position();
         FAIL("a failed read must throw");
@@ -428,7 +475,7 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - concurrent set_position calls leav
 }
 
 // A FocusOffsets write that lands while the connect reads the wheel's stored offsets is kept, not replaced by them.
-// Falsified by: ioptron_filterwheel_driver.cpp publish_connect_state() overwriting focus_offsets_ with the stored
+// Falsified by: ioptron_filterwheel_driver.cpp publish_connect_state() overwriting the offsets with the stored
 // offsets without re-checking under mutex_ that they are still empty (Offsets read back as zeros).
 TEST_CASE("iOptron iEFW Filter Wheel Driver - a FocusOffsets write during connect is kept",
           "[ioptron][filterwheel][unit][position-cache][timing]") {
@@ -452,6 +499,37 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a FocusOffsets write during connec
     driver->set_connected(false);
 }
 
+// Issue #2553: a move that passed the connection check, then waited for mutex_ while a Disconnect cleared the slot
+// count, threw DriverException "slot count unavailable" instead of NotConnected (seen 1 in ~300 loaded storms). A
+// FocusOffsets write of a huge list holds mutex_ while it copies the list (then it is refused: wrong length), so the
+// Disconnect queues on mutex_ first and the move second, behind the passed check; the futex wakes them in that
+// order. The sleeps only order the queue: a late one makes the move win the lock and the round pass, never fail.
+// Falsified by: ioptron_filterwheel_driver.cpp set_position() reading the slot count under mutex_ without
+// re-checking the connection there (the move throws DriverException, not NotConnected).
+TEST_CASE("iOptron iEFW Filter Wheel Driver - a move racing a Disconnect is NotConnected and not a missing slot count",
+          "[ioptron][filterwheel][unit]") {
+    ConnectedIefw wheel;
+    const std::vector<int> huge(std::size_t{16} << 20, 0);  // 64 MB: the copy holds mutex_ for tens of ms
+    for (int round = 0; round < 5; ++round) {
+        INFO("round " << round);
+        REQUIRE_NOTHROW(wheel.driver->set_connected(true));
+        auto holder = std::async(std::launch::async, [&] {
+            return alpacacore::test::worker_code_of([&] { wheel.driver->set_focus_offsets(huge); });
+        });
+        std::this_thread::sleep_for(5ms);
+        auto disconnect = std::async(std::launch::async, [&] {
+            return alpacacore::test::worker_code_of([&] { wheel.driver->set_connected(false); });
+        });
+        std::this_thread::sleep_for(5ms);
+        std::string message;
+        const int move = alpacacore::test::error_code_of([&] { wheel.driver->set_position(1); }, &message);
+        holder.get();  // InvalidValue (wrong length), or 0 if a late start let the Disconnect lock first
+        CHECK(disconnect.get() == 0);
+        INFO("move threw " << move << ": " << message);
+        CHECK((move == 0 || move == static_cast<int>(alpacacore::AlpacaError::NotConnected)));
+    }
+}
+
 // Since #1723 the unplugged :WM write also loses the link, so the read after it is refused twice over: by the
 // connection check before the cache, and by the invalidate in set_position()'s outer catch. The invalidate alone
 // now guards a write that fails with the link up (ETIMEDOUT on a stalled adapter), which the pty fake cannot produce.
@@ -465,7 +543,7 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a refused move invalidates the cac
     REQUIRE(wheel.driver->get_position() == 3);
 
     wheel.fake.unplug();  // the :WM write fails
-    CHECK_THROWS_AS(wheel.driver->set_position(4), alpacacore::AlpacaException);
+    require_alpaca_error([&] { wheel.driver->set_position(4); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)wheel.driver->get_position(); },
                          static_cast<int>(alpacacore::AlpacaError::NotConnected));  // not the cached frame
 }
@@ -519,28 +597,7 @@ namespace {
 using alpacacore::test::ReplugPort;
 using std::chrono::milliseconds;
 
-// Real time: these waits are for the fake's reader thread to see a command on the wire.
-template <typename Pred>
-bool wait_until(Pred pred, milliseconds limit) {
-    const auto deadline = std::chrono::steady_clock::now() + limit;
-    while (!pred()) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(milliseconds(2));
-    }
-    return true;
-}
-
-// The AlpacaException code fn threw, or 0. Safe on a non-test thread.
-int alpaca_code_of(const std::function<void()>& fn) {
-    try {
-        fn();
-    } catch (const alpacacore::AlpacaException& ex) {
-        return ex.error_code();
-    } catch (...) {
-        return -1;
-    }
-    return 0;
-}
+using alpacacore::test::wait_until;
 
 // The AlpacaException text fn threw, or empty.
 std::string alpaca_what_of(const std::function<void()>& fn) {
@@ -592,7 +649,7 @@ struct FaultedIefw {
         REQUIRE(driver->get_connected());
         fake.fail_wheel_position(true);
         for (int i = 0; i < 3; ++i) {
-            REQUIRE(alpaca_code_of([&] { (void)driver->get_position(); }) == kDriverException);
+            REQUIRE(alpacacore::test::error_code_of([&] { (void)driver->get_position(); }) == kDriverException);
         }
         REQUIRE(driver->get_link_fault().find("consecutive failures") != std::string::npos);
     }
@@ -631,7 +688,7 @@ TEST_CASE("iEFW Link - a cable pulled during a Position read loses the link at o
     const int polls = fake.count(":WP#");
     fake.hold_next_reply(milliseconds(300));  // the wheel sits on the :WP# reply while the cable is pulled
     std::atomic<int> code{0};
-    std::thread caller([&] { code.store(alpaca_code_of([&] { (void)driver->get_position(); })); });
+    std::thread caller([&] { code.store(alpacacore::test::worker_code_of([&] { (void)driver->get_position(); })); });
     REQUIRE(wait_until([&] { return fake.count(":WP#") == polls + 1; }, milliseconds(2000)));
     const auto pulled = std::chrono::steady_clock::now();
     fake.unplug();
@@ -669,7 +726,7 @@ TEST_CASE("iEFW Link - a cable pulled before a move's ack loses the link at once
     // The ack is optional (a silent firmware only costs the ack wait), but a hangup there is not silence.
     fake.hold_reply_to(":WM", milliseconds(300));
     std::atomic<int> code{0};
-    std::thread caller([&] { code.store(alpaca_code_of([&] { driver->set_position(3); })); });
+    std::thread caller([&] { code.store(alpacacore::test::worker_code_of([&] { driver->set_position(3); })); });
     REQUIRE(wait_until([&] { return fake.count(":WM03#") == 1; }, milliseconds(2000)));
     fake.unplug();
     caller.join();
@@ -719,7 +776,7 @@ TEST_CASE("iEFW Link - a loss after failed reads is NotConnected and later calls
 
     fake.fail_wheel_position(true);  // the cable is in, the replies do not parse: two failed reads, below the latch
     for (int i = 0; i < 2; ++i) {
-        CHECK(alpaca_code_of([&] { (void)driver->get_position(); }) ==
+        CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_position(); }) ==
               static_cast<int>(alpacacore::AlpacaError::DriverException));
     }
     REQUIRE(driver->get_connected());
@@ -762,7 +819,7 @@ TEST_CASE("iEFW Link - a Connect over a lost link mid-move reopens without a Dis
     port.replug(replugged);
     replugged.hold_reply_to(":FW1#", milliseconds(300));
     std::atomic<int> code{-2};
-    std::thread connecting([&] { code.store(alpaca_code_of([&] { driver->set_connected(true); })); });
+    std::thread connecting([&] { code.store(alpacacore::test::worker_code_of([&] { driver->set_connected(true); })); });
     REQUIRE(wait_until([&] { return replugged.count(":FW1#") == 1; }, milliseconds(3000)));
     CHECK_FALSE(driver->get_connected());  // the handshake passed, the reconnect has not finished
     connecting.join();
@@ -787,7 +844,7 @@ TEST_CASE("iEFW Link - a cable pulled during the connect handshake fails the Con
 
     fake.hold_next_reply(milliseconds(300));  // the first :DeviceInfo# reply is held while the cable goes
     std::atomic<int> code{0};
-    std::thread connecting([&] { code.store(alpaca_code_of([&] { driver->set_connected(true); })); });
+    std::thread connecting([&] { code.store(alpacacore::test::worker_code_of([&] { driver->set_connected(true); })); });
     REQUIRE(wait_until([&] { return fake.connects() == 1; }, milliseconds(2000)));
     fake.unplug();
     connecting.join();  // the handshake's own retries (about 2 s), then the failure
@@ -818,7 +875,7 @@ TEST_CASE("iEFW Link - a cable pulled while the connect reads the firmware fails
 
     fake.hold_reply_to(":FW1#", milliseconds(300));
     std::atomic<int> code{-2};
-    std::thread connecting([&] { code.store(alpaca_code_of([&] { driver->set_connected(true); })); });
+    std::thread connecting([&] { code.store(alpacacore::test::worker_code_of([&] { driver->set_connected(true); })); });
     REQUIRE(wait_until([&] { return fake.count(":FW1#") == 1; }, milliseconds(3000)));
     fake.unplug();
     connecting.join();
@@ -846,7 +903,7 @@ TEST_CASE("iEFW Link - a silent wheel with the cable in latches a fault and stay
 
     fake.fail_wheel_position(true);
     for (int i = 0; i < 2; ++i) {
-        (void)alpaca_code_of([&] { (void)driver->get_position(); });
+        (void)alpacacore::test::error_code_of([&] { (void)driver->get_position(); });
     }
     fake.fail_wheel_position(false);
     fake.set_silent(true);
@@ -909,7 +966,7 @@ TEST_CASE("iEFW Link - a move on a wheel with a latched fault is refused and a g
     const std::string fault = wheel.driver->get_link_fault();
     CHECK(alpaca_what_of([&] { wheel.driver->set_position(1); }) ==
           "iOptron iEFW communications compromised: " + fault);
-    CHECK(alpaca_code_of([&] { wheel.driver->set_position(1); }) == kDriverException);
+    CHECK(alpacacore::test::error_code_of([&] { wheel.driver->set_position(1); }) == kDriverException);
     CHECK(wheel.fake.count(":WM") == 0);
     CHECK(wheel.driver->get_connected());
 
@@ -974,8 +1031,8 @@ TEST_CASE("iEFW Link - a fault just under the staleness bound does not lose the 
           "[ioptron][filterwheel][unit][fake][link-lost]") {
     FaultedIefw wheel;
     wheel.clock.advance(alpacacore::util::kLinkStalenessBound - std::chrono::milliseconds(1));
-    CHECK(alpaca_code_of([&] { (void)wheel.driver->get_position(); }) == kDriverException);
-    CHECK(alpaca_code_of([&] { wheel.driver->set_position(1); }) == kDriverException);
+    CHECK(alpacacore::test::error_code_of([&] { (void)wheel.driver->get_position(); }) == kDriverException);
+    CHECK(alpacacore::test::error_code_of([&] { wheel.driver->set_position(1); }) == kDriverException);
     CHECK(wheel.driver->get_connected());
     CHECK(alpacacore::util::is_serial_port_in_use(wheel.pts));
     CHECK(wheel.driver->get_link_fault().find("consecutive failures") != std::string::npos);
@@ -1005,4 +1062,355 @@ TEST_CASE("iOptron iEFW - a code naming a focuser is refused (#2204)", "[ioptron
     auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw15", clock);
     CHECK_THROWS_AS(driver->set_connected(true), alpacacore::AlpacaException);
     CHECK_FALSE(driver->get_connected());
+}
+
+// #1991: the slot count is known from a connect until the next Disconnect; while it is unknown names and offsets
+// are taken as given and a lone token is not expanded.
+// Falsified by: ioptron_filterwheel_driver.cpp teardown_locked() without slots_.clear_slot_count() (the lone token
+// still expands to five names after the disconnect).
+TEST_CASE("iOptron iEFW - names and offsets follow the slot count only until a Disconnect (#1991)",
+          "[ioptron][filterwheel][unit]") {
+    ConnectedIefw wheel;
+    CHECK(wheel.driver->get_focus_offsets() == std::vector<int>(5, 0));
+    require_alpaca_error([&] { wheel.driver->set_names({"L", "R"}); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { wheel.driver->set_focus_offsets({1}); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(wheel.driver->get_names().size() == 5);
+
+    wheel.driver->set_connected(false);
+    wheel.driver->set_names({"LRGBS"});
+    CHECK(wheel.driver->get_names() == std::vector<std::string>{"LRGBS"});
+    wheel.driver->set_names({"L", "R"});
+    CHECK(wheel.driver->get_names() == std::vector<std::string>{"L", "R"});
+    wheel.driver->set_focus_offsets({1});
+    CHECK(wheel.driver->get_focus_offsets() == std::vector<int>{1});
+}
+
+// #1991: offsets stored on the wheel fill FocusOffsets at connect when the config gives none.
+// Falsified by: ioptron_filterwheel_driver.cpp publish_connect_state() without slots_.seed_offsets() (the offsets
+// read back as five zeros).
+TEST_CASE("iOptron iEFW - offsets stored on the wheel seed FocusOffsets at connect (#1991)",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    fake.set_stored_offset(0, 120);
+    fake.set_stored_offset(2, -45);
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw15", clock);
+    driver->set_connected(true);
+    CHECK(driver->get_focus_offsets() == std::vector<int>{120, 0, -45, 0, 0});
+    driver->set_connected(false);
+}
+
+// Issue #2262: EBADF on the wheel's own fd is a lost link, as on every serial vendor (the shared util::SerialLink
+// verdict). Before #2262 the wrapper said "EBADF is not one": the move failed with DriverException "Write failed"
+// and Connected kept reading true over a dead fd.
+TEST_CASE("iEFW Link - EBADF on a command write loses the link at once",
+          "[ioptron][filterwheel][unit][fake][link-lost][issue2262]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    ReplugPort port(fake);
+    auto driver = make_replug_wheel(port);
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::make_fd_unwritable(fd));
+
+    require_alpaca_error([&] { driver->set_position(2); }, kNotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault() == "iEFW serial link lost (errno 9)");
+    CHECK(alpacacore::test::fds_open_on(fake.slave_path()) == before);  // the port was released
+    REQUIRE_NOTHROW(driver->set_connected(false));
+    CHECK(driver->get_link_fault().empty());  // a Disconnect clears the reason
+}
+
+// ioptron_schema.cpp: each descriptor's normalize keeps the config and carries its refusal.
+TEST_CASE("iOptron catalog - the wheel iGuider iFR and PowerBox normalizers keep the config and carry the refusal",
+          "[ioptron][catalog][unit]") {
+    namespace catalog_ns = alpacacore::catalog;
+    catalog_ns::DeviceCatalog catalog;
+    catalog_ns::register_builtin_schemas(catalog);
+    const auto api = catalog_ns::Source::Api;
+    const auto text_of = [](const catalog_ns::DeviceConfig& config, std::string_view key) {
+        const catalog_ns::ConfigValue* value = config.find_value(key);
+        return value != nullptr && std::holds_alternative<std::string>(*value) ? std::get<std::string>(*value)
+                                                                               : std::string("<unset>");
+    };
+
+    catalog_ns::DeviceConfig wheel;
+    wheel.set("connectionType", std::string("serial"));
+    const auto wheel_result = catalog.normalize({"ioptron", alpacacore::DeviceType::FilterWheel}, wheel, api);
+    REQUIRE(wheel_result.rejection.has_value());
+    CHECK(*wheel_result.rejection == "portPath is required when connectionType is 'serial' (or use 'auto').");
+    CHECK(text_of(wheel_result.config, "connectionType") == "serial");
+
+    catalog_ns::DeviceConfig guider;
+    guider.set("devicePath", std::string("/tmp/not-a-camera"));
+    const auto guider_result = catalog.normalize({"iguider", alpacacore::DeviceType::Camera}, guider, api);
+    REQUIRE(guider_result.rejection.has_value());
+    CHECK(guider_result.rejection->find("devicePath must be empty") == 0);
+    guider.set("devicePath", std::string("/dev/video0"));
+    CHECK_FALSE(catalog.normalize({"iguider", alpacacore::DeviceType::Camera}, guider, api).rejection.has_value());
+
+    catalog_ns::DeviceConfig ifr;
+    ifr.set("model", std::string("ifr9"));
+    const auto ifr_result = catalog.normalize({"ifr", alpacacore::DeviceType::Rotator}, ifr, api);
+    CHECK(ifr_result.rejection == std::optional<std::string>("model must be 'ifr2', 'ifr3' or 'ifr4'."));
+
+    catalog_ns::DeviceConfig powerbox;
+    powerbox.set("gpioChip", std::string("/dev/gpiochip1"));
+    const auto powerbox_result = catalog.normalize({"ioptron", alpacacore::DeviceType::Switch}, powerbox, api);
+    CHECK_FALSE(powerbox_result.rejection.has_value());
+    CHECK(text_of(powerbox_result.config, "gpioChip") == "/dev/gpiochip1");
+}
+
+// --- Auto-detect scan over a fake /dev tree (enumerate_iefw_ports(roots)) ---
+
+namespace {
+
+// The iEFW's Prolific bridge as udev and sysfs name it.
+constexpr const char* kProlificById = "usb-Prolific_Technology_Inc._USB-Serial_Controller_D-if00-port0";
+
+std::string add_iefw_port(alpacacore::test::FakeUsbSerialTree& tree, const std::string& node,
+                          const alpacacore::test::FakeIoptronIeaf& unit, const std::string& by_id = "") {
+    return tree.add_linked_port(node, unit.slave_path(), "067b", "Prolific Technology Inc.", "USB-Serial Controller D",
+                                by_id);
+}
+
+std::string canonical_path(const std::string& path) { return std::filesystem::canonical(path).string(); }
+
+}  // namespace
+
+TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and skips focusers and other adapters",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    alpacacore::test::FakeIoptronIeaf by_id_wheel;
+    by_id_wheel.set_model(99);
+    alpacacore::test::FakeIoptronIeaf raw_wheel;
+    raw_wheel.set_model(98);
+    alpacacore::test::FakeIoptronIeaf focuser;                   // model 2: the same handshake, refused
+    alpacacore::test::FakeIoptronIeaf other;                     // an FTDI adapter: never opened
+    add_iefw_port(tree, "ttyUSB3", by_id_wheel, kProlificById);  // also a raw node: probed once
+    add_iefw_port(tree, "ttyUSB1", raw_wheel);
+    add_iefw_port(tree, "ttyUSB2", focuser);
+    tree.add_linked_port("ttyUSB0", other.slave_path(), "0403", "FTDI", "FT232R USB UART",
+                         "usb-FTDI_FT232R_USB_UART_A1-if00-port0");
+    tree.add_by_id_link("usb-Prolific_Technology_Inc._USB-Serial_Controller_gone-if00-port0",
+                        (tree.dev() / "ttyUSB9").string());  // unplugged mid-scan: a dangling link
+
+    const auto ports = alpacacore::vendor::ioptron::enumerate_iefw_ports(tree.roots());
+
+    REQUIRE(ports.size() == 2);
+    CHECK(ports[0].port_path == canonical_path(by_id_wheel.slave_path()));
+    CHECK(ports[0].device_id == kProlificById);
+    CHECK(ports[0].info.model == 99);
+    CHECK(ports[0].info.firmware == 100);
+    CHECK(ports[1].port_path == canonical_path(raw_wheel.slave_path()));
+    CHECK(ports[1].device_id.empty());
+    CHECK(ports[1].info.model == 98);
+    CHECK(by_id_wheel.connects() == 1);
+    CHECK(focuser.connects() >= 1);  // probed, then refused on its model code
+    CHECK(other.commands().empty());
+}
+
+TEST_CASE("iOptron iEFW scan - a held port and a plain file are skipped and a sibling wheel's port is counted unprobed",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    alpacacore::test::FakeIoptronIeaf sibling;  // a connected wheel: counted, never probed
+    sibling.set_model(99);
+    alpacacore::test::FakeIoptronIeaf held;  // another device's link: never opened
+    held.set_model(99);
+    add_iefw_port(tree, "ttyUSB0", sibling);
+    add_iefw_port(tree, "ttyUSB1", held);
+    // A regular file under a Prolific by-id name: the probe's open fails and the port is skipped.
+    tree.add_port("ttyUSB5", "067b", "Prolific Technology Inc.", "USB-Serial Controller", kProlificById);
+
+    alpacacore::vendor::ioptron::IefwProtocolWrapper connected;
+    alpacacore::vendor::ioptron::IefwConnectionConfig cfg;
+    cfg.serial_port = sibling.slave_path();
+    connected.connect(cfg);
+    REQUIRE(sibling.connects() == 1);
+    auto other_claim = alpacacore::util::SerialPortClaim::acquire(
+        held.slave_path(), alpacacore::util::SerialClaimKind::Link, "Other device");
+    REQUIRE(other_claim.held());
+
+    const auto ports = alpacacore::vendor::ioptron::enumerate_iefw_ports(tree.roots());
+
+    REQUIRE(ports.size() == 1);
+    CHECK(ports[0].port_path == canonical_path(sibling.slave_path()));
+    CHECK(ports[0].info.model == 0);  // identity unknown: not probed
+    CHECK(sibling.connects() == 1);
+    CHECK(held.commands().empty());
+    connected.disconnect();
+}
+
+TEST_CASE("iOptron iEFW scan - auto mode connects to the wheel at its index and refuses an index or a tree with none",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeUsbSerialTree tree;
+    alpacacore::test::FakeIoptronIeaf wheel;
+    wheel.set_model(98);
+    wheel.set_wheel_slot(2);
+    add_iefw_port(tree, "ttyUSB0", wheel, kProlificById);
+
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel_by_index(0, 0, "iefw18", clock, tree.roots());
+    REQUIRE_NOTHROW(driver->set_connected(true));
+    CHECK(driver->get_connected());
+    CHECK(driver->get_names().size() == 8);
+    CHECK(driver->get_position() == 2);
+    driver->set_connected(false);
+
+    std::string message;
+    auto beyond = alpacacore::vendor::ioptron::create_iefw_filterwheel_by_index(0, 1, "iefw18", clock, tree.roots());
+    CHECK(alpacacore::test::error_code_of([&] { beyond->set_connected(true); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(message == "Filter wheel index 1 out of range (detected 1)");
+
+    alpacacore::test::FakeUsbSerialTree empty;
+    auto none = alpacacore::vendor::ioptron::create_iefw_filterwheel_by_index(0, 0, "iefw15", clock, empty.roots());
+    CHECK(alpacacore::test::error_code_of([&] { none->set_connected(true); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::NotConnected));
+    CHECK(message == alpacacore::util::serial_auto_detect_failed_message("iOptron iEFW filter wheel"));
+}
+
+TEST_CASE("iOptron iEFW protocol wrapper - a refused ack is logged and an overlong reply is a DriverException",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wheel;
+    alpacacore::vendor::ioptron::IefwConnectionConfig cfg;
+    cfg.serial_port = fake.slave_path();
+    wheel.connect(cfg);
+
+    fake.override_reply(":WM", "0");  // a refused move: the ack is read, logged, and the move returns
+    REQUIRE_NOTHROW(wheel.move_to(3));
+    CHECK(fake.count(":WM03#") == 1);
+
+    fake.override_reply(":WP#", std::string(40, '1'));  // no '#' within the wrapper's 32-byte buffer
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)wheel.get_position(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message == "iEFW response too long");
+
+    fake.override_reply(":WF01#", "XYZ#");
+    CHECK(alpacacore::test::error_code_of([&] { (void)wheel.get_stored_offset(1); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message == "Failed to parse iEFW offset: XYZ#");
+    CHECK(wheel.link_alive());
+    wheel.disconnect();
+}
+
+TEST_CASE("iOptron iEFW protocol wrapper - slot and offset ranges are InvalidValue and :WO carries sign and padding",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wheel;
+    alpacacore::vendor::ioptron::IefwConnectionConfig cfg;
+    cfg.serial_port = fake.slave_path();
+    wheel.connect(cfg);
+    const auto invalid = static_cast<int>(alpacacore::AlpacaError::InvalidValue);
+
+    CHECK(alpacacore::test::error_code_of([&] { wheel.move_to(100); }) == invalid);
+    CHECK(alpacacore::test::error_code_of([&] { (void)wheel.get_stored_offset(-1); }) == invalid);
+    CHECK(alpacacore::test::error_code_of([&] { wheel.set_stored_offset(100, 0); }) == invalid);
+    CHECK(alpacacore::test::error_code_of([&] { wheel.set_stored_offset(0, 100000); }) == invalid);
+    CHECK(alpacacore::test::error_code_of([&] { wheel.set_stored_offset(0, -100000); }) == invalid);
+    CHECK(fake.count(":WO") == 0);
+
+    REQUIRE_NOTHROW(wheel.set_stored_offset(4, -321));  // the fake never acks :WO: silence only costs the wait
+    CHECK(fake.count(":WO04-00321#") == 1);
+    wheel.disconnect();
+    CHECK(alpacacore::test::error_code_of([&] { wheel.set_stored_offset(0, 0); }) ==
+          static_cast<int>(alpacacore::AlpacaError::NotConnected));
+}
+
+TEST_CASE("iOptron iEFW Filter Wheel Driver - a throw from the destructor's disconnect is logged and the port released",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    std::vector<std::string> warnings;
+    bool thrown = false;
+    {
+        // The teardown has run when it logs; a throw there leaves the destructor's catch to report it.
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                               if (message == "iEFW filter wheel disconnected" && !thrown) {
+                                                   thrown = true;
+                                                   throw std::runtime_error("boom");
+                                               }
+                                               if (level == alpacacore::logging::LogLevel::Warn) {
+                                                   warnings.emplace_back(message);
+                                               }
+                                           });
+        CHECK_NOTHROW(driver.reset());
+    }
+    CHECK(thrown);
+    CHECK(std::find(warnings.begin(), warnings.end(), "Error during iEFW destruction: boom") != warnings.end());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("iOptron iEFW Filter Wheel Driver - a repeated Connect is a no-op and a slot past the count is InvalidValue",
+          "[ioptron][filterwheel][unit]") {
+    ConnectedIefw wheel;
+    REQUIRE_NOTHROW(wheel.driver->set_connected(true));  // already connected: no second handshake
+    CHECK(wheel.fake.connects() == 1);
+    CHECK(wheel.driver->get_last_connect_error().empty());
+    CHECK(wheel.driver->get_connecting_error().empty());
+    require_alpaca_error([&] { wheel.driver->set_position(5); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(wheel.fake.count(":WM") == 0);
+}
+
+TEST_CASE("iOptron iEFW Filter Wheel Driver - a frame still showing the old slot after a move reads -1",
+          "[ioptron][filterwheel][unit]") {
+    ConnectedIefw wheel;
+    wheel.fake.set_wheel_slot(1);
+    wheel.driver->set_position(3);
+    wheel.fake.override_reply(":WP#", "1#");  // the motor has not started: the wheel still reports slot 1
+    CHECK(wheel.driver->get_position() == -1);
+    CHECK(wheel.driver->get_position() == 3);  // the -1 frame was not held: the next read sees the arrival
+}
+
+TEST_CASE("iOptron iEFW Filter Wheel Driver - a Disconnect recorded before the connect task runs keeps the wheel down",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path());
+    // Hold the connect task at its entry log line, before it reaches set_connected(true), so the synchronous
+    // disconnect below runs while the task is in flight and finds the device down (no thread-start race).
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    driver->set_connected(false);  // recorded for the task in flight, nothing to tear down
+    held.release();
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.commands().empty());  // the task consumed the disconnect and never opened the port
+}
+
+TEST_CASE("iOptron iEFW protocol wrapper - a write that fails without losing the port throws DriverException",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IefwConnectionConfig cfg;
+    cfg.serial_port = fake.slave_path();
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    wrapper.connect(cfg);
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));  // a short write is EINVAL, not a loss errno
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)wrapper.get_position(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message == "Write failed: " + alpacacore::util::errno_string(EINVAL));
+    CHECK(wrapper.link_alive());
+    wrapper.disconnect();
 }

@@ -58,9 +58,8 @@ if(ALPACACORE_ENABLE_ZWO)
         zwo_camera_driver.cpp
         zwo_switch_driver.cpp
         zwo_thermal_listing.cpp
-        zwo_asiair_protocol_wrapper.cpp
         zwo_asiair_switch_driver.cpp
-        zwo_asiair_plus_protocol_wrapper.cpp
+        pwm_gpio_misc_backend.cpp
         zwo_asiair_plus_switch_driver.cpp
         zwo_eaf_wrapper.cpp
         zwo_focuser_driver.cpp
@@ -74,6 +73,13 @@ if(ALPACACORE_ENABLE_ZWO)
     )
 
     add_library(alpacacore_zwo STATIC ${ZWO_SOURCES})
+
+    # The sources that call the vendor C API (plus the SDK-free one they need) and the SDK headers, for the fake C
+    # library tests, which compile them again against a fake in place of the .a files (testing instructions, #2878).
+    set_target_properties(alpacacore_zwo PROPERTIES
+        ALPACACORE_SDK_WRAPPER_SOURCES
+            "${CMAKE_CURRENT_SOURCE_DIR}/zwo_sdk_wrapper.cpp;${CMAKE_CURRENT_SOURCE_DIR}/zwo_eaf_wrapper.cpp;${CMAKE_CURRENT_SOURCE_DIR}/zwo_efw_wrapper.cpp;${CMAKE_CURRENT_SOURCE_DIR}/zwo_caa_wrapper.cpp;${CMAKE_CURRENT_SOURCE_DIR}/zwo_camera_identity.cpp"
+        ALPACACORE_SDK_INCLUDE_DIRS "${ZWO_SDK_INCLUDE};${ZWO_EAF_INCLUDE};${ZWO_EFW_INCLUDE};${ZWO_CAA_INCLUDE}")
 
     target_include_directories(alpacacore_zwo PRIVATE
         ${CMAKE_SOURCE_DIR}/include

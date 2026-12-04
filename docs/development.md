@@ -78,7 +78,7 @@ Runs ConformU against a connected AlpacaBridge device and processes the results:
 - Auto-detects direct contributor vs fork and handles both flows
 - Runs the pre-submission checklist (tests, ConformU, changelog fragment, SUPPORTED-DRIVERS, instruction files, license headers, SDK cleanup)
 - Runs the quick pre-flight (`scripts/ci_preflight.sh`, every gate that needs no build) before pushing; CI runs the build and test gates, and the review waits for them
-- Builds the PR title and a body that follows `.github/PULL_REQUEST_TEMPLATE.md` (thinking path, linked issues, what changed, verification, risks, model used, checklist), then creates the PR via `gh`; the `pr-template` job in `.github/workflows/pr-body.yml` (`scripts/check_pr_template.py`) fails a PR whose body drops a template section or leaves one unfilled
+- Builds the PR title and a body that follows `.github/PULL_REQUEST_TEMPLATE.md` (thinking path, linked issues, what changed, falsified by, decision records, verification, risks, model used), then creates the PR via `gh`; the `pr-template` job in `.github/workflows/pr-body.yml` (`scripts/check_pr_template.py`) fails a PR whose body drops a template section or leaves one unfilled, links no issue with `Fixes`/`Closes`/`Resolves`/`Refs #N` (or the bold labels of an in-PR issue description), gives no command under Verification, or writes a bare `None` (no reason) under Falsified by
 - Watches for the automated review verdict and batches fixes into single pushes (every push restarts a full fresh review)
 
 ### AGENTS.md — the knowledge base
@@ -94,10 +94,10 @@ sudo apt install git build-essential cmake g++ \
     libltdl-dev libexif-dev libjpeg-dev libraw-dev \
     nlohmann-json3-dev libcurl4-openssl-dev \
     zlib1g-dev libsystemd-dev pkgconf \
-    catch2
+    catch2 gcovr
 ```
 
-This matches the `Build-Depends` field of `debian/control`, the authoritative list, plus `git` and `catch2` for the tests.
+This matches the `Build-Depends` field of `debian/control`, the authoritative list, plus `git` and `catch2` for the tests and `gcovr` for `scripts/coverage.sh`, which measures line coverage the way CI does (see [Testing](../.github/instructions/testing.instructions.md#measure-line-coverage-before-pushing)).
 
 libgphoto2 is not taken from apt. A build with `ALPACACORE_ENABLE_GPHOTO=ON` needs the bundled copy first: run `sudo scripts/build_bundled_gphoto.sh` once (it builds the vendored tarball into `/usr/lib/alpacabridge/libgphoto2`; `build_and_run.sh` and `install_alpaca_service.sh` do this for you when the installed copy is missing or at another version), or build into a scratch tree with `scripts/build_bundled_gphoto.sh --destdir DIR` and configure with `-DALPACACORE_GPHOTO_STAGE=DIR`. CMake stops with that instruction when the bundle is missing. On a host with the `.deb` installed, the first `build_and_run.sh` or `install_alpaca_service.sh` run rebuilds the bundle over the package's files, because the package ships no `pkgconfig/` file to read the version from; the rebuild writes that file, so later runs skip it. The gphoto link passes `--disable-new-dtags`, so an executable that links the gphoto driver (the server among them) gets its whole rpath as a `DT_RPATH`, which the loader searches before `LD_LIBRARY_PATH`: in a vendors-ON dev build, `LD_LIBRARY_PATH` cannot override a library found on that rpath.
 
@@ -139,6 +139,7 @@ cmake --build AlpacaHTTP/build --parallel
 | `ALPACACORE_ENABLE_PLAYERONE` | `OFF` | Player One cameras |
 | `ALPACACORE_ENABLE_GEMINI` | `OFF` | Losmandy Gemini focusers |
 | `ALPACACORE_ENABLE_WEEWX` | `OFF` | WeeWX observing conditions |
+| `ALPACACORE_ENABLE_REMOTEALPACA` | `OFF` | The `remotealpaca` proxied devices over the upstream Alpaca client (decision 0023; needs libcurl): ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome, Camera |
 | `ALPACACORE_ENABLE_ONSTEP` | `OFF` | OnStep mounts |
 | `ALPACACORE_ENABLE_SKYWATCHER` | `OFF` | Sky-Watcher mounts direct to the motor controller (EQMOD) |
 | `ALPACACORE_ENABLE_BISQUE` | `OFF` | Bisque/Paramount (TheSkyX) telescope support |
@@ -201,6 +202,173 @@ Before pushing, run the quick pre-flight:
 The default run takes about a minute and builds nothing: clang-format, the Unicode/Trojan-Source scan, the Python gates (stress registration, ConformU reports, docs drift, connect-error hook, layering, contract sweep, and the PR-body gates when `PR_BODY_FILE` is set), the beta VERSION split, cppcheck on changed C/C++ files, and — when the relevant files changed — shellcheck, the web UI JavaScript gate (`node --check` for syntax plus `node --test` for the pure formatters in `AlpacaHTTP/web/format.js`, triggered by changes under `AlpacaHTTP/web/` or `AlpacaHTTP/tests/web/`), and zizmor. It also runs on macOS with the stock bash 3.2 (pass `PREFLIGHT_NO_INSTALL=1` there). `/submit-pr` runs it automatically. `./scripts/ci_preflight.sh --self-test` checks the script itself (bash 3.2 guards, empty-diff SKIPs, quick-run SKIPs, no bash 4 construct); the CI `static-checks` job runs it on every PR.
 
 The build and test gates are reported `[SKIP]` in that run, because CI runs them on every PR and the review bot waits for them before it reviews. `PREFLIGHT_FULL=1 ./scripts/ci_preflight.sh` runs them locally on an arm64 Linux host too: both build+test configurations (vendors OFF and ON), clang-tidy, and the ASan+UBSan pass, which is on by default inside a full run since #588 and runs last, after zizmor; `RUN_SANITIZERS=0` opts out. The opt-in `RUN_TSAN=1` and `RUN_SCAN_BUILD=1` passes build their own trees and run in either mode.
+
+### Mutation testing with Mull
+
+Line coverage says a line ran; a mutation run says whether a test fails when the line is wrong.
+[Mull](https://github.com/mull-project/mull) mutates one driver's sources, runs the whole test binary
+against each mutant and reports the mutants that no test killed (the survivors). Issue #2959 tried it on
+WeeWX and Astroasis and made it a weekly job; gphoto, SVBONY, ToupTek and Player One followed. It is not a pull request check.
+Bisque and RemoteAlpaca have baselines but no weekly row yet (#3166).
+
+#### The weekly job
+
+`.github/workflows/mutation-weekly.yml` ("Mutation testing (weekly)") runs every Saturday at 03:17 UTC,
+and on demand from the Actions tab (`workflow_dispatch`). It has one matrix row per driver, on the arm64
+runner. Each row installs clang 18 and Mull 0.39.1 (`mull-18`) from the Mull project's Cloudsmith
+repository, builds `alpacacore_tests` with only that driver on and the Mull plugin in the compiler, runs
+`mull-runner-18` over the whole binary, uploads the report as the `mull-report-<vendor>` artifact (kept
+30 days) and runs `scripts/mutation_survivors.py`.
+
+Each driver has a baseline, `scripts/mutation_baselines/<vendor>.json`. It lists every survivor a person
+has triaged and accepted, each with a `classification` and a one-line `reason`:
+
+- `equivalent`: the mutant behaves like the original, so no test can tell them apart.
+- `misreport`: Mull says it survived, but the same edit applied by hand fails an existing case. In the
+  trial these were the catalog and schema registration calls and the destructor's thread join.
+- `skipped-gap`: a real gap that was left on purpose, with the reason (a seam that does not exist yet,
+  a build mode CI does not use).
+
+The script keys a survivor by its file, its Mull mutator and the text of its source line, not by line
+number, so a line that only moved keeps its key. Two survivors with one key need two entries. The script
+prints the score, fails on each **new** survivor, and lists the baseline entries that no longer survive
+without failing.
+
+#### When the job fails
+
+A failed run opens one issue, `Scheduled run failing: Mutation testing (weekly)`, or comments on it
+(see [Scheduled run failures](#scheduled-run-failures)); the next green run closes it. Open the run's
+job summary: it lists each new survivor as its file and line, its Mull mutator and the source line. The
+artifact's `<vendor>.json` is the full report, in the
+[Mutation Testing Elements](https://stryker-mutator.io/docs/mutation-testing-elements/) format.
+For each new survivor:
+
+1. Apply the same edit by hand and run the suite. If a case fails, it is a `misreport`.
+2. If no input can make the mutant behave differently, it is `equivalent`.
+3. Otherwise it is a real gap: write a test that fails with the edit and passes without it, with its
+   `## Falsified by` line naming the mutant.
+
+Add a misreport or an equivalent mutant to the baseline with its reason. A failed build or a failed Mull
+run is not a survivor: read the step log.
+
+#### Pruning a baseline
+
+The summary lists a baseline entry that no longer survives (a new test kills it, or its line changed or
+went away) under "baseline entries no longer survive". It does not fail the run. Delete those entries in
+the next pull request that touches the driver or the baseline, so a stale entry cannot accept a later
+survivor on the same line.
+
+#### Adding a driver
+
+1. Run Mull locally on the driver (below) and check every survivor by hand.
+2. Write tests for the real gaps.
+3. Generate the baseline from a run on the branch with the tests:
+   `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --new-baseline > scripts/mutation_baselines/<vendor>.json`.
+   It writes every survivor with an empty `classification` and `reason`. Fill in both for each entry;
+   the script refuses an entry without them.
+4. Add a matrix row to `mutation-weekly.yml`: `vendor` (the directory under `AlpacaCore/src/vendors/`
+   and the baseline name), `option` (the `ALPACACORE_ENABLE_` suffix), `packages` (its extra `-dev`
+   libraries from the Ubuntu archive), `mutant_timeout_ms` (Mull's bound for one mutant; above the
+   binary's own run time, which Mull prints as its warm-up run) and `minutes` (the job bound).
+5. Check that the compare passes:
+   `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --baseline scripts/mutation_baselines/<vendor>.json`.
+
+#### Running it locally
+
+Debian 13, clang 18:
+
+```sh
+# Mull 0.39.1 for LLVM 18 from the project's Cloudsmith apt repository
+curl -1sLf https://dl.cloudsmith.io/public/mull-project/mull-stable/gpg.key \
+    | gpg --dearmor -o /usr/share/keyrings/mull-stable.gpg
+echo 'deb [signed-by=/usr/share/keyrings/mull-stable.gpg] https://dl.cloudsmith.io/public/mull-project/mull-stable/deb/debian trixie main' \
+    > /etc/apt/sources.list.d/mull.list
+apt update && apt install mull-18 clang-18
+
+cat > mull.yml <<'EOF'
+mutators: [cxx_all]
+includePaths: ["vendors/weewx/"]  # mutate only this vendor
+timeout: 30000                    # ms per mutant
+EOF
+
+export MULL_CONFIG=$PWD/mull.yml
+CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
+    -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_WEEWX=ON \
+    -DALPACACORE_BUILD_TESTS=ON \
+    -DCMAKE_CXX_FLAGS="-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 \
+-Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
+ninja -C AlpacaCore/build-mull alpacacore_tests
+(cd AlpacaCore/build-mull/tests && mull-runner-18 --workers 10 --allow-surviving \
+    --reporters IDE --reporters Elements --report-dir mull-report --report-name weewx ./alpacacore_tests)
+python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-report/weewx.json \
+    --baseline scripts/mutation_baselines/weewx.json
+```
+
+- `MULL_CONFIG` must be set when you build: the compiler plugin reads it.
+- The `-Wno-error` flags are needed only because clang 18 with the other vendors off flags unused
+  constants under `-Werror`.
+- Without `--allow-surviving`, `mull-runner-18` exits nonzero when any mutant survives.
+- `mull-runner-18 --dry-run` printed nothing useful in the trial; run the real thing.
+- Run the whole test binary, not one tag: catalog and stress cases outside `[weewx]` kill WeeWX
+  mutants too. With `[weewx]` alone the trial scored lower (205 killed of 268).
+- Cost on a 12-core x86_64 VM: build about 2 minutes; run about 14 minutes for WeeWX's 268 mutants
+  and about 9 minutes for Astroasis's 212 (one baseline run of the binary is about 25 s). SVBONY's
+  binary runs about a minute, so pass `--timeout` above that (the trial used 187800 ms); its 680 mutants
+  took 47 minutes on 20 workers and 166 minutes on 6.
+- SVBONY's SDK is an arm64 static library. On x86_64 the trial linked a stub archive with one empty
+  function per `SVB*` name in `SVBCameraSDK.h` and turned the architecture check in its
+  `CMakeLists.txt` into a message; the tests use the fake SDK, so the stub is never called. Keep both
+  out of the tree. As with gphoto, the wrapper's own cases are in a second binary,
+  `alpacacore_svbony_c_api_tests`, and the baseline lists the wrapper mutants they kill as `misreport`.
+- Altair also enables ToupTek because it uses the ToupTek camera driver. The weekly row instruments
+  only `AlpacaCore/src/vendors/altair/`. The catalog test checks factory availability without
+  constructing or connecting a camera.
+- ToupTek's SDK is an arm64 shared library (`libtoupcam.so`). On x86_64 the trial linked a stub library with
+  one empty function per `Toupcam_*` name and turned the architecture check in its `CMakeLists.txt` into a
+  message; the tests use the fake SDK, so the stub is never called. Keep both out of the tree. The
+  StellaVita Switch needs `libgpiod` 2 (the weekly job installs it for every row). The binary runs about
+  70 s, so pass `--timeout` above that (the trial used 205200 ms); its 1137 mutants took 285 minutes on 6
+  shared workers. As with gphoto and SVBONY, the SDK wrapper's own cases are in a second binary,
+  `alpacacore_touptek_c_api_tests`, which the Mull run of `alpacacore_tests` does not run: the wrapper
+  mutants those cases kill survive in that run, and the baseline lists them as `misreport` (or, for the
+  eleven that no `alpacacore_tests` case kills, `skipped-gap`).
+- Player One has 893 mutants and its binary runs about 52 s, so the trial used `--timeout 156600`
+  (156.6 s, 3 times the 52.2 s warm-up); the second run took 200 minutes on 6 shared x86_64 workers. Its camera and
+  filter wheel SDKs are arm64 shared libraries, so on x86_64 the trial linked a stub `.so` for each and
+  turned the architecture check in its `CMakeLists.txt` into a message; the tests use the fake SDKs.
+  Keep both out of the tree. Its two wrappers' cases are in a second binary,
+  `alpacacore_playerone_c_api_tests`, that the weekly job does not run. The baseline lists every
+  wrapper mutant that binary kills (170) as `misreport`, 46 of them by the cases of the Player One triage. The catalog's thermal lister registration is `skipped-gap`.
+- RemoteAlpaca has 2626 mutants and its binary runs about 103 s, so the trial used `--timeout 308400`
+  (308.4 s, 3 times the 102.8 s warm-up) and ran the binary with `"~[contract-sweep-guard]"`.
+  The run took 791 minutes on 6 shared x86_64 workers, which is above the 360 minutes a hosted job may
+  run, so RemoteAlpaca has no weekly row until the run fits (#3166); check its baseline by hand.
+  The baseline lists 168 `equivalent`, 147 `misreport` and 11 `skipped-gap` survivors.
+- Bisque has 888 mutants and needs no SDK (it talks TCP to TheSkyX, and the tests use a fake mount). Its
+  binary runs about 159 s, so the trial used `--timeout 475800` (3 times the 158.6 s warm-up). The second
+  run took 690 minutes on 6 shared x86_64 workers, more than the 360 minutes a hosted job may run, so
+  Bisque has no weekly row until the run fits (#3166); check its baseline by hand. There is no second
+  test binary. Mull's `cxx_remove_void_call` on a call that takes a by-value `std::function` or
+  `std::string` drops that temporary's destructor, so those mutants survive in Mull while the same edit by
+  hand fails a case; the baseline lists them as `misreport`.
+- A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
+  Debian packages without installing them, point pkg-config at them, and give the runner the library path.
+
+  ```sh
+  mkdir deps && (cd deps && apt-get download libhidapi-dev libhidapi-hidraw0 libhidapi-libusb0)
+  for f in deps/*.deb; do dpkg -x "$f" deps/root; done
+  D=$PWD/deps/root
+  export PKG_CONFIG_PATH=$D/usr/lib/x86_64-linux-gnu/pkgconfig PKG_CONFIG_SYSROOT_DIR=$D
+  # cmake as above with -DALPACACORE_ENABLE_ASTROASIS=ON and "-isystem $D/usr/include" added to CMAKE_CXX_FLAGS
+  LD_LIBRARY_PATH=$D/usr/lib/x86_64-linux-gnu mull-runner-18 --workers 10 --allow-surviving \
+      --ld-search-path $D/usr/lib/x86_64-linux-gnu --reporters IDE --reporters Elements \
+      --report-dir mull-report --report-name astroasis ./alpacacore_tests
+  ```
+- gphoto links the bundled libgphoto2: build it with `scripts/build_bundled_gphoto.sh --destdir <dir>`, pass
+  `-DALPACACORE_GPHOTO_STAGE=<dir>` to cmake and put `<dir>/usr/lib/alpacabridge/libgphoto2/lib` on
+  `LD_LIBRARY_PATH` (the weekly job installs it into the real prefix instead). Its SDK wrapper's own cases are
+  in a second binary, `alpacacore_gphoto_c_api_tests`, which the Mull run of `alpacacore_tests` does not
+  run: the wrapper mutants those cases kill survive in that run, and the baseline lists them as `misreport`.
 
 ## Writing tests
 
@@ -369,27 +537,31 @@ Use the [`/driver-build` skill](#driver-build--guided-driver-implementation) for
 
 `install` and `update` set up the host the same way `build_and_run.sh` does (both source
 `scripts/host_setup.sh`): the vendor udev rules, QHY firmware and vendor libraries, and the service
-user's `dialout` and `gpio` groups, creating `gpio` on a stock Debian that lacks it.
-`ALPACA_ADD_DIALOUT=OFF` and `ALPACA_ADD_GPIO=OFF` skip the group changes. A group change applies to
+user's `dialout`, `plugdev` and `gpio` groups, creating `gpio` (and `plugdev`) on a stock Debian that
+lacks it. The udev rules are installed tightened (`scripts/tighten_udev_rules.sh`, issue #2290): a
+vendor rule's `MODE="0666"` becomes `GROUP="plugdev", MODE="0660"`, so only `plugdev` members open the
+USB devices. A world-mode rule's own `GROUP` is replaced too (today only `users`, on the ZWO EAF, EFW and CAA rules), so a
+future vendor rule that picks a group on purpose loses it. `ALPACA_ADD_DIALOUT=OFF`, `ALPACA_ADD_PLUGDEV=OFF` and `ALPACA_ADD_GPIO=OFF` skip the
+group changes. A group change applies to
 the service at its next start, which the script does.
 
 For production use, prefer the apt package from [apt.openastro.net](https://apt.openastro.net).
 
 ## Dependency graph
 
-GitHub's dependency graph parses the workflow action pins itself, but stops listing them for a workflow file a submitted snapshot names (seen on 2026-10-16 for `ci.yml`, `osv-scan.yml`, `nightly-build.yml` and `release.yml`; the pins came back once the snapshot listed them), so the snapshot lists those workflows' `uses:` pins itself (`pkg:githubactions`, development). `.github/workflows/dependency-submission.yml` also submits, on every push to `main`, a snapshot built by `scripts/dependency_snapshot.py` from `debian/control` (Build-Depends as development, Depends and Recommends as runtime; the first package of an `a | b` alternative; the version from an exact `(= X)` pin, else the candidate `apt-cache policy` reports in the `debian:trixie` image at submission time, so the graph shows what a build installs that day and moves with Debian point releases), the CMake `FetchContent_Declare` entries in `AlpacaHTTP/CMakeLists.txt` (`pkg:github`), the vendored SDKs listed in `scripts/dependency_sdk_versions.json` (`pkg:generic`; `version` is `null` where the tree holds no version), the system packages the installed daemon needs that `Depends` does not name (`RUNTIME_SYSTEM` in the script: systemd, dbus, udev, apt, dpkg, bash, dash and coreutils, each with the file and line pattern that proves the need; versioned from the same `debian:trixie` candidates), and, as development dependencies, the tools `.github/workflows/ci.yml` installs outside `debian/control`: cppcheck and zizmor at the `ver=` pin in their install steps (`pkg:github`; OSV-Scanner's pin in `.github/workflows/osv-scan.yml` is read the same way, from `WORKFLOW_TOOL_STEPS`), and the tools CI installs from the runner's Ubuntu 24.04 apt at the runner's `apt-cache policy` candidate (Catch2, clang-format, clang-tidy, gcovr, nodejs, shellcheck; `CI_APT_TOOLS` in the script); and the ConformU build `.claude/commands/conformu.md` pins for rig validation (`pkg:github/ASCOMInitiative/ConformU@4.6.0-rc.1`, the GitHub release asset; a pre-release pin carries its `-rc.N`, read from the `/conformu` step 2g line); and every job `container:` image in `.github/workflows/` (`pkg:docker`, e.g. the `debian:trixie` image `release.yml` and `nightly-build.yml` build the published `.deb` in). `--check` fails if a `ver=` pin, an apt tool's install line, the ConformU build line or a `RUNTIME_SYSTEM` evidence pattern can no longer be found, so a reworded step cannot drop an entry silently. The `deb` and `generic` entries document what ships and raise no Dependabot alerts. `${shlibs:Depends}` is resolved only at package build time, so `dependency-submission.yml` downloads the `nightly-build` `.deb` on every push, picks the newest by its `nightlyYYYYMMDDHHMM` stamp (`--newest-deb`, never by full file name, which sorts `5.0.10` before `5.0.9`; a file without a stamp is ignored, and when `.deb` files exist but none has a stamp it exits 1, so the fetch step fails) and passes it with `--deb`: the snapshot then also reports the built package's `Depends` (shlibs resolved, so every library the binary and the vendored `.so` files link) and `Recommends` as runtime, versioned from the same `debian:trixie` candidates, in a manifest whose `source_location` is `debian/rules`. The nightly is built from `main` once a day, so these entries can trail `main` by a day; with no nightly to read (a fork) they are left out with a warning. They are not a separate snapshot because one the nightly submitted against its own commit dropped out of the graph as soon as `main` moved (#1239), and their `source_location` is not `debian/control` because two manifests on one location may replace each other. The `dash` and `coreutils` entries in `RUNTIME_SYSTEM` take their evidence only from the vendored udev rules files `debian/rules` installs (its `:=` and `=` variables expanded; `--check` fails when a `.rules` path uses a `?=`, `+=` or `$(shell ...)` variable or keeps an unresolved `$(VAR)` in a path whose text before the variable is the vendored tree or one of its ancestor directories, instead of skipping it; an unresolved variable after a prefix that cannot lead into it, such as the libgphoto2 stage path, is not vendor evidence), not from every `.rules` file under `AlpacaCore/external/`.
+GitHub's dependency graph parses the workflow action pins itself, but stops listing them for a workflow file a submitted snapshot names (seen on 2026-10-16 for `ci.yml`, `osv-scan.yml`, `nightly-build.yml` and `release.yml`; the pins came back once the snapshot listed them), so the snapshot lists those workflows' `uses:` pins itself (`pkg:githubactions`, development). `.github/workflows/dependency-submission.yml` also submits, on every push to `main`, a snapshot built by `scripts/dependency_snapshot.py` from `debian/control` (Build-Depends as development, Depends and Recommends as runtime; the first package of an `a | b` alternative; the version from an exact `(= X)` pin, else the candidate `apt-cache policy` reports in the `debian:trixie` image at submission time, so the graph shows what a build installs that day and moves with Debian point releases), the CMake `FetchContent_Declare` entries in `AlpacaHTTP/CMakeLists.txt` (`pkg:github`), the vendored SDKs listed in `scripts/dependency_sdk_versions.json` (`pkg:generic`; `version` is `null` where the tree holds no version), the system packages the installed daemon needs that `Depends` does not name (`RUNTIME_SYSTEM` in the script: systemd, dbus, udev, apt, dpkg, bash, dash and coreutils, each with the file and line pattern that proves the need; versioned from the same `debian:trixie` candidates), and, as development dependencies, the tools `.github/workflows/ci.yml` installs outside `debian/control`: cppcheck, zizmor and PMD at the `ver=` pin in their install steps (`pkg:github`; OSV-Scanner's pin in `.github/workflows/osv-scan.yml` is read the same way, from `WORKFLOW_TOOL_STEPS`), and the tools CI installs from the runner's Ubuntu 24.04 apt at the runner's `apt-cache policy` candidate (Catch2, clang-format, clang-tidy, gcovr, meson, nodejs, shellcheck; `CI_APT_TOOLS` in the script); and the ConformU build `.claude/commands/conformu.md` pins for rig validation (`pkg:github/ASCOMInitiative/ConformU@4.6.0-rc.1`, the GitHub release asset; a pre-release pin carries its `-rc.N`, read from the `/conformu` step 2g line); and every job `container:` image in `.github/workflows/` (`pkg:docker`, e.g. the `debian:trixie` image `release.yml` and `nightly-build.yml` build the published `.deb` in). `--check` fails if a `ver=` pin, an apt tool's install line, the ConformU build line or a `RUNTIME_SYSTEM` evidence pattern can no longer be found, so a reworded step cannot drop an entry silently. The `deb` and `generic` entries document what ships and raise no Dependabot alerts. `${shlibs:Depends}` is resolved only at package build time, so `dependency-submission.yml` downloads the `nightly-build` `.deb` on every push, picks the newest by its `nightlyYYYYMMDDHHMM` stamp (`--newest-deb`, never by full file name, which sorts `5.0.10` before `5.0.9`; a file without a stamp is ignored, and when `.deb` files exist but none has a stamp it exits 1, so the fetch step fails) and passes it with `--deb`: the snapshot then also reports the built package's `Depends` (shlibs resolved, so every library the binary and the vendored `.so` files link) and `Recommends` as runtime, versioned from the same `debian:trixie` candidates, in a manifest whose `source_location` is `debian/rules`. The nightly is built from `main` once a day, so these entries can trail `main` by a day; with no nightly to read (a fork) they are left out with a warning. They are not a separate snapshot because one the nightly submitted against its own commit dropped out of the graph as soon as `main` moved (#1239), and their `source_location` is not `debian/control` because two manifests on one location may replace each other. The `dash` and `coreutils` entries in `RUNTIME_SYSTEM` take their evidence only from the vendored udev rules files `debian/rules` installs (its `:=` and `=` variables expanded; `--check` fails when a `.rules` path uses a `?=`, `+=` or `$(shell ...)` variable or keeps an unresolved `$(VAR)` in a path whose text before the variable is the vendored tree or one of its ancestor directories, instead of skipping it; an unresolved variable after a prefix that cannot lead into it, such as the libgphoto2 stage path, is not vendor evidence), not from every `.rules` file under `AlpacaCore/external/`.
 
 When you add, remove or bump a directory under `AlpacaCore/external/`, edit `scripts/dependency_sdk_versions.json`: an SDK or library goes in `sdks` (path, name, version, where the version came from), a directory of documents or udev rules only goes in `doc_only`. The `static-checks` CI job runs `python3 scripts/dependency_snapshot.py --check` and names the path to add or remove. Run `python3 scripts/dependency_snapshot.py` to print the snapshot; the VM never submits it.
 
 `python3 scripts/dependency_snapshot.py --spdx <file.deb>` writes the same inventory as an SPDX 2.3 SBOM rooted at that built package, with its SHA-256: runtime dependencies come from the package's own `Depends` field (so `${shlibs:Depends}` is resolved there), the vendored SDKs and FetchContent libraries are `CONTAINS`, and Build-Depends are `BUILD_DEPENDENCY_OF`. Runtime and build dependencies carry the version installed in the build environment (`dpkg-query`), so the SBOM records which library versions the `.deb` was built against; a package not installed there stays unversioned. `release.yml` (beta) and `nightly-build.yml` attest that SBOM against the `.deb` they publish, next to its build provenance.
 
-Each `sdks` entry also carries a `sha256` pin: a digest of the git-tracked files under its `path`. After you change an SDK's files, check its `version` and run `python3 scripts/dependency_snapshot.py --pin`; `--check` fails until the pins match. `--spdx` unpacks the `.deb` and requires every file under `/usr/lib/alpacabridge/` and `/usr/lib/firmware/` to be byte-identical to a git-tracked vendored file of a listed SDK (the package skips `dh_strip` and `dh_dwz` for `/usr/lib/alpacabridge/` for this reason); it lists each one in the SBOM with its SHA-1 and SHA-256 under its SDK, and stops with an error naming any file that matches none, except the libgphoto2 bundle under `/usr/lib/alpacabridge/libgphoto2/`, which `debian/rules` builds from the vendored tarball (`BUILT_FROM_VENDORED_SOURCE` in the script; the tarball's SDK entry is still `CONTAINS`-ed). Build-Depends carry the exact version `dpkg-query` reports in the build environment.
+Each `sdks` entry also carries a `sha256` pin: a digest of the git-tracked files under its `path`. After you change an SDK's files, check its `version` and run `python3 scripts/dependency_snapshot.py --pin`; `--check` fails until the pins match. An entry whose folder name carries no version has a `version_from` (a vendored file and a regex); `--check` fails when `version` differs from what that file states. `--spdx` unpacks the `.deb` and requires every file under `/usr/lib/alpacabridge/` and `/usr/lib/firmware/` to be byte-identical to a git-tracked vendored file of a listed SDK (the package skips `dh_strip` and `dh_dwz` for `/usr/lib/alpacabridge/` for this reason); it lists each one in the SBOM with its SHA-1 and SHA-256 under its SDK, and stops with an error naming any file that matches none, except the libgphoto2 bundle under `/usr/lib/alpacabridge/libgphoto2/`, which `debian/rules` builds from the vendored tarball (`BUILT_FROM_VENDORED_SOURCE` in the script; the tarball's SDK entry is still `CONTAINS`-ed). Build-Depends carry the exact version `dpkg-query` reports in the build environment.
 
 ## Dependency update checks
 
 `.github/workflows/dependency-updates.yml` runs `scripts/dependency_updates.py` every Monday. Nothing it tracks is a manual check. It reads three sources of entries:
 
-- every `pkg:github` pin in the dependency snapshot (cppcheck, zizmor and OSV-Scanner at the `ver=` pins in their workflow steps, nlohmann/json, ConformU), against the repository's latest GitHub release, or its highest version tag when it publishes no releases;
+- every `pkg:github` pin in the dependency snapshot (cppcheck, zizmor, PMD and OSV-Scanner at the `ver=` pins in their workflow steps, nlohmann/json, ConformU), against the repository's latest GitHub release, or its highest version tag when it publishes no releases;
 - every SDK in `scripts/dependency_sdk_versions.json`, through its `updates` block: `release-page` (the highest version a regex matches on a page: libgpiod, libgphoto2 (the GitHub tags page), QHY, SVBONY, ToupTek, Player One) or `json` (a field of the matching entry in a JSON list: ZWO's SDK endpoint);
 - the `documents` list in the same file: the protocol documents and reference sources the drivers are built from, each with a reviewed `baseline`. `github-file` compares the newest commit on an INDI driver file a driver was derived from; `hash` compares the sha256 of a PDF, of the ConformU beta tarball (an unpinned URL that can be replaced in place), or of an HTML page's visible text (scripts, comments and whitespace removed, so the hash only moves when the content does); the ASCOM Alpaca Device and Management API schemas and the Alpaca API Reference page are watched this way too, the schemas by the raw bytes ascom-standards.org serves, CRLF line ends included, so their `baseline` is not the LF-normalized snapshot hash the `ascom-alpaca-protocol` skill pins; `page` compares the highest version a regex matches (Wanderer's dated protocol PDFs, the vendor ASCOM installers the Gemini and Oasis protocols were recovered from). An entry may carry a `note`, printed in the issue the weekly check opens for it: the ConformU beta's note says to adopt and mirror the new beta through `/conformu` before moving the baseline, and to keep the URL on the ASCOM beta download.
 
@@ -409,7 +581,7 @@ Every update or document issue ends with a `## Changelog` section when the sourc
 
 Each newer version opens one issue, "Update <name> <current> -> <latest>" (`dependencies`, `enhancement`, `P4`); a changed document opens "Upstream document changed: <name> <baseline> -> <upstream>" (`dependencies`, `documentation`, `P4`), which closes once a pull request sets its `baseline` to the upstream value after reviewing the change against the driver. A still newer release retitles that issue with a comment instead of opening a second one, and the issue closes itself on the first run that finds the repository at that version. Closing an update issue by hand means "not this version": the check opens no new issue for it until upstream releases a later version or the repository moves to a different version (for example a `Closes #N` pull request that bumped only part of the way). Closing a broken-source issue by hand means "known": no new copy opens while the source stays unreadable, and once it reads again a later break is reported as usual. An open issue for a dependency that leaves the inventory closes on the next run. If an issue call fails (a missing label, a rate limit), the run still handles the other dependencies, lists the failure and exits non-zero. Each page or API request times out after 30 s and a hashed document after 300 s; a timeout, a refused or dropped connection or a corrupt body is a broken source for that entry, never a crash of the run. Issues are found by their `dependencies` label: removing that label from one makes the next run open a duplicate. A large OSV result lists at most 100 findings per summary issue, so the body stays under GitHub's size limit; the rest open the next day's issue. A source that cannot be read (a page that changed, a repository that moved) opens "Update check broken: <name>" (`dependencies`, `bug`, `P4`), so a broken checker is never mistaken for "no update"; it closes when the source reads again. Each issue keeps its state in a `<!-- dependency-updates: {...} -->` comment in its body, so the workflow never commits. Run `GH_REPO=open-astro/AlpacaBridge python3 scripts/dependency_updates.py --dry-run` to print the table and the issue changes without making them (set `GH_TOKEN`: without one, the GitHub commit and tag lookups run into the unauthenticated rate limit); the `static-checks` CI job runs its `--self-test`.
 
-`.github/workflows/osv-scan.yml` runs daily after the nightly build. It installs the nightly `.deb`'s `Depends` into a `debian:trixie` image with `apt-get satisfy`, so every runtime package is at the exact version a user gets, and scans that image with OSV-Scanner, which reads Debian advisories. (The SBOM is not scanned directly: its runtime versions are those of the build environment, not the versions a user installs, and OSV matches exact installed versions.) The workflow then keeps only what AlpacaBridge can act on: findings in the source packages of the `.deb`'s own runtime dependencies (its `Depends`, mapped to Debian source packages with `dpkg-query` in the scan image), without the C/C++ runtime (glibc, gcc-N: every program links it and no application can replace it) and without anything Debian rates `unimportant`. Only direct dependencies count: a library one of them pulls in (OpenSSL or nghttp2 under libcurl, for example) is outside this scope even though the binary loads it. Of those, a finding goes to Security > Code scanning (category `osv-scanner-nightly-deb`) only when it has a `fixed` version in its Debian trixie entry, or when it is Critical (CVSS 9.0 or more) with no fix, since that may call for dropping the dependency rather than waiting for Debian; an unfixed lower-severity finding is left out until a fix lands (code scanning then closes its alert as fixed, and the same fingerprint reopens it the day Debian ships one). The base trixie system's findings (on the first scan, 255 of 298, none with a trixie fix) never reach code scanning. The full unfiltered result (`osv-all.sarif`, `osv-all.json`) is kept for 14 days as each run's `osv-full-results` artifact. If no SARIF result matches the message format the filter reads, or the JSON names packages by binary rather than Debian source name, the step fails instead of reporting an empty result; the artifact is uploaded before both checks. A finding also opens an issue (`dependencies`, `bug`, `P2`, one per scan, listing every new finding with the version that fixes it) only when it is actionable: CVSS 7.0 or more, a `fixed` version in the advisory's Debian trixie (`Debian:13`) entry, and not rated `unimportant` by Debian. One advisory reported through several binary packages of the same source (glibc as `libc6`, `libc-bin`, ...) is one finding. Lower and unscored findings with a trixie fix stay in code scanning only; unfixed non-Critical findings, `unimportant` ones and the base system's are only in the artifact: the base trixie system alone carries hundreds, and a fix for them reaches users through Debian, not through this project. Summary issues carry an `osv2` marker; the first format (`osv`, #1135, which listed unfixable findings) is ignored. The vendored SDKs have no advisory source and are not covered.
+`.github/workflows/osv-scan.yml` runs daily after the nightly build. It installs the nightly `.deb`'s `Depends` into a `debian:trixie` image with `apt-get satisfy`, so every runtime package is at the exact version a user gets, and scans that image with OSV-Scanner, which reads Debian advisories. (The SBOM is not scanned directly: its runtime versions are those of the build environment, not the versions a user installs, and OSV matches exact installed versions.) The workflow then keeps only what AlpacaBridge can act on: findings in the source packages of the `.deb`'s own runtime dependencies (its `Depends`, mapped to Debian source packages with `dpkg-query` in the scan image), without the C/C++ runtime (glibc, gcc-N: every program links it and no application can replace it) and without anything Debian rates `unimportant`. Only direct dependencies count: a library one of them pulls in (OpenSSL or nghttp2 under libcurl, for example) is outside this scope even though the binary loads it. Of those, a finding goes to Security > Code scanning (category `osv-scanner-nightly-deb`) only when it has a `fixed` version in its Debian trixie entry, or when it is Critical (CVSS 9.0 or more) with no fix, since that may call for dropping the dependency rather than waiting for Debian; an unfixed lower-severity finding is left out until a fix lands (code scanning then closes its alert as fixed, and the same fingerprint reopens it the day Debian ships one). The base trixie system's findings (on the first scan, 255 of 298, none with a trixie fix) never reach code scanning. The full unfiltered result (`osv-all.sarif`, `osv-all.json`) is kept for 7 days as each run's `osv-full-results` artifact. If no SARIF result matches the message format the filter reads, or the JSON names packages by binary rather than Debian source name, the step fails instead of reporting an empty result; the artifact is uploaded before both checks. A finding also opens an issue (`dependencies`, `bug`, `P2`, one per scan, listing every new finding with the version that fixes it) only when it is actionable: CVSS 7.0 or more, a `fixed` version in the advisory's Debian trixie (`Debian:13`) entry, and not rated `unimportant` by Debian. One advisory reported through several binary packages of the same source (glibc as `libc6`, `libc-bin`, ...) is one finding. Lower and unscored findings with a trixie fix stay in code scanning only; unfixed non-Critical findings, `unimportant` ones and the base system's are only in the artifact: the base trixie system alone carries hundreds, and a fix for them reaches users through Debian, not through this project. Summary issues carry an `osv2` marker; the first format (`osv`, #1135, which listed unfixable findings) is ignored. The vendored SDKs have no advisory source and are not covered.
 
 ## Actions cache pruning
 
@@ -427,11 +599,11 @@ The Debian package is built from the `debian/` directory. It installs:
 
 ## Scheduled run failures
 
-`.github/workflows/scheduled-failure.yml` runs after each scheduled or manually dispatched run of Nightly Build, CodeQL, OSV scan, Dependency updates, Link check, APT install check and ConformU fake Sky-Watcher on `main` (issue #1352). A failed, timed-out or never-started run opens one issue for its workflow (`Scheduled run failing: <workflow>`, labels `bug` and `P3`), or adds a comment with the run link when that issue is already open; the next successful run of that workflow closes it, unless one of that run's jobs was skipped (a Nightly Build run whose `check` job found the tag already at `HEAD` skips the build and the suite, so it does not show that the failure is fixed). A cancelled run changes nothing. The issue is found by the `<!-- scheduled-run: ... -->` marker in its body, so it can be retitled or relabelled. The rules are in `scripts/scheduled_run_issue.py`; to see what it would do for a run: `WORKFLOW_NAME="Nightly Build" CONCLUSION=failure RUN_URL=<url> HEAD_SHA=<sha> EVENT=schedule GH_REPO=open-astro/AlpacaBridge python3 scripts/scheduled_run_issue.py --dry-run`.
+`.github/workflows/scheduled-failure.yml` runs after each scheduled or manually dispatched run of Nightly Build, CodeQL, OSV scan, Dependency updates, Link check, APT install check, ConformU fake, Lock closed threads, Stale, OpenSSF Scorecard and Mutation testing (weekly) on `main` (issue #1352). A failed, timed-out or never-started run opens one issue for its workflow (`Scheduled run failing: <workflow>`, labels `bug` and `P3`), or adds a comment with the run link when that issue is already open; the next successful run of that workflow closes it, unless one of that run's jobs was skipped (a Nightly Build run whose `check` job found the tag already at `HEAD` skips the build and the suite, so it does not show that the failure is fixed). A cancelled run changes nothing. The issue is found by the `<!-- scheduled-run: ... -->` marker in its body, so it can be retitled or relabelled. The rules are in `scripts/scheduled_run_issue.py`; to see what it would do for a run: `WORKFLOW_NAME="Nightly Build" CONCLUSION=failure RUN_URL=<url> HEAD_SHA=<sha> EVENT=schedule GH_REPO=open-astro/AlpacaBridge python3 scripts/scheduled_run_issue.py --dry-run`.
 
 ## Link check
 
-`.github/workflows/link-check.yml` runs every Monday (06:41 UTC) and on manual dispatch (issue #1362). It checks the links in the repository's Markdown files with [lychee](https://github.com/lycheeverse/lychee) in two steps: relative links with `--offline`, then `http(s)` links, where HTTP 200, 206 and 429 count as alive; external results are cached in `.lycheecache` for 14 days, failures are never cached. A broken link fails the run and is listed in the job summary; the external step runs even when the offline one failed, so one run shows both. Link-check is one of the workflows `scheduled-failure.yml` watches, so a failing run opens the tracked `Scheduled run failing: Link check` issue and the next green run closes it. It is not a pull request check, because external hosts are flaky. `CHANGELOG.md` and `changelog.d/` are skipped: old entries are a record, and a fragment's links are relative to the repository root, where it lands in `CHANGELOG.md`. A host that cannot be checked (login only, blocks bots) goes in `.lycheeignore` with a comment line giving the reason. To run it locally with [lychee installed](https://lychee.cli.rs/guides/getting-started/): `lychee --offline --exclude-path CHANGELOG.md --exclude-path changelog.d './**/*.md' '.github/**/*.md' '.claude/**/*.md'`, and the same without `--offline` (add `--accept 200,206,429`) for the external links.
+`.github/workflows/link-check.yml` runs every Monday (06:41 UTC) and on manual dispatch (issue #1362). It checks the links in the repository's Markdown files with [lychee](https://github.com/lycheeverse/lychee) in two steps: relative links with `--offline`, then `http(s)` links, where HTTP 200, 206 and 429 count as alive; requests to one host go at most two at a time and one second apart, and a failed request is retried up to three times starting 10 s later, because github.com answers a burst of page requests with 503 (#3022); external results are cached in `.lycheecache` for 14 days, failures are never cached. A broken link fails the run and is listed in the job summary; the external step runs even when the offline one failed, so one run shows both. Link-check is one of the workflows `scheduled-failure.yml` watches, so a failing run opens the tracked `Scheduled run failing: Link check` issue and the next green run closes it. It is not a pull request check, because external hosts are flaky. `CHANGELOG.md` and `changelog.d/` are skipped: old entries are a record, and a fragment's links are relative to the repository root, where it lands in `CHANGELOG.md`. A host that cannot be checked (login only, blocks bots) goes in `.lycheeignore` with a comment line giving the reason. To run it locally with [lychee installed](https://lychee.cli.rs/guides/getting-started/): `lychee --offline --exclude-path CHANGELOG.md --exclude-path changelog.d './**/*.md' '.github/**/*.md' '.claude/**/*.md'`, and the same without `--offline` (add `--accept 200,206,429`) for the external links.
 
 ## APT install check
 
@@ -447,12 +619,37 @@ The Debian package is built from the `debian/` directory. It installs:
 
 `.github/workflows/issue-labels.yml` runs when an issue is opened, reopened, labeled or unlabeled (issue #1361). Every issue should carry a type, a priority and a size label; the labels in each group are `GROUPS` in `scripts/check_issue_labels.py`, their one owner. An open issue missing any of the three gets one comment naming the missing groups; the comment is edited in place as labels change and deleted once all three are set. The workflow never labels or closes an issue, leaves closed issues alone (a comment left when an issue is closed is updated if it is reopened), and skips issues opened by a bot or labelled `dependencies` or `github_actions`. The comment is found by its `<!-- issue-labels -->` marker, and only a comment written by `github-actions[bot]` counts. The two issue templates pre-fill `bug` and `enhancement`. The rules are in `scripts/check_issue_labels.py` (the `static-checks` CI job runs its `--self-test`); to see what it would do for an issue: `ISSUE_NUMBER=<n> AUTHOR_LOGIN=<login> AUTHOR_TYPE=User GH_REPO=open-astro/AlpacaBridge python3 scripts/check_issue_labels.py --dry-run`.
 
+## Locked closed threads
+
+`.github/workflows/lock-threads.yml` locks every issue and pull request that has been closed with no activity for 14 days, so a new report goes into a new issue rather than a comment on an old merged PR (a 5.0.2 regression was reported on merged PR #1100). It runs every six hours and on dispatch, through `dessant/lock-threads`, with the lock reason `resolved`; collaborators can still comment on a locked thread. Threads closed from 2026-11-10 on get a comment pointing at a new issue; the backlog closed before that date is locked without a comment, so its subscribers are not notified. `scheduled-failure.yml` watches it by workflow name. To unlock one thread: `gh api -X DELETE repos/open-astro/AlpacaBridge/issues/<n>/lock`; a comment on it afterwards resets the 14 days.
+
+## Stale issues and pull requests
+
+`.github/workflows/stale.yml` runs every day (04:37 UTC) and on dispatch, through `actions/stale` (issue #1363). The policy for contributors:
+
+- An issue with no activity for 90 days is labelled `stale` with a comment, and closed 30 days later.
+- A pull request with no activity for 30 days is labelled `stale` with a comment, and closed 14 days later. A draft pull request is labelled but never closed.
+- Any comment, push or label change removes the `stale` label and starts the count again, so a comment saying the thread still matters is enough to keep it open.
+- Issues and pull requests labelled `P1`, `P2`, `on hold`, `testing` or `safe-to-review` are never marked.
+
+It starts as a dry run (`debug-only: 'true'` in both steps): the run log lists what it would mark and close, and nothing is changed. The maintainer creates the `stale` label, reads two weeks of logs, and turns it on in a later PR. `scheduled-failure.yml` watches it by workflow name.
+
+## OpenSSF Scorecard
+
+`.github/workflows/scorecard.yml` runs [OpenSSF Scorecard](https://github.com/ossf/scorecard-action) every Monday (06:29 UTC), on every push to `main` and on dispatch from `main` (issue #1364). It scores the repository's supply-chain practices (branch protection, pinned actions, token permissions, signed releases, dangerous workflows and more) and uploads the result as SARIF to the Security tab's Code scanning, next to CodeQL. Results are not published to the public Scorecard API (`publish_results: false`), so there is no public score badge; turning that on needs `publish_results: true` and `id-token: write` on the job. It runs on `ubuntu-latest` because the action's Docker image is built for amd64 only. It does not gate merges. `scheduled-failure.yml` watches it by workflow name.
+
+## Authored code badge
+
+The README's `Authored code` badge shows `authored-lines.svg` from the `badges` branch (issues #2079, #2739). `.github/workflows/authored-lines-badge.yml` writes it on every push to `main`: `python3 scripts/check_docs_drift.py --badge-json` counts the non-blank lines of tracked first-party code with the rules docs-drift check 25 owns and writes `authored-lines.json`, and `--badge-svg-url` turns that into the [shields.io static badge](https://shields.io/badges/static-badge) URL whose SVG the workflow saves next to it. `--badge` prints the count, the JSON, that URL and the README line. The README does not use the shields.io endpoint badge: GitHub's image proxy timed out (504) on it (#2739). The README holds no number, so a pull request never has to update it, and check 25 fails only when the README line stops pointing at the SVG or the count falls below its floor. The `badges` branch holds those two files; the workflow creates it on its first run.
+
 ## Releases
 
 The only install channel is the OpenAstro APT repository ([apt.openastro.net](https://apt.openastro.net)): install once, then `apt upgrade`. Every version published there is also marked in this repository so a shipped build has a name:
 
 - A git tag `vX.Y.Z` on the merge commit that carried the release (the `VERSION` file, the README badge, and the dated CHANGELOG heading all agree at that commit).
 - A GitHub Release for that tag, created automatically by `.github/workflows/release.yml`. Its notes are the plain-language `docs/releases/X.Y.Z.md` (falling back to the version's CHANGELOG section). Every Release, stable or beta, also carries the arm64 `.deb` and the `alpacabridge-dbgsym` debug-symbols package, each with a `.sha256`, built by the same workflow in a Debian trixie container and named with the tag spelling: `alpacabridge_X.Y.Z_arm64.deb` for a stable release, `alpacabridge_X.Y.Z-beta.N_arm64.deb` for a beta pre-release (`vX.Y.Z-beta.N`), so testers can install a named beta with `sudo apt install ./alpacabridge_X.Y.Z-beta.N_arm64.deb` ([beta channel](beta-channel.md)). The apt repository re-hosts these assets by name, so `release.yml` keeps the names fixed. The `.deb`, like each nightly's, also gets a signed build provenance attestation and an SPDX SBOM attestation, listed under the repository's Actions > Attestations.
+
+Releases v3.0.0 through v4.1.0 were published before `release.yml` built a `.deb`. `.github/workflows/release-backfill.yml` (manual dispatch, `gh workflow run release-backfill.yml -f tag=vX.Y.Z`) rebuilds one tag's `.deb` and `alpacabridge-dbgsym` from that tag's source in the same `debian:trixie` container, attaches them with their `.sha256` files under the same names and gives them a build provenance attestation. It refuses a tag with no Release or a Release that already has the `.deb`, and adds no SBOM, notes or apt publish. The build uses that day's trixie packages, so a backfilled package's `Depends` can be newer than a build on the release date would have been.
 
 To cut a release or a beta, run `/bump-release` (Claude Code skill, `.claude/commands/bump-release.md`). It does the whole flow: writes `VERSION`, updates the README badge and device count, assembles the changelog fragments into a dated CHANGELOG section, writes plain-language notes to `docs/releases/X.Y.Z.md`, opens and merges the release PR, tags the merge commit, and verifies the Release. By hand the same steps are:
 

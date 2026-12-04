@@ -17,10 +17,10 @@
 // endpoint is reused on the next connect. Cases live in
 // deferred_connect_cases.h; this file supplies the fake and the seam.
 
-#ifndef _WIN32
-
+#include <alpacacore/catalog/builtin_catalog.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -147,4 +147,34 @@ TEST_CASE("SynScan telescope auto-detect - the production factory constructs wit
     }
 }
 
-#endif  // _WIN32
+TEST_CASE("SynScan catalog applies configured alignment, optics and site elevation", "[synscan][catalog][unit]") {
+    using namespace alpacacore;
+    using namespace alpacacore::catalog;
+
+    Fake handset([](const std::string& command) {
+        if (command == "m") return std::string("\x05#", 2);  // AZ-EQ6, with geometry selected in config
+        return synscan_responder(command);
+    });
+    REQUIRE(handset.ok());
+    const Info info = endpoint(handset.port());
+    DeviceConfig config;
+    config.set("connectionType", std::string{"network"});
+    config.set("host", info.host);
+    config.set("tcpPort", static_cast<std::int64_t>(info.tcp_port));
+    config.set("responseTimeoutMs", static_cast<std::int64_t>(info.response_timeout_ms));
+    config.set("alignmentMode", std::string{"altaz"});
+    config.set("apertureDiameter", 0.25);
+    config.set("focalLength", 1.5);
+    config.set("siteElevation", 225.0);
+
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    register_builtin_factories(catalog);
+    auto driver = catalog.create(DeviceKey{"synscan", DeviceType::Telescope}, config, 0);
+    auto& telescope = dynamic_cast<TelescopeDriver&>(*driver);
+    REQUIRE_NOTHROW(telescope.set_connected(true));
+    CHECK(telescope.get_alignment_mode() == AlignmentMode::AltAz);
+    CHECK(telescope.get_aperture_diameter() == 0.25);
+    CHECK(telescope.get_focal_length() == 1.5);
+    CHECK(telescope.get_site_elevation() == 225.0);
+}

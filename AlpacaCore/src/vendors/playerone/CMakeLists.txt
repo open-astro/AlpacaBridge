@@ -1,15 +1,15 @@
 # Player One vendor support
-# Uses vendored SDKs in external/PlayerOne/PlayerOne_Camera_SDK_Linux_V3.10.1
-# (cameras) and external/PlayerOne/PlayerOne_FilterWheel_SDK_Linux_V1.2.3
+# Uses vendored SDKs in external/PlayerOne/PlayerOne_Camera_SDK_Linux
+# (cameras) and external/PlayerOne/PlayerOne_FilterWheel_SDK_Linux
 # (Phoenix filter wheel).
 
 if(ALPACACORE_ENABLE_PLAYERONE)
     message(STATUS "Building Player One camera and filter wheel driver support")
 
     get_filename_component(ALPACACORE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
-    set(PLAYERONE_SDK_ROOT "${ALPACACORE_ROOT}/external/PlayerOne/PlayerOne_Camera_SDK_Linux_V3.10.1")
+    set(PLAYERONE_SDK_ROOT "${ALPACACORE_ROOT}/external/PlayerOne/PlayerOne_Camera_SDK_Linux")
     set(PLAYERONE_SDK_INCLUDE "${PLAYERONE_SDK_ROOT}/include")
-    set(PLAYERONE_PW_SDK_ROOT "${ALPACACORE_ROOT}/external/PlayerOne/PlayerOne_FilterWheel_SDK_Linux_V1.2.3")
+    set(PLAYERONE_PW_SDK_ROOT "${ALPACACORE_ROOT}/external/PlayerOne/PlayerOne_FilterWheel_SDK_Linux")
     set(PLAYERONE_PW_SDK_INCLUDE "${PLAYERONE_PW_SDK_ROOT}/include")
 
     if(NOT EXISTS "${PLAYERONE_SDK_INCLUDE}/PlayerOneCamera.h")
@@ -46,9 +46,15 @@ if(ALPACACORE_ENABLE_PLAYERONE)
         playerone_pw_wrapper.cpp
         playerone_filterwheel_driver.cpp
         playerone_catalog.cpp
+        playerone_camera_listing.cpp
     )
 
     add_library(alpacacore_playerone STATIC ${PLAYERONE_SOURCES})
+
+    # The isolated SDK tests compile both wrappers against their fake C APIs.
+    set_target_properties(alpacacore_playerone PROPERTIES
+        ALPACACORE_SDK_WRAPPER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/playerone_sdk_wrapper.cpp;${CMAKE_CURRENT_SOURCE_DIR}/playerone_pw_wrapper.cpp"
+        ALPACACORE_SDK_INCLUDE_DIRS "${PLAYERONE_SDK_INCLUDE};${PLAYERONE_PW_SDK_INCLUDE}")
 
     target_include_directories(alpacacore_playerone PRIVATE
         ${CMAKE_SOURCE_DIR}/include

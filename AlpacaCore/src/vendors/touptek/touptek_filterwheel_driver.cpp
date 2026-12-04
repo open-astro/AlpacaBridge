@@ -11,7 +11,9 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
+#include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/filterwheel_slots.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/poll_settle.h>
 #include <alpacacore/util/task_clock.h>
@@ -24,11 +26,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::touptek {
 
@@ -42,6 +46,9 @@ class ToupTekFilterWheelDriver : public FilterWheelDriver, protected alpacacore:
 public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
+
+    // Decision 0009 rule 5: the one fault text, the status cache's latched fault, empty while healthy.
+    std::string get_link_fault() const override { return status_cache_.fault(); }
 
     ToupTekFilterWheelDriver(int device_number, std::optional<int> wheel_index, std::optional<std::string> wheel_id,
                              ToupTekSDK& sdk, util::TaskClock& clock)
@@ -75,7 +82,7 @@ public:
     std::string get_name() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!info_.name.empty()) {
-            return info_.name;
+            return util::branded_name("ToupTek", info_.name);
         }
         return "ToupTek AFW";
     }
@@ -113,11 +120,7 @@ public:
 
     bool get_connected() const override { return connected_.load(); }
 
-    void connect() override { start_connection_task(true); }
-
-    void disconnect() override { start_connection_task(false); }
-
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
         if (!connected && !connected_.load()) {
@@ -148,12 +151,8 @@ public:
         auto& sdk = sdk_;
 
         if (connected) {
-            if (connecting_homing_) {
-                // Redundant since transition_mutex_ serialises set_connected (a second connect now waits
-                // and then sees connected_); kept as a cheap guard against a double ref-counted open
-                // (decision: keep, the disconnect gate above needs the flag).
-                return;
-            }
+            // connecting_homing_ is false here: it is set and cleared inside one hold of
+            // transition_mutex_, which this call holds, so a second connect cannot double-open.
             if (consume_pending_disconnect(connected_.load())) {
                 // A disconnect arrived AFTER this connect was requested but before
                 // this thread took the transition lock (the spawner publishes the in-flight
@@ -212,8 +211,7 @@ public:
                         if (!superseded && settled) {
                             handle_ = handle;
                             info_ = info;
-                            slot_count_ = slots;
-                            normalize_slot_data_locked();
+                            slots_.publish_slot_count(slots, kLogTag);
                         }
                     }
                     if (superseded) {
@@ -236,12 +234,12 @@ public:
                     sdk.close_filter_wheel(handle);
                 }
                 {
-                    // Restore a clean disconnected state — handle_/info_/slot_count_
+                    // Restore a clean disconnected state — handle_/info_ and the slot count
                     // may have been published before the throw.
                     std::lock_guard<std::mutex> lock(mutex_);
                     handle_ = nullptr;
                     info_ = {};
-                    slot_count_ = 0;
+                    slots_.clear_slot_count();
                     connecting_homing_ = false;
                 }
                 // Deliberately consumed even if a disconnect was recorded during
@@ -259,15 +257,15 @@ public:
 
         // Clear driver state before the SDK close: if the close throws (e.g.
         // device unplugged) the error still surfaces, but the driver must not
-        // stay half-connected. The slot count is reset so a post-disconnect
+        // stay half-connected. The slot count is cleared so a post-disconnect
         // set_names/set_focus_offsets isn't validated against a stale count (e.g. after
-        // swapping a 5-slot wheel for a 7-slot before reconnecting). A fresh instance starts at 0 too.
+        // swapping a 5-slot wheel for a 7-slot before reconnecting). A fresh instance has none either.
         HToupcam close_handle = nullptr;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             close_handle = handle_;
             handle_ = nullptr;
-            slot_count_ = 0;
+            slots_.clear_slot_count();
             info_ = {};
             connected_.store(false);
         }
@@ -277,26 +275,6 @@ public:
             std::lock_guard<std::mutex> io(io_mutex_);
             sdk.close_filter_wheel(close_handle);
         }
-    }
-
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
     // FilterWheelDriver ---------------------------------------------------
@@ -337,26 +315,25 @@ public:
         // Range validation precedes the connection check (ASCOM precedence, per
         // driver-lifecycle.instructions.md): a negative position is unconditionally invalid, so it is
         // InvalidValue even while disconnected. The upper bound depends on
-        // slot_count_ (0 until connect), so it is checked below under the lock.
+        // the slot count (unknown until connect), so it is checked below under the lock.
         if (position < 0) {
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
-        ensure_connected();
+        std::function<void()> io_wait_hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            // Check the disconnect sentinel first so a concurrent disconnect yields
-            // NotConnected, not a generic DriverException (matches get_position). An early exit only: the
-            // handle this move uses is the one read under the I/O lock below (#2037), never this one.
+            // The connection check: handle_ and the slot count are published and cleared together under
+            // mutex_. An early exit only: the handle this move uses is the one read under the I/O lock below
+            // (#2037), never this one, and that read also refuses the gap before a connect publishes Connected.
             if (!handle_) {
                 throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
             }
-            if (slot_count_ <= 0) {
-                throw AlpacaException("Filter wheel slot count unavailable", AlpacaError::DriverException);
-            }
-            if (position >= slot_count_) {
+            if (position >= slots_.slot_count().value_or(0)) {
                 throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
             }
+            io_wait_hook = move_io_wait_hook_;
         }
+        if (io_wait_hook) io_wait_hook();  // test seam: the window the I/O-lock check below guards
         try {
             std::lock_guard<std::mutex> io(io_mutex_);
             // Race (invariant B4 i): mutex_ was released after validation, so a disconnect can win the I/O
@@ -379,36 +356,27 @@ public:
 
     std::vector<int> get_focus_offsets() const override {
         std::lock_guard<std::mutex> lock(mutex_);
-        return focus_offsets_;
+        return slots_.offsets();
     }
 
     void set_focus_offsets(const std::vector<int>& offsets) override {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (slot_count_ > 0) {
-            validate_slot_count_locked(static_cast<int>(offsets.size()), "focusOffsets");
-        }
-        focus_offsets_ = offsets;
+        slots_.set_offsets(offsets);
     }
 
     std::vector<std::string> get_names() const override {
         std::lock_guard<std::mutex> lock(mutex_);
-        return filter_names_;
+        return slots_.names();
     }
 
     void set_names(const std::vector<std::string>& names) override {
         std::lock_guard<std::mutex> lock(mutex_);
-        // Expand a single-token shorthand ("LRGB" -> L,R,G,B) BEFORE validating
-        // the count, so the shorthand works when connected too — not only on the
-        // pre-connect config path (where slot_count_ is still 0). Stage on a local
-        // copy and only commit on success, so a validation throw leaves the
-        // existing filter_names_ untouched (not a half-applied array).
-        std::vector<std::string> staged = names;
-        expand_shorthand_locked(staged);
-        if (slot_count_ > 0) {
-            validate_slot_count_locked(static_cast<int>(staged.size()), "names");
-        }
-        filter_names_ = std::move(staged);
-        apply_default_names_locked();
+        slots_.set_names(names);
+    }
+
+    void set_move_io_wait_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        move_io_wait_hook_ = std::move(hook);
     }
 
 private:
@@ -457,31 +425,6 @@ private:
         throw AlpacaException("Filter wheel identifier not specified", AlpacaError::InvalidValue);
     }
 
-    void normalize_slot_data_locked() {
-        if (slot_count_ <= 0) {
-            return;
-        }
-        const std::size_t slots = static_cast<std::size_t>(slot_count_);
-        expand_shorthand_locked(filter_names_);
-        if (filter_names_.empty()) {
-            filter_names_.assign(slots, std::string());
-        } else if (filter_names_.size() != slots) {
-            ALPACA_LOG_WARN(kLogTag, "Configured filterNames count (" + std::to_string(filter_names_.size()) +
-                                         ") does not match wheel slot count (" + std::to_string(slots) +
-                                         "); resizing to match the wheel");
-            filter_names_.resize(slots);
-        }
-        apply_default_names_locked();
-        if (focus_offsets_.empty()) {
-            focus_offsets_.assign(slots, 0);
-        } else if (focus_offsets_.size() != slots) {
-            ALPACA_LOG_WARN(kLogTag, "Configured focusOffsets count (" + std::to_string(focus_offsets_.size()) +
-                                         ") does not match wheel slot count (" + std::to_string(slots) +
-                                         "); resizing to match the wheel");
-            focus_offsets_.resize(slots);
-        }
-    }
-
     // Block until the wheel firmware finishes its home cycle (SDK reports -1
     // while moving, a non-negative slot once settled), or a timeout elapses.
     // Sleeps first so the move has actually begun before the first read.
@@ -517,46 +460,6 @@ private:
         }
     }
 
-    // Expand a single delimiter-less token into per-slot single-character names
-    // ("LRGB" -> L,R,G,B) only when it looks like a shorthand code (no lowercase
-    // letters), so ordinary names like "Clear" or "Ha_NB" that happen to match
-    // the slot count are left intact. No-op until the slot count is known.
-    void expand_shorthand_locked(std::vector<std::string>& names) const {
-        if (slot_count_ <= 0 || names.size() != 1) {
-            return;
-        }
-        const std::size_t slots = static_cast<std::size_t>(slot_count_);
-        const std::string& candidate = names[0];
-        const bool has_lowercase = candidate.find_first_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos;
-        if (candidate.size() == slots && !has_lowercase && candidate.find_first_of(",; \t") == std::string::npos) {
-            std::vector<std::string> expanded;
-            expanded.reserve(slots);
-            for (char ch : candidate) {
-                expanded.emplace_back(1, ch);
-            }
-            names = std::move(expanded);
-        }
-    }
-
-    void apply_default_names_locked() {
-        for (std::size_t i = 0; i < filter_names_.size(); ++i) {
-            if (filter_names_[i].empty()) {
-                filter_names_[i] = "Filter " + std::to_string(i + 1);
-            }
-        }
-    }
-
-    void validate_slot_count_locked(int provided_size, std::string_view field_name) const {
-        if (slot_count_ <= 0) {
-            throw AlpacaException("Filter wheel slot count unavailable", AlpacaError::DriverException);
-        }
-        if (provided_size != slot_count_) {
-            throw AlpacaException(
-                "Invalid " + std::string(field_name) + " length: expected " + std::to_string(slot_count_),
-                AlpacaError::InvalidValue);
-        }
-    }
-
     // One refill reads one device value. closed: a disconnect won the I/O lock (not a frame, not a link failure).
     struct Status {
         bool closed{};
@@ -575,9 +478,7 @@ private:
 
     HToupcam handle_{nullptr};
     ToupFilterWheelInfo info_{};
-    int slot_count_{0};
-    std::vector<std::string> filter_names_;
-    std::vector<int> focus_offsets_;
+    util::FilterWheelSlots slots_;
 
     std::atomic<bool> connected_{false};
     // True while a set_connected(true) has opened the wheel and is homing. Guarded by mutex_. Read by
@@ -594,6 +495,8 @@ private:
     std::mutex transition_mutex_;
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
+    // Guarded by mutex_. Test seam (set_move_io_wait_hook_for_testing); empty in production.
+    std::function<void()> move_io_wait_hook_;
     mutable util::TtlStatusCache<Status> status_cache_;
 };
 
@@ -615,6 +518,12 @@ std::unique_ptr<FilterWheelDriver> create_touptek_filterwheel_by_index(int devic
 std::unique_ptr<FilterWheelDriver> create_touptek_filterwheel_by_id(int device_number, const std::string& wheel_id,
                                                                     ToupTekSDK& sdk, util::TaskClock& clock) {
     return std::make_unique<ToupTekFilterWheelDriver>(device_number, std::nullopt, wheel_id, sdk, clock);
+}
+
+void set_move_io_wait_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
+    if (auto* wheel = dynamic_cast<ToupTekFilterWheelDriver*>(&driver)) {
+        wheel->set_move_io_wait_hook_for_testing(std::move(hook));
+    }
 }
 
 }  // namespace alpacacore::vendor::touptek

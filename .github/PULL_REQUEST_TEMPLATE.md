@@ -21,7 +21,8 @@
 <!--
   Required. Pick ONE of the two paths below.
 
-  (A) Issue exists: link it with `Fixes #123`, `Closes #123` or `Refs #123`.
+  (A) Issue exists: link it with `Fixes #123`, `Closes #123`, `Resolves #123`
+      or `Refs #123` ("Part of #123" is not a link).
       Link duplicates and closely related issues and pull requests too, with
       a short note on why each is related.
 
@@ -45,12 +46,28 @@
 
 -
 
+## Falsified by
+
+<!--
+  Required. One line for each test case this pull request adds or renames,
+  with the one production-code change that makes the case fail:
+    - "<case name>": <path>:<line> <change>
+  <path> is production code (AlpacaCore/src|include, AlpacaHTTP/src|include|web).
+  <change> has at least 3 words. scripts/check_falsified_by.py checks each line.
+  When the pull request adds or renames no test case, write one line with the
+  reason, for example "- None: docs-only change" or "- None: refactor, the
+  existing cases cover it". A bare "None" is not enough.
+-->
+
+-
+
 ## Decision records
 
 <!--
   Required. Name, by number, every decision record in docs/decisions/ this
   pull request implements, changes or adopts (for example "0005: adds the
-  ZWO telescope Adoption row"), or write "None". A PR that edits a record
+  ZWO telescope Adoption row"), or write "None". Adoption rows live in
+  docs/adoption/ and need no authorization. A PR that edits a record
   must name it here (decision-records job), and a collaborator must comment
   `ADR authorized <head sha>` before it can merge (it holds until a push
   changes one of the PR's record files again).
@@ -96,21 +113,3 @@
 -->
 
 -
-
-## Checklist
-
-- [ ] I have included a thinking path that traces from project context to this change
-- [ ] I have specified the model used (with version and capability details)
-- [ ] I have searched GitHub for duplicate or related issues and pull requests and linked them above
-- [ ] I have either (a) linked existing issues with `Fixes #` / `Closes #` / `Refs #` OR (b) described the issue in-PR following the relevant issue template
-- [ ] I have not referenced private or internal tracker ids or links (only public GitHub `#NNN` / `github.com/open-astro/AlpacaBridge` URLs)
-- [ ] My branch name describes the change (e.g. `docs/...`, `fix/...`) and contains no private tracker id
-- [ ] I have followed AGENTS.md (build, test, formatting and ASCOM contract rules)
-- [ ] I have run the targeted tests locally and they pass
-- [ ] I have added or updated tests where applicable
-- [ ] I have added a `changelog.d/` fragment (AGENTS.md changelog rule) and updated the relevant documentation
-- [ ] I have considered and documented any risks above
-- [ ] All CI gates are green
-- [ ] Claude Review passes with no open P1, P2s, recommendations, or follow-ups
-- [ ] I will address all review-bot and reviewer comments before requesting merge
-

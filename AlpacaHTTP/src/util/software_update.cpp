@@ -13,8 +13,6 @@
 #include "alpacahttp/software_update.h"
 
 #include <alpacacore/util/serial_io.h>
-#include <curl/curl.h>
-#include <systemd/sd-bus.h>
 
 #include <algorithm>
 #include <cctype>
@@ -25,6 +23,7 @@
 #include <mutex>
 #include <sstream>
 
+#include "alpacahttp/software_update_calls.h"
 #include "alpacahttp/util/error_mapping.h"
 #include "alpacahttp/util/logging_adapter.h"
 #include "alpacahttp/version.h"
@@ -215,16 +214,18 @@ void ensure_curl_global_init() {
 }
 
 struct CurlHandle {
+    const SoftwareUpdateSystemCalls& calls;
     CURL* handle = nullptr;
     ~CurlHandle() {
-        if (handle) curl_easy_cleanup(handle);
+        if (handle) calls.curl_cleanup(handle);
     }
 };
 
 struct BusHandle {
+    const SoftwareUpdateSystemCalls& calls;
     sd_bus* bus = nullptr;
     ~BusHandle() {
-        if (bus) sd_bus_unref(bus);
+        if (bus) calls.bus_unref(bus);
     }
 };
 
@@ -238,18 +239,20 @@ struct BusError {
 };
 
 struct BusMessage {
+    const SoftwareUpdateSystemCalls& calls;
     sd_bus_message* msg = nullptr;
     ~BusMessage() {
-        if (msg) sd_bus_message_unref(msg);
+        if (msg) calls.bus_message_unref(msg);
     }
 };
 
 // Read one string property of the unit; empty on failure (the callers treat
 // an unreadable property as "unknown", never as an error).
-std::string unit_property_string(sd_bus* bus, const std::string& path, const char* iface, const char* prop) {
+std::string unit_property_string(const SoftwareUpdateSystemCalls& calls, sd_bus* bus, const std::string& path,
+                                 const char* iface, const char* prop) {
     BusError err;
     char* value = nullptr;
-    const int r = sd_bus_get_property_string(bus, kSystemdService, path.c_str(), iface, prop, &err.err, &value);
+    const int r = calls.bus_get_property_string(bus, kSystemdService, path.c_str(), iface, prop, &err.err, &value);
     if (r < 0 || !value) return "";
     std::string out(value);
     std::free(value);
@@ -289,50 +292,62 @@ int last_result_marker(const std::string& log) {
 
 }  // namespace
 
+const SoftwareUpdateSystemCalls& system_software_update_calls() {
+    static const SoftwareUpdateSystemCalls calls{
+        &curl_easy_init,      &curl_easy_setopt,           &curl_easy_perform,   &curl_easy_getinfo,
+        &curl_easy_cleanup,   &sd_bus_open_system,         &sd_bus_unref,        &sd_bus_call_method,
+        &sd_bus_get_property, &sd_bus_get_property_string, &sd_bus_message_read, &sd_bus_message_unref,
+    };
+    return calls;
+}
+
 SystemSoftwareUpdateBackend::SystemSoftwareUpdateBackend(std::string unit, std::string log_path,
-                                                         std::string channel_marker_path, std::string channel_log_path)
+                                                         std::string channel_marker_path, std::string channel_log_path,
+                                                         const SoftwareUpdateSystemCalls& calls)
     : unit_(std::move(unit)),
       log_path_(std::move(log_path)),
       channel_marker_path_(std::move(channel_marker_path)),
-      channel_log_path_(std::move(channel_log_path)) {}
+      channel_log_path_(std::move(channel_log_path)),
+      calls_(&calls) {}
 
 std::string SystemSoftwareUpdateBackend::fetch_url(const std::string& url, std::chrono::milliseconds timeout) {
     ensure_curl_global_init();
-    CurlHandle curl;
-    curl.handle = curl_easy_init();
+    const SoftwareUpdateSystemCalls& calls = *calls_;
+    CurlHandle curl{calls};
+    curl.handle = calls.curl_init();
     if (!curl.handle) {
         throw SoftwareUpdateError(ErrorCode::DRIVER_ERROR, "Update check failed: could not initialise the HTTP client");
     }
 
     std::string body;
     const std::string user_agent = std::string("AlpacaBridge/") + alpacahttp::kVersion;
-    curl_easy_setopt(curl.handle, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl.handle, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl.handle, CURLOPT_MAXREDIRS, 5L);
-    // The URLs are operator-configured, but a redirect must never reach a
-    // scheme other than http(s) (file://, ftp://, ...).
-    curl_easy_setopt(curl.handle, CURLOPT_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(curl.handle, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(curl.handle, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout.count()));
-    curl_easy_setopt(curl.handle, CURLOPT_CONNECTTIMEOUT_MS, 5000L);
+    calls.curl_setopt(curl.handle, CURLOPT_URL, url.c_str());
+    calls.curl_setopt(curl.handle, CURLOPT_FOLLOWLOCATION, 1L);
+    calls.curl_setopt(curl.handle, CURLOPT_MAXREDIRS, 5L);
+    // https only, redirects included: an on-path attacker must not be able to
+    // forge the Packages index or release notes shown in the UI (#1741).
+    calls.curl_setopt(curl.handle, CURLOPT_PROTOCOLS_STR, "https");
+    calls.curl_setopt(curl.handle, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+    calls.curl_setopt(curl.handle, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout.count()));
+    calls.curl_setopt(curl.handle, CURLOPT_CONNECTTIMEOUT_MS, 5000L);
     // Multi-threaded process: never let libcurl install signal handlers for
     // its resolver timeouts.
-    curl_easy_setopt(curl.handle, CURLOPT_NOSIGNAL, 1L);
+    calls.curl_setopt(curl.handle, CURLOPT_NOSIGNAL, 1L);
     // A Packages index for this repository is a few KiB; refuse anything that
     // is clearly not one rather than buffering it.
-    curl_easy_setopt(curl.handle, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(8 * 1024 * 1024));
-    curl_easy_setopt(curl.handle, CURLOPT_WRITEFUNCTION, curl_write_to_string);
-    curl_easy_setopt(curl.handle, CURLOPT_WRITEDATA, &body);
-    curl_easy_setopt(curl.handle, CURLOPT_USERAGENT, user_agent.c_str());
+    calls.curl_setopt(curl.handle, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(8 * 1024 * 1024));
+    calls.curl_setopt(curl.handle, CURLOPT_WRITEFUNCTION, curl_write_to_string);
+    calls.curl_setopt(curl.handle, CURLOPT_WRITEDATA, &body);
+    calls.curl_setopt(curl.handle, CURLOPT_USERAGENT, user_agent.c_str());
 
-    const CURLcode result = curl_easy_perform(curl.handle);
+    const CURLcode result = calls.curl_perform(curl.handle);
     if (result != CURLE_OK) {
         throw SoftwareUpdateError(
             ErrorCode::DRIVER_ERROR,
             std::string("Update check failed: ") + curl_easy_strerror(result) + " (" + redact_url_userinfo(url) + ")");
     }
     long status_code = 0;
-    curl_easy_getinfo(curl.handle, CURLINFO_RESPONSE_CODE, &status_code);
+    calls.curl_getinfo(curl.handle, CURLINFO_RESPONSE_CODE, &status_code);
     if (status_code >= 400) {
         throw SoftwareUpdateError(ErrorCode::DRIVER_ERROR, "Update check failed: the repository answered HTTP " +
                                                                std::to_string(status_code) + " for " +
@@ -344,18 +359,18 @@ std::string SystemSoftwareUpdateBackend::fetch_url(const std::string& url, std::
 namespace {
 
 // Ask systemd to start `unit` (the polkit rules name the allowed units).
-void start_systemd_unit(const std::string& unit, const char* what) {
-    BusHandle bus;
-    int r = sd_bus_open_system(&bus.bus);
+void start_systemd_unit(const SoftwareUpdateSystemCalls& calls, const std::string& unit, const char* what) {
+    BusHandle bus{calls};
+    int r = calls.bus_open_system(&bus.bus);
     if (r < 0) {
         throw SoftwareUpdateError(ErrorCode::DRIVER_ERROR, std::string(what) +
                                                                " failed: cannot reach systemd on the system bus: " +
                                                                alpacacore::util::errno_string(-r));
     }
     BusError err;
-    BusMessage reply;
-    r = sd_bus_call_method(bus.bus, kSystemdService, kSystemdManagerPath, kSystemdManagerIface, "StartUnit", &err.err,
-                           &reply.msg, "ss", unit.c_str(), "replace");
+    BusMessage reply{calls};
+    r = calls.bus_call_method(bus.bus, kSystemdService, kSystemdManagerPath, kSystemdManagerIface, "StartUnit",
+                              &err.err, &reply.msg, "ss", unit.c_str(), "replace");
     if (r < 0) {
         const std::string name = err.name();
         std::string message = std::string(what) + " failed: could not start " + unit + ": " + err.message(r);
@@ -376,10 +391,10 @@ void start_systemd_unit(const std::string& unit, const char* what) {
 
 }  // namespace
 
-void SystemSoftwareUpdateBackend::start_installer() { start_systemd_unit(unit_, "Update install"); }
+void SystemSoftwareUpdateBackend::start_installer() { start_systemd_unit(*calls_, unit_, "Update install"); }
 
 void SystemSoftwareUpdateBackend::start_channel_switch(UpdateChannel channel) {
-    start_systemd_unit(channel_unit_name(channel), "Channel switch");
+    start_systemd_unit(*calls_, channel_unit_name(channel), "Channel switch");
 }
 
 UpdateChannel SystemSoftwareUpdateBackend::read_channel() {
@@ -387,12 +402,13 @@ UpdateChannel SystemSoftwareUpdateBackend::read_channel() {
     return std::filesystem::exists(channel_marker_path_, ec) && !ec ? UpdateChannel::Beta : UpdateChannel::Stable;
 }
 
-InstallerState classify_installer_state(const std::string& active_state, const std::string& sub_state,
-                                        const std::string& result, bool job_pending, const std::string& log) {
-    InstallerState state;
-    state.log = log;
-    state.detail = "ActiveState=" + active_state + " SubState=" + sub_state +
-                   (result.empty() ? "" : " Result=" + result) + (job_pending ? " Job=pending" : "");
+namespace {
+
+// The classify_installer_state() verdict, written into `state`, which this
+// takes by value and returns: a named local returned from several places
+// leaves its exception cleanup on the closing brace, a line no input runs
+// (issue #2897).
+InstallerState classify_into(InstallerState state, const std::string& active_state, bool job_pending) {
     if (job_pending || active_state == "activating" || active_state == "active" || active_state == "deactivating" ||
         active_state == "reloading") {
         state.state = "running";
@@ -404,7 +420,7 @@ InstallerState classify_installer_state(const std::string& active_state, const s
     }
     // Inactive: the transcript's own marker is the durable record, since a
     // finished oneshot unit is garbage-collected and reads as never-run.
-    switch (last_result_marker(log)) {
+    switch (last_result_marker(state.log)) {
         case 1:
             state.state = "succeeded";
             break;
@@ -412,7 +428,7 @@ InstallerState classify_installer_state(const std::string& active_state, const s
             state.state = "failed";
             break;
         default:
-            if (!log.empty()) {
+            if (!state.log.empty()) {
                 // Started but never reached a result: killed (TimeoutStartSec)
                 // or the host rebooted mid-run.
                 state.state = "failed";
@@ -423,6 +439,33 @@ InstallerState classify_installer_state(const std::string& active_state, const s
             break;
     }
     return state;
+}
+
+// `state.detail` replaced by the transcript's last result line, when it has
+// one; by value for the same reason as classify_into().
+InstallerState with_result_line(InstallerState state) {
+    // No unit is running, so the made-up systemd snapshot says nothing; the
+    // helper's own result line (it carries the apt exit code) does.
+    if (last_result_marker(state.log) != 0) {
+        const std::string tag = "=== RESULT: ";
+        const std::string& log = state.log;
+        const auto pos = log.rfind(tag);
+        if (pos != std::string::npos) {
+            auto end = log.find('\n', pos);
+            if (end == std::string::npos) end = log.size();
+            state.detail = log.substr(pos + tag.size(), end - pos - tag.size());
+        }
+    }
+    return state;
+}
+
+}  // namespace
+
+InstallerState classify_installer_state(const std::string& active_state, const std::string& sub_state,
+                                        const std::string& result, bool job_pending, const std::string& log) {
+    std::string detail = "ActiveState=" + active_state + " SubState=" + sub_state +
+                         (result.empty() ? "" : " Result=" + result) + (job_pending ? " Job=pending" : "");
+    return classify_into({"idle", std::move(detail), log}, active_state, job_pending);
 }
 
 namespace {
@@ -438,10 +481,10 @@ struct UnitSnapshot {
     bool job_pending = false;
 };
 
-UnitSnapshot read_unit_snapshot(const std::string& unit) {
+UnitSnapshot read_unit_snapshot(const SoftwareUpdateSystemCalls& calls, const std::string& unit) {
     UnitSnapshot snap;
-    BusHandle bus;
-    int r = sd_bus_open_system(&bus.bus);
+    BusHandle bus{calls};
+    int r = calls.bus_open_system(&bus.bus);
     if (r < 0) {
         snap.unavailable = true;
         snap.detail = "cannot reach systemd on the system bus: " + alpacacore::util::errno_string(-r);
@@ -452,43 +495,43 @@ UnitSnapshot read_unit_snapshot(const std::string& unit) {
     // answers NoSuchUnit for it. LoadUnit is unprivileged and answers for any
     // unit file that exists.
     BusError err;
-    BusMessage reply;
-    r = sd_bus_call_method(bus.bus, kSystemdService, kSystemdManagerPath, kSystemdManagerIface, "LoadUnit", &err.err,
-                           &reply.msg, "s", unit.c_str());
+    BusMessage reply{calls};
+    r = calls.bus_call_method(bus.bus, kSystemdService, kSystemdManagerPath, kSystemdManagerIface, "LoadUnit", &err.err,
+                              &reply.msg, "s", unit.c_str());
     if (r < 0) {
         snap.unavailable = true;
         snap.detail = unit + ": " + err.message(r);
         return snap;
     }
     const char* path = nullptr;
-    if (sd_bus_message_read(reply.msg, "o", &path) <= 0 || !path) {
+    if (calls.bus_message_read(reply.msg, "o", &path) <= 0 || !path) {
         snap.unavailable = true;
         snap.detail = unit + ": systemd returned no object path";
         return snap;
     }
     const std::string unit_path(path);
 
-    const std::string load_state = unit_property_string(bus.bus, unit_path, kSystemdUnitIface, "LoadState");
+    const std::string load_state = unit_property_string(calls, bus.bus, unit_path, kSystemdUnitIface, "LoadState");
     if (load_state != "loaded") {
         snap.unavailable = true;
         snap.detail = unit + " is not installed on this host (LoadState=" + (load_state.empty() ? "?" : load_state) +
                       "); on a source build update with apt instead";
         return snap;
     }
-    snap.active = unit_property_string(bus.bus, unit_path, kSystemdUnitIface, "ActiveState");
-    snap.sub = unit_property_string(bus.bus, unit_path, kSystemdUnitIface, "SubState");
-    snap.result = unit_property_string(bus.bus, unit_path, kSystemdServiceIface, "Result");
+    snap.active = unit_property_string(calls, bus.bus, unit_path, kSystemdUnitIface, "ActiveState");
+    snap.sub = unit_property_string(calls, bus.bus, unit_path, kSystemdUnitIface, "SubState");
+    snap.result = unit_property_string(calls, bus.bus, unit_path, kSystemdServiceIface, "Result");
     // Job: (uo) with id 0 when nothing is queued. Right after StartUnit the
     // unit can still read inactive while its start job waits on
     // network-online.target, before the helper truncates the old transcript;
     // without this the previous run's marker would be reported as the result.
     BusError job_err;
-    BusMessage job_msg;
-    if (sd_bus_get_property(bus.bus, kSystemdService, unit_path.c_str(), kSystemdUnitIface, "Job", &job_err.err,
-                            &job_msg.msg, "(uo)") >= 0) {
+    BusMessage job_msg{calls};
+    if (calls.bus_get_property(bus.bus, kSystemdService, unit_path.c_str(), kSystemdUnitIface, "Job", &job_err.err,
+                               &job_msg.msg, "(uo)") >= 0) {
         std::uint32_t job_id = 0;
         const char* job_path = nullptr;
-        if (sd_bus_message_read(job_msg.msg, "(uo)", &job_id, &job_path) > 0) snap.job_pending = job_id != 0;
+        if (calls.bus_message_read(job_msg.msg, "(uo)", &job_id, &job_path) > 0) snap.job_pending = job_id != 0;
     }
     return snap;
 }
@@ -503,7 +546,7 @@ bool snapshot_running(const UnitSnapshot& snap) {
 InstallerState SystemSoftwareUpdateBackend::installer_state() {
     InstallerState state;
     state.log = read_log_tail(log_path_, SoftwareUpdateManager::kLogTailBytes);
-    const UnitSnapshot snap = read_unit_snapshot(unit_);
+    const UnitSnapshot snap = read_unit_snapshot(*calls_, unit_);
     if (snap.unavailable) {
         state.state = "unavailable";
         state.detail = snap.detail;
@@ -517,19 +560,7 @@ InstallerState SystemSoftwareUpdateBackend::installer_state() {
 }
 
 InstallerState classify_channel_switch_log(const std::string& log) {
-    InstallerState state = classify_installer_state("inactive", "dead", "", false, log);
-    // No unit is running, so the made-up systemd snapshot says nothing; the
-    // helper's own result line (it carries the apt exit code) does.
-    if (last_result_marker(log) != 0) {
-        const std::string tag = "=== RESULT: ";
-        const auto pos = log.rfind(tag);
-        if (pos != std::string::npos) {
-            auto end = log.find('\n', pos);
-            if (end == std::string::npos) end = log.size();
-            state.detail = log.substr(pos + tag.size(), end - pos - tag.size());
-        }
-    }
-    return state;
+    return with_result_line(classify_installer_state("inactive", "dead", "", false, log));
 }
 
 InstallerState SystemSoftwareUpdateBackend::channel_switch_state() {
@@ -539,8 +570,8 @@ InstallerState SystemSoftwareUpdateBackend::channel_switch_state() {
     // ago stays ActiveState=failed until reset, so a finished run is judged
     // by the transcript (each run truncates it) and never by an instance's
     // failed state; only "running" comes from systemd.
-    const UnitSnapshot stable = read_unit_snapshot(channel_unit_name(UpdateChannel::Stable));
-    const UnitSnapshot beta = read_unit_snapshot(channel_unit_name(UpdateChannel::Beta));
+    const UnitSnapshot stable = read_unit_snapshot(*calls_, channel_unit_name(UpdateChannel::Stable));
+    const UnitSnapshot beta = read_unit_snapshot(*calls_, channel_unit_name(UpdateChannel::Beta));
     if (stable.unavailable || beta.unavailable) {
         state.state = "unavailable";
         state.detail = stable.unavailable ? stable.detail : beta.detail;

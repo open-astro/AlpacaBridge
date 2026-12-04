@@ -12,11 +12,13 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/nexstar_frame.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/vendor/celestron/celestron_protocol_wrapper.h>
 #include <arpa/inet.h>
 #include <errno.h>
@@ -33,18 +35,14 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <iomanip>
 #include <limits>
 #include <mutex>
-#include <optional>
 #include <set>
-#include <sstream>
 #include <thread>
-
-#ifndef _WIN32
-#include <filesystem>
-#endif
+#include <utility>
 
 namespace alpacacore::vendor::celestron {
 
@@ -62,15 +60,12 @@ constexpr int kSocketTimeoutMs = 200;
 // device holds, and lists one a Celestron mount holds without opening it.
 constexpr const char* kSerialOwner = "Celestron mount";
 
-#ifndef _WIN32
 // NexStar spec: 8N1 raw, no flow control.
 void configure_nexstar_line(struct termios& tty, speed_t speed) { util::make_raw_8n1(tty, speed); }
-#endif
 
 // Probe a serial port for a NexStar hand controller using the echo command (Kx).
 // Returns HC firmware version string (e.g. "5.35") on success, empty on failure.
 std::string probe_nexstar_port(const std::string& port_path) {
-#ifndef _WIN32
     // Probe claim, held for exactly this function: a connected device's port
     // is refused before it is opened, another scan's probe is waited for.
     std::string error;
@@ -84,8 +79,9 @@ std::string probe_nexstar_port(const std::string& port_path) {
     const int fd = link.fd();
     tcflush(fd, TCIOFLUSH);
 
-    // Probe with NexStar echo command: "K" + chr(0x42) -> should return chr(0x42) + "#"
-    if (!util::tty_write_all(fd, std::string{'K', 0x42})) {
+    // Probe with NexStar echo command: "K" + chr(0x42) -> should return chr(0x42) + "#". The probe reads and writes
+    // through its link (util::SerialLink, #2262); it judges only the bytes it got, as before.
+    if (!link.write_all(std::string{'K', 0x42})) {
         return "";
     }
 
@@ -96,7 +92,7 @@ std::string probe_nexstar_port(const std::string& port_path) {
     spec.terminators = "#";
     spec.skip.clear();
     spec.max_len = 2;
-    const auto echo = util::read_until(fd, spec, std::chrono::steady_clock::now() + std::chrono::seconds(3));
+    const auto echo = util::read_until(link, spec, std::chrono::steady_clock::now() + std::chrono::seconds(3));
 
     if (echo.bytes.size() < 2 || echo.bytes[0] != 0x42 || echo.bytes[1] != '#') {
         return "";
@@ -104,12 +100,16 @@ std::string probe_nexstar_port(const std::string& port_path) {
 
     // Echo confirmed — now query firmware version with "V" command
     tcflush(fd, TCIOFLUSH);
-    if (!util::tty_write_all(fd, std::string("V"))) {
+    if (!link.write_all(std::string("V"))) {
         return "";
     }
 
+    // Binary: chr(major) chr(minor) '#'. A version byte can be 0x23 (firmware 5.35), so the read counts three bytes
+    // instead of ending on the first '#'.
+    spec.stop = util::ReadSpec::Stop::Length;
+    spec.length = 3;
     spec.max_len = 3;
-    const auto ver = util::read_until(fd, spec, std::chrono::steady_clock::now() + std::chrono::seconds(3));
+    const auto ver = util::read_until(link, spec, std::chrono::steady_clock::now() + std::chrono::seconds(3));
 
     link.close();
 
@@ -121,23 +121,17 @@ std::string probe_nexstar_port(const std::string& port_path) {
 
     // Got echo but not version — still a NexStar device
     return "unknown";
-#else
-    (void)port_path;
-    return "";
-#endif
 }
 
-#ifndef _WIN32
 // The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
 // on, so without this check it would open EVERY serial device on the box --
 // unrelated FTDI dongles, GPS receivers, or another mount controller sharing
 // the ttyUSB namespace -- not just Celestron-shaped USB-serial hardware.
 // Filters the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_celestron_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_celestron_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(
-        *descriptor, {"Prolific", "PL2303", "067b", "FTDI", "CP210", "USB_Serial", "USB-Serial"});
+    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, celestron_usb_tokens());
 }
 
 // Issue #1202: whether the scan may probe @p resolved. A port another
@@ -160,19 +154,25 @@ bool celestron_candidate_free(const std::string& resolved, const std::string& na
     }
     return true;
 }
-#endif  // _WIN32
+
+CelestronScanHooks& scan_hooks() {
+    static CelestronScanHooks hooks;
+    return hooks;
+}
 
 } // anonymous namespace
 
+void set_celestron_scan_hooks_for_testing(CelestronScanHooks hooks) { scan_hooks() = std::move(hooks); }
+
 std::vector<CelestronPortInfo> enumerate_celestron_ports() {
+    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
     std::vector<CelestronPortInfo> results;
 
-#ifndef _WIN32
     // Resolved (canonical) paths already probed via by-id, so the raw-node
     // pass below never re-opens a port the by-id pass already tried.
     std::set<std::string> probed;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -194,15 +194,15 @@ std::vector<CelestronPortInfo> enumerate_celestron_ports() {
             if (canon_ec) continue;
             probed.insert(resolved);
             if (!celestron_candidate_free(resolved, name, results)) continue;
-            std::string probe_message = "Probing ";
-            probe_message.append(resolved).append(" (").append(name).append(")...");
-            ALPACA_LOG_INFO("Celestron", probe_message);
+            std::string message = "Probing ";
+            message.append(resolved).append(" (").append(name).append(")...");
+            ALPACA_LOG_INFO("Celestron", message);
 
             std::string fw = probe_nexstar_port(resolved);
             if (!fw.empty()) {
-                std::string found_message = "Found NexStar mount on ";
-                found_message.append(resolved).append(" (HC firmware ").append(fw).append(")");
-                ALPACA_LOG_INFO("Celestron", found_message);
+                message = "Found NexStar mount on ";
+                message.append(resolved).append(" (HC firmware ").append(fw).append(")");
+                ALPACA_LOG_INFO("Celestron", message);
                 results.push_back({resolved, name, fw});
             }
         }
@@ -219,106 +219,39 @@ std::vector<CelestronPortInfo> enumerate_celestron_ports() {
     // resolved canonical path so a port already tried via by-id isn't opened
     // a second time.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code canon_ec;
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_celestron_candidate(resolved)) continue;
+        if (!raw_port_looks_like_celestron_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         if (!celestron_candidate_free(resolved, "", results)) continue;
 
-        std::string probe_message = "Probing ";
-        probe_message.append(resolved).append("...");
-        ALPACA_LOG_INFO("Celestron", probe_message);
+        std::string message = "Probing ";
+        message.append(resolved).append("...");
+        ALPACA_LOG_INFO("Celestron", message);
         std::string fw = probe_nexstar_port(resolved);
         if (!fw.empty()) {
-            std::string found_message = "Found NexStar mount on ";
-            found_message.append(resolved).append(" (HC firmware ").append(fw).append(")");
-            ALPACA_LOG_INFO("Celestron", found_message);
+            message = "Found NexStar mount on ";
+            message.append(resolved).append(" (HC firmware ").append(fw).append(")");
+            ALPACA_LOG_INFO("Celestron", message);
             results.push_back({resolved, "", fw});
         }
     }
-#endif
 
     return results;
 }
 
 namespace {
 
-int parse_mode_byte(const std::string& response) {
-    if (response.empty()) {
-        return 0;
-    }
-    unsigned char ch = static_cast<unsigned char>(response[0]);
-    if (ch >= static_cast<unsigned char>('0') && ch <= static_cast<unsigned char>('9')) {
-        return static_cast<int>(ch - static_cast<unsigned char>('0'));
-    }
-    return static_cast<int>(ch);
-}
+using util::build_hex;
+using util::parse_axis_pair_response;
+using util::parse_mode_byte;
 
-std::string build_hex(uint32_t value, std::size_t width) {
-    std::ostringstream oss;
-    oss << std::uppercase << std::setw(static_cast<int>(width)) << std::setfill('0') << std::hex << value;
-    return oss.str();
-}
-
-std::string trailing_hex(const std::string& value) {
-    std::size_t end = value.size();
-    while (end > 0 && !std::isxdigit(static_cast<unsigned char>(value[end - 1]))) {
-        --end;
-    }
-    std::size_t start = end;
-    while (start > 0 && std::isxdigit(static_cast<unsigned char>(value[start - 1]))) {
-        --start;
-    }
-    return value.substr(start, end - start);
-}
-
-std::string leading_hex(const std::string& value) {
-    std::size_t start = 0;
-    while (start < value.size() && !std::isxdigit(static_cast<unsigned char>(value[start]))) {
-        ++start;
-    }
-    std::size_t end = start;
-    while (end < value.size() && std::isxdigit(static_cast<unsigned char>(value[end]))) {
-        ++end;
-    }
-    return value.substr(start, end - start);
-}
-
-std::optional<std::pair<uint32_t, uint32_t>> parse_axis_pair_response(const std::string& response,
-                                                                       bool precise) {
-    const std::size_t expected_digits = precise ? 6 : 4;
-    auto comma = response.find(',');
-    if (comma == std::string::npos) {
-        return std::nullopt;
-    }
-
-    std::string left = trailing_hex(response.substr(0, comma));
-    std::string right = leading_hex(response.substr(comma + 1));
-    if (left.size() < expected_digits || right.size() < expected_digits) {
-        return std::nullopt;
-    }
-
-    left.resize(expected_digits);
-    right.resize(expected_digits);
-
-    uint32_t first_raw = 0;
-    uint32_t second_raw = 0;
-    std::istringstream first_iss(left);
-    std::istringstream second_iss(right);
-    first_iss >> std::hex >> first_raw;
-    second_iss >> std::hex >> second_raw;
-    if (first_iss.fail() || second_iss.fail()) {
-        return std::nullopt;
-    }
-    return std::make_pair(first_raw, second_raw);
-}
-
-// NexStar model ID to human-readable name mapping
+// NexStar model ID to human-readable name mapping, or empty for an id not in the table
 std::string model_id_to_name(int model_id) {
     switch (model_id) {
         case 1:  return "NexStar GPS";
@@ -345,7 +278,8 @@ std::string model_id_to_name(int model_id) {
         case 24: return "CGX-L";
         case 25: return "Astro Fi";
         case 26: return "SkyWatcher";
-        default: return "Mount";
+        default:
+            return {};  // unknown: the name falls back to the driver's (decision 0024)
     }
 }
 
@@ -353,16 +287,13 @@ std::string model_id_to_name(int model_id) {
 
 class CelestronProtocolWrapper::Impl {
 public:
-    Impl() : connected_(false), connection_type_(ConnectionType::Serial) {
-        serial_fd_ = -1;
-        socket_fd_ = -1;
-    }
+    Impl() : connected_(false), connection_type_(ConnectionType::Serial) { socket_fd_ = -1; }
 
     ~Impl() {
         disconnect();
     }
 
-    bool connect(const ConnectionInfo& info) {
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
         if (info.type == ConnectionType::Serial && info.port_path.empty()) {
             ALPACA_LOG_ERROR("Celestron", "Serial connection requested but port_path is empty");
             return false;
@@ -388,26 +319,31 @@ public:
         last_connect_error_.clear();
         link_lost_.store(false);
         set_fault("");
+        // A connect starts with a clear verdict on the link too; a new port opened below brings its own clear one.
+        link_.clear_loss();
 
         bool success = false;
         if (info.type == ConnectionType::Serial) {
             success = connect_serial(info.port_path, info.baud_rate);
         } else {
-            success = connect_network(info.host, info.tcp_port);
+            success = connect_network(info.host, info.tcp_port, cancel);
         }
 
         connected_ = success;
         return success;
     }
 
-    void disconnect() {
+    void disconnect() noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
         disconnect_locked();
+        // An explicit Disconnect forgets the link's verdict (decision 0009 rule 5); fail_link_locked(), the port
+        // release after a loss, keeps it.
+        link_.clear_loss();
     }
 
     // Tear down the connection. Caller MUST already hold mutex_ (so connect()
     // can reuse it without the non-recursive mutex deadlocking on re-lock).
-    void disconnect_locked() {
+    void disconnect_locked() noexcept {
         if (!connected_) {
             return;
         }
@@ -487,10 +423,8 @@ public:
 
     std::string get_handset_firmware_version() {
         // NexStar "V" command returns chr(major) & chr(minor) & "#"
+        // A binary read returns exactly the bytes it asked for or throws.
         std::string response = send_command("V", true, 0, 2);
-        if (response.size() < 2) {
-            return "0.0";
-        }
         int major = static_cast<unsigned char>(response[0]);
         int minor = static_cast<unsigned char>(response[1]);
         return std::to_string(major) + "." + std::to_string(minor);
@@ -499,9 +433,6 @@ public:
     int get_model_id() {
         // NexStar "m" command returns chr(model) & "#"
         std::string response = send_command("m", true, 0, 1);
-        if (response.empty()) {
-            return -1;
-        }
         return static_cast<unsigned char>(response[0]);
     }
 
@@ -510,25 +441,19 @@ public:
         return model_id_to_name(id);
     }
 
-    // Aligned is chr(1) on most firmware, ASCII '1' on some; NOT aligned is
-    // chr(0) or ASCII '0'. Treating ASCII '0' (0x30) as "non-zero → aligned"
-    // would bypass the slew-safety gate.
-    static bool aligned_reply(unsigned char ch) { return ch == 1 || ch == '1'; }
+    // A malformed byte is unknown. Only a confirmed unaligned answer permits the first Sync to set a reference.
+    static bool aligned_reply(unsigned char ch) {
+        if (ch == 1 || ch == '1') return true;
+        if (ch == 0 || ch == '0') return false;
+        char buf[48];
+        std::snprintf(buf, sizeof(buf), "unexpected reply byte 0x%02X to J", ch);
+        throw AlpacaException(buf, AlpacaError::DriverException);
+    }
 
     bool is_aligned() {
         // NexStar "J" command: chr(1) if aligned, chr(0) if not
         std::string response = send_command("J", true, 0, 1);
-        if (response.empty()) {
-            throw AlpacaException("Empty reply to the alignment query (J)", AlpacaError::DriverException);
-        }
-        const unsigned char ch = static_cast<unsigned char>(response[0]);
-        // #3091: any other byte is a failed query, not "unaligned": an unaligned hand controller's first
-        // Sync is not bounded, so a garbled reply must not read as that.
-        if (ch != 0 && ch != 1 && ch != '0' && ch != '1') {
-            char buf[64];
-            std::snprintf(buf, sizeof(buf), "Unexpected reply byte 0x%02X to the alignment query (J)", ch);
-            throw AlpacaException(buf, AlpacaError::DriverException);
-        }
+        unsigned char ch = static_cast<unsigned char>(response[0]);
         bool aligned = aligned_reply(ch);
         {
             char buf[96];
@@ -568,52 +493,6 @@ public:
         // NexStar "M" command: responds "#"
         ALPACA_LOG_WARN("Celestron", "cancel_goto (M) sent");
         (void)send_command("M", true, 0);
-    }
-
-    void seek_index(int axis) {
-        // MC_SEEK_INDEX (command 0x19): tells motor controller to seek the index mark.
-        // Pass-through: P chr(1) chr(dev) chr(0x19) chr(0) chr(0) chr(0) chr(0)
-        // Supported on mounts with index marks (CGX, CGX-L, CGE Pro, NexStar+ HC).
-        if (axis < 0 || axis > 1) {
-            throw AlpacaException("Invalid Celestron axis index for seek_index");
-        }
-        const int dev = (axis == 0) ? 16 : 17;
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(dev));
-        cmd.push_back(static_cast<char>(0x19));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        (void)send_command(cmd, true, 0);
-    }
-
-    bool is_at_index(int axis) {
-        // MC_AT_INDEX (command 0x18): checks if axis is at the index position.
-        // Pass-through: P chr(1) chr(dev) chr(0x18) chr(0) chr(0) chr(0) chr(1)
-        // Response: chr(x) & "#" where x=0 means not at index, x!=0 means at index.
-        if (axis < 0 || axis > 1) {
-            throw AlpacaException("Invalid Celestron axis index for is_at_index");
-        }
-        const int dev = (axis == 0) ? 16 : 17;
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(dev));
-        cmd.push_back(static_cast<char>(0x18));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(1));
-        std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            return false;
-        }
-        return static_cast<unsigned char>(response[0]) != 0;
     }
 
     void level_start(int axis) {
@@ -660,9 +539,6 @@ public:
         cmd.push_back(static_cast<char>(0));
         cmd.push_back(static_cast<char>(1));
         std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            throw AlpacaException("Home completion query returned no response", AlpacaError::DriverException);
-        }
         const auto status = static_cast<unsigned char>(response[0]);
         if (status != 0x00 && status != 0xFF) {
             throw AlpacaException("Home completion query returned an invalid response", AlpacaError::DriverException);
@@ -686,11 +562,9 @@ public:
         cmd.push_back(static_cast<char>(2));
         try {
             std::string response = send_command(cmd, true, 1000, 2);
-            if (response.size() >= 2) {
-                int major = static_cast<unsigned char>(response[0]);
-                int minor = static_cast<unsigned char>(response[1]);
-                return std::to_string(major) + "." + std::to_string(minor);
-            }
+            int major = static_cast<unsigned char>(response[0]);
+            int minor = static_cast<unsigned char>(response[1]);
+            return std::to_string(major) + "." + std::to_string(minor);
         } catch (...) {
             // Device not present or not responding.
         }
@@ -730,7 +604,7 @@ public:
                 devices.push_back(std::move(dev));
             }
         }
-        return devices;
+        return std::vector<CelestronProtocolWrapper::BusDevice>(std::move(devices));
     }
 
     void pulse_guide_axis(int axis, int velocity, int duration_cs) {
@@ -758,34 +632,8 @@ public:
         (void)send_command(cmd, true, 0);
     }
 
-    bool is_aux_guide_active(int axis) {
-        // MTR_IS_AUX_GUIDE_ACTIVE (0x27): P chr(1) chr(dev) chr(0x27) chr(0) chr(0) chr(0) chr(1)
-        if (axis < 0 || axis > 1) {
-            throw AlpacaException("Invalid axis for is_aux_guide_active");
-        }
-        const int dev = (axis == 0) ? 0x10 : 0x11;
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(dev));
-        cmd.push_back(static_cast<char>(0x27));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(1));
-        std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            return false;
-        }
-        return static_cast<unsigned char>(response[0]) != 0;
-    }
-
     char get_pier_side() {
         std::string response = send_command("p", true, 0, 1);
-        if (response.empty()) {
-            return '\0';
-        }
         return response[0];
     }
 
@@ -822,134 +670,6 @@ public:
         (void)send_command(cmd, true, 0);
     }
 
-    double get_autoguide_rate(int axis) {
-        // MC_GET_AUTOGUIDE_RATE (0x47): P chr(1) chr(dev) chr(0x47) chr(0) chr(0) chr(0) chr(1)
-        // Response: chr(val) '#', percentage = 100.0 * val / 256.0
-        if (axis < 0 || axis > 1) {
-            throw AlpacaException("Invalid axis for get_autoguide_rate");
-        }
-        const int dev = (axis == 0) ? 0x10 : 0x11;
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(dev));
-        cmd.push_back(static_cast<char>(0x47));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(1));
-        std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            ALPACA_LOG_WARN("Celestron", "get_autoguide_rate: empty response → 0.0");
-            return 0.0;
-        }
-        int val = static_cast<unsigned char>(response[0]);
-        double percent = 100.0 * static_cast<double>(val) / 256.0;
-        {
-            char buf[128];
-            std::snprintf(buf, sizeof(buf),
-                          "get_autoguide_rate axis=%d dev=0x%02X response_byte=0x%02X → %.4f%%",
-                          axis, dev, val, percent);
-            ALPACA_LOG_WARN("Celestron", std::string(buf));
-        }
-        return percent;
-    }
-
-    void pec_seek_index() {
-        // MC_SEEK_INDEX on RA axis only — same as seek_index(0) but semantically for PEC.
-        seek_index(0);
-    }
-
-    bool pec_at_index() {
-        return is_at_index(0);
-    }
-
-    void pec_record_start() {
-        // MC_PEC_RECORD_START (0x0C): P chr(1) chr(0x10) chr(0x0C) chr(0) chr(0) chr(0) chr(0)
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(0x10));
-        cmd.push_back(static_cast<char>(0x0C));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        (void)send_command(cmd, true, 0);
-    }
-
-    void pec_record_stop() {
-        // MC_PEC_RECORD_STOP (0x16): P chr(1) chr(0x10) chr(0x16) chr(0) chr(0) chr(0) chr(0)
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(0x10));
-        cmd.push_back(static_cast<char>(0x16));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        (void)send_command(cmd, true, 0);
-    }
-
-    bool pec_record_done() {
-        // MC_PEC_RECORD_DONE (0x15): P chr(1) chr(0x10) chr(0x15) chr(0) chr(0) chr(0) chr(1)
-        // Response: chr(x) '#' — 0xFF = done, 0x00 = still recording.
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(0x10));
-        cmd.push_back(static_cast<char>(0x15));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(1));
-        std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            return false;
-        }
-        return static_cast<unsigned char>(response[0]) != 0;
-    }
-
-    void pec_playback(bool enable) {
-        // MC_PEC_PLAYBACK (0x0D): P chr(2) chr(0x10) chr(0x0D) chr(flag) chr(0) chr(0) chr(0)
-        // flag: 0x01 = start playback, 0x00 = stop playback.
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(2));
-        cmd.push_back(static_cast<char>(0x10));
-        cmd.push_back(static_cast<char>(0x0D));
-        cmd.push_back(static_cast<char>(enable ? 0x01 : 0x00));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        (void)send_command(cmd, true, 0);
-    }
-
-    int pec_get_bin() {
-        // MTR_PECBIN (0x0E): P chr(1) chr(0x10) chr(0x0E) chr(0) chr(0) chr(0) chr(1)
-        std::string cmd;
-        cmd.reserve(8);
-        cmd.push_back('P');
-        cmd.push_back(static_cast<char>(1));
-        cmd.push_back(static_cast<char>(0x10));
-        cmd.push_back(static_cast<char>(0x0E));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(0));
-        cmd.push_back(static_cast<char>(1));
-        std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            return -1;
-        }
-        return static_cast<unsigned char>(response[0]);
-    }
-
     bool is_slew_done(int axis) {
         // MC_SLEW_DONE (0x13): P chr(1) chr(dev) chr(0x13) chr(0) chr(0) chr(0) chr(1)
         // Response: chr(0xFF) = done, chr(0x00) = still slewing.
@@ -968,10 +688,6 @@ public:
         cmd.push_back(static_cast<char>(0));
         cmd.push_back(static_cast<char>(1));
         std::string response = send_command(cmd, true, 0, 1);
-        if (response.empty()) {
-            throw AlpacaException("Motor-controller slew completion query returned no response",
-                                  AlpacaError::DriverException);
-        }
         const auto status = static_cast<unsigned char>(response[0]);
         if (status != 0x00 && status != 0xFF) {
             throw AlpacaException("Motor-controller slew completion query returned an invalid response",
@@ -992,11 +708,7 @@ public:
         cmd.push_back(static_cast<char>(0));
         cmd.push_back(static_cast<char>(0));
         cmd.push_back(static_cast<char>(reply_bytes));
-        std::string response = send_command(cmd, true, 0, reply_bytes);
-        if (response.size() < static_cast<size_t>(reply_bytes)) {
-            throw AlpacaException("Invalid GPS module response", AlpacaError::DriverException);
-        }
-        return response;
+        return send_command(cmd, true, 0, reply_bytes);
     }
 
     // 24-bit signed fraction of a full rotation (GPS_GET_LAT / GPS_GET_LONG) to degrees.
@@ -1035,9 +747,6 @@ public:
         cmd.push_back(static_cast<char>(0));
         cmd.push_back(static_cast<char>(3));
         std::string response = send_command(cmd, true, 0, 3);
-        if (response.size() < 3) {
-            throw AlpacaException("Invalid MC_GET_POSITION response");
-        }
         uint32_t result = (static_cast<uint32_t>(static_cast<unsigned char>(response[0])) << 16) |
                           (static_cast<uint32_t>(static_cast<unsigned char>(response[1])) << 8) |
                           static_cast<uint32_t>(static_cast<unsigned char>(response[2]));
@@ -1325,18 +1034,6 @@ public:
         }
     }
 
-    void goto_alt_az_raw(uint32_t az_raw, uint32_t alt_raw, bool precise) {
-        // NexStar: "B" for standard, "b" for precise GOTO AZM-ALT
-        std::string az_hex = build_hex(az_raw, precise ? 6 : 4);
-        std::string alt_hex = build_hex(alt_raw, precise ? 6 : 4);
-        if (precise) {
-            az_hex += "00";
-            alt_hex += "00";
-        }
-        std::string cmd = std::string(precise ? "b" : "B") + az_hex + "," + alt_hex;
-        (void)send_command(cmd, true, 0);
-    }
-
     void sync_ra_dec_raw(uint32_t ra_raw, uint32_t dec_raw, bool precise) {
         // NexStar: "S" for standard, "s" for precise Sync RA/DEC (v4.10+)
         std::string ra_hex = build_hex(ra_raw, precise ? 6 : 4);
@@ -1361,9 +1058,6 @@ public:
         // Format: lat_deg, lat_min, lat_sec, lat_sign(0=N,1=S),
         //         lon_deg, lon_min, lon_sec, lon_sign(0=E,1=W)
         std::string response = send_command("w", true, 0, 8);
-        if (response.size() < 8) {
-            throw AlpacaException("Invalid Celestron location response");
-        }
         auto to_u8 = [&](std::size_t index) {
             return static_cast<unsigned char>(response[index]);
         };
@@ -1392,42 +1086,13 @@ public:
     }
 
     void set_location(const LocationInfo& info) {
-        // NexStar "W" (uppercase) to set location
-        double lat = info.latitude_degrees;
-        double lon = info.longitude_degrees;
-
-        int lat_sign = lat < 0.0 ? 1 : 0;
-        int lon_sign = lon < 0.0 ? 1 : 0;
-        lat = std::abs(lat);
-        lon = std::abs(lon);
-
-        int lat_deg = static_cast<int>(lat);
-        int lat_min = static_cast<int>((lat - lat_deg) * 60.0);
-        int lat_sec = static_cast<int>((lat - lat_deg - lat_min / 60.0) * 3600.0);
-        int lon_deg = static_cast<int>(lon);
-        int lon_min = static_cast<int>((lon - lon_deg) * 60.0);
-        int lon_sec = static_cast<int>((lon - lon_deg - lon_min / 60.0) * 3600.0);
-
-        std::string cmd;
-        cmd.reserve(1 + 8);
-        cmd.push_back('W');
-        cmd.push_back(static_cast<char>(lat_deg));
-        cmd.push_back(static_cast<char>(lat_min));
-        cmd.push_back(static_cast<char>(lat_sec));
-        cmd.push_back(static_cast<char>(lat_sign));
-        cmd.push_back(static_cast<char>(lon_deg));
-        cmd.push_back(static_cast<char>(lon_min));
-        cmd.push_back(static_cast<char>(lon_sec));
-        cmd.push_back(static_cast<char>(lon_sign));
-        (void)send_command(cmd, true, 0);
+        // NexStar "W" (uppercase) sets the location: util::location_command() (nexstar_frame.h).
+        (void)send_command(util::location_command(info.latitude_degrees, info.longitude_degrees), true, 0);
     }
 
     TimeInfo get_time() {
         // NexStar "h" to get time: 8 binary bytes + "#"
         std::string response = send_command("h", true, 0, 8);
-        if (response.size() < 8) {
-            throw AlpacaException("Invalid Celestron time response");
-        }
         auto to_u8 = [&](std::size_t index) {
             return static_cast<unsigned char>(response[index]);
         };
@@ -1461,26 +1126,16 @@ public:
         return true;
     }
 
-    // `J`, the caller's checks and the write in one exchange. A failed, empty or unrecognised `J` reaches `prepare`
+    // `J`, the caller's checks and the write in one exchange. A failed or unrecognised `J` reaches `prepare`
     // unanswered.
     bool set_time_if_alignment_checked(
         const std::function<std::optional<TimeInfo>(const CelestronProtocolWrapper::AlignmentAnswer&)>& prepare) {
         std::lock_guard<std::mutex> lock(mutex_);
         CelestronProtocolWrapper::AlignmentAnswer answer;
         try {
-            // Strict, like is_aligned(): only 0/1 (binary or ASCII) is an answer; any other byte is unknown.
             const std::string response = send_command_locked("J", true, 0, 1);
-            const unsigned char ch = response.empty() ? 0xFF : static_cast<unsigned char>(response[0]);
-            if (response.empty()) {
-                answer.error = "empty reply to J";
-            } else if (ch == 0 || ch == 1 || ch == '0' || ch == '1') {
-                answer.answered = true;
-                answer.aligned = aligned_reply(ch);
-            } else {
-                char buf[48];
-                std::snprintf(buf, sizeof(buf), "unexpected reply byte 0x%02X to J", ch);
-                answer.error = buf;
-            }
+            answer.aligned = aligned_reply(static_cast<unsigned char>(response[0]));
+            answer.answered = true;
         } catch (const std::exception& e) {
             answer.error = e.what();
         }
@@ -1500,18 +1155,15 @@ public:
             tz_byte = 256 + tz_byte;
         }
 
-        std::string cmd;
-        cmd.reserve(1 + 8);
-        cmd.push_back('H');
-        cmd.push_back(static_cast<char>(info.hour));
-        cmd.push_back(static_cast<char>(info.minute));
-        cmd.push_back(static_cast<char>(info.second));
-        cmd.push_back(static_cast<char>(info.month));
-        cmd.push_back(static_cast<char>(info.day));
-        cmd.push_back(static_cast<char>(info.year));
-        cmd.push_back(static_cast<char>(tz_byte));
-        cmd.push_back(static_cast<char>(info.dst_enabled ? 1 : 0));
-        return cmd;
+        return std::string{'H',
+                           static_cast<char>(info.hour),
+                           static_cast<char>(info.minute),
+                           static_cast<char>(info.second),
+                           static_cast<char>(info.month),
+                           static_cast<char>(info.day),
+                           static_cast<char>(info.year),
+                           static_cast<char>(tz_byte),
+                           static_cast<char>(info.dst_enabled ? 1 : 0)};
     }
 
 private:
@@ -1538,78 +1190,28 @@ private:
             ALPACA_LOG_ERROR("Celestron", last_connect_error_);
             return false;
         }
-        serial_fd_ = link_.fd();
         return true;
     }
 
-    bool connect_network(const std::string& host, int port) {
+    // One deadline for the lookup and the connect, and @p cancel (#2711, #2712): this runs under the wrapper lock,
+    // and a bare blocking connect() to an unreachable host would hold it for the kernel's ~127 s.
+    bool connect_network(const std::string& host, int port, const std::atomic<bool>* cancel) {
         constexpr int kConnectTimeoutMs = 7000;
-        socket_fd_ = socket(AF_INET, SOCK_STREAM, 0);
-        if (socket_fd_ < 0) {
+        const util::TcpConnectResult connected = util::connect_tcp(host, port, kConnectTimeoutMs, cancel);
+        if (connected.fd < 0) {
+            last_connect_error_ = "could not connect to " + host + ":" + std::to_string(port) + ": " + connected.error;
+            // Client-triggerable, so below WARNING (decision 0007 rule 9); the client gets the reason.
+            ALPACA_LOG_INFO("Celestron", "Network connect failed: " + last_connect_error_);
             return false;
         }
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<unsigned short>(port));
-        if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) <= 0) {
-            // getaddrinfo is the reentrant replacement for gethostbyname.
-            addrinfo hints{};
-            hints.ai_family = AF_INET;
-            hints.ai_socktype = SOCK_STREAM;
-            addrinfo* result = nullptr;
-            if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 || !result) {
-                close(socket_fd_);
-                socket_fd_ = -1;
-                return false;
-            }
-            addr.sin_addr = reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr;
-            freeaddrinfo(result);
-        }
-        // Non-blocking connect with a bounded poll timeout: this runs under the
-        // driver mutex, and a bare blocking connect() to an unreachable host
-        // would stall every GET (and disconnect) for the full OS TCP timeout
-        // (~127 s). Same pattern as the iOptron network prober.
-        if (!util::set_nonblocking(socket_fd_)) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-        int rc = ::connect(socket_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-        if (rc < 0 && errno != EINPROGRESS) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-        if (rc < 0) {
-            struct pollfd pfd {};
-            pfd.fd = socket_fd_;
-            pfd.events = POLLOUT;
-            int poll_rc = poll(&pfd, 1, kConnectTimeoutMs);
-            int sock_err = 0;
-            socklen_t len = sizeof(sock_err);
-            if (poll_rc <= 0 || getsockopt(socket_fd_, SOL_SOCKET, SO_ERROR, &sock_err, &len) != 0 || sock_err != 0) {
-                close(socket_fd_);
-                socket_fd_ = -1;
-                return false;
-            }
-        }
-        // Restore blocking mode for the synchronous request/response I/O below;
-        // a stuck-non-blocking fd would make every recv spin with EAGAIN.
-        if (!util::clear_nonblocking(socket_fd_)) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
+        socket_fd_ = connected.fd;
         configure_network_timeouts();
         return true;
     }
 
-    void disconnect_serial() {
-        serial_fd_ = -1;
-        link_.close();
-    }
+    void disconnect_serial() noexcept { link_.close(); }
 
-    void disconnect_network() {
+    void disconnect_network() noexcept {
         if (socket_fd_ >= 0) {
             close(socket_fd_);
             socket_fd_ = -1;
@@ -1623,7 +1225,8 @@ private:
         return write_network(data);
     }
 
-    bool write_serial(const std::string& data) { return util::tty_write_all(serial_fd_, data); }
+    // The util::SerialLink verdict judges a failed write (#2262); errno is kept.
+    bool write_serial(const std::string& data) { return link_.write_all(data); }
 
     bool write_network(const std::string& data) {
         // Loop over short sends; MSG_NOSIGNAL so a dropped peer can't SIGPIPE
@@ -1631,33 +1234,40 @@ private:
         return util::send_all(socket_fd_, data.c_str(), data.length(), MSG_NOSIGNAL);
     }
 
-    // One reply read for both transports: util::read_until on the tty or
-    // util::read_until_socket on the TCP fd. The wait is poll()-bounded, so the
-    // old 10 ms pacing sleep is gone.
+    // One reply read for both transports: util::read_until on the serial link
+    // (which judges a LinkDead read, #2262) or util::read_until_socket on the TCP
+    // fd. The wait is poll()-bounded, so the old 10 ms pacing sleep is gone.
     util::ReadResult read_reply(const util::ReadSpec& spec, std::chrono::steady_clock::time_point deadline) {
         if (connection_type_ == ConnectionType::Serial) {
-            return util::read_until(serial_fd_, spec, deadline);
+            return util::read_until(link_, spec, deadline);
         }
         return util::read_until_socket(socket_fd_, spec, deadline);
     }
 
-    // A hangup on a read. Over serial the port is gone (decision 0009 rule 2a): the link is lost at once. Over TCP it
-    // stays a DriverException, and the driver's fault latch and staleness bound decide.
+    // A hangup on a read (decision 0009 rule 2a): the port is gone over serial, the peer closed or reset the stream
+    // over TCP (EOF reads as ECONNRESET). Either way the link is lost at once.
     [[noreturn]] void throw_link_lost(int err) {
-        const std::string reason = std::string("Celestron ") +
-                                   (connection_type_ == ConnectionType::Serial ? "serial" : "network") +
-                                   " link lost (hangup): " + util::errno_string(err);
-        if (connection_type_ == ConnectionType::Serial) fail_link_locked(reason);
-        throw AlpacaException(reason);
+        fail_link_locked(std::string("Celestron ") +
+                         (connection_type_ == ConnectionType::Serial ? "serial" : "network") +
+                         " link lost (hangup): " + util::errno_string(err));
     }
 
-    // A failed write with EIO/ENXIO/ENODEV (`err`, the write's errno) is the serial port gone: the link is lost at
-    // once. EBADF is not one (a write meets it only on an fd we closed), nor is a write timeout; a TCP send fails with
-    // a socket errno instead, so the network link keeps its fault latch.
+    // A failed write that says the link is gone (`err` the write's errno) loses it at once: over serial the
+    // util::SerialLink verdict (EIO/ENXIO/ENODEV/EBADF, #2262), over TCP util::socket_hangup_errno() (EPIPE,
+    // ECONNRESET, ENOTCONN, EBADF, ENOTSOCK). A write timeout, EHOSTUNREACH or ENETUNREACH is not: that stays a failed
+    // exchange for the fault latch.
     void fail_link_if_gone_locked(int err) {
-        if (err == EIO || err == ENXIO || err == ENODEV) {
-            fail_link_locked("Celestron serial link lost (write): " + util::errno_string(err));
+        if (connection_type_ == ConnectionType::Serial ? link_.lost() : util::socket_hangup_errno(err)) {
+            fail_link_locked(std::string("Celestron ") +
+                             (connection_type_ == ConnectionType::Serial ? "serial" : "network") +
+                             " link lost (write): " + util::errno_string(err));
         }
+    }
+
+    std::string location_locked() const {
+        return connection_type_ == ConnectionType::Serial
+                   ? connection_info_.port_path
+                   : connection_info_.host + ":" + std::to_string(connection_info_.tcp_port);
     }
 
     // Decision 0009 rule 2a: release the port so a replugged mount can be reopened, latch link_lost_ for the driver
@@ -1665,7 +1275,7 @@ private:
     // exchange, so the link is connected; the driver calls the wrapper with its own mutex_ free, so no driver lock is
     // taken under this one.
     [[noreturn]] void fail_link_locked(const std::string& reason) {
-        ALPACA_LOG_ERROR("Celestron", "Mount link lost on " + connection_info_.port_path + ": " + reason +
+        ALPACA_LOG_ERROR("Celestron", "Mount link lost on " + location_locked() + ": " + reason +
                                           " (port released; reconnect to resume)");
         set_fault(reason);
         link_lost_.store(true);
@@ -1775,8 +1385,10 @@ private:
     ConnectionType connection_type_;
     ConnectionInfo connection_info_;
 
+    // The serial port, and the errno verdict on it (util::SerialLink, #2262); this wrapper keeps no serial errno
+    // list. It still publishes its own link_lost_ and fault text, which the driver reads: the vendor text ("Celestron
+    // serial link lost (write): ...") and a latch that only fail_link_locked() sets, with the port released.
     util::SerialLink link_;
-    int serial_fd_;  // link_.fd() while connected over serial, else -1
     int socket_fd_;
     std::string last_connect_error_;
 };
@@ -1789,8 +1401,8 @@ CelestronProtocolWrapper& CelestronProtocolWrapper::instance() {
     return wrapper;
 }
 
-bool CelestronProtocolWrapper::connect(const ConnectionInfo& info) {
-    return pimpl_->connect(info);
+bool CelestronProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
+    return pimpl_->connect(info, cancel);
 }
 
 std::string CelestronProtocolWrapper::last_connect_error() const { return pimpl_->last_connect_error(); }
@@ -1799,9 +1411,7 @@ bool CelestronProtocolWrapper::link_alive() const noexcept { return pimpl_->link
 
 std::string CelestronProtocolWrapper::link_fault() const { return pimpl_->link_fault(); }
 
-void CelestronProtocolWrapper::disconnect() {
-    pimpl_->disconnect();
-}
+void CelestronProtocolWrapper::disconnect() noexcept { pimpl_->disconnect(); }
 
 bool CelestronProtocolWrapper::is_connected() const {
     return pimpl_->is_connected();
@@ -1811,12 +1421,6 @@ std::string CelestronProtocolWrapper::send_command(const std::string& command,
                                                    bool require_hash_terminator,
                                                    int timeout_ms_override) {
     return pimpl_->send_command(command, require_hash_terminator, timeout_ms_override);
-}
-
-std::string CelestronProtocolWrapper::send_raw_command(const std::string& bytes,
-                                                       bool require_hash_terminator,
-                                                       int timeout_ms_override) {
-    return pimpl_->send_command(bytes, require_hash_terminator, timeout_ms_override);
 }
 
 void CelestronProtocolWrapper::send_command_blind(const std::string& command) {
@@ -1847,24 +1451,12 @@ void CelestronProtocolWrapper::cancel_goto() {
     pimpl_->cancel_goto();
 }
 
-void CelestronProtocolWrapper::seek_index(int axis) {
-    pimpl_->seek_index(axis);
-}
-
-bool CelestronProtocolWrapper::is_at_index(int axis) {
-    return pimpl_->is_at_index(axis);
-}
-
 void CelestronProtocolWrapper::level_start(int axis) {
     pimpl_->level_start(axis);
 }
 
 bool CelestronProtocolWrapper::is_level_done(int axis) {
     return pimpl_->is_level_done(axis);
-}
-
-std::string CelestronProtocolWrapper::get_device_firmware(int device_address) {
-    return pimpl_->get_device_firmware(device_address);
 }
 
 std::vector<CelestronProtocolWrapper::BusDevice> CelestronProtocolWrapper::probe_bus() {
@@ -1875,48 +1467,12 @@ void CelestronProtocolWrapper::pulse_guide_axis(int axis, int velocity, int dura
     pimpl_->pulse_guide_axis(axis, velocity, duration_cs);
 }
 
-bool CelestronProtocolWrapper::is_aux_guide_active(int axis) {
-    return pimpl_->is_aux_guide_active(axis);
-}
-
 char CelestronProtocolWrapper::get_pier_side() {
     return pimpl_->get_pier_side();
 }
 
 void CelestronProtocolWrapper::set_autoguide_rate(int axis, double percent) {
     pimpl_->set_autoguide_rate(axis, percent);
-}
-
-double CelestronProtocolWrapper::get_autoguide_rate(int axis) {
-    return pimpl_->get_autoguide_rate(axis);
-}
-
-void CelestronProtocolWrapper::pec_seek_index() {
-    pimpl_->pec_seek_index();
-}
-
-bool CelestronProtocolWrapper::pec_at_index() {
-    return pimpl_->pec_at_index();
-}
-
-void CelestronProtocolWrapper::pec_record_start() {
-    pimpl_->pec_record_start();
-}
-
-void CelestronProtocolWrapper::pec_record_stop() {
-    pimpl_->pec_record_stop();
-}
-
-bool CelestronProtocolWrapper::pec_record_done() {
-    return pimpl_->pec_record_done();
-}
-
-void CelestronProtocolWrapper::pec_playback(bool enable) {
-    pimpl_->pec_playback(enable);
-}
-
-int CelestronProtocolWrapper::pec_get_bin() {
-    return pimpl_->pec_get_bin();
 }
 
 bool CelestronProtocolWrapper::is_slew_done(int axis) {
@@ -1965,10 +1521,6 @@ void CelestronProtocolWrapper::goto_ra_dec_raw(uint32_t ra_raw, uint32_t dec_raw
     pimpl_->goto_ra_dec_raw(ra_raw, dec_raw, precise);
 }
 
-void CelestronProtocolWrapper::goto_alt_az_raw(uint32_t az_raw, uint32_t alt_raw, bool precise) {
-    pimpl_->goto_alt_az_raw(az_raw, alt_raw, precise);
-}
-
 void CelestronProtocolWrapper::sync_ra_dec_raw(uint32_t ra_raw, uint32_t dec_raw, bool precise) {
     pimpl_->sync_ra_dec_raw(ra_raw, dec_raw, precise);
 }
@@ -1996,6 +1548,12 @@ bool CelestronProtocolWrapper::set_time_if(const std::function<std::optional<Tim
 bool CelestronProtocolWrapper::set_time_if_alignment_checked(
     const std::function<std::optional<TimeInfo>(const AlignmentAnswer&)>& prepare) {
     return pimpl_->set_time_if_alignment_checked(prepare);
+}
+
+const std::vector<std::string>& celestron_usb_tokens() {
+    static const std::vector<std::string> tokens{"Prolific", "PL2303",     "067b",      "FTDI",
+                                                 "CP210",    "USB_Serial", "USB-Serial"};
+    return tokens;
 }
 
 } // namespace alpacacore::vendor::celestron

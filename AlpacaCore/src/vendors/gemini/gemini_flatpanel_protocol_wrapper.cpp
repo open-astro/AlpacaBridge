@@ -14,7 +14,12 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/serial_read.h>
 #include <alpacacore/vendor/gemini/gemini_flatpanel_protocol_wrapper.h>
+#include <errno.h>
+#include <termios.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <cctype>
@@ -27,23 +32,10 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <alpacacore/util/serial_link.h>
-#include <alpacacore/util/serial_read.h>
-#include <errno.h>
-#include <termios.h>
-#include <unistd.h>
-#endif
-
 namespace alpacacore::vendor::gemini {
 
 namespace {
 constexpr int kCommandDelayMs = 50;
-#ifdef _WIN32
-constexpr int kReadCharDelayMs = 10;
-#endif
 constexpr int kMaxResponseLen = 32;
 constexpr int kMaxCommandLen = 32;  // ">Bnnn#" + nul fits comfortably
 constexpr int kHandshakeRetries = 3;
@@ -57,14 +49,12 @@ constexpr int kProbeReadTimeoutMs = 5000;  // Probe reply budget per attempt
 // port as a sibling instead of opening it.
 constexpr const char* kSerialOwner = "Gemini flat panel";
 
-#ifndef _WIN32
 // 8N1 raw at @p baud with HUPCL cleared: DTR stays high on close, so the next
 // open does not reset the MCU (see probe_port()).
 void configure_flatpanel_line(struct termios& tty, speed_t baud) {
     util::make_raw_8n1(tty, baud);
     tty.c_cflag &= ~HUPCL;  // Keep DTR high on close -- prevents MCU reset on reopen
 }
-#endif
 // Cover travel is mechanical, not an instant ack -- INDI's Rev2 adapter uses
 // a long timeout for open/close specifically (vs. the short default used for
 // light/brightness/status queries). 30s matches INDI's move/calibration
@@ -172,15 +162,9 @@ bool parse_pro_status(const std::string& resp, FlatPanelMotorizedStatus& out) {
 }  // namespace
 
 std::string_view expected_flatpanel_handshake_reply(FlatPanelModel model) {
-    switch (model) {
-        case FlatPanelModel::Lite:
-            return "*HGeminiFlatPanelLite#";
-        case FlatPanelModel::Rev2:
-            return "*HGeminiFlatPanel#";
-        case FlatPanelModel::Pro:
-            return "*HGeminiFlatPanelPro#";
-    }
-    return "*H";
+    if (model == FlatPanelModel::Lite) return "*HGeminiFlatPanelLite#";
+    if (model == FlatPanelModel::Rev2) return "*HGeminiFlatPanel#";
+    return "*HGeminiFlatPanelPro#";
 }
 
 bool is_flatpanel_handshake_reply(const std::string& reply) {
@@ -195,7 +179,6 @@ bool is_flatpanel_handshake_reply(const std::string& reply) {
 // cleared before closing so DTR stays high and a subsequent connect() doesn't
 // trigger a second reset.
 static bool probe_port(const std::string& port_path) {
-#ifndef _WIN32
     // The probe's claim lasts exactly as long as `link`: a connect or another
     // scan waits for it, and a port a connected driver holds (the #1202 PDH)
     // is refused here without being opened or retuned.
@@ -245,13 +228,9 @@ static bool probe_port(const std::string& port_path) {
         ALPACA_LOG_DEBUG("Gemini", "Flat panel probe attempt " + std::to_string(attempt + 1) +
                                        " got no valid response from " + port_path);
     }
-#else
-    (void)port_path;
-#endif
     return false;
 }
 
-#ifndef _WIN32
 namespace {
 // The raw /dev/ttyUSB*//dev/ttyACM* fallback below has no by-id symlink name
 // to filter on, so without this check it would open (and DTR-reset, per
@@ -262,14 +241,12 @@ namespace {
 // (CH340/CH341/1a86/USB_Serial/Espressif) via the shared sysfs
 // vendor-descriptor helper. Returns false -- never probe -- if the
 // descriptor can't be read.
-bool raw_port_looks_like_flatpanel_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_flatpanel_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(
-        *descriptor, {"1a86", "303a", "CH340", "CH341", "Espressif", "USB_Serial", "USB Serial"});
+    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, gemini_flatpanel_usb_tokens());
 }
 }  // namespace
-#endif
 
 namespace {
 GeminiFlatPanelScanHooks& scan_hooks() {
@@ -295,9 +272,9 @@ bool probe_gemini_flatpanel_port(const std::string& port_path) {
 
 std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports() {
     if (const auto& enumerate = scan_hooks().enumerate) return enumerate();
+    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
     std::vector<GeminiFlatPanelPortInfo> results;
 
-#ifndef _WIN32
     // Resolved (canonical) paths already probed, so the raw-node pass below
     // never re-opens a port the by-id pass already tried. Re-opening a port
     // is not just wasted time: these controllers (ESP32/CH340-class) reset
@@ -311,7 +288,7 @@ std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports() {
     };
     std::vector<Candidate> candidates;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -362,9 +339,9 @@ std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports() {
     // device on the box, including unrelated hardware sharing the
     // ttyUSB/ttyACM namespace (a mount controller especially, since this
     // runs on every reconnect, not just once).
-    for (const char* prefix : {"/dev/ttyUSB", "/dev/ttyACM"}) {
+    for (const char* prefix : {"ttyUSB", "ttyACM"}) {
         for (int i = 0; i < 10; ++i) {
-            std::string port = prefix + std::to_string(i);
+            std::string port = (roots.dev / (prefix + std::to_string(i))).string();
             if (!alpacacore::util::path_exists(port)) continue;
 
             // Hot-pluggable node: it can vanish between the exists() check
@@ -377,7 +354,7 @@ std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports() {
             std::string resolved = std::filesystem::canonical(port, canon_ec).string();
             if (canon_ec) continue;
             if (probed.count(resolved) != 0) continue;
-            if (!raw_port_looks_like_flatpanel_candidate(resolved)) continue;
+            if (!raw_port_looks_like_flatpanel_candidate(resolved, roots.tty_class)) continue;
             probed.insert(resolved);
             candidates.push_back({port, ""});
         }
@@ -418,7 +395,6 @@ std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports() {
         ALPACA_LOG_INFO("Gemini", "Found flat panel on " + candidates[i].path);
         results.push_back({candidates[i].path, candidates[i].name});
     }
-#endif
 
     return results;
 }
@@ -450,11 +426,7 @@ public:
                 std::this_thread::sleep_for(std::chrono::seconds(kHandshakeRetryDelayS));
             }
 
-#ifndef _WIN32
             tcflush(link_.fd(), TCIOFLUSH);
-#else
-            PurgeComm(serial_handle_, PURGE_RXCLEAR | PURGE_TXCLEAR);
-#endif
 
             try {
                 // Confirmed against real hardware: >H# replies
@@ -494,6 +466,8 @@ public:
 
         if (!success) {
             disconnect_locked();
+            // A connect that never completed keeps no loss reason (only a connected link is lost).
+            link_.clear_loss();
             throw AlpacaException(
                 "Gemini flat panel handshake failed after " + std::to_string(kHandshakeRetries) + " attempts",
                 AlpacaError::NotConnected);
@@ -523,8 +497,8 @@ public:
         }
 
         connected_ = true;
-        link_lost_.store(false);
-        set_fault("");
+        // A hangup the handshake retries absorbed is not a loss of this connection.
+        link_.clear_loss();
         ALPACA_LOG_INFO("Gemini", "Flat panel connected" + (firmware.empty() ? "" : (", firmware: " + firmware)));
         return firmware;
     }
@@ -532,7 +506,7 @@ public:
     void disconnect() {
         std::lock_guard<std::mutex> lock(mutex_);
         disconnect_locked();
-        set_fault("");
+        link_.clear_loss();  // decision 0009 rule 5: a Disconnect clears the loss reason
     }
 
     bool is_connected() const {
@@ -540,12 +514,11 @@ public:
         return connected_;
     }
 
-    bool link_alive() const noexcept { return !link_lost_.load(); }
+    // The util::SerialLink verdict (#2262): lock-free, never waits on an exchange.
+    bool link_alive() const noexcept { return !link_.lost(); }
 
-    std::string link_fault() const {
-        std::lock_guard<std::mutex> lock(fault_mutex_);
-        return fault_;
-    }
+    // The text the link kept when it was lost; the link's own leaf mutex, never held across an exchange.
+    std::string link_fault() const { return link_.fault(); }
 
     bool get_light_on() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -661,48 +634,6 @@ private:
     }
 
     void connect_serial() {
-#ifdef _WIN32
-        std::string port_name = "\\\\.\\" + config_.serial_port;
-        serial_handle_ =
-            CreateFileA(port_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (serial_handle_ == INVALID_HANDLE_VALUE) {
-            throw AlpacaException("Failed to open serial port: " + config_.serial_port, AlpacaError::NotConnected);
-        }
-
-        DCB dcb = {};
-        dcb.DCBlength = sizeof(dcb);
-        if (!GetCommState(serial_handle_, &dcb)) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-            throw AlpacaException("Failed to get serial port state", AlpacaError::DriverException);
-        }
-
-        dcb.BaudRate = static_cast<DWORD>(config_.baud_rate);
-        dcb.ByteSize = 8;
-        dcb.Parity = NOPARITY;
-        dcb.StopBits = ONESTOPBIT;
-        dcb.fDtrControl = DTR_CONTROL_ENABLE;
-        dcb.fRtsControl = RTS_CONTROL_ENABLE;
-        dcb.fOutxCtsFlow = FALSE;
-        dcb.fOutxDsrFlow = FALSE;
-        dcb.fOutX = FALSE;
-        dcb.fInX = FALSE;
-
-        if (!SetCommState(serial_handle_, &dcb)) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-            throw AlpacaException("Failed to configure serial port", AlpacaError::DriverException);
-        }
-
-        COMMTIMEOUTS timeouts = {};
-        timeouts.ReadIntervalTimeout = 100;
-        timeouts.ReadTotalTimeoutMultiplier = 10;
-        timeouts.ReadTotalTimeoutConstant = config_.serial_timeout_s * 1000;
-        timeouts.WriteTotalTimeoutConstant = config_.serial_timeout_s * 1000;
-        SetCommTimeouts(serial_handle_, &timeouts);
-
-        PurgeComm(serial_handle_, PURGE_RXCLEAR | PURGE_TXCLEAR);
-#else
         speed_t baud = B9600;
         switch (config_.baud_rate) {
             case 9600:
@@ -738,7 +669,6 @@ private:
         link_ = std::move(link);
 
         tcflush(link_.fd(), TCIOFLUSH);
-#endif
     }
 
     void disconnect_locked() {
@@ -746,97 +676,37 @@ private:
         close_serial();
     }
 
-    void set_fault(const std::string& text) {
-        std::lock_guard<std::mutex> lock(fault_mutex_);
-        fault_ = text;
-    }
-
-    // The port is gone (a hangup, or EIO/ENXIO/ENODEV on the fd; EBADF is not one, a write only meets it on an fd we
-    // closed): decision 0009 rule 2 loses the link at once. Release the port so a replugged panel can be reopened,
-    // latch link_lost_ for the driver's Connected getter and fail with NotConnected. During connect() nothing is
-    // latched: the handshake retries and connect() closes the port itself.
-    [[noreturn]] void fail_link_locked(const std::string& reason) {
+    // The link has judged the port gone (util::SerialLink, #2262: a hangup, or EIO/ENXIO/ENODEV/EBADF on the fd):
+    // decision 0009 rule 2 loses it at once. Release the port so a replugged panel can be reopened; the link keeps
+    // its lost() latch for the driver's Connected getter and its fault text across the release. During connect()
+    // the port stays open: the handshake retries, and connect() closes the port and clears the verdict itself.
+    [[noreturn]] void fail_link_locked() {
+        const std::string reason = link_.fault();
         if (connected_) {
             ALPACA_LOG_ERROR("Gemini",
                              "Flat panel link lost on " + config_.serial_port + ": " + reason + " (port released)");
-            set_fault(reason);
-            link_lost_.store(true);
             disconnect_locked();
         }
         throw AlpacaException(reason, AlpacaError::NotConnected);
     }
 
-    void close_serial() {
-#ifdef _WIN32
-        if (serial_handle_ != INVALID_HANDLE_VALUE) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-        }
-#else
-        link_.close();
-#endif
-    }
+    void close_serial() { link_.close(); }
 
     void write_data(const std::string& data) {
-#ifdef _WIN32
-        std::size_t total = 0;
-        while (total < data.length()) {
-            DWORD bytes_written = 0;
-            if (!WriteFile(serial_handle_, data.c_str() + total, static_cast<DWORD>(data.length() - total),
-                           &bytes_written, nullptr) ||
-                bytes_written == 0) {
-                throw AlpacaException("Serial write failed", AlpacaError::DriverException);
-            }
-            total += bytes_written;
-        }
-#else
-        if (!util::tty_write_all(link_.fd(), data.c_str(), data.length())) {
+        if (!link_.write_all(data)) {
             const int err = errno;
-            if (err == EIO || err == ENXIO || err == ENODEV) {
-                fail_link_locked("Serial link lost (errno " + std::to_string(err) + ")");
-            }
+            if (link_.lost()) fail_link_locked();
             throw AlpacaException("Write failed: " + util::errno_string(err), AlpacaError::DriverException);
         }
-#endif
     }
 
     std::string read_response() {
         const int timeout_ms = cover_timeout_ms_ > 0 ? cover_timeout_ms_ : config_.serial_timeout_s * 1000;
         std::string response;
-#ifdef _WIN32
-        response.reserve(kMaxResponseLen);
-        char ch = 0;
-        auto start = std::chrono::steady_clock::now();
-
-        while (true) {
-            auto elapsed =
-                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-            if (elapsed > timeout_ms) {
-                throw FlatPanelReplyTimeout();
-            }
-
-            DWORD bytes_read = 0;
-            if (ReadFile(serial_handle_, &ch, 1, &bytes_read, nullptr) && bytes_read == 1) {
-                // Ignore CR/LF
-                if (ch == '\r' || ch == '\n') {
-                    continue;
-                }
-                response += ch;
-                if (ch == '#') {
-                    break;
-                }
-                if (response.length() >= kMaxResponseLen) {
-                    throw AlpacaException("Response too long", AlpacaError::DriverException);
-                }
-            } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(kReadCharDelayMs));
-            }
-        }
-#else
         util::ReadSpec spec;
         spec.max_len = kMaxResponseLen;
-        const auto r = util::read_until(link_.fd(), spec,
-                                        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
+        const auto r =
+            util::read_until(link_, spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
         switch (r.outcome) {
             case util::ReadOutcome::Terminator:
                 response = r.bytes;
@@ -844,7 +714,8 @@ private:
             case util::ReadOutcome::Overflow:
                 throw AlpacaException("Response too long", AlpacaError::DriverException);
             case util::ReadOutcome::LinkDead:
-                fail_link_locked("Serial link lost (errno " + std::to_string(r.err) + ")");
+                // LinkDead comes only with a loss errno, which read_until(SerialLink&) latches in lost().
+                fail_link_locked();
             default:
                 // A non-zero err is a read error, not a silent panel: it stays a failure.
                 if (r.err != 0) {
@@ -852,7 +723,6 @@ private:
                 }
                 throw FlatPanelReplyTimeout();
         }
-#endif
 
         ALPACA_LOG_TRACE("Gemini", "Flat panel response: " + response);
         return response;
@@ -860,13 +730,7 @@ private:
 
     // Drop input already queued: a reply that landed after its own command's
     // read timed out would otherwise be read as the next command's reply.
-    void discard_stale_input_locked() {
-#ifdef _WIN32
-        PurgeComm(serial_handle_, PURGE_RXCLEAR);
-#else
-        tcflush(link_.fd(), TCIFLUSH);
-#endif
-    }
+    void discard_stale_input_locked() { tcflush(link_.fd(), TCIFLUSH); }
 
     std::string send_command_locked(const std::string& cmd) {
         ALPACA_LOG_TRACE("Gemini", "Flat panel command: " + cmd);
@@ -899,17 +763,9 @@ private:
     bool cover_ack_pending_ = false;  // the last cover command timed out; its ack may still arrive
     int cover_timeout_ms_ = 0;        // test seam: a nonzero reply wait for the cover command in flight
     bool connected_ = false;
-    std::atomic<bool> link_lost_{false};  // set by fail_link_locked(), cleared by the next connect
-    // The loss reason for get_link_fault(); its own mutex, never held across an exchange, so a getter cannot wait on
-    // the wire while mutex_ is held by one.
-    mutable std::mutex fault_mutex_;
-    std::string fault_;
 
-#ifdef _WIN32
-    HANDLE serial_handle_ = INVALID_HANDLE_VALUE;
-#else
-    util::SerialLink link_;  // the claimed, open port (#1202); closed while disconnected
-#endif
+    util::SerialLink
+        link_;  // the claimed, open port (#1202) and the lost-link verdict (#2262); closed while disconnected
 };
 
 // --- GeminiFlatPanelProtocolWrapper public interface forwarding ---
@@ -949,5 +805,11 @@ FlatPanelMotorizedStatus GeminiFlatPanelProtocolWrapper::get_motorized_status() 
 void GeminiFlatPanelProtocolWrapper::open_cover() { impl_->open_cover(); }
 
 void GeminiFlatPanelProtocolWrapper::close_cover() { impl_->close_cover(); }
+
+const std::vector<std::string>& gemini_flatpanel_usb_tokens() {
+    static const std::vector<std::string> tokens{"1a86",      "303a",       "CH340",     "CH341",
+                                                 "Espressif", "USB_Serial", "USB Serial"};
+    return tokens;
+}
 
 }  // namespace alpacacore::vendor::gemini

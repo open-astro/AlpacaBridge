@@ -16,8 +16,6 @@
 // refusal that replaced nothing restores every flag the initiator set and
 // sends no stop.
 
-#ifndef _WIN32
-
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
@@ -37,82 +35,23 @@
 #include "concurrency_stress.h"  // settle_connected
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
+using alpacacore::test::require_alpaca_error;
 
-struct FakeSynScanState {
-    alpacacore::util::TaskClock* clock = &alpacacore::util::default_task_clock();
-    alpacacore::util::TaskClock::clock::time_point now() const { return clock->now(); }
-    std::atomic<int> goto_count{0};
-    std::atomic<Clock::rep> goto_started{0};
-    std::atomic<bool> goto_stopped{false};
-    std::atomic<bool> fail_tracking_write{false};  // 'T' gets no answer (timeout) while set
-    std::mutex command_mutex;
-    std::vector<std::string> commands;
-    void record(const std::string& command) {
-        std::lock_guard<std::mutex> lock(command_mutex);
-        commands.push_back(command);
-    }
-    int command_count(char prefix) {
-        std::lock_guard<std::mutex> lock(command_mutex);
-        return static_cast<int>(std::count_if(commands.begin(), commands.end(), [prefix](const auto& command) {
-            return !command.empty() && command[0] == prefix;
-        }));
-    }
-    static constexpr auto kGotoDuration = std::chrono::milliseconds(1500);
-    bool goto_in_progress() const {
-        if (goto_count.load() == 0) return false;
-        const auto started = Clock::time_point(Clock::duration(goto_started.load()));
-        return !goto_stopped.load() && now() - started < kGotoDuration;
-    }
-};
+using alpacacore::test::FakeSynScanHandset;
+using alpacacore::test::SynScanGotoLanding;
+using alpacacore::test::wait_until;
+using namespace std::chrono_literals;
 
-alpacacore::test::FakeMountServer::Responder synscan_responder(const std::shared_ptr<FakeSynScanState>& st) {
-    return [st](const std::string& chunk) -> std::string {
-        if (chunk.empty()) return "0#";
-        if (chunk[0] == 'P' || chunk[0] == 'M' || chunk[0] == 'T') {
-            st->record(chunk);
-        }
-        switch (chunk[0]) {
-            case 'K':  // protocol echo: "K" + byte -> byte + "#" (the connect-time link check)
-                return std::string(1, chunk.size() > 1 ? chunk[1] : 'K') + "#";
-            case 'e':
-            case 'E':
-            case 'z':
-            case 'Z':
-                return "12AB0500,20000500#";
-            case 'r':
-            case 'R':
-            case 'b':
-            case 'B':
-                st->goto_started.store(st->now().time_since_epoch().count());
-                st->goto_stopped.store(false);
-                st->goto_count.fetch_add(1);
-                return "#";
-            case 'L':
-                return st->goto_in_progress() ? "1#" : "0#";
-            case 'M':  // cancel goto
-                st->goto_stopped.store(true);
-                return "#";
-            case 'T':  // tracking mode write
-                return st->fail_tracking_write.load() ? "" : "#";
-            case 'P':  // passthrough
-                return "#";
-            case 'm':
-                return std::string(1, static_cast<char>(50)) + "#";
-            case 't':  // tracking mode read: sidereal tracking on
-                return std::string(1, '\x01') + "#";
-            case 'w':
-                return std::string(8, '\0') + "#";
-            case 'W':
-                return "#";
-            default:
-                return "0#";
-        }
-    };
+// This file's handset: a GOTO is timed but never moves the mount, which stays at 12AB0500,20000500.
+std::shared_ptr<FakeSynScanHandset> make_handset(
+    alpacacore::util::TaskClock& clock = alpacacore::util::default_task_clock()) {
+    return std::make_shared<FakeSynScanHandset>(clock, SynScanGotoLanding::Stays, "12AB0500,20000500#");
 }
 
 alpacacore::vendor::synscan::ConnectionInfo endpoint(int port) {
@@ -124,16 +63,6 @@ alpacacore::vendor::synscan::ConnectionInfo endpoint(int port) {
     return info;
 }
 
-bool wait_until(const std::function<bool()>& pred, int timeout_ms) {
-    const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
-    while (Clock::now() < deadline) {
-        if (pred()) return true;
-        // Real time: the fake mount and the test's own polling run on the host clock, not the driver's task clock.
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return pred();
-}
-
 void refuse_slot_threads(alpacacore::TelescopeDriver& driver) {
     alpacacore::vendor::synscan::set_slew_spawn_for_testing(driver, [](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
@@ -142,12 +71,11 @@ void refuse_slot_threads(alpacacore::TelescopeDriver& driver) {
 
 struct Rig {
     alpacacore::test::FakeTaskClock clock;
-    std::shared_ptr<FakeSynScanState> st = std::make_shared<FakeSynScanState>();
+    std::shared_ptr<FakeSynScanHandset> st = make_handset(clock);
     std::unique_ptr<alpacacore::test::FakeMountServer> server;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
     Rig() {
-        st->clock = &clock;
-        server = std::make_unique<alpacacore::test::FakeMountServer>(synscan_responder(st));
+        server = std::make_unique<alpacacore::test::FakeMountServer>(st->responder());
         REQUIRE(server->ok());
         driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
             0, endpoint(server->port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
@@ -163,14 +91,15 @@ struct Rig {
 void refused_slot_start_stops_mount(const std::function<void(alpacacore::TelescopeDriver&)>& second) {
     Rig rig;
     rig.driver->slew_to_coordinates_async(5.5, 20.0);
-    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5000));
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
     REQUIRE(rig.driver->get_slewing());
     const int cancels_before = rig.st->command_count('M');
 
     refuse_slot_threads(*rig.driver);
     // The stop is verified on the task clock (#2412).
-    CHECK_THROWS_AS(alpacacore::test::call_stepping(rig.clock, [&] { second(*rig.driver); }),
-                    alpacacore::AlpacaException);
+    alpacacore::test::require_alpaca_error(
+        [&] { alpacacore::test::call_stepping(rig.clock, [&] { second(*rig.driver); }); },
+        alpacacore::AlpacaError::DriverException);
 
     CHECK(rig.st->command_count('M') == cancels_before + 1);  // the GOTO was cancelled
     CHECK_FALSE(rig.driver->get_slewing());
@@ -188,7 +117,7 @@ void refused_start_keeps_move_axis(const std::function<void(alpacacore::Telescop
     const int passthrough_before = rig.st->command_count('P');
 
     refuse_slot_threads(*rig.driver);
-    CHECK_THROWS_AS(second(*rig.driver), alpacacore::AlpacaException);
+    require_alpaca_error([&] { second(*rig.driver); }, alpacacore::AlpacaError::DriverException);
 
     CHECK(rig.st->command_count('M') == cancels_before);  // nothing in the slot: nothing to cancel
     CHECK(rig.st->command_count('P') == passthrough_before);
@@ -207,13 +136,47 @@ TEST_CASE("SynScan slot - a refused park start stops the mount when it replaced 
     refused_slot_start_stops_mount([](alpacacore::TelescopeDriver& d) { d.park(); });
 }
 
+TEST_CASE("SynScan slot - disconnect during a refused start's verified stop preserves the start error",
+          "[synscan][telescope][async][slot]") {
+    Rig rig;
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    refuse_slot_threads(*rig.driver);
+    std::atomic<bool> closing{false};
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*rig.driver, [&] { closing = true; });
+    std::atomic<bool> refusal_done{false};
+    int refusal_code = 0;
+    std::string refusal_message;
+    std::jthread refusal([&] {
+        refusal_code = alpacacore::test::error_code_of([&] { rig.driver->slew_to_coordinates_async(6.5, 25.0); },
+                                                       &refusal_message);
+        refusal_done = true;
+    });
+    const bool in_verifier = rig.clock.wait_for_waiter_thread(refusal.get_id(), 5s);
+    const int cancels = rig.st->command_count('M');
+    std::jthread disconnect([&] { rig.driver->set_connected(false); });
+    const bool closing_during_stop = wait_until([&] { return closing.load(); }, 5s);
+    const bool completed = rig.clock.drain_until([&] { return refusal_done.load(); }, 100ms, 5s);
+    refusal.join();
+    disconnect.join();
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*rig.driver, {});
+    REQUIRE(in_verifier);
+    CHECK(closing_during_stop);
+    CHECK(completed);
+    CHECK(cancels == 1);
+    CHECK(refusal_code == alpacacore::AlpacaError::DriverException);
+    CHECK(refusal_message.find("start") != std::string::npos);
+    CHECK_FALSE(rig.driver->get_connected());
+}
+
 TEST_CASE("SynScan slot - a refused goto start on an idle mount cancels nothing", "[synscan][telescope][async][slot]") {
     Rig rig;
     const int cancels_before = rig.st->command_count('M');
 
     refuse_slot_threads(*rig.driver);
-    CHECK_THROWS_AS(rig.driver->slew_to_coordinates_async(5.5, 20.0), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(rig.driver->park(), alpacacore::AlpacaException);
+    require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); },
+                         alpacacore::AlpacaError::DriverException);
+    require_alpaca_error([&] { rig.driver->park(); }, alpacacore::AlpacaError::DriverException);
 
     CHECK(rig.st->command_count('M') == cancels_before);  // nothing was in flight: nothing to stop
     CHECK(rig.st->goto_count.load() == 0);
@@ -239,7 +202,7 @@ TEST_CASE("SynScan slot - a refused pulse timer start stops the axis and clears 
     alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
-    CHECK_THROWS_AS(rig.driver->pulse_guide(0, 2000), alpacacore::AlpacaException);
+    require_alpaca_error([&] { rig.driver->pulse_guide(0, 2000); }, alpacacore::AlpacaError::DriverException);
 
     CHECK(rig.st->command_count('P') >= passthrough_before + 2);  // the rate command, then the stop
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
@@ -251,7 +214,7 @@ TEST_CASE("SynScan slot - a refused goto-over-goto start restores tracking after
     Rig rig;
     rig.driver->set_tracking(true);
     rig.driver->slew_to_coordinates_async(5.5, 20.0);
-    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5000));
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
     const int tracking_before = rig.st->command_count('T');
 
     refuse_slot_threads(*rig.driver);
@@ -287,15 +250,15 @@ TEST_CASE("SynScan slot - a refused start whose tracking restore lands clears th
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
 
-    rig.st->fail_tracking_write.store(true);
+    // The RA rate command and its stop replace tracking on the handset, so after this restore fails the handset holds
+    // mode 0; the next pulse still restores the mode the client asked for, not that 0.
+    rig.st->reject_tracking.store(true);
     CHECK_THROWS_AS(rig.driver->pulse_guide(2, 200), alpacacore::AlpacaException);
     CHECK_FALSE(rig.driver->get_tracking());  // the restore failed: the mount may not be tracking
 
-    rig.st->fail_tracking_write.store(false);
+    rig.st->reject_tracking.store(false);
     const int tracking_before = rig.st->command_count('T');
     CHECK_THROWS_AS(rig.driver->pulse_guide(2, 200), alpacacore::AlpacaException);
     CHECK(rig.st->command_count('T') > tracking_before);
     CHECK(rig.driver->get_tracking());  // the restore landed: the flag clears and the mode is written through
 }
-
-#endif  // _WIN32

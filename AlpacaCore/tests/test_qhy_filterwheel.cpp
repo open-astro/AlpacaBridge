@@ -18,10 +18,12 @@
 #include <alpacacore/vendor/qhy/qhy_filterwheel_driver.h>
 #include <alpacacore/version.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -85,10 +87,12 @@ TEST_CASE("QHY Filter Wheel Driver - Unsupported actions", "[qhy][filterwheel][u
 
     CHECK(driver->get_supported_actions().empty());
     CHECK(driver->can_action("anything") == false);
-    CHECK_THROWS_AS(driver->action("test", ""), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_blind("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_bool("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_string("test", false), alpacacore::AlpacaException);
+    require_alpaca_error([&]() { driver->action("test", ""); }, alpacacore::AlpacaError::ActionNotImplemented);
+    require_alpaca_error([&]() { driver->command_blind("test", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&]() { driver->command_bool("test", false); }, alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&]() { driver->command_string("test", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
 }
 
 TEST_CASE("QHY Filter Wheel Driver - Names and focus offsets configurable while disconnected",
@@ -200,11 +204,35 @@ TEST_CASE("QHY Filter Wheel Driver - Connects and reads its slot count", "[qhy][
     CHECK(driver->get_names().size() == 7);
     CHECK(driver->get_names()[0] == "Filter 1");
     CHECK(driver->get_focus_offsets().size() == 7);
-    CHECK(driver->get_name() == "FakeQHY600 CFW");
+    CHECK(driver->get_name() == "QHY CFW");
+    CHECK(driver->get_description() == "QHY color filter wheel on FakeQHY600");
 
     driver->set_connected(false);
     CHECK(fake.physical_closes == 1);
     CHECK(fake.underflow_closes == 0);
+}
+
+// Falsified by: qhy_filterwheel_driver.cpp teardown() not calling slots_.clear_slot_count(), so a Disconnect keeps
+// the slot count and a names list of another length is still refused.
+TEST_CASE("QHY Filter Wheel Driver - Names follow the slot count only while connected", "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();  // 5 slots
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    REQUIRE(driver->get_names().size() == 5);
+
+    const auto before = driver->get_names();
+    require_alpaca_error([&] { driver->set_names({"L", "R"}); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(driver->get_names() == before);
+
+    driver->set_names({"LRGBH"});
+    CHECK(driver->get_names() == std::vector<std::string>{"L", "R", "G", "B", "H"});
+
+    driver->set_connected(false);
+    REQUIRE_NOTHROW(driver->set_names({"L", "R"}));
+    REQUIRE_NOTHROW(driver->set_focus_offsets({1, 2, 3}));
+    CHECK(driver->get_names() == std::vector<std::string>{"L", "R"});
+    CHECK(driver->get_focus_offsets() == std::vector<int>{1, 2, 3});
 }
 
 TEST_CASE("QHY Filter Wheel Driver - A camera with no CFW port is refused", "[qhy][filterwheel][unit]") {
@@ -384,7 +412,7 @@ TEST_CASE("QHY Filter Wheel Driver - A failed move leaves Position on live reads
     const int before = driver->get_position();
 
     fake.throw_from.insert("move_cfw");
-    CHECK_THROWS_AS(driver->set_position(3), alpacacore::AlpacaException);
+    require_alpaca_error([&] { driver->set_position(3); }, alpacacore::AlpacaError::DriverException);
     fake.throw_from.clear();
 
     for (int i = 0; i < 5; ++i) {
@@ -983,4 +1011,87 @@ TEST_CASE("QHY Filter Wheel Driver - A removal during Connect fails it and leaks
     CHECK(driver->get_connected());
     driver->set_connected(false);
     CHECK(fake.underflow_closes == 0);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - a slot past the wheel's count is InvalidValue while connected",
+          "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();  // a 5-slot wheel
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+
+    require_alpaca_error([&] { driver->set_position(5); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(fake.call_count("move_cfw") == 0);
+    CHECK(driver->get_position() == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - a wheel still moving at connect reads Position live", "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();
+    fake.cfw_position_script = {-1, 3};  // the warm-up read finds it between slots
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    REQUIRE(fake.call_count("get_cfw_position") == 1);
+
+    CHECK(driver->get_position() == 3);  // no cache to serve: a live read
+    CHECK(fake.call_count("get_cfw_position") == 2);
+    driver->set_connected(false);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - a close that fails after a loss still drops Connected",
+          "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+
+    fake.throw_from.insert("close_camera");
+    fake.remove_from.insert("move_cfw");
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("close_camera") == 1);  // the loss tried to release its reference
+    CHECK(driver->get_link_fault().find("0xfffffffd") != std::string::npos);
+    fake.throw_from.clear();
+    driver->set_connected(false);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - destroying a connected wheel whose close throws does not throw",
+          "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+
+    fake.throw_from.insert("close_camera");
+    REQUIRE_NOTHROW(driver.reset());
+    CHECK(fake.call_count("close_camera") == 1);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - a connect whose slot publish fails keeps no camera id and closes",
+          "[qhy][filterwheel][unit]") {
+    // FilterWheelSlots commits all or nothing; its only throw is through the log sink (the resize warning).
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        alpacacore::logging::LogLevel level = alpacacore::logging::get_log_level();
+        ~SinkGuard() {
+            alpacacore::logging::set_log_sink(previous);
+            alpacacore::logging::set_log_level(level);
+        }
+    } sink_guard;
+    auto fake = make_fake();  // a 5-slot wheel
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel_by_index(0, 0, sdk);
+    driver->set_names({"L", "R", "G"});  // three names for five slots: the publish warns
+    alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Warn);
+    alpacacore::logging::set_log_sink([](alpacacore::logging::LogLevel, std::string_view, std::string_view message) {
+        if (message.find("does not match wheel slot count") != std::string_view::npos) {
+            throw std::runtime_error("the sink refused the line");
+        }
+    });
+
+    CHECK_THROWS_WITH(driver->set_connected(true), "the sink refused the line");
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.ref_count("fake-qhy-0") == 0);       // the connect's open was rolled back
+    CHECK(driver->get_unique_id() == "QHY_CFW_0");  // no camera id kept from the failed connect
 }

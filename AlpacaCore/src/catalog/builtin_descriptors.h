@@ -20,13 +20,19 @@
 // is defined in astroasis_catalog.cpp (vendor header allowed, compiled only
 // under ALPACACORE_ENABLE_ASTROASIS). The Sky-Watcher pair (open-astro#744),
 // WeeWX (open-astro#731), SVBONY, gphoto, Player One, Bisque, OnStep, Celestron, SynScan, QHY, ToupTek, Gemini,
-// WandererAstro, ZWO, Altair and iOptron follow the same split, e.g. WeeWX in weewx_schema.cpp and weewx_catalog.cpp.
-// All are called only from builtin_catalog.cpp (the alpacacore_builtins library, open-astro#710).
+// WandererAstro, ZWO, Altair, iOptron and remotealpaca follow the same split, e.g. WeeWX in weewx_schema.cpp and
+// weewx_catalog.cpp. All are called only from builtin_catalog.cpp (the alpacacore_builtins library, open-astro#710).
 
 #include <alpacacore/catalog/device_catalog.h>
 
 namespace alpacacore::vendor::zwo {
 class ZWOSDK;
+}
+namespace alpacacore::vendor::touptek {
+class ToupTekSDK;
+}
+namespace alpacacore::vendor::playerone {
+class PlayerOneSDK;
 }
 
 namespace alpacacore::catalog {
@@ -39,6 +45,8 @@ void register_skywatcher_schema(DeviceCatalog& catalog);
 void register_skywatcher_factory(DeviceCatalog& catalog);
 void register_weewx_schema(DeviceCatalog& catalog);
 void register_weewx_factory(DeviceCatalog& catalog);
+void register_remotealpaca_schema(DeviceCatalog& catalog);
+void register_remotealpaca_factory(DeviceCatalog& catalog);
 void register_svbony_schema(DeviceCatalog& catalog);
 void register_svbony_factory(DeviceCatalog& catalog);
 void register_gphoto_schema(DeviceCatalog& catalog);
@@ -76,5 +84,9 @@ void register_zwo_camera_factory(DeviceCatalog& catalog, vendor::zwo::ZWOSDK& sd
 // <vendor>_thermal_listing.cpp).
 void register_zwo_thermal_camera_lister(DeviceCatalog& catalog);
 void register_touptek_thermal_camera_lister(DeviceCatalog& catalog);
+// The attachedcameras listers over `sdk` (#2313), defined in <vendor>_camera_listing.cpp and called from the
+// vendor's register_*_factory(); the *_c_api_tests run them over the fake C libraries.
+void register_touptek_camera_lister(DeviceCatalog& catalog, vendor::touptek::ToupTekSDK& sdk);
+void register_playerone_camera_lister(DeviceCatalog& catalog, vendor::playerone::PlayerOneSDK& sdk);
 
 }  // namespace alpacacore::catalog

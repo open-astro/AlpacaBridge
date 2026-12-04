@@ -277,7 +277,7 @@ TEST_CASE("QHY Q-Focuser Driver - a getter after a successful connect never thro
     rig.fake().set_state_muted(true);
     // Both first polls are lost: the connect is refused, so no getter can run on a
     // session without a frame, and the refused connect leaves nothing behind.
-    CHECK_THROWS_AS(rig.driver().set_connected(true), alpacacore::AlpacaException);
+    require_alpaca_error([&] { rig.driver().set_connected(true); }, alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(rig.driver().get_connected());
     CHECK_FALSE(rig.driver().get_device_firmware().has_value());
     rig.fake().set_state_muted(false);
@@ -535,4 +535,19 @@ TEST_CASE("QHY Q-Focuser Snapshot - a unit not taking data is refused inside the
     CHECK(rig.driver().get_connected());  // the node is still there: not a lost link
     // The pty delivered the command bytes before the (faked) queue depth was read, so the fake saw the move; on
     // hardware the deadline's TCOFLUSH discards the queued command, which no pty can show.
+}
+
+TEST_CASE("QHY Q-Focuser Snapshot - Temperature before the first telemetry reading is a DriverException",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    // A connect within about 10 s of a move (#2041): the settings read and the first poll get no telemetry, and
+    // the poll holds off before it asks again. Position is served; Temperature has no reading to serve.
+    QhyRig rig;
+    rig.fake().set_telemetry_muted(true);
+    REQUIRE(rig.connect());
+
+    CHECK(rig.driver().get_position() == 1000);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&]() { (void)rig.driver().get_temperature(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("has not answered a telemetry request since the connect") != std::string::npos);
 }

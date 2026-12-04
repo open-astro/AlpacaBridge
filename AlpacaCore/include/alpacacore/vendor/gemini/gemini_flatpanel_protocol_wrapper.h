@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/error_handling.h>
 
 #include <chrono>
@@ -115,6 +116,11 @@ struct GeminiFlatPanelPortInfo {
  */
 std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports();
 
+/// The USB descriptor tokens of a Gemini flat panel adapter: the raw-node filter of the scan above
+/// matches them, and the catalog registers them as the device's USB identity
+/// for the attacheddevices listing (#2312), so the two read one list.
+const std::vector<std::string>& gemini_flatpanel_usb_tokens();
+
 /**
  * @brief The auto-detect identity probe of one serial port (>H# at 9600 baud).
  *
@@ -127,10 +133,12 @@ bool probe_gemini_flatpanel_port(const std::string& port_path);
 
 /// Test seam for the driver's port search: @p on_probe sees every
 /// probe_gemini_flatpanel_port() call; @p enumerate, when set, replaces
-/// enumerate_gemini_flatpanel_ports(). Empty members restore the real behaviour.
+/// enumerate_gemini_flatpanel_ports(). @p roots is where the real scan looks.
+/// Default members restore the real behaviour.
 struct GeminiFlatPanelScanHooks {
     std::function<void(const std::string&)> on_probe;
     std::function<std::vector<GeminiFlatPanelPortInfo>()> enumerate;
+    catalog::AttachedDeviceRoots roots;
 };
 void set_gemini_flatpanel_scan_hooks_for_testing(GeminiFlatPanelScanHooks hooks);
 
@@ -221,15 +229,16 @@ public:
 
     /**
      * @brief False once an exchange has seen the port gone (a hangup, or
-     * EIO/ENXIO/ENODEV on the fd); the port is then already released
-     * (decision 0009 rule 2). Cleared by the next successful connect(). Lock-free.
+     * EIO/ENXIO/ENODEV/EBADF on the fd: the util::SerialLink verdict, #2262); the
+     * port is then already released (decision 0009 rule 2). Cleared by the next
+     * connect() and by disconnect(). Lock-free.
      */
     bool link_alive() const noexcept;
 
     /**
      * @brief Why the link was lost ("Serial link lost (errno N)"), or empty. Kept after
      * the loss for the driver's get_link_fault() (decision 0009 rule 5); cleared by the
-     * next successful connect() and by disconnect(). Takes only a small text mutex that
+     * next connect() and by disconnect(). Takes only the link's small text mutex, which
      * no serial exchange holds, so it never waits on the wire.
      */
     std::string link_fault() const;

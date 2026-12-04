@@ -18,23 +18,15 @@
 #include <cstdlib>
 #include <sstream>
 
+#include "../http/device_call.h"  // to_lower_copy
+
 namespace alpacahttp {
 
 namespace {
 
-std::string to_lower_copy(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return value;
-}
-
 } // namespace
 
 bool Request::parse(std::string_view raw_request) {
-    if (raw_request.empty()) {
-        return false;
-    }
-
     std::istringstream iss{std::string(raw_request)};
     std::string line;
 

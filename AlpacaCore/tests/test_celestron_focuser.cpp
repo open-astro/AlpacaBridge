@@ -14,19 +14,30 @@
 // AUX device 0x12. The driver runs on a FakeTaskClock, so a poll tick is an
 // advance(), not a sleep.
 
+#include <alpacacore/catalog/builtin_catalog.h>
+#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_focuser_driver.h>
 #include <alpacacore/version.h>
+#include <fcntl.h>
+#include <termios.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <ctime>
 #include <functional>
 #include <future>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -35,16 +46,12 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "connect_hold_gate.h"
+#include "deferred_connect_cases.h"
 #include "driver_rig.h"
-
-#ifndef _WIN32
-#include <fcntl.h>
-#include <termios.h>
-#include <unistd.h>
-
 #include "fake_celestron_focuser.h"
+#include "fake_pty_write.h"
 #include "fake_task_clock.h"
-#endif
 
 namespace AlpacaError = alpacacore::AlpacaError;
 using alpacacore::vendor::celestron::create_celestron_focuser;
@@ -116,16 +123,23 @@ TEST_CASE("Celestron Focuser Driver - Unsupported actions", "[celestron][focuser
 
 TEST_CASE("Celestron Focuser Driver - Connect to a missing port fails", "[celestron][focuser][unit]") {
     auto driver = create_celestron_focuser(0, "/dev/alpacabridge-no-such-celestron-focuser");
-    CHECK_THROWS_AS(driver->set_connected(true), alpacacore::AlpacaException);
+    require_alpaca_error([&] { driver->set_connected(true); }, AlpacaError::DriverException);
     CHECK(driver->get_connected() == false);
 }
-
-#ifndef _WIN32
 
 using alpacacore::test::FakeCelestronFocuser;
 using alpacacore::test::FakeTaskClock;
 
 namespace {
+
+struct RestoreLogSink {
+    alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+    alpacacore::logging::LogLevel level = alpacacore::logging::get_log_level();
+    ~RestoreLogSink() {
+        alpacacore::logging::set_log_sink(previous);
+        alpacacore::logging::set_log_level(level);
+    }
+};
 
 constexpr auto kTick = 300ms;  // longer than the 250 ms poll period
 constexpr auto kBound = 5000ms;
@@ -139,6 +153,198 @@ struct CelestronRig : alpacacore::test::PolledRig<FakeCelestronFocuser, alpacaco
 };
 
 }  // namespace
+
+TEST_CASE("Celestron Focuser Driver - an asynchronous connect failure exposes the port error",
+          "[celestron][focuser][unit][fake]") {
+    FakeCelestronFocuser fake;
+    REQUIRE(fake.ok());
+    const std::string missing = fake.slave_path() + ".missing";
+    auto driver = create_celestron_focuser(0, missing);
+
+    driver->connect();
+    REQUIRE(alpacacore::test::wait_connect_task_done(*driver, kBound));
+
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_last_connect_error().find(missing) != std::string::npos);
+}
+
+TEST_CASE("Celestron Focuser Driver - a synchronous disconnect before the connect body leaves the USB port unopened",
+          "[celestron][focuser][unit][fake]") {
+    namespace logging = alpacacore::logging;
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    alpacacore::test::ConnectHoldGate gate;
+    RestoreLogSink sink_guard;
+    logging::set_log_level(logging::LogLevel::Trace);
+    logging::set_log_sink([](logging::LogLevel, std::string_view component, std::string_view message) {
+        if (component == "Celestron Focuser" && message == "run_connection_task: entry connect=true")
+            alpacacore::test::connect_hold(1ms);
+    });
+    rig.driver().connect();
+    REQUIRE(gate.wait_entered(kBound));
+    rig.driver().set_connected(false);
+    gate.release();
+    REQUIRE(alpacacore::test::wait_connect_task_done(rig.driver(), kBound));
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK(rig.fake().count(0x2C) == 0);
+    CHECK(rig.driver().get_last_connect_error().empty());
+
+    REQUIRE(rig.connect());
+    CHECK(rig.fake().count(0x2C) > 0);
+}
+
+TEST_CASE("Celestron Focuser Driver - destruction reports a disconnect logging error and releases the port",
+          "[celestron][focuser][unit][fake]") {
+    namespace logging = alpacacore::logging;
+    FakeTaskClock clock;
+    FakeCelestronFocuser fake;
+    REQUIRE(fake.ok());
+    auto driver = create_celestron_focuser(0, fake.slave_path(), clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+
+    RestoreLogSink sink_guard;
+    const auto warning_seen = std::make_shared<std::atomic<bool>>(false);
+    logging::set_log_level(logging::LogLevel::Info);
+    logging::set_log_sink(
+        [warning_seen](logging::LogLevel level, std::string_view component, std::string_view message) {
+            if (component != "Celestron") return;
+            if (message == "Focuser disconnected") throw std::runtime_error("simulated disconnect sink error");
+            if (level == logging::LogLevel::Warn &&
+                message.find("simulated disconnect sink error") != std::string_view::npos)
+                warning_seen->store(true);
+        });
+
+    driver.reset();
+
+    CHECK(warning_seen->load());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("Celestron catalog - the focuser factory connects to the configured USB port", "[celestron][catalog]") {
+    using namespace alpacacore::catalog;
+    FakeCelestronFocuser fake;
+    REQUIRE(fake.ok());
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    register_builtin_factories(catalog);
+    const DeviceKey key{"celestron", alpacacore::DeviceType::Focuser};
+    DeviceConfig config;
+    config.set("portPath", fake.slave_path());
+    const auto normalized = catalog.normalize(key, config, Source::Api);
+    REQUIRE_FALSE(normalized.rejection.has_value());
+
+    auto device = catalog.create(key, normalized.config, 3);
+    auto* focuser = dynamic_cast<alpacacore::FocuserDriver*>(device.get());
+    REQUIRE(focuser != nullptr);
+    focuser->set_connected(true);
+
+    CHECK(focuser->get_device_number() == 3);
+    CHECK(focuser->get_position() == 31000);
+    CHECK(fake.count(0x2c) == 1);
+}
+
+TEST_CASE("Celestron catalog - a focuser with no port is refused from the API and kept with a warning when saved",
+          "[celestron][catalog]") {
+    using namespace alpacacore::catalog;
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const DeviceKey key{"celestron", alpacacore::DeviceType::Focuser};
+    const DeviceConfig config;
+    const auto api = catalog.normalize(key, config, Source::Api);
+    REQUIRE(api.rejection.has_value());
+    CHECK(*api.rejection == "Serial port path is required for the Celestron focus motor");
+    const auto saved = catalog.normalize(key, config, Source::Persisted);
+    CHECK_FALSE(saved.rejection.has_value());
+    REQUIRE(saved.warnings.size() == 1);
+    CHECK(saved.warnings[0] == "Serial port path is required for the Celestron focus motor");
+}
+
+TEST_CASE("Celestron catalog - a saved CGX entry without its site is kept with a warning", "[celestron][catalog]") {
+    using namespace alpacacore::catalog;
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const DeviceKey key{"celestron", alpacacore::DeviceType::Telescope};
+    DeviceConfig config;
+    config.set("protocol", std::string{"cgx-aux"});
+    config.set("connectionType", std::string{"serial"});
+    config.set("portPath", std::string{"/dev/ttyUSB3"});
+    const auto saved = catalog.normalize(key, config, Source::Persisted);
+    CHECK_FALSE(saved.rejection.has_value());
+    REQUIRE(saved.warnings.size() == 1);
+    CHECK(saved.warnings[0] == "Direct Celestron CGX USB requires SiteLatitude and SiteLongitude");
+}
+
+TEST_CASE("FakeCelestronFocuser - a truncated reply matches one command once", "[celestron][focuser][fake]") {
+    using namespace alpacacore::vendor::celestron;
+    FakeCelestronFocuser fake;
+    REQUIRE(fake.ok());
+    CelestronCgxProtocol wire("Celestron focuser fake test");
+    wire.connect_serial(fake.slave_path(), AuxLinkSpeed::Baud9600);
+    const auto read = [&](std::uint8_t command) {
+        return wire.exchange(AuxFrame{.source = 0x20, .destination = 0x12, .command = command, .payload = {}}).payload;
+    };
+
+    fake.truncate_next_reply(0x2c, 7);
+    CHECK(read(0x01).size() == 3);
+    CHECK(read(0x2c).size() == 7);
+    CHECK(read(0x2c).size() == 8);
+}
+
+TEST_CASE("Celestron Focuser Driver - a short limit reply refuses Connect and releases the port",
+          "[celestron][focuser][unit][fake]") {
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().truncate_next_reply(0x2c, 7);
+    const auto error =
+        alpacacore::test::alpaca_error_message([&] { rig.driver().set_connected(true); }, AlpacaError::DriverException);
+    CHECK(error.find("limit query returned 7 bytes, expected 8") != std::string::npos);
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
+    REQUIRE(rig.connect());
+    CHECK(rig.driver().get_max_step() == 60000);
+}
+
+TEST_CASE("Celestron Focuser Driver - Connect recovers when the calibration status reply is lost",
+          "[celestron][focuser][unit][fake]") {
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().drop_next_reply(0x2b);
+
+    REQUIRE(rig.connect());
+    CHECK(rig.fake().count(0x2b) == 1);
+    CHECK(rig.driver().get_position() == 31000);
+    CHECK_FALSE(rig.driver().get_is_moving());
+    CHECK(rig.driver().action("CalibrationStatus", "") == "Calibrated");
+}
+
+TEST_CASE("Celestron Focuser Driver - bad poll reply sizes fault the snapshot until a good sample",
+          "[celestron][focuser][unit][fake]") {
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+
+    const auto expect_poll_fault = [&](std::uint8_t command, std::size_t size) {
+        for (int i = 0; i < 3; ++i) {
+            rig.fake().truncate_next_reply(command, size);
+            rig.tick();
+        }
+        CHECK(rig.driver().get_connected());
+        CHECK_FALSE(rig.driver().get_link_fault().empty());
+        require_alpaca_error([&] { (void)rig.driver().get_is_moving(); }, AlpacaError::DriverException);
+        rig.tick();
+        CHECK(rig.driver().get_link_fault().empty());
+        CHECK_NOTHROW((void)rig.driver().get_is_moving());
+    };
+
+    SECTION("slew completion") { expect_poll_fault(0x13, 0); }
+    SECTION("position") { expect_poll_fault(0x01, 2); }
+    SECTION("calibration status") {
+        rig.driver().action("Calibrate", "");
+        rig.tick(4);  // move past the one-second start grace before corrupting the status replies
+        expect_poll_fault(0x2b, 1);
+        CHECK(rig.driver().action("CalibrationStatus", "") == "Calibrating");
+    }
+}
 
 TEST_CASE("Celestron Focuser Driver - Position and MaxStep are referenced to the high limit",
           "[celestron][focuser][unit][fake]") {
@@ -219,6 +425,29 @@ TEST_CASE("Celestron Focuser Driver - Move sends the raw target and IsMoving fol
     rig.fake().complete_move();
     rig.tick();
     CHECK(rig.driver().get_is_moving() == false);
+    CHECK(rig.driver().get_position() == 5000);
+}
+
+// Issue #2580: the motor arrives between the poll's position read and its slew-done read. A frame that says stopped
+// must carry a position read after the arrival, so once IsMoving reads false Position is the target.
+TEST_CASE("Celestron Focuser Driver - a motor arriving mid-poll never serves IsMoving false with a mid-travel Position",
+          "[celestron][focuser][unit][fake]") {
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_limits(1000, 61000);
+    rig.fake().set_raw_position(30000);  // Position 31000
+    REQUIRE(rig.connect());
+
+    rig.driver().move(5000);  // raw 56000
+    rig.tick();
+    REQUIRE(rig.driver().get_is_moving());
+    REQUIRE(rig.driver().get_position() == 31000);  // the explicit fake has not moved the encoder yet
+
+    rig.fake().complete_move_after_position_reply();
+    // A client polls IsMoving and reads Position once it is false, as the travel-mode case does.
+    for (int i = 0; i < 3 && rig.driver().get_is_moving(); ++i) rig.tick();
+    CHECK_FALSE(rig.fake().moving());
+    CHECK_FALSE(rig.driver().get_is_moving());
     CHECK(rig.driver().get_position() == 5000);
 }
 
@@ -445,14 +674,7 @@ TEST_CASE("Celestron Focuser Driver - an unconfirmed calibration start warns tha
     REQUIRE(rig.connect());
 
     std::vector<std::string> warnings;
-    struct SinkGuard {
-        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
-        alpacacore::logging::LogLevel level = alpacacore::logging::get_log_level();
-        ~SinkGuard() {
-            alpacacore::logging::set_log_sink(previous);
-            alpacacore::logging::set_log_level(level);
-        }
-    } sink_guard;
+    RestoreLogSink sink_guard;
     alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Warn);
     alpacacore::logging::set_log_sink(
         [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
@@ -503,6 +725,45 @@ TEST_CASE("Celestron Focuser Driver - Calibrate is refused while the motor moves
     rig.tick();
     rig.driver().action("Calibrate", "");
     require_alpaca_error([&] { rig.driver().action("Calibrate", ""); }, AlpacaError::InvalidOperation);
+    CHECK(rig.fake().count(0x2a) == 1);
+}
+
+TEST_CASE("Celestron Focuser Driver - a calibration starting after the initial check is kept",
+          "[celestron][focuser][unit][fake]") {
+    using namespace alpacacore::vendor::celestron;
+
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    bool started = false;
+    set_focuser_calibration_start_hook_for_testing(rig.driver(), [&](FocuserCalibrationStartStep step) {
+        if (step == FocuserCalibrationStartStep::BeforeCommandLock && !std::exchange(started, true)) {
+            rig.driver().action("Calibrate", "");
+        }
+    });
+
+    require_alpaca_error([&] { rig.driver().action("Calibrate", ""); }, AlpacaError::InvalidOperation);
+    CHECK(started);
+    CHECK(rig.fake().count(0x2a) == 1);
+    CHECK(rig.driver().action("CalibrationStatus", "") == "Calibrating");
+}
+
+TEST_CASE("Celestron Focuser Driver - an acknowledged calibration cannot publish after disconnect",
+          "[celestron][focuser][unit][fake]") {
+    using namespace alpacacore::vendor::celestron;
+
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    set_focuser_calibration_start_hook_for_testing(rig.driver(), [&](FocuserCalibrationStartStep step) {
+        if (step == FocuserCalibrationStartStep::BeforePublication) rig.driver().set_connected(false);
+    });
+
+    require_alpaca_error([&] { rig.driver().action("Calibrate", ""); }, AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK(rig.fake().calibrating());
+    REQUIRE(rig.connect());
+    CHECK(rig.driver().action("CalibrationStatus", "") == "Calibrating");
     CHECK(rig.fake().count(0x2a) == 1);
 }
 
@@ -636,7 +897,7 @@ TEST_CASE("Celestron Focuser Driver - a getter after a successful connect never 
     rig.fake().drop_next_reply(0x13, 2);  // the connect poll and its retry
     // Both first polls are lost: the connect is refused, so no getter can run on a
     // session without a frame, and the refused connect leaves nothing behind.
-    CHECK_THROWS_AS(rig.driver().set_connected(true), alpacacore::AlpacaException);
+    require_alpaca_error([&] { rig.driver().set_connected(true); }, AlpacaError::DriverException);
     CHECK_FALSE(rig.driver().get_connected());
     CHECK_FALSE(rig.driver().get_device_firmware().has_value());
     // The port was released: a connect with replies back succeeds and serves a frame.
@@ -780,22 +1041,17 @@ TEST_CASE("Celestron Focuser Driver - a cable pulled during a Move loses the lin
     REQUIRE(alpacacore::util::is_serial_port_in_use(rig.node));
 
     rig.fake->gate_next(0x02);  // the GOTO's reply never comes: the cable is pulled first
-    auto move = std::async(std::launch::async, [&] {
-        try {
-            rig.driver->move(5000);
-            return 0;
-        } catch (const alpacacore::AlpacaException& error) {
-            return error.error_code();
-        }
-    });
+    auto move = std::async(std::launch::async,
+                           [&] { return alpacacore::test::error_code_of([&] { rig.driver->move(5000); }); });
     REQUIRE(rig.fake->wait_gate_reached(kBound));
     rig.fake->sever_link();
     REQUIRE(move.wait_for(1000ms) == std::future_status::ready);  // the exchange's own timeout is 1 s
     CHECK(move.get() == AlpacaError::NotConnected);
     rig.check_lost();
     const auto reason = rig.driver->get_link_fault();
-    // The pty reports a pull as a hangup or, when the read wins the race, an end of file: both are the cable.
-    CHECK((reason.find("(hangup)") != std::string::npos || reason.find("(end of file)") != std::string::npos));
+    // A pty master closing during a read can report POLLHUP, EOF or EIO.
+    CHECK((reason.ends_with("(hangup)") || reason.ends_with("(end of file)") ||
+           reason.ends_with("(read: " + alpacacore::util::errno_string(EIO) + ")")));
 
     // No autonomous relink (rule 4): the poll ends at its next tick and time reopens nothing.
     rig.replug();
@@ -813,6 +1069,27 @@ TEST_CASE("Celestron Focuser Driver - a cable pulled during a Move loses the lin
     CHECK(rig.driver->get_position() == 31000);
 }
 
+// Issue #2262: EBADF on the focus motor's own fd is a lost link, as on every serial vendor (the AUX link feeds the
+// errno to the shared util::SerialLink verdict). Before #2262 the wrapper's own list was EIO/ENXIO/ENODEV: the Move
+// failed with DriverException and Connected kept reading true.
+TEST_CASE("Celestron Focuser Driver - EBADF on a Move's write loses the link at once",
+          "[celestron][focuser][unit][fake][link-lost][issue2262]") {
+    FocuserLinkRig rig;
+    REQUIRE(rig.fake->ok());
+    const auto before = alpacacore::test::fds_open_on(rig.node);
+    REQUIRE(alpacacore::test::connect_and_park(*rig.driver, rig.clock, kBound));  // the poll waits on the clock
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(rig.node));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::make_fd_unwritable(fd));
+
+    require_alpaca_error([&] { rig.driver->move(5000); }, AlpacaError::NotConnected);
+    rig.check_lost();
+    CHECK(rig.driver->get_link_fault().find("(write: " + alpacacore::util::errno_string(EBADF) + ")") !=
+          std::string::npos);
+    rig.driver->set_connected(false);
+    CHECK(rig.driver->get_link_fault().empty());
+}
+
 TEST_CASE("Celestron Focuser Driver - a cable pulled during the state poll ends the poll in that tick",
           "[celestron][focuser][unit][fake][link-lost]") {
     FocuserLinkRig rig;
@@ -827,8 +1104,9 @@ TEST_CASE("Celestron Focuser Driver - a cable pulled during the state poll ends 
     CHECK(rig.clock.waiter_count() == 0);  // the poll ended in the tick that met the pull, not at the 30 s bound
     rig.check_lost();
     const auto fault = rig.driver->get_link_fault();
-    // The pty reports a pull as a hangup or, when the read wins the race, an end of file: both are the cable.
-    CHECK((fault.find("(hangup)") != std::string::npos || fault.find("(end of file)") != std::string::npos));
+    // A pty master closing during a read can report POLLHUP, EOF or EIO.
+    CHECK((fault.ends_with("(hangup)") || fault.ends_with("(end of file)") ||
+           fault.ends_with("(read: " + alpacacore::util::errno_string(EIO) + ")")));
 
     // A Disconnect clears the reason (rule 5).
     rig.driver->set_connected(false);
@@ -841,14 +1119,8 @@ TEST_CASE("Celestron Focuser Driver - a cable pulled during the connect fails th
     REQUIRE(rig.fake->ok());
     SECTION("the limits read") { rig.fake->gate_next(0x2C); }
     SECTION("the firmware read, whose failure the connect does without") { rig.fake->gate_next(0xFE); }
-    auto connect = std::async(std::launch::async, [&] {
-        try {
-            rig.driver->set_connected(true);
-            return 0;
-        } catch (const alpacacore::AlpacaException& error) {
-            return error.error_code();
-        }
-    });
+    auto connect = std::async(
+        std::launch::async, [&] { return alpacacore::test::error_code_of([&] { rig.driver->set_connected(true); }); });
     REQUIRE(rig.fake->wait_gate_reached(kBound));
     rig.fake->sever_link();
     REQUIRE(connect.wait_for(kBound) == std::future_status::ready);
@@ -860,4 +1132,93 @@ TEST_CASE("Celestron Focuser Driver - a cable pulled during the connect fails th
     CHECK(rig.driver->get_connected());
 }
 
-#endif  // _WIN32
+// Issue #1757 slice 2a: the tier-2 contract sweep cannot hold this driver's connect open (the fake has no delay knob),
+// so the sweep's "Disconnect during a connect returns at once" case runs here over the fake's gate: the connect's
+// limits read (0x2C) is held. Before, disconnect() joined the connect thread and tore down before it returned (commit
+// 3ded11bd), so it waited for the held read.
+// Falsified by: celestron_focuser_driver.cpp disconnect() going back to stop_connection_thread() plus
+// set_connected(false).
+TEST_CASE("Celestron Focuser Driver - a Disconnect during a connect returns at once (#1757)",
+          "[celestron][focuser][unit][fake][issue1757]") {
+    FocuserLinkRig rig;
+    REQUIRE(rig.fake->ok());
+    rig.fake->gate_next(0x2C);
+    rig.driver->connect();
+    REQUIRE(rig.driver->get_connecting());  // read before the gate wait: the held read times out (500 ms) on its own
+    REQUIRE(rig.fake->wait_gate_reached(kBound));
+    // The test opens the gate once it has read Connecting, not after a fixed time: a timed opener could fire in a
+    // scheduler pause before disconnect() ran, and Connecting then read false with a correct driver. A disconnect
+    // that waits for the connect never lets the test get there, so the opener also fires on its own after
+    // ConnectHoldGate::kCap (connect_hold_gate.h): that disconnect returns late and fails the timing check.
+    std::promise<void> checked;
+    std::thread opener([&rig, done = checked.get_future()] {
+        (void)done.wait_for(alpacacore::test::ConnectHoldGate::kCap);
+        rig.fake->release_gate();
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    rig.driver->disconnect();
+    const auto call = std::chrono::steady_clock::now() - t0;
+    const bool connecting_on_return = rig.driver->get_connecting();
+    checked.set_value();
+    opener.join();
+    CHECK(call < std::chrono::milliseconds(100));
+    CHECK(connecting_on_return);  // the disconnect is queued behind the held connect
+    const auto deadline = std::chrono::steady_clock::now() + kBound;
+    while (rig.driver->get_connecting() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK_FALSE(rig.driver->get_connecting());
+    CHECK_FALSE(rig.driver->get_connected());
+}
+
+// Falsified by: fake_celestron_focuser.h:advance_locked() jumps raw_ to the target at once (the mid-travel position
+// check fails) or never reaches it (the arrival checks fail).
+TEST_CASE("Celestron Focuser Driver - FakeCelestronFocuser travel mode: a Move travels to its target over time",
+          "[celestron][focuser][unit][fake]") {
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_limits(1000, 61000);
+    rig.fake().set_travel_rate(10000);
+    REQUIRE(rig.connect());
+    const std::uint32_t start = rig.fake().raw_position();
+
+    rig.driver().move(5000);  // raw 56000, 26000 counts away: 2.6 s at this rate
+    // real time the fake's motor travels before the mid-travel check
+    std::this_thread::sleep_for(100ms);
+    CHECK(rig.fake().moving());
+    CHECK(rig.fake().raw_position() > start);
+    CHECK(rig.fake().raw_position() < 56000U);
+
+    rig.fake().set_travel_rate(1000000);  // the rest of the way in a few ms
+    const auto deadline = std::chrono::steady_clock::now() + kBound;
+    while (rig.driver().get_is_moving() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(5ms);
+        rig.tick();
+    }
+    CHECK_FALSE(rig.driver().get_is_moving());
+    CHECK(rig.driver().get_position() == 5000);
+}
+
+// Falsified by: fake_celestron_focuser.h:respond() case 0x24 clears target_ without first calling advance_locked()
+// (the halt leaves the encoder at its start) or leaves target_ set (the motor keeps travelling).
+TEST_CASE("Celestron Focuser Driver - FakeCelestronFocuser travel mode: a Halt stops the travelling motor where it is",
+          "[celestron][focuser][unit][fake]") {
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_limits(1000, 61000);
+    rig.fake().set_travel_rate(10000);
+    REQUIRE(rig.connect());
+    const std::uint32_t start = rig.fake().raw_position();
+
+    rig.driver().move(5000);
+    // real time the motor travels before the halt
+    std::this_thread::sleep_for(100ms);
+    rig.driver().halt();
+    CHECK_FALSE(rig.fake().moving());
+    const std::uint32_t stopped = rig.fake().raw_position();
+    CHECK(stopped > start);
+    CHECK(stopped < 56000U);
+    // real time a running motor would travel
+    std::this_thread::sleep_for(50ms);
+    CHECK(rig.fake().raw_position() == stopped);
+}

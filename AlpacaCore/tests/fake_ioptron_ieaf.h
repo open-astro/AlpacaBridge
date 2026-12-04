@@ -32,13 +32,14 @@
 //
 // The same fake answers the iEFW filter wheel (model 99 or 98) with its own commands, so the wheel
 // driver can run over it: :FW1# -> "<12 chars>#" firmware, :WP# -> "n#" slot or "-1#" while moving,
-// :WM<2d># -> "1" move, :WF<2d># -> "+00000#" stored offset. A move reads -1 for wheel_moving_polls()
-// :WP# polls, then the target. fail_wheel_position(true) makes :WP# answer "ERR#" (a reply the
+// :WM<2d># -> "1" move, :WF<2d># -> "+00000#" stored offset (set_stored_offset()). A move reads -1 for
+// wheel_moving_polls() :WP# polls, then the target. fail_wheel_position(true) makes :WP# answer "ERR#" (a reply the
 // wrapper cannot parse, so the read throws at once rather than after the serial timeout).
 
 #include <poll.h>
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -48,6 +49,7 @@
 #include <thread>
 #include <vector>
 
+#include "connect_hold_gate.h"
 #include "fake_pty_write.h"
 
 namespace alpacacore::test {
@@ -99,6 +101,14 @@ public:
         hold_prefix_ = prefix;
         hold_prefix_ms_ = static_cast<int>(delay.count());
     }
+    /// One shot, then spent: the next command starting with @p prefix is answered with @p reply verbatim (no '#'
+    /// added) in place of its normal answer, and changes no state. For a reply shape the unit rarely sends: a
+    /// refused or garbled ack byte, or a reply too long for the wrapper's buffer.
+    void override_reply(const std::string& prefix, const std::string& reply) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        override_prefix_ = prefix;
+        override_reply_ = reply;
+    }
     /// The slot :WP# reports once the wheel has settled.
     int wheel_slot() const { return wheel_slot_.load(); }
     void set_wheel_slot(int slot) { wheel_slot_.store(slot); }
@@ -118,6 +128,8 @@ public:
     }
     /// Model code answered in the handshake: 2 = iEAF (default), 3 = iAFS2/3.
     void set_model(int m) { model_.store(m); }
+    /// The offset a :WF<slot># read answers (0 until set); set before connect.
+    void set_stored_offset(int slot, int offset) { stored_offsets_[static_cast<std::size_t>(slot)].store(offset); }
 
 private:
     void run() {
@@ -143,6 +155,8 @@ private:
 
     void handle(const std::string& cmd) {
         int prefix_hold_ms = 0;
+        std::string overridden;
+        bool override_hit = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             commands_.push_back(cmd);
@@ -150,11 +164,20 @@ private:
                 prefix_hold_ms = hold_prefix_ms_;
                 hold_prefix_.clear();
             }
+            if (!override_prefix_.empty() && cmd.rfind(override_prefix_, 0) == 0) {
+                override_hit = true;
+                overridden = override_reply_;
+                override_prefix_.clear();
+            }
         }
         if (silent_.load()) return;
+        if (override_hit) {
+            pty_write_bounded(pty_.master_fd(), overridden, stop_);
+            return;
+        }
         char reply[40] = {};
         if (const int hold_ms = hold_ms_.exchange(0); hold_ms > 0)
-            std::this_thread::sleep_for(std::chrono::milliseconds(hold_ms));
+            alpacacore::test::connect_hold(std::chrono::milliseconds(hold_ms));  // connect_hold_gate.h
         if (prefix_hold_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(prefix_hold_ms));
         if (cmd == ":DeviceInfo#") {
             std::snprintf(reply, sizeof(reply), "%+06d%02d%04d#", position_.load(), model_.load(), 100);
@@ -188,7 +211,9 @@ private:
             }
             std::snprintf(reply, sizeof(reply), "1");
         } else if (cmd.rfind(":WF", 0) == 0) {
-            std::snprintf(reply, sizeof(reply), "+00000#");
+            const int slot = std::atoi(cmd.c_str() + 3);
+            const int offset = slot >= 0 && slot < 8 ? stored_offsets_[static_cast<std::size_t>(slot)].load() : 0;
+            std::snprintf(reply, sizeof(reply), "%+06d#", offset);
         } else if (cmd == ":FQ#") {
             std::snprintf(reply, sizeof(reply), "1");
         } else if (cmd == ":FZ#") {
@@ -209,9 +234,12 @@ private:
     std::vector<std::string> commands_;
     std::string hold_prefix_;  // hold_reply_to(); guarded by mutex_
     int hold_prefix_ms_ = 0;
+    std::string override_prefix_;  // override_reply(); guarded by mutex_
+    std::string override_reply_;
 
     std::atomic<int> position_{1000};
     std::atomic<int> model_{2};
+    std::array<std::atomic<int>, 8> stored_offsets_{};
     std::atomic<int> wheel_slot_{0};
     std::atomic<int> wheel_target_{0};
     std::atomic<int> wheel_moving_polls_{0};

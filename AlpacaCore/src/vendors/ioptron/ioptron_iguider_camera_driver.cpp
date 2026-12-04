@@ -34,8 +34,9 @@
 
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/async_operation.h>
+#include <alpacacore/util/camera_frame_request.h>
 #include <alpacacore/util/error_handling.h>
-#include <alpacacore/util/image_validation.h>
+#include <alpacacore/util/frame_layout.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
@@ -112,36 +113,26 @@ struct Roi {
     int num_y = kHeight;
 };
 
-// Whether the subframe lies on the sensor. Subtracts rather than adds: the
-// setters accept any StartX/StartY >= 0 and NumX/NumY >= 1, so start + num can
-// overflow int (StartX = INT_MAX, NumX = 1 wrapped negative and passed).
+// Whether the subframe lies on the sensor (util/camera_frame_request.h, #2261; it never adds start + num, which can
+// overflow int: StartX = INT_MAX, NumX = 1).
 bool roi_fits(const Roi& roi) {
-    return roi.start_x >= 0 && roi.start_y >= 0 && roi.num_x >= 1 && roi.num_y >= 1 &&
-           roi.start_x <= kWidth - roi.num_x && roi.start_y <= kHeight - roi.num_y;
+    return util::frame_sensor_misfit(util::CameraFrame{1, 1, roi.num_x, roi.num_y, roi.start_x, roi.start_y}, kWidth,
+                                     kHeight) == nullptr;
 }
 
-ImageArray crop_luma(const std::vector<std::uint8_t>& luma, const Roi& roi) {
-    if (luma.size() != static_cast<std::size_t>(kWidth) * kHeight) {
-        util::throw_invalid_camera_image("iGuider frame has the wrong size");
-    }
-    if (!roi_fits(roi)) {
-        util::throw_invalid_camera_image("iGuider subframe lies outside the sensor");
-    }
-    ImageArray image;
-    image.width = roi.num_x;
-    image.height = roi.num_y;
-    image.rank = 2;
-    const auto shape = util::validate_image_shape(image);
-    image.data.resize(shape.element_count);
-    for (int row = 0; row < roi.num_y; ++row) {
-        const std::size_t src = static_cast<std::size_t>(row + roi.start_y) * kWidth + roi.start_x;
-        const std::size_t dst = static_cast<std::size_t>(row) * roi.num_x;
-        std::copy(luma.begin() + static_cast<std::ptrdiff_t>(src),
-                  luma.begin() + static_cast<std::ptrdiff_t>(src + roi.num_x),
-                  image.data.begin() + static_cast<std::ptrdiff_t>(dst));
-    }
-    return image;
-}
+// The frame-request texts (#2261) in the iGuider's words. The duration text names ExposureMax, the longest step.
+static_assert(kIGuiderDurations.back() == 3.5, "the duration text names ExposureMax");
+constexpr const char* kDurationText = "Exposure duration must be between 0 and 3.500000 seconds";
+constexpr util::CameraRequestTexts kRequestTexts = [] {
+    util::CameraRequestTexts texts;
+    texts.duration_invalid = kDurationText;
+    texts.duration_overflow = kDurationText;
+    texts.bin_not_positive = "The iGuider does not bin; BinX/BinY must be 1";
+    texts.bin_not_supported = "The iGuider does not bin; BinX/BinY must be 1";
+    return texts;
+}();
+static_assert(util::all_texts_set(kRequestTexts), "every frame-request text is set");
+constexpr int kIGuiderBins[] = {1};
 
 }  // namespace
 
@@ -157,6 +148,10 @@ public:
           device_number_(device_number),
           configured_path_(std::move(device_path)),
           stream_("iGuider stream", stream_generation_, clock) {}
+
+    void set_stream_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        stream_.set_spawn_for_testing(std::move(spawn));
+    }
 
     ~IGuiderCameraDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: MUST be
@@ -191,9 +186,7 @@ public:
     int get_interface_version() const override { return 4; }  // ICameraV4 (Platform 7)
 
     bool get_connected() const override { return connected_.load() && !link_lost_.load(); }
-    void connect() override { start_connection_task(true); }
-    void disconnect() override { start_connection_task(false); }
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     std::string get_link_fault() const override {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -219,26 +212,6 @@ public:
         } else {
             stop_and_close();
         }
-    }
-
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
     // ---- Capabilities (static) -------------------------------------------
@@ -375,10 +348,11 @@ public:
     void set_sub_exposure_duration(double) override { not_implemented_when_connected("SubExposureDuration"); }
 
     void start_exposure(double duration, bool /*light: no shutter*/) override {
-        if (!std::isfinite(duration) || duration < 0.0 || duration > kIGuiderDurations.back()) {
-            throw AlpacaException(
-                "Exposure duration must be between 0 and " + std::to_string(kIGuiderDurations.back()) + " seconds",
-                AlpacaError::InvalidValue);
+        // #2259 step 1 (util/camera_frame_request.h), then the iGuider's static ExposureMax (a vendor limit: the
+        // discrete exposure steps end at 3.5 s), both before the connection check.
+        util::check_exposure_duration(duration, kRequestTexts);
+        if (duration > kIGuiderDurations.back()) {
+            throw AlpacaException(kDurationText, AlpacaError::InvalidValue);
         }
         std::shared_ptr<const ImageArray> retired_image;
         std::lock_guard<std::mutex> lock(mutex_);
@@ -388,6 +362,7 @@ public:
                                   AlpacaError::InvalidValue);
         }
         ensure_link_locked();
+        ensure_not_exposing_locked();  // #2259 step 5: a second StartExposure no longer supersedes
         const std::size_t step = iguider_exposure_step(duration);
         const double taken = kIGuiderDurations[step];
         // The frames the settle waits out run at the exposure being replaced.
@@ -399,10 +374,9 @@ public:
         request_time_ = clock_.now();
         // Room for the settle frames at the longer of the two exposures and one
         // frame at the new one, then the grace.
-        exposure_deadline_ = request_time_ +
-                             seconds_to_duration(kSettleFrames * (std::max(taken, replaced) + kReadoutMarginSeconds) +
-                                                 taken + kReadoutMarginSeconds) +
-                             kExposureGrace;
+        const double settle_seconds = kSettleFrames * (std::max(taken, replaced) + kReadoutMarginSeconds);
+        const auto frame_wait = seconds_to_duration(settle_seconds + taken + kReadoutMarginSeconds);
+        exposure_deadline_ = request_time_ + frame_wait + kExposureGrace;
         ++exposure_token_;  // supersedes an exposure still in flight
         exposure_pending_ = true;
         image_ready_ = false;
@@ -581,11 +555,17 @@ private:
                               AlpacaError::PropertyNotImplemented);
     }
 
+    // The one bin is known without the camera, so the supported-bin check runs before the connection check.
     void set_bin(int bin) {
-        if (bin != 1) throw AlpacaException("The iGuider does not bin; BinX/BinY must be 1", AlpacaError::InvalidValue);
+        util::check_bin(bin, kRequestTexts);
+        util::check_bin_supported(bin, kIGuiderBins, kRequestTexts);
+        std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
+        ensure_not_exposing_locked();
     }
 
+    // The value checks stay here, not in check_frame_size()/check_frame_start(): the iGuider's text names the value,
+    // and the module's texts are static.
     void set_roi_member(int value, int minimum, int Roi::*member) {
         if (value < minimum) {
             throw AlpacaException("Subframe value " + std::to_string(value) + " is out of range",
@@ -594,7 +574,18 @@ private:
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
         ensure_link_locked();
+        ensure_not_exposing_locked();
         roi_.*member = value;
+    }
+
+    // #2259 canonical order, last step: a geometry write or a second StartExposure while an exposure is pending is
+    // InvalidOperation, as on every other camera. The pending exposure keeps its own window (exposure_roi_), so this
+    // is the contract's answer rather than a guard against a torn frame; a StartExposure used to supersede.
+    void ensure_not_exposing_locked() const {
+        latch_exposure_timeout_locked();
+        if (exposure_pending_) {
+            throw AlpacaException("Cannot change camera settings during an exposure", AlpacaError::InvalidOperation);
+        }
     }
 
     void throw_exposure_failure_locked() const {
@@ -842,7 +833,11 @@ private:
             roi = exposure_roi_;
         }
 
-        auto image = std::make_shared<const ImageArray>(crop_luma(luma, roi));  // outside the lock
+        // read_frame delivers a complete sensor-sized luma plane. StartExposure already checked the immutable crop.
+        constexpr util::FrameLayout layout{util::FrameFormat::Mono8, kWidth, kWidth, kHeight};
+        const util::FrameWindow window{roi.start_x, roi.start_y, roi.num_x, roi.num_y};
+        auto image = std::make_shared<const ImageArray>(
+            util::build_frame_image(luma, layout, window, util::FrameEdgeRule::ZeroFill, kLog));
         std::lock_guard<std::mutex> lock(mutex_);
         latch_exposure_timeout_locked();
         if (!exposure_pending_ || exposure_token_ != token) return;  // aborted or superseded meanwhile
@@ -898,6 +893,11 @@ std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std
 std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std::string& device_path,
                                                     IGuiderV4L2& v4l2, util::TaskClock& clock) {
     return std::make_unique<IGuiderCameraDriver>(device_number, device_path, v4l2, clock);
+}
+
+void set_iguider_stream_spawn_for_testing(CameraDriver& camera,
+                                          std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<IGuiderCameraDriver&>(camera).set_stream_spawn_for_testing(std::move(spawn));
 }
 
 }  // namespace alpacacore::vendor::ioptron

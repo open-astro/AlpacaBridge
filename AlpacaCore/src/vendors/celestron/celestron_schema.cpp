@@ -10,14 +10,15 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-// The Celestron telescope and focus motor schemas. No vendor header: compiles in every build
+// The Celestron telescope, focus motor and dew heater schemas. No vendor header: compiles in every build
 // (including vendors-OFF). The display name's first word is the router's
 // vendor_label(), so it keeps "Celestron support not enabled ..." as the arm
 // spelled it.
 //
 // Cross-field rules: protocol selection (NexStar default or CGX AUX), alignment
-// mode (#860), connection type, endpoint, and the direct backend's required
-// site coordinates. The API is refused; a saved config is registered so
+// mode (#860), connection type (the CGX: USB or SkyPortal WiFi), endpoint (the
+// CGX WiFi host: an address or a host name, with no NUL), and the direct backend's required site
+// coordinates. The API is refused; a saved config is registered so
 // it stays listed and editable in the web UI (#380): an unknown connection type
 // is read as "serial", never "auto", so it cannot auto-probe, and an empty
 // endpoint is warned about and kept. An unknown alignmentMode is dropped from
@@ -26,6 +27,7 @@
 #include <alpacacore/util/alignment_mode.h>
 
 #include <string>
+#include <utility>
 
 #include "../../catalog/builtin_descriptors.h"
 #include "celestron_fields.h"
@@ -51,18 +53,22 @@ NormalizeResult normalize_celestron(const DeviceConfig& in, Source source) {
 
     const std::string protocol = result.config.get(kCelestronProtocol);
     std::string type = in.get(kCelestronConnectionType);
-    if (protocol == "cgx-aux" && type != "serial") {
+    // The CGX has two transports: "serial" is the direct USB port, "network" the SkyPortal WiFi adapter. A saved
+    // entry from before WiFi has "serial", and one with no connection type (or another value) is read as USB.
+    if (protocol == "cgx-aux" && type != "serial" && type != "network") {
         if (from_api) {
-            result.rejection = "Celestron CGX AUX requires Connection Type 'serial' and a USB port path";
+            result.rejection =
+                "Celestron CGX AUX requires Connection Type 'serial' (direct USB) or 'network' (SkyPortal WiFi)";
             return result;
         }
-        result.warnings.push_back("saved cgx-aux protocol requires the serial USB connection; using serial");
+        result.warnings.push_back("saved cgx-aux protocol has no USB or WiFi connection type; using serial (USB)");
         type = "serial";
         result.config.set(kCelestronConnectionType.key, type);
     }
     if (protocol == "cgx-aux" &&
         (!in.find(kCelestronSiteLatitude).has_value() || !in.find(kCelestronSiteLongitude).has_value())) {
-        const char* message = "Direct Celestron CGX USB requires SiteLatitude and SiteLongitude";
+        const char* message = type == "network" ? "Celestron CGX over WiFi requires SiteLatitude and SiteLongitude"
+                                                : "Direct Celestron CGX USB requires SiteLatitude and SiteLongitude";
         if (from_api) {
             result.rejection = message;
             return result;
@@ -81,13 +87,18 @@ NormalizeResult normalize_celestron(const DeviceConfig& in, Source source) {
         result.config.set(kCelestronConnectionType.key, type);
     }
 
-    const char* endpoint_missing = nullptr;
+    std::string endpoint_missing;
     if (type == "serial" && in.get(kCelestronPortPath).empty()) {
         endpoint_missing = "Serial port path is required";
     } else if (type == "network" && in.get(kCelestronHost).empty()) {
         endpoint_missing = "Host IP address is required";
+    } else if (type == "network" && protocol == "cgx-aux" && in.get(kCelestronHost).find('\0') != std::string::npos) {
+        // A name or an address is looked up (#2712); the lookup reads up to a NUL, so "1.2.3.4\0x" reaches 1.2.3.4.
+        endpoint_missing = "Celestron CGX over WiFi: the host must not contain a NUL character";
+    } else if (type == "network") {
+        endpoint_missing = network_port_fault(kCelestronTcpPort.key, result.config.get(kCelestronTcpPort));
     }
-    if (endpoint_missing) {
+    if (!endpoint_missing.empty()) {
         if (from_api) {
             result.rejection = endpoint_missing;
             return result;
@@ -110,7 +121,23 @@ NormalizeResult normalize_celestron_focuser(const DeviceConfig& in, Source sourc
             result.warnings.emplace_back(message);
         }
     }
-    return result;
+    return NormalizeResult(std::move(result));
+}
+
+// The dew heater controller auto-detects; Manual ("serial") names the port, so it needs one. A saved entry
+// without one is kept and warned about (#380); the factory builds it, and its connect refuses (no auto-detect).
+NormalizeResult normalize_celestron_dew_heater(const DeviceConfig& in, Source source) {
+    NormalizeResult result;
+    result.config = in;
+    if (in.get(kCelestronDewHeaterConnectionType) == "serial" && in.get(kCelestronDewHeaterPortPath).empty()) {
+        if (source == Source::Api) {
+            result.rejection = "Serial port path is required when Connection is Manual";
+        } else {
+            result.warnings.emplace_back(
+                "Connection is Manual but no serial port path is set; set portPath or choose Auto-detect");
+        }
+    }
+    return NormalizeResult(std::move(result));
 }
 
 }  // namespace
@@ -131,6 +158,14 @@ void register_celestron_schema(DeviceCatalog& catalog) {
     focuser.fields = celestron_focuser_fields();
     focuser.normalize = normalize_celestron_focuser;
     catalog.add(std::move(focuser));
+
+    Schema dew_heater;
+    dew_heater.key = DeviceKey{"celestron", DeviceType::Switch};
+    dew_heater.display_name = "Celestron Smart DewHeater Controller";
+    dew_heater.build_option = "ALPACACORE_ENABLE_CELESTRON";
+    dew_heater.fields = celestron_dew_heater_fields();
+    dew_heater.normalize = normalize_celestron_dew_heater;
+    catalog.add(std::move(dew_heater));
 }
 
 }  // namespace alpacacore::catalog

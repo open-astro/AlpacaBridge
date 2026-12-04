@@ -20,7 +20,9 @@
 #include <alpacacore/util/hold_window.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_policy.h>
+#include <alpacacore/util/park_slew.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -30,9 +32,11 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
+#include "fake_mount_server.h"
 #include "fake_task_clock.h"
 
 namespace AlpacaError = alpacacore::AlpacaError;
@@ -475,6 +479,142 @@ TEST_CASE("enforce_motion_deadline - a MoveAxis past its cap whose stop does not
     CHECK(mount.stops == 3);
 }
 
+// ── A timed motion's own slot body: run_motion_deadline ──────────────────────────────────────────────────────
+
+// #2651: the MoveAxis cap of every mount runs in a slot of its own, one body per MoveAxis, through one shared body.
+// Falsified by: a body that sends its stop before the deadline, or one that raises without the verified stop.
+TEST_CASE("run_motion_deadline - waits until the deadline, then stops, verifies and raises", "[motion-guards]") {
+    FakeTaskClock clock;
+    ScriptedMount mount{clock};
+    HoldWindow deadline;
+    deadline.arm(clock.now(), kMaxMoveAxisDuration);
+    const auto hooks = mount.hooks();
+    OperationGeneration generation;
+    AsyncOperation slot("motion-guards-test", generation, clock);
+    slot.start([&](OperationContext& ctx) {
+        run_motion_deadline(ctx, clock, deadline, hooks, "MoveAxis on axis 0 ran 60 s, the longest allowed");
+    });
+    REQUIRE(clock.wait_for_waiters(1, 2s));
+    clock.advance(kMaxMoveAxisDuration - 1ms);
+    REQUIRE(clock.wait_for_woken_settled(2s));
+    REQUIRE(clock.wait_for_waiters(1, 2s));
+    CHECK(mount.stops == 0);
+    clock.advance(1ms);
+    REQUIRE(clock.wait_for_woken_settled(2s));
+    CHECK(mount.stops == 1);
+    step_until_returned(clock, slot);
+    REQUIRE(slot.last_failure().has_value());
+    CHECK(*slot.last_failure() == "MoveAxis on axis 0 ran 60 s, the longest allowed");
+    CHECK(mount.stops == 1);
+}
+
+// Falsified by: a body that sends its stop at the deadline after MoveAxis(axis, 0), AbortSlew or a disconnect cancelled
+// it, so a stop reaches a mount that a newer command owns.
+TEST_CASE("run_motion_deadline - a body cancelled before its deadline sends nothing and raises nothing",
+          "[motion-guards]") {
+    FakeTaskClock clock;
+    ScriptedMount mount{clock};
+    HoldWindow deadline;
+    deadline.arm(clock.now(), kMaxMoveAxisDuration);
+    const auto hooks = mount.hooks();
+    OperationGeneration generation;
+    AsyncOperation slot("motion-guards-test", generation, clock);
+    slot.start([&](OperationContext& ctx) { run_motion_deadline(ctx, clock, deadline, hooks, "expired"); });
+    REQUIRE(clock.wait_for_waiters(1, 2s));
+    clock.advance(30s);
+    REQUIRE(clock.wait_for_woken_settled(2s));
+    slot.cancel();
+    clock.advance(kMaxMoveAxisDuration);
+    slot.cancel_all_and_join();
+    CHECK(mount.stops == 0);
+    CHECK_FALSE(slot.last_failure().has_value());
+}
+
+// Falsified by: a body that waits on the clock through a cancel (clock.sleep_for, or ctx.wait_for with its result
+// ignored), so Disconnect's join blocks until the 60 s deadline and each renewal leaves a stale body asleep, until the
+// slot refuses a start (decision 0006, stale bodies). The case advances no virtual time before it checks the return.
+TEST_CASE("run_motion_deadline - a cancel ends the waiting body with no clock advance", "[motion-guards]") {
+    FakeTaskClock clock;
+    ScriptedMount mount{clock};
+    HoldWindow deadline;
+    deadline.arm(clock.now(), kMaxMoveAxisDuration);
+    const auto hooks = mount.hooks();
+    OperationGeneration generation;
+    AsyncOperation slot("motion-guards-test", generation, clock);
+    std::atomic<bool> returned{false};
+    slot.start([&](OperationContext& ctx) {
+        run_motion_deadline(ctx, clock, deadline, hooks, "expired");
+        returned = true;
+    });
+    REQUIRE(clock.wait_for_waiters(1, 2s));
+    slot.cancel();
+    const bool ended = alpacacore::test::wait_until([&] { return returned.load(); }, 2s);
+    clock.advance(kMaxMoveAxisDuration);  // lets a body that slept through the cancel finish, so the join cannot hang
+    slot.cancel_all_and_join();
+    CHECK(ended);
+    CHECK(mount.stops == 0);
+    CHECK_FALSE(slot.last_failure().has_value());
+}
+
+// Falsified by: a renewal (a new non-zero MoveAxis starts a new body with a new deadline) that leaves the old body's
+// deadline armed, so a renewed MoveAxis is stopped 60 s after the first call instead of the last.
+TEST_CASE("run_motion_deadline - a renewal supersedes the waiting body, and only the new deadline stops the mount",
+          "[motion-guards]") {
+    FakeTaskClock clock;
+    ScriptedMount mount{clock};
+    const auto hooks = mount.hooks();
+    OperationGeneration generation;
+    AsyncOperation slot("motion-guards-test", generation, clock);
+    std::atomic<int> returned{0};
+    const auto start_move = [&] {
+        HoldWindow deadline;
+        deadline.arm(clock.now(), kMaxMoveAxisDuration);
+        slot.start([&clock, &hooks, &returned, deadline](OperationContext& ctx) {
+            run_motion_deadline(ctx, clock, deadline, hooks, "renewed MoveAxis ran 60 s");
+            ++returned;
+        });
+    };
+    start_move();
+    REQUIRE(clock.wait_for_waiters(1, 2s));
+    clock.advance(40s);
+    REQUIRE(clock.wait_for_woken_settled(2s));
+    start_move();  // the renewal at 40 s
+    // The superseded body wakes from the supersede, not from the clock: no virtual time passes here.
+    CHECK(alpacacore::test::wait_until([&] { return returned.load() == 1; }, 2s));
+    REQUIRE(clock.wait_for_waiters(1, 2s));
+    clock.advance(21s);  // 61 s: the first deadline has passed
+    REQUIRE(clock.wait_for_woken_settled(2s));
+    REQUIRE(clock.wait_for_waiters(1, 2s));
+    CHECK(mount.stops == 0);
+    clock.advance(39s);  // 100 s: the renewal's deadline
+    REQUIRE(clock.wait_for_woken_settled(2s));
+    CHECK(mount.stops == 1);
+    step_until_returned(clock, slot);
+    REQUIRE(slot.last_failure().has_value());
+    CHECK(*slot.last_failure() == "renewed MoveAxis ran 60 s");
+}
+
+// Falsified by: a body that sends its stop after another motion command claimed the mount by bumping the shared
+// generation (decision 0006 rule 3: a slew supersedes the MoveAxis without a join).
+TEST_CASE("run_motion_deadline - a body superseded through the shared generation sends nothing at its deadline",
+          "[motion-guards]") {
+    FakeTaskClock clock;
+    ScriptedMount mount{clock};
+    HoldWindow deadline;
+    deadline.arm(clock.now(), kMaxMoveAxisDuration);
+    const auto hooks = mount.hooks();
+    OperationGeneration generation;
+    AsyncOperation slot("motion-guards-test", generation, clock);
+    slot.start([&](OperationContext& ctx) { run_motion_deadline(ctx, clock, deadline, hooks, "expired"); });
+    REQUIRE(clock.wait_for_waiters(1, 2s));
+    generation.bump();  // a slew claims the mount; a bump elsewhere does not wake the body
+    clock.advance(kMaxMoveAxisDuration);
+    REQUIRE(clock.wait_for_woken_settled(2s));
+    slot.cancel_all_and_join();
+    CHECK(mount.stops == 0);
+    CHECK_FALSE(slot.last_failure().has_value());
+}
+
 // ── Landing gate ──────────────────────────────────────────────────────────────────────────────────────────────
 
 TEST_CASE("LandingGate - landed only after two reads 500 ms apart agree within 30 arcsec", "[motion-guards]") {
@@ -509,6 +649,35 @@ TEST_CASE("LandingGate - a still mount more than 600 arcsec off in RA or Dec is 
         LandingGate gate(MountPosition{0.0, 80.0}, at(0ms));
         CHECK(gate.feed(read_at(0ms, 599.9 * ra_arcsec_hours, 80.0)) == Landing::Settling);
         CHECK(gate.feed(read_at(500ms, 599.9 * ra_arcsec_hours, 80.0)) == Landing::Landed);
+    }
+}
+
+// Falsified by: axis_miss_arcsec() returning the NaN that std::max keeps, so `NaN > tolerance` is false and a NaN or
+// infinite position reads as still and on target (#2464).
+TEST_CASE("LandingGate - a non-finite position is never still and never lands", "[motion-guards]") {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    SECTION("axis_miss_arcsec is +inf") {
+        CHECK(std::isinf(axis_miss_arcsec(MountPosition{nan, 20.0}, MountPosition{6.0, 20.0})));
+        CHECK(std::isinf(axis_miss_arcsec(MountPosition{6.0, nan}, MountPosition{6.0, 20.0})));
+        CHECK(std::isinf(axis_miss_arcsec(MountPosition{6.0, 20.0}, MountPosition{inf, 20.0})));
+    }
+    SECTION("NaN Dec") {
+        LandingGate gate(MountPosition{6.0, 20.0}, at(0ms));
+        CHECK(gate.feed(read_at(0ms, 6.0, nan)) == Landing::Settling);
+        CHECK(gate.feed(read_at(500ms, 6.0, nan)) == Landing::Settling);
+        CHECK(gate.feed(read_at(1000ms, 6.0, nan)) == Landing::Settling);
+    }
+    SECTION("NaN RA") {
+        LandingGate gate(MountPosition{6.0, 20.0}, at(0ms));
+        CHECK(gate.feed(read_at(0ms, nan, 20.0)) == Landing::Settling);
+        CHECK(gate.feed(read_at(500ms, nan, 20.0)) == Landing::Settling);
+    }
+    SECTION("a still mount on target after NaN reads still lands") {
+        LandingGate gate(MountPosition{6.0, 20.0}, at(0ms));
+        CHECK(gate.feed(read_at(0ms, 6.0, nan)) == Landing::Settling);
+        CHECK(gate.feed(read_at(100ms, 6.0, 20.0)) == Landing::Settling);
+        CHECK(gate.feed(read_at(600ms, 6.0, 20.0)) == Landing::Landed);
     }
 }
 
@@ -663,8 +832,8 @@ TEST_CASE("RelinkMotionStop - a loss during a GoTo or MoveAxis owes one stop unt
 // verified stop; an AbortSlew on the test thread cancels the slot under a stand-in for the driver mutex_ and sends its
 // own stop over a stand-in for the I/O lock. In the gated rounds the body's first stop blocks on a latch until the
 // AbortSlew has run, so the AbortSlew provably lands while the deadline body is inside its stop; the ungated rounds
-// let the two race freely. Either way the deadline body sends at most one stop and keeps no error: the canceller
-// owns the mount (decision 0006 rule 6).
+// let the two race freely. Either way the deadline body sends at most one stop (exactly one in the gated rounds; none
+// when the cancel lands before it) and keeps no error: the canceller owns the mount (decision 0006 rule 6).
 TEST_CASE("enforce_motion_deadline - an AbortSlew racing the deadline expiry leaves one owner of the stop",
           "[motion-guards][stress-guard]") {
     for (int round = 0; round < 100; ++round) {
@@ -724,9 +893,258 @@ TEST_CASE("enforce_motion_deadline - an AbortSlew racing the deadline expiry lea
         CHECK_FALSE(slot.last_failure().has_value());
         CHECK(abort_stops == 1);
         CHECK(body_stops <= 1);
-        CHECK(reads == 0);  // a cancelled stop reads nothing more
+        // A cancelled stop reads nothing more. In the ungated rounds this also holds only because the fake clock never
+        // advances during the stop's kStopVerifyPollInterval wait, so the cancel always lands before a first poll.
+        CHECK(reads == 0);
         if (gated) {
             CHECK(body_stops == 1);
         }
     }
+}
+
+// ── open-astro#2896: the shared Park flow (util/park_slew.h), run directly in a slot on the fake clock ─────────────
+namespace {
+
+using alpacacore::util::ParkSlewHooks;
+using alpacacore::util::run_park_slew;
+
+// What the hooks of one park saw. `superseded_after` names the hook after which superseded() turns true.
+struct ParkRecord {
+    std::vector<std::string> calls;
+    std::string failure;
+    std::string superseded_after;
+    int polls = 0;
+    bool done(const std::string& call) const { return std::find(calls.begin(), calls.end(), call) != calls.end(); }
+};
+
+// Hooks for a mount that ends its GOTO at once and lands on target; a case replaces the ones it scripts.
+ParkSlewHooks park_hooks(ParkRecord& r) {
+    ParkSlewHooks h;
+    h.still_parking = [] { return true; };
+    h.superseded = [&r] { return !r.superseded_after.empty() && r.done(r.superseded_after); };
+    h.abandon = [&r] { r.calls.emplace_back("abandon"); };
+    h.dispatch = [&r] { r.calls.emplace_back("dispatch"); };
+    h.poll_slewing = [&r] {
+        ++r.polls;
+        return false;
+    };
+    h.stop_tracking = [&r] { r.calls.emplace_back("stop_tracking"); };
+    h.fail = [&r](const std::string& why) {
+        r.calls.emplace_back("fail");
+        r.failure = why;
+    };
+    h.verify_at_target = [&r] {
+        r.calls.emplace_back("verify");
+        return std::string();
+    };
+    h.complete = [&r] { r.calls.emplace_back("complete"); };
+    return h;
+}
+
+// Runs one park body in a slot, the driver mutex held around it, stepping virtual time 250 ms (the poll) per wait.
+void run_park(FakeTaskClock& clock, int settle_seconds, const ParkSlewHooks& hooks) {
+    OperationGeneration generation;
+    AsyncOperation slot("park-slew-test", generation, clock);
+    std::mutex mutex;
+    slot.start([&](OperationContext& ctx) {
+        std::unique_lock<std::mutex> lock(mutex);
+        run_park_slew(ctx, lock, clock, settle_seconds, hooks);
+    });
+    step_until_returned(clock, slot, 250ms);
+}
+
+}  // namespace
+
+TEST_CASE("run_park_slew - a hook that throws fails the park and names its step", "[motion-guards][park-slew]") {
+    struct Step {
+        const char* hook;
+        bool std_exception;
+        const char* failure;
+    };
+    for (const Step& step : {Step{"dispatch", false, "Park slew dispatch failed with unknown exception"},
+                             Step{"poll", false, "Park slew status polling failed: unknown exception"},
+                             Step{"stop_tracking", false, "Park: stopping tracking failed with unknown exception"},
+                             Step{"verify", true, "Park: position check failed: encoder read failed"},
+                             Step{"verify", false, "Park: position check failed with unknown exception"}}) {
+        CAPTURE(step.hook, step.std_exception);
+        FakeTaskClock clock;
+        ParkRecord r;
+        ParkSlewHooks h = park_hooks(r);
+        const auto thrower = [&step] {
+            if (step.std_exception) throw std::runtime_error("encoder read failed");
+            throw 2896;
+        };
+        const std::string hook = step.hook;
+        if (hook == "dispatch") h.dispatch = thrower;
+        if (hook == "poll")
+            h.poll_slewing = [thrower]() -> bool {
+                thrower();
+                return false;
+            };
+        if (hook == "stop_tracking") h.stop_tracking = thrower;
+        if (hook == "verify")
+            h.verify_at_target = [thrower]() -> std::string {
+                thrower();
+                return {};
+            };
+        run_park(clock, 0, h);
+        CHECK(r.failure == step.failure);
+        CHECK_FALSE(r.done("complete"));
+    }
+}
+
+TEST_CASE("run_park_slew - a mount that has not reported slewing is polled through the start grace, then settles",
+          "[motion-guards][park-slew]") {
+    FakeTaskClock clock;
+    ParkRecord r;
+    ParkSlewHooks h = park_hooks(r);
+    const auto start = clock.now();
+    auto completed_at = start;
+    h.complete = [&] {
+        r.calls.emplace_back("complete");
+        completed_at = clock.now();
+    };
+    run_park(clock, 3, h);
+    CHECK(r.done("complete"));
+    CHECK(r.polls >= 8);                                     // 250 ms polls until the 2 s start grace ran out
+    CHECK(completed_at - start >= std::chrono::seconds(5));  // the grace, then the 3 s settle
+}
+
+TEST_CASE("run_park_slew - a cancel or an unpark during the settle abandons the park", "[motion-guards][park-slew]") {
+    for (const bool cancel : {true, false}) {
+        CAPTURE(cancel);
+        FakeTaskClock clock;
+        ParkRecord r;
+        ParkSlewHooks h = park_hooks(r);
+        std::atomic<bool> parking{true};
+        h.still_parking = [&parking] { return parking.load(); };
+        h.poll_slewing = [&r] { return ++r.polls == 1; };  // one slewing report, then stopped: the settle starts
+        OperationGeneration generation;
+        AsyncOperation slot("park-slew-test", generation, clock);
+        std::mutex mutex;
+        slot.start([&](OperationContext& ctx) {
+            std::unique_lock<std::mutex> lock(mutex);
+            run_park_slew(ctx, lock, clock, 30, h);
+        });
+        // Two polls, then the body parks in its 30 s settle wait.
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE(clock.wait_for_waiters(1, 2s));
+            clock.advance(250ms);
+            REQUIRE(clock.wait_for_woken_settled(2s));
+        }
+        REQUIRE(clock.wait_for_waiters(1, 2s));
+        if (cancel) {
+            slot.cancel_all_and_join();
+        } else {
+            parking = false;
+            clock.advance(30s);
+            step_until_returned(clock, slot, 250ms);
+        }
+        CHECK(r.done("abandon"));
+        CHECK_FALSE(r.done("stop_tracking"));
+        CHECK_FALSE(r.done("complete"));
+    }
+}
+
+TEST_CASE("run_park_slew - a newer operation after the tracking stop or the position check gets the park",
+          "[motion-guards][park-slew]") {
+    for (const char* after : {"stop_tracking", "verify"}) {
+        CAPTURE(after);
+        FakeTaskClock clock;
+        ParkRecord r;
+        r.superseded_after = after;
+        run_park(clock, 0, park_hooks(r));
+        CHECK(r.done("abandon"));
+        CHECK_FALSE(r.done("fail"));
+        CHECK_FALSE(r.done("complete"));
+    }
+}
+
+TEST_CASE("run_park_slew - an unpark during the last status poll leaves the park abandoned",
+          "[motion-guards][park-slew]") {
+    FakeTaskClock clock;
+    ParkRecord r;
+    auto hooks = park_hooks(r);
+    bool parking = true;
+    hooks.still_parking = [&] { return parking; };
+    hooks.poll_slewing = [&] {
+        if (++r.polls == 1) return true;
+        parking = false;
+        return false;
+    };
+
+    run_park(clock, 0, hooks);
+
+    CHECK(r.polls == 2);
+    CHECK(r.calls == std::vector<std::string>{"dispatch", "abandon"});
+}
+
+TEST_CASE("run_park_slew - a missed target repeats once at most", "[motion-guards][park-slew]") {
+    FakeTaskClock clock;
+    ParkRecord r;
+    auto hooks = park_hooks(r);
+    hooks.repeat_on_miss = true;
+    hooks.verify_at_target = [&] {
+        r.calls.emplace_back("verify");
+        return "park target missed";
+    };
+
+    run_park(clock, 0, hooks);
+
+    CHECK(r.calls == std::vector<std::string>{"dispatch", "stop_tracking", "verify", "dispatch", "stop_tracking",
+                                              "verify", "fail"});
+    CHECK(r.failure == "park target missed");
+}
+
+TEST_CASE("run_park_slew - a repeat refusal keeps the original miss and sends no second GOTO",
+          "[motion-guards][park-slew]") {
+    FakeTaskClock clock;
+    ParkRecord r;
+    auto hooks = park_hooks(r);
+    hooks.repeat_on_miss = true;
+    hooks.verify_at_target = [&] {
+        r.calls.emplace_back("verify");
+        return "park target missed";
+    };
+    hooks.repeat_allowed = [&] {
+        r.calls.emplace_back("repeat_allowed");
+        return false;
+    };
+
+    run_park(clock, 0, hooks);
+
+    CHECK(r.calls == std::vector<std::string>{"dispatch", "stop_tracking", "verify", "repeat_allowed", "fail"});
+    CHECK(r.failure == "park target missed; the GOTO was not repeated");
+}
+
+TEST_CASE("stop_goto_and_axes - every stop is tried and a non-std failure is reported as unknown",
+          "[motion-guards][park-slew]") {
+    struct Protocol {
+        std::vector<std::string> sent;
+        void cancel_goto() { sent.emplace_back("cancel"); }
+        void move_axis_fixed_rate(int axis, int) {
+            sent.emplace_back("axis" + std::to_string(axis));
+            if (axis == 0) throw 2896;
+        }
+    } protocol;
+    CHECK(alpacacore::util::stop_goto_and_axes(protocol) == "unknown exception");
+    CHECK(protocol.sent == std::vector<std::string>{"cancel", "axis0", "axis1"});
+}
+
+TEST_CASE("run_verified_stop - reads and stops that throw a non-std exception count as not verified",
+          "[motion-guards]") {
+    FakeTaskClock clock;
+    std::atomic<int> stops{0};
+    StopVerifyHooks hooks{
+        [&] {
+            ++stops;
+            throw 2896;
+        },
+        []() -> std::optional<MotionStatusReading> { throw 2896; },
+        []() -> std::optional<PositionReading> { throw 2896; },
+    };
+    const auto failure = run_in_slot(clock, [&](OperationContext& ctx) { run_verified_stop(ctx, clock, hooks); });
+    REQUIRE(failure.has_value());
+    CHECK(*failure == kStopNotVerifiedText);
+    CHECK(stops == 3);
 }

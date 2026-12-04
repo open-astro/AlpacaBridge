@@ -33,6 +33,12 @@ if(ALPACACORE_ENABLE_SVBONY)
 
     add_library(alpacacore_svbony STATIC ${SVBONY_SOURCES})
 
+    # The source that calls the vendor C API and the SDK header, for the fake C library tests, which compile it again
+    # against a fake in place of the .a (testing instructions, #2878, #2900).
+    set_target_properties(alpacacore_svbony PROPERTIES
+        ALPACACORE_SDK_WRAPPER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/svbony_sdk_wrapper.cpp"
+        ALPACACORE_SDK_INCLUDE_DIRS "${SVB_SDK_INCLUDE}")
+
     target_include_directories(alpacacore_svbony PRIVATE
         ${CMAKE_SOURCE_DIR}/include
         ${SVB_SDK_INCLUDE}

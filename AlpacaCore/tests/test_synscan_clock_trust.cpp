@@ -17,8 +17,6 @@
 // on_host_clock_changed() once the host clock is trusted or steps. These cases force the trust answer through the
 // ClientUtcWarning probe seam and wait on the driver's task clock (FakeTaskClock), never on a sleep.
 
-#ifndef _WIN32
-
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/host_clock_trust.h>
@@ -27,6 +25,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <exception>
@@ -35,9 +34,11 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -312,6 +313,26 @@ TEST_CASE("SynScan host clock - a trusted connect writes the host clock into the
     CHECK(near_host_now(rig.driver->get_utc_date()));
 }
 
+TEST_CASE("SynScan host clock - a refused re-sync worker logs the failure and the next event retries",
+          "[synscan][clock]") {
+    TrustGuard trust(false);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    trust.set(true);
+    sc::set_clock_resync_spawn_for_testing(*rig.driver, [first = true](std::function<void()> body) mutable {
+        if (std::exchange(first, false)) throw std::runtime_error("re-sync worker unavailable");
+        return std::thread(std::move(body));
+    });
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::BecameTrusted, milliseconds(0)});
+    CHECK(rig.handset.count('H') == 0);
+    CHECK(log.count(alpacacore::logging::LogLevel::Warn, "Could not start the mount clock re-sync") == 1);
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
+    CHECK(rig.handset.count('H') == 1);
+}
+
 TEST_CASE("SynScan host clock - the host clock becoming trusted while connected re-syncs the mount clock",
           "[synscan][clock]") {
     TrustGuard trust(false);
@@ -456,6 +477,33 @@ TEST_CASE("SynScan host clock - a re-sync waits for a MoveAxis to end before it 
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
     CHECK(rig.handset.count('H') == 1);
     CHECK(near_host_now(rig.driver->get_utc_date()));
+}
+
+TEST_CASE("SynScan PulseGuide - a keypad slew detected at the preceding wire turn refuses the guide",
+          "[synscan][clock][pulseguiding]") {
+    TrustGuard trust(true);
+    alpacacore::test::Latch clock_turn;
+    std::atomic<int> tickets{0};
+    Rig rig(true);
+    rig.connect();
+    sc::set_status_poll_paused_for_testing(*rig.driver, true);
+    const int commands = rig.handset.count('P');
+    sc::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] {
+        if (++tickets == 1) {
+            clock_turn.block();
+        } else {
+            // The pulse already read L=0. The preceding clock check now sees L=1.
+            rig.handset.goto_in_progress = true;
+            clock_turn.release();
+        }
+    });
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
+    REQUIRE(clock_turn.wait_entered());
+    alpacacore::test::require_alpaca_error([&] { rig.driver->pulse_guide(0, 500); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    sc::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    CHECK(tickets.load() == 2);
+    CHECK(rig.handset.count('P') == commands);
 }
 
 // The re-sync's first motion check runs before its wire turn and can find nothing: a PulseGuide holds the turn from
@@ -747,4 +795,91 @@ TEST_CASE("SynScan host clock - a reconnect drops a host clock change left pendi
     CHECK(rig.done.size() == 0);
 }
 
-#endif  // !_WIN32
+// #2685: call_stepping() steps the task clock only while the call, or a thread it started, is parked on it; the paused
+// poll was parked before the call and does not count. So a call held in real time (a slow wire reply on a slow runner)
+// never moves the clock and cannot age the paused poll's held frame past util::kLinkStalenessBound. The call below
+// waits in real time for 300 ms, or until the clock is 31 s on: a helper that steps the clock whatever the call is
+// doing moves it while the call is off it, and the RightAscension read can then find the frame lost.
+TEST_CASE("SynScan host clock - a stepped call held in real time does not age the paused poll's frame (#2685)",
+          "[synscan][clock][driver_rig]") {
+    TrustGuard trust(true);
+    Rig rig(false);
+    rig.connect();
+    const auto start = rig.clock.now();
+    REQUIRE_NOTHROW(alpacacore::test::call_stepping(rig.clock, [&] {
+        const auto give_up = std::chrono::steady_clock::now() + milliseconds(300);
+        while (rig.clock.now() < start + std::chrono::seconds(31) && std::chrono::steady_clock::now() < give_up) {
+            std::this_thread::sleep_for(milliseconds(1));
+        }
+        CHECK_NOTHROW(rig.driver->get_right_ascension());
+    }));
+    // The call never parked, so the clock must not have moved at all (the paused poll is a parked waiter, but it is
+    // not the call): a bounded rate would still latch the loss on a call held for 13 s.
+    CHECK(rig.clock.now() - start < milliseconds(50));
+}
+
+TEST_CASE("SynScan host clock - a re-sync whose clock write fails logs it and writes nothing", "[synscan][clock]") {
+    TrustGuard trust(true);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    REQUIRE(rig.handset.count('H') == 1);
+    struct ClearFault {
+        ~ClearFault() { sc::SynScanProtocolWrapper::instance().set_send_fault_for_testing({}); }
+    } clear_fault;
+    sc::SynScanProtocolWrapper::instance().set_send_fault_for_testing(
+        [](const std::string& command) { return !command.empty() && command[0] == 'H' ? EHOSTUNREACH : 0; });
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(false));
+    CHECK(rig.handset.count('H') == 1);  // the second write never left the host
+    CHECK(log.count(alpacacore::logging::LogLevel::Warn,
+                    "Host clock stepped by 5000 ms; the mount clock re-sync failed, the mount clock is left as it "
+                    "was: Failed to send command to mount") == 1);
+}
+
+TEST_CASE("SynScan host clock - a re-sync gives up once the mount has moved for the whole motion bound",
+          "[synscan][clock]") {
+    TrustGuard trust(false);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    rig.driver->move_axis(0, 0.5);
+    trust.set(true);
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::BecameTrusted, milliseconds(0)});
+    const auto body = log.wait_for_motion_waiter(kBound);
+    REQUIRE(body.has_value());
+    REQUIRE(rig.clock.wait_for_waiter_thread(*body, kBound));
+    // The MoveAxis is renewed inside its 60 s cap, so the mount moves for the whole bound; one-second steps let the
+    // re-sync look at every poll.
+    const auto bound_s =
+        std::chrono::duration_cast<std::chrono::seconds>(alpacacore::util::kHostClockResyncMotionBound);
+    for (long s = 1; s <= bound_s.count() + 5 && rig.done.size() == 0; ++s) {
+        if (s % 30 == 0) rig.driver->move_axis(0, 0.5);
+        rig.clock.advance(std::chrono::seconds(1));
+        (void)rig.clock.wait_for_woken_settled(milliseconds(200));
+    }
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(false));
+    CHECK(rig.handset.count('H') == 0);
+    CHECK(log.count(alpacacore::logging::LogLevel::Warn, "so the re-sync gives up") == 1);
+    rig.driver->move_axis(0, 0.0);
+}
+
+TEST_CASE("SynScan host clock - a done hook that throws does not escape the re-sync body", "[synscan][clock]") {
+    TrustGuard trust(true);
+    Rig rig(true);
+    rig.connect();
+    std::atomic<int> calls{0};
+    sc::set_clock_resync_done_hook_for_testing(*rig.driver, [&calls](bool) {
+        ++calls;
+        throw std::runtime_error("done hook");
+    });
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
+    REQUIRE(alpacacore::test::wait_until([&] { return calls.load() == 1; }, kBound));
+    // The body ended normally: the next host clock change starts another one, which writes the clock again.
+    sc::set_clock_resync_done_hook_for_testing(*rig.driver,
+                                               [this_rig = &rig](bool wrote) { this_rig->done.record(wrote); });
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
+    CHECK(rig.handset.count('H') == 3);
+}

@@ -1,0 +1,5 @@
+### Changed
+- **Celestron NexStar Telescope Driver: a GoTo that needs the forced meridian flip is refused** (AlpacaCore, issue #2767): the driver forced that flip with two motor pass-through GOTOs (`MC_GOTO_FAST`), past the hand controller's own GOTO and its limits, and there is no rig evidence for that path yet. SlewToCoordinates, SlewToCoordinatesAsync, SlewToTarget and SlewToTargetAsync now throw `InvalidOperation` before anything is sent when the target needs it. A GoTo that needs no forced flip is unchanged. For the upgrade step, see Breaking changes.
+
+### Breaking changes
+- **Celestron NexStar Telescope Driver: the forced meridian flip is refused** (AlpacaCore, issue #2767): on a German equatorial mount whose pier side is known, a GoTo to a target on the other side of the meridian used to flip the mount through the motor pass-through. It now fails with `InvalidOperation` ("... needs a forced meridian flip through the motor pass-through, which is disabled pending validation") and the mount does not move. **After upgrading:** move the mount to the other pier side with the hand controller, or wait until the target crosses the meridian, then repeat the GoTo.

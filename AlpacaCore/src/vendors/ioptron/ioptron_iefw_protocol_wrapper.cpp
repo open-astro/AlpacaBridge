@@ -14,7 +14,13 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/util/serial_read.h>
 #include <alpacacore/vendor/ioptron/ioptron_iefw_protocol_wrapper.h>
+#include <errno.h>
+#include <termios.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -27,15 +33,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-
-#ifndef _WIN32
-#include <alpacacore/util/serial_link.h>
-#include <alpacacore/util/serial_port_registry.h>
-#include <alpacacore/util/serial_read.h>
-#include <errno.h>
-#include <termios.h>
-#include <unistd.h>
-#endif
 
 namespace alpacacore::vendor::ioptron {
 
@@ -66,11 +63,9 @@ constexpr int READ_CHAR_TIMEOUT_MS = 1000;
 // registry (#1202).
 constexpr const char* kSerialOwner = "iOptron filter wheel";
 
-#ifndef _WIN32
 // The iEFW's fixed 115200 8N1 raw mode. Shared by the auto-detect probe and
 // the live connection.
 void configure_iefw_line(struct termios& tty) { util::make_raw_8n1(tty, B115200); }
-#endif
 
 }  // namespace
 
@@ -100,7 +95,6 @@ bool iefw_refuses_model(std::int32_t model) {
 // fills `info`) only if the reply parses and its code names no other product.
 // Prolific PL2303 bridge like the focusers: no DTR-reset quirk on open.
 bool probe_iefw_port(const std::string& port_path, IefwDeviceInfo& info) {
-#ifndef _WIN32
     // The probe claim waits out another scan's probe of this port (the mount
     // and the iEAF scans match the same Prolific adapters) and is held until
     // this function returns.
@@ -140,32 +134,24 @@ bool probe_iefw_port(const std::string& port_path, IefwDeviceInfo& info) {
             return true;
         }
     }
-#else
-    (void)port_path;
-    (void)info;
-#endif
     return false;
 }
 
-#ifndef _WIN32
 namespace {
 // Raw /dev/ttyUSBn nodes have no by-id name to filter on; restrict the
 // fallback to Prolific PL2303-class adapters. The iOptron mount and the
 // iEAF/iAFS focusers enumerate the same way; the :DeviceInfo# model code
 // is what tells an iEFW apart from them.
-bool raw_port_looks_like_iefw_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_iefw_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
     if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor,
-                                                        {"067b", "Prolific", "PL2303", "USB-Serial", "USB_Serial"});
+    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, iefw_usb_tokens());
 }
 }  // namespace
-#endif
 
-std::vector<IefwPortInfo> enumerate_iefw_ports() {
+std::vector<IefwPortInfo> enumerate_iefw_ports(const catalog::AttachedDeviceRoots& roots) {
     std::vector<IefwPortInfo> results;
 
-#ifndef _WIN32
     std::set<std::string> probed;
 
     struct Candidate {
@@ -192,9 +178,8 @@ std::vector<IefwPortInfo> enumerate_iefw_ports() {
         }
     };
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+    if (alpacacore::util::path_exists(roots.serial_by_id)) {
+        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
             const std::string& name = sym.name;
             bool is_candidate =
                 (name.find("Prolific") != std::string::npos) || (name.find("PL2303") != std::string::npos) ||
@@ -213,14 +198,14 @@ std::vector<IefwPortInfo> enumerate_iefw_ports() {
     // Always also probe raw /dev/ttyUSB* nodes: generic Prolific adapters with
     // no per-device serial number collide in udev's by-id naming.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        const std::filesystem::path port = roots.dev / ("ttyUSB" + std::to_string(i));
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code canon_ec;
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_iefw_candidate(resolved)) continue;
+        if (!raw_port_looks_like_iefw_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         add_candidate(resolved, "");
     }
@@ -255,7 +240,6 @@ std::vector<IefwPortInfo> enumerate_iefw_ports() {
                                        std::to_string(info.firmware) + ")");
         results.push_back({c.path, c.name, info});
     }
-#endif
 
     return results;
 }
@@ -418,7 +402,6 @@ private:
     }
 
     void connect_serial() {
-#ifndef _WIN32
         // SerialLink claims the port (a port another connected device holds is
         // refused, naming it), takes TIOCEXCL and keeps the fd non-blocking.
         std::string error;
@@ -428,16 +411,11 @@ private:
             throw AlpacaException(error, AlpacaError::NotConnected);
         }
         tcflush(link_.fd(), TCIOFLUSH);
-#else
-        throw AlpacaException("iEFW driver is Linux-only", AlpacaError::DriverException);
-#endif
     }
 
     void disconnect_locked() {
         connected_ = false;
-#ifndef _WIN32
         link_.close();  // releases TIOCEXCL and the registry claim
-#endif
     }
 
     void set_fault(const std::string& text) {
@@ -458,43 +436,35 @@ private:
         }
     }
 
-    // The port is gone (a hangup, or EIO/ENXIO/ENODEV on the fd; EBADF is not one, a write only meets it on an fd we
-    // closed): decision 0009 rule 2 loses the link at once and fails with NotConnected.
+    // The port is gone (a hangup, or EIO/ENXIO/ENODEV/EBADF on the fd: the util::SerialLink verdict, #2262):
+    // decision 0009 rule 2 loses the link at once and fails with NotConnected.
     [[noreturn]] void fail_link_locked(const std::string& reason) {
         lose_link_locked(reason);
         throw AlpacaException(reason, AlpacaError::NotConnected);
     }
 
     void tcflush_port() {
-#ifndef _WIN32
         if (link_) {
             tcflush(link_.fd(), TCIOFLUSH);
         }
-#endif
     }
 
     void write_data(const std::string& data) {
-#ifndef _WIN32
-        if (!util::tty_write_all(link_.fd(), data.c_str(), data.length())) {
+        if (!link_.write_all(data)) {
             const int err = errno;
-            if (err == EIO || err == ENXIO || err == ENODEV) {
+            if (link_.lost()) {
                 fail_link_locked("iEFW serial link lost (errno " + std::to_string(err) + ")");
             }
             throw AlpacaException("Write failed: " + util::errno_string(err), AlpacaError::DriverException);
         }
-#else
-        (void)data;
-#endif
     }
 
     std::string read_response() {
         std::string response;
-#ifndef _WIN32
         util::ReadSpec spec;
         spec.max_len = MAX_RESPONSE_LEN;
         const auto r = util::read_until(
-            link_.fd(), spec,
-            std::chrono::steady_clock::now() + std::chrono::milliseconds(config_.serial_timeout_s * 1000));
+            link_, spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(config_.serial_timeout_s * 1000));
         switch (r.outcome) {
             case util::ReadOutcome::Terminator:
                 response = r.bytes;
@@ -506,9 +476,6 @@ private:
             default:
                 throw AlpacaException("iEFW read timeout", AlpacaError::DriverException);
         }
-#else
-        throw AlpacaException("iEFW read timeout", AlpacaError::DriverException);
-#endif
 
         ALPACA_LOG_TRACE("iOptron", "iEFW response: " + response);
         return response;
@@ -533,12 +500,11 @@ private:
         ALPACA_LOG_TRACE("iOptron", "iEFW command (ack): " + cmd);
         tcflush_port();
         write_data(cmd);
-#ifndef _WIN32
         util::ReadSpec spec;
         spec.stop = util::ReadSpec::Stop::Length;
         spec.length = 1;
         const auto r = util::read_until(
-            link_.fd(), spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(READ_CHAR_TIMEOUT_MS));
+            link_, spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(READ_CHAR_TIMEOUT_MS));
         if (r.outcome == util::ReadOutcome::Length) {
             if (r.bytes != "1") {
                 ALPACA_LOG_WARN("iOptron", std::string("iEFW unexpected ack byte: ") + r.bytes);
@@ -548,7 +514,6 @@ private:
         if (r.outcome == util::ReadOutcome::LinkDead) {
             fail_link_locked("iEFW serial link lost (errno " + std::to_string(r.err) + ")");
         }
-#endif
         ALPACA_LOG_DEBUG("iOptron", "iEFW no ack for " + cmd);
     }
 
@@ -561,9 +526,7 @@ private:
     mutable std::mutex fault_mutex_;
     std::string fault_;
 
-#ifndef _WIN32
     util::SerialLink link_;
-#endif
 };
 
 // --- IefwProtocolWrapper public interface forwarding ---
@@ -594,6 +557,11 @@ std::int32_t IefwProtocolWrapper::get_stored_offset(std::int32_t slot) { return 
 
 void IefwProtocolWrapper::set_stored_offset(std::int32_t slot, std::int32_t offset) {
     impl_->set_stored_offset(slot, offset);
+}
+
+const std::vector<std::string>& iefw_usb_tokens() {
+    static const std::vector<std::string> tokens{"067b", "Prolific", "PL2303", "USB-Serial", "USB_Serial"};
+    return tokens;
 }
 
 }  // namespace alpacacore::vendor::ioptron

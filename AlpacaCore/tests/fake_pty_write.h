@@ -48,20 +48,23 @@
 //      going to read, and a fake whose destructor can hang is worse than one
 //      that drops a frame.
 
-#ifndef _WIN32
-
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdlib.h>
+#include <sys/eventfd.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <filesystem>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 
 namespace alpacacore::test {
 
@@ -197,11 +200,104 @@ inline std::size_t pty_write_bounded(int fd, const char* data, std::size_t len, 
     return written;
 }
 
+/// The fds of this process open on @p path (a pty slave), read from /proc/self/fd. A test takes this set before
+/// and after a wrapper's connect to find the wrapper's own fd, which it cannot otherwise see (issue #2262).
+inline std::set<int> fds_open_on(const std::string& path) {
+    std::set<int> fds;
+    std::error_code ec;
+    const auto target = std::filesystem::canonical(path, ec);
+    if (ec) return fds;
+    for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd", ec)) {
+        std::error_code link_ec;
+        const auto points_at = std::filesystem::read_symlink(entry.path(), link_ec);
+        if (link_ec || points_at != target) continue;
+        try {
+            fds.insert(std::stoi(entry.path().filename().string()));
+        } catch (const std::exception&) {
+        }
+    }
+    return fds;
+}
+
+/// The one fd in @p after that is not in @p before, or -1 when there is not exactly one.
+inline int new_fd(const std::set<int>& before, const std::set<int>& after) {
+    int found = -1;
+    for (const int fd : after) {
+        if (before.count(fd) != 0) continue;
+        if (found >= 0) return -1;
+        found = fd;
+    }
+    return found;
+}
+
+/// Make @p fd unusable for writing while keeping its number valid: a read-only /dev/null takes its place, so the
+/// owner's next write fails with EBADF (the fd can no longer be written) and its later close() closes that
+/// stand-in, never a number another thread has reused. The EBADF shape of issue #2262, without a double close.
+/// TIOCEXCL is released first: the owner's close() now reaches the stand-in, so it could not release it, and the
+/// keep-alive fd would hold the tty exclusive against the next open.
+inline bool make_fd_unwritable(int fd) {
+    (void)::ioctl(fd, TIOCNXCL);
+    const int nul = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (nul < 0) return false;
+    const bool ok = ::dup2(nul, fd) == fd;
+    ::close(nul);
+    return ok;
+}
+
+/// Make @p fd's next write fail with an errno that is not a lost link: /dev/full takes its place, so a write meets
+/// ENOSPC, which util::is_serial_loss_errno() does not count. The shape of a failed exchange on a healthy port. As
+/// make_fd_unwritable(), TIOCEXCL is released first and the owner's close() closes the stand-in.
+inline bool make_fd_full(int fd) {
+    (void)::ioctl(fd, TIOCNXCL);
+    const int full = ::open("/dev/full", O_WRONLY | O_CLOEXEC);
+    if (full < 0) return false;
+    const bool ok = ::dup2(full, fd) == fd;
+    ::close(full);
+    return ok;
+}
+
+/// Put a second fd on the tty at @p path, opened with @p flags, in @p fd's place: the shape of make_fd_unwritable() for
+/// a wrapper that flushes the tty's input before every command (tcflush() on /dev/null fails with ENOTTY before the
+/// write). A stand-in on the same tty keeps the flush working, so O_RDONLY makes the command's write meet EBADF and
+/// O_WRONLY its reply read (issue #2262; the ZWO mount and OnStep cases). TIOCEXCL is released first, so the stand-in
+/// can open; the owner's close() later closes the stand-in.
+inline bool replace_fd_on_tty(int fd, const std::string& path, int flags) {
+    (void)::ioctl(fd, TIOCNXCL);
+    const int stand_in = ::open(path.c_str(), flags | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    if (stand_in < 0) return false;
+    const bool ok = ::dup2(stand_in, fd) == fd;
+    ::close(stand_in);
+    return ok;
+}
+
+/// Make @p fd unusable for reads and writes alike while keeping its number valid: an O_PATH descriptor takes its
+/// place, so the owner's next read() and write() both fail with EBADF (a poll() reports it ready, then the call
+/// fails). For an owner with a reader thread, which make_fd_unwritable() would hand an end-of-file (an EIO) before
+/// its own write met the EBADF (issue #2262). TIOCEXCL is released first, as there.
+inline bool make_fd_unusable(int fd) {
+    (void)::ioctl(fd, TIOCNXCL);
+    const int path_only = ::open("/dev/null", O_PATH | O_CLOEXEC);
+    if (path_only < 0) return false;
+    const bool ok = ::dup2(path_only, fd) == fd;
+    ::close(path_only);
+    return ok;
+}
+
+/// Put an eventfd (non-blocking) in @p fd's place: a failure that is not a lost link (issue #2882). A write of any
+/// length but 8 bytes fails with EINVAL, as does a read once an 8-byte write has set the counter; an eventfd is no
+/// tty, so a tcflush() on it fails with ENOTTY and nothing else. TIOCEXCL is released first, as there.
+inline bool replace_fd_with_eventfd(int fd) {
+    (void)::ioctl(fd, TIOCNXCL);
+    const int event = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (event < 0) return false;
+    const bool ok = ::dup2(event, fd) == fd;
+    ::close(event);
+    return ok;
+}
+
 inline std::size_t pty_write_bounded(int fd, const std::string& data, const std::atomic<bool>& stop,
                                      std::chrono::milliseconds budget = std::chrono::milliseconds(250)) {
     return pty_write_bounded(fd, data.data(), data.size(), stop, budget);
 }
 
 }  // namespace alpacacore::test
-
-#endif  // _WIN32

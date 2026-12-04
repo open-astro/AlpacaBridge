@@ -12,11 +12,14 @@
 
 #include <alpacacore/util/atomic_file.h>
 #include <sys/resource.h>
+#include <unistd.h>
 
+#include <cerrno>
 #include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 #include "catch2_compat.h"
@@ -78,6 +81,53 @@ TEST_CASE("write_file_atomic - a failed write keeps the old file and removes the
         FileSizeLimit limit(8);
         CHECK_THROWS(alpacacore::util::write_file_atomic(target, std::string(4096, 'x')));
     }
+    CHECK(slurp(target) == "old");
+    CHECK_FALSE(fs::exists(target.string() + ".tmp"));
+    fs::remove_all(dir);
+}
+
+// open-astro#2896
+TEST_CASE("write_file_atomic - a directory it cannot open for its fsync throws after the rename",
+          "[atomic-file][unit]") {
+    if (::geteuid() == 0) {
+        WARN("running as root: a directory without read permission still opens");
+        return;
+    }
+    const fs::path dir = fs::temp_directory_path() / ("atomic_2896_dir_" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const fs::path target = dir / "f.json";
+    fs::permissions(dir, fs::perms::owner_write | fs::perms::owner_exec);  // no read: open(O_RDONLY) fails
+    std::string message;
+    try {
+        alpacacore::util::write_file_atomic(target, "new");
+    } catch (const std::runtime_error& e) {
+        message = e.what();
+    }
+    fs::permissions(dir, fs::perms::owner_all);
+    CHECK(message.find("cannot open " + dir.string() + " for fsync") != std::string::npos);
+    CHECK(slurp(target) == "new");  // the rename happened; only the directory's fsync failed
+    fs::remove_all(dir);
+}
+
+TEST_CASE("write_file_atomic - a failed fsync keeps the old file and removes the temp", "[atomic-file][unit]") {
+    const fs::path dir = fs::temp_directory_path() / ("atomic_2896_fsync_" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const fs::path target = dir / "f.json";
+    spit(target, "old");
+    alpacacore::util::fsync_for_testing().store([](int) {
+        errno = EIO;
+        return -1;
+    });
+    std::string message;
+    try {
+        alpacacore::util::write_file_atomic(target, "new");
+    } catch (const std::runtime_error& e) {
+        message = e.what();
+    }
+    alpacacore::util::fsync_for_testing().store(nullptr);
+    CHECK(message.find("fsync failed for " + target.string() + ".tmp") != std::string::npos);
     CHECK(slurp(target) == "old");
     CHECK_FALSE(fs::exists(target.string() + ".tmp"));
     fs::remove_all(dir);

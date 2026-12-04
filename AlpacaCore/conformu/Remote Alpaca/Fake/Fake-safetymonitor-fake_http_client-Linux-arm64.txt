@@ -1,0 +1,65 @@
+FAKE REPORT: ConformU against AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca SafetyMonitor device, in process), not hardware. Not hardware validation.
+23:12:10.994 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+23:12:10.994                                              
+23:12:10.995 Operating system is Armbian 26.8.3 trixie, Processor is ARM 64bit, Application is 64bit.          
+23:12:10.995                                              
+23:12:10.995 Alpaca device:  (127.0.0.1:19178 SafetyMonitor/0)          
+23:12:10.995                                              
+23:12:10.995 CreateDevice                        INFO     Creating Alpaca device: IP address: 127.0.0.1, IP Port: 19178, Alpaca device number: 0
+23:12:11.004 CreateDevice                        INFO     Alpaca device created OK
+23:12:11.004 CreateDevice                        INFO     Successfully created driver
+23:12:12.143 CreateDevice                        OK       Found a valid interface version: 3
+23:12:12.143 CreateDevice                        OK       Driver instance created successfully
+23:12:12.143                                              
+23:12:12.143 Pre-connect checks                           
+23:12:12.143                                              
+23:12:12.143 Connect to device                            
+23:12:12.228 Connected                           OK       Connected to device successfully using Connected = True
+23:12:12.782 Connected                           OK       Disconnected from device successfully using Connected = False
+23:12:12.787 Connect                             OK       Connected to device successfully using Connect()
+23:12:12.788                                              
+23:12:12.791 Common Driver Methods                        
+23:12:12.791 InterfaceVersion                    OK       3
+23:12:12.792 Connected                           OK       True
+23:12:12.800 Description                         OK       ASCOM Alpaca Simulator SafetyMonitor
+23:12:12.802 DriverInfo                          OK       AlpacaCore Remote Alpaca SafetyMonitor Driver
+23:12:12.804 DriverVersion                       OK       5.0.2
+23:12:12.806 Name                                OK       Remote Alpaca Alpaca Simulator Safety Monitor
+23:12:12.806                                              
+23:12:12.814 SupportedActions                    OK       Driver returned an empty action list
+23:12:12.814 Action                              INFO     Conform cannot test the Action method
+23:12:12.815                                              
+23:12:12.830 DeviceState                         OK       Received 2 operational state properties.
+23:12:12.831 DeviceState                         OK         IsSafe = True
+23:12:12.831 DeviceState                         OK         TimeStamp = 12/1/2026 11:12:12 PM
+23:12:12.841 DeviceState                         OK       Found all expected operational properties
+23:12:12.841                                              
+23:12:12.841 Properties                                   
+23:12:12.843 IsSafe                              OK       True
+23:12:12.843                                              
+23:12:12.843 Disconnect from device                       
+23:12:12.848 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+23:12:12.848                                              
+23:12:12.848 Conformance test has finished                
+23:12:12.848                                              
+23:12:12.849 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+23:12:12.849                                     
+23:12:12.849 Timing Summary                               See Help for further information.
+23:12:12.849 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+23:12:12.849 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+23:12:12.849 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+23:12:12.849 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+23:12:12.849                                              
+23:12:12.849 Connect                                      At 23:12:12.784 Connect                  0.001 seconds. ✓ (STANDARD)
+23:12:12.849 InterfaceVersion                             At 23:12:12.791 InterfaceVersion         0.000 seconds. ✓ (FAST)
+23:12:12.849 Connected                                    At 23:12:12.792 Connected                0.001 seconds. ✓ (FAST)
+23:12:12.849 Description                                  At 23:12:12.800 Description              0.006 seconds. ✓ (FAST)
+23:12:12.849 DriverInfo                                   At 23:12:12.802 DriverInfo               0.001 seconds. ✓ (FAST)
+23:12:12.849 DriverVersion                                At 23:12:12.804 DriverVersion            0.002 seconds. ✓ (FAST)
+23:12:12.849 Name                                         At 23:12:12.805 Name                     0.002 seconds. ✓ (FAST)
+23:12:12.849 SupportedActions                             At 23:12:12.814 SupportedActions         0.008 seconds. ✓ (FAST)
+23:12:12.849 DeviceState                                  At 23:12:12.830 DeviceState              0.015 seconds. ✓ (FAST)
+23:12:12.849 IsSafe                                       At 23:12:12.843 IsSafe                   0.002 seconds. ✓ (FAST)
+23:12:12.849 Disconnect                                   At 23:12:12.846 Disconnect               0.001 seconds. ✓ (STANDARD)
+23:12:12.849                                              
+23:12:12.849 Congratulations, all members returned within their target response times!!          

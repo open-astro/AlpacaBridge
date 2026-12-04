@@ -61,14 +61,9 @@ public:
           status_cache_(kCacheLabel, kStatusTtl, 3, "iOptron", clock) {}
 
     ~IfrFocuserDriver() override {
-        // Blocks new connection tasks and joins the one in flight: first, before the members it touches go.
+        // Join the connection task while all its state is alive. The session holder releases this device's
+        // shared reference on destruction. The last holder's SerialLink closes the port.
         shutdown_connection();
-        try {
-            std::lock_guard<std::mutex> transition(transition_mutex_);
-            teardown_locked();
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", "Error during iFR focuser destruction: " + std::string(e.what()));
-        }
     }
 
     int get_device_number() const override { return device_number_; }
@@ -102,18 +97,7 @@ public:
         return status_cache_.fault();
     }
 
-    void connect() override { start_connection_task(true); }
-
-    void disconnect() override {
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", "iFR focuser disconnect error: " + std::string(e.what()));
-        }
-    }
-
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
         // Whole transitions are serialized against each other (#528); getters never take this lock.
@@ -145,21 +129,6 @@ public:
         status_cache_.reset();
         session_.publish(std::move(link));
         connected_.store(true);
-    }
-
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-    bool can_action(std::string_view) const override { return false; }
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
     // --- Focuser ---
@@ -378,8 +347,8 @@ std::unique_ptr<FocuserDriver> create_ifr_focuser_deferred(int device_number,
     return std::make_unique<IfrFocuserDriver>(device_number, IfrConnectionConfig{}, std::move(resolver), model, clock);
 }
 
-IfrConnectionConfig resolve_ifr_by_index(int index) {
-    const auto ports = enumerate_ifr_ports();
+IfrConnectionConfig resolve_ifr_by_index(int index, const catalog::AttachedDeviceRoots& roots) {
+    const auto ports = enumerate_ifr_ports(roots);
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("iOptron iFR"), AlpacaError::NotConnected);
     }

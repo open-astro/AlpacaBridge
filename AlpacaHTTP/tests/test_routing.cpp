@@ -18,6 +18,7 @@
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/host_clock_trust.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/motion_policy.h>
 #include <alpacacore/util/power_port_state_store.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
 #include <alpacacore/util/thermal_camera_choice.h>
@@ -65,6 +66,7 @@
 #include <tuple>
 #include <vector>
 
+#include "fake_usb_serial_tree.h"
 #include "route_table_stubs.h"
 #include "test_assert.h"
 #include "test_catalog_descriptor.h"
@@ -73,12 +75,16 @@ namespace {
 
 alpacahttp::Response route_request(alpacahttp::Router& router, const std::string& method, const std::string& path,
                                    const std::string& body = std::string(),
-                                   const std::string& remote_addr = std::string()) {
+                                   const std::string& remote_addr = std::string(),
+                                   const std::string& extra_header = std::string()) {
     alpacahttp::Request request;
     request.set_remote_address(remote_addr);
     std::ostringstream raw;
     raw << method << " " << path << " HTTP/1.1\r\n";
     raw << "Host: localhost\r\n";
+    if (!extra_header.empty()) {
+        raw << extra_header << "\r\n";
+    }
     if (!body.empty()) {
         raw << "Content-Type: application/json\r\n";
         raw << "Content-Length: " << body.size() << "\r\n";
@@ -88,6 +94,18 @@ alpacahttp::Response route_request(alpacahttp::Router& router, const std::string
 
     EXPECT(request.parse(raw.str()));
     return router.route(request, 1);
+}
+
+// #2897: the Value of a device request that succeeded (null for a void PUT), or a
+// "refused: ..." string naming the status and body of one that did not.
+nlohmann::json routed_value(alpacahttp::Router& router, const std::string& method, const std::string& path,
+                            const std::string& body = std::string()) {
+    const auto response = route_request(router, method, path, body);
+    const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+    if (response.status_code() != 200 || json.is_discarded() || json.value("ErrorNumber", -1) != 0) {
+        return "refused: HTTP " + std::to_string(response.status_code()) + " " + response.body();
+    }
+    return json.value("Value", nlohmann::json());
 }
 
 // Inflate a gzip body (zlib windowBits 15 + 16) for the log-archive tests.
@@ -206,8 +224,7 @@ void remove_device(alpacahttp::Router& router, const std::string& vendor, const 
 // Issue open-astro/AlpacaBridge#647 helpers. roundtrip_config() above POSTs
 // /management/v1/configuredevice, which registers with ConfigSource::Api. The
 // only caller of ConfigSource::Persisted is Router::load_persisted_devices().
-// It is reached from the constructor and re-entered from a few request paths,
-// but the persisted_devices_loaded_ latch makes every later call return early,
+// It runs once, from the constructor (issue #2483: no request path calls it),
 // so a config only reaches the persisted path when a NEW Router is constructed
 // over a file that already holds it. These helpers do exactly that.
 
@@ -416,7 +433,7 @@ public:
     bool get_connected() const override {
         get_connected_calls.fetch_add(1);
         if (connected_throws) {
-            throw alpacacore::AlpacaException("link probe failed", alpacacore::AlpacaError::DriverException);
+            throw alpacacore::AlpacaException(connected_error, alpacacore::AlpacaError::DriverException);
         }
         return connected;
     }
@@ -433,6 +450,7 @@ public:
     bool connecting = false;
     mutable std::atomic<int> get_connected_calls{0};
     bool connected_throws = false;
+    std::string connected_error = "link probe failed";
     std::string link_fault;
     bool link_fault_throws = false;
 
@@ -493,6 +511,9 @@ public:
             // sample OTHER state (the host-clock step count) as of the moment
             // the driver was written to. It is not a pre-write hook.
             on_utc_write();
+        }
+        if (utc_throw_code != 0) {
+            throw alpacacore::AlpacaException("stub rejects UTCDate", utc_throw_code);
         }
     }
 
@@ -578,15 +599,24 @@ public:
     void sync_to_coordinates(double, double) override {}
     void sync_to_target() override {}
     void unpark() override {}
-    bool get_can_move_axis(int) const override { return false; }
-    void move_axis(int, double) override {}
+    // open-astro#2771: the MoveAxis calls the routes and the lease expiry make, and the AbortSlew count.
+    bool can_move_axis_flag = false;
+    bool get_can_move_axis(int) const override { return can_move_axis_flag; }
+    std::vector<std::pair<int, double>> moves;
+    void move_axis(int axis, double rate) override { moves.emplace_back(axis, rate); }
+    int axis_stops() const {
+        return static_cast<int>(
+            std::count_if(moves.begin(), moves.end(), [](const auto& move) { return move.second == 0.0; }));
+    }
     std::pair<double, double> get_axis_rate_range(int) const override { return {0.0, 0.0}; }
-    void abort_slew() override {}
+    int aborts = 0;
+    void abort_slew() override { ++aborts; }
     void slew_to_alt_az(double, double) override { ++sync_slew_calls; }
     void slew_to_alt_az_async(double, double) override {}
     void sync_to_alt_az(double, double) override {}
 
     int utc_writes = 0;
+    int utc_throw_code = 0;  // non-zero: set_utc_date throws AlpacaException with this code
     std::function<void()> on_utc_write;
 
     // open-astro#2419: what Router::check_host_clock() handed this telescope.
@@ -652,6 +682,47 @@ public:
 private:
     int number_;
     bool connected_ = false;
+};
+
+// open-astro#2292: counts the Action and Command* calls that reach the driver,
+// so a test can show a refused field never did.
+class CommandRecordingStubDriver final : public alpacacore::AlpacaDriver {
+public:
+    explicit CommandRecordingStubDriver(int number) : number_(number) {}
+
+    int get_device_number() const override { return number_; }
+    std::string get_name() const override { return "Command Stub"; }
+    alpacacore::DeviceType get_device_type() const override { return alpacacore::DeviceType::CoverCalibrator; }
+    std::string fallback_unique_id() const override { return "command-stub-" + std::to_string(number_); }
+    std::string get_description() const override { return "fake device"; }
+    std::string get_driver_info() const override { return "fake driver"; }
+    std::string get_driver_version() const override { return "0.0.1"; }
+    int get_interface_version() const override { return 1; }
+    bool get_connected() const override { return true; }
+    void set_connected(bool) override {}
+    std::vector<std::string> get_supported_actions() const override { return {}; }
+    std::string action(std::string_view, std::string_view) override {
+        ++calls;
+        return "";
+    }
+    bool can_action(std::string_view) const override { return true; }
+    std::string command_blind(std::string_view, bool) override {
+        ++calls;
+        return "";
+    }
+    bool command_bool(std::string_view, bool) override {
+        ++calls;
+        return false;
+    }
+    std::string command_string(std::string_view, bool) override {
+        ++calls;
+        return "";
+    }
+
+    int calls = 0;
+
+private:
+    int number_;
 };
 
 // Mirrors the shape the blocking-driver list in async_connectable.h guards
@@ -1624,6 +1695,25 @@ int main() {
     EXPECT(request.get_query_param("declination") == "-20.3");
     EXPECT(!request.has_query_param("nonexistent"));
 
+    {
+        // case: a request combines repeated Accept fields in arrival order
+        alpacahttp::Request accepts;
+        EXPECT(
+            accepts.parse("GET /image HTTP/1.1\r\nAccept: application/json\r\n"
+                          "aCcEpT: application/imagebytes\r\n\r\n"));
+        EXPECT(accepts.get_header("ACCEPT") == "application/json, application/imagebytes");
+    }
+
+    {
+        // case: a request may have an empty query and refuses an empty message
+        alpacahttp::Request empty_query;
+        EXPECT(empty_query.parse("GET /status? HTTP/1.1\r\n\r\n"));
+        EXPECT(empty_query.path() == "/status");
+        EXPECT(empty_query.query_params().empty());
+        EXPECT(alpacahttp::Request{}.parse("GET /status HTTP/1.1\r\n\r\n"));
+        EXPECT(!alpacahttp::Request{}.parse(""));
+    }
+
     // Framing (#1692): a body shorter than Content-Length, a header name with
     // whitespace before the colon (RFC 7230 section 3.2.4) or a header line
     // that starts with whitespace (obs-fold, section 3.2.6) is refused so the
@@ -1778,6 +1868,251 @@ int main() {
             EXPECT(error_of(path) == 0);
         }
         registry.unregister_device(alpacacore::DeviceType::Telescope, 9775);
+    }
+
+    {
+        // case: moveaxislease checks its value first, reads back per client and is listed while connected (#2771)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9774);
+        EXPECT(registry.register_device(scope));
+        const std::string base = "/api/v1/telescope/9774";
+        const auto action = [&](const std::string& body, const std::string& header = std::string()) {
+            const auto response = route_request(router, "PUT", base + "/action", body, "192.0.2.10", header);
+            EXPECT(response.status_code() == 200);
+            return nlohmann::json::parse(response.body());
+        };
+        const auto code_of = [&](const std::string& body) { return action(body).value("ErrorNumber", -1); };
+        const auto value_of = [&](const std::string& body) {
+            const auto json = action(body);
+            EXPECT(json.value("ErrorNumber", -1) == 0);
+            return json.value("Value", std::string("<none>"));
+        };
+        const auto form = [](const std::string& parameters, int client) {
+            return "Action=moveaxislease&Parameters=" + parameters + "&ClientID=" + std::to_string(client);
+        };
+        const auto listed = [&] {
+            const auto json = nlohmann::json::parse(route_request(router, "GET", base + "/supportedactions").body());
+            return static_cast<int>(std::count(json.at("Value").begin(), json.at("Value").end(), "moveaxislease"));
+        };
+        // Disconnected: an out-of-range or malformed value is InvalidValue before the connection check; a
+        // good value and a read are NotConnected; the action is not listed.
+        for (const char* bad : {"31", "-1", "abc", "1.5", "5s", "\"31\"", "{\"a\":1}"}) {
+            EXPECT(code_of(form(bad, 1)) == 0x401);
+        }
+        EXPECT(code_of(R"({"Action":"moveaxislease","Parameters":31,"ClientID":1})") == 0x401);
+        EXPECT(code_of(form("5", 1)) == 0x407);
+        EXPECT(code_of(form("", 1)) == 0x407);
+        EXPECT(listed() == 0);
+        // Connected: listed once; the caller reads 0, sets 1..30 (form, JSON string, JSON number), reads its
+        // own lease back however it asks, and another ClientID reads its own (none). Only a client that sent
+        // Connected=true sets one (#2857).
+        EXPECT(nlohmann::json::parse(
+                   route_request(router, "PUT", base + "/connected", "Connected=true&ClientID=1", "192.0.2.10").body())
+                   .value("ErrorNumber", -1) == 0);
+        EXPECT(listed() == 1);
+        EXPECT(value_of(form("", 1)) == "0");
+        EXPECT(value_of(form("5", 1)) == "5");
+        EXPECT(value_of(form("", 1)) == "5");
+        EXPECT(value_of("Action=MoveAxisLease&ClientID=1") == "5");  // no Parameters: the router's "{}"
+        EXPECT(value_of(form("", 2)) == "0");
+        EXPECT(value_of(R"({"Action":"MOVEAXISLEASE","Parameters":"7","ClientID":1})") == "7");
+        EXPECT(value_of(R"({"Action":"moveaxislease","Parameters":30,"ClientID":1})") == "30");
+        EXPECT(value_of(R"({"Action":"moveaxislease","Parameters":"","ClientID":1})") == "30");
+        EXPECT(code_of(form("31", 1)) == 0x401);
+        EXPECT(value_of(form("", 1)) == "30");  // a refused value leaves the lease as it was
+        EXPECT(value_of(form("0", 1)) == "0");
+        EXPECT(value_of(form("", 1)) == "0");
+        // The web UI's own requests never hold a lease.
+        EXPECT(action(form("5", 3), "X-AlpacaBridge-Client: web-ui").value("ErrorNumber", -1) == 0x40B);
+        EXPECT(value_of(form("", 3)) == "0");
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9774);
+    }
+    {
+        // case: a Platform 7 Disconnect drops the caller's MoveAxis lease and no other client's (#2771)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9769);
+        EXPECT(registry.register_device(scope));
+        const std::string base = "/api/v1/telescope/9769";
+        const auto put = [&](const std::string& method, const std::string& body) {
+            return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.15").body());
+        };
+        EXPECT(put("/connect", "ClientID=1").value("ErrorNumber", -1) == 0);
+        EXPECT(put("/connect", "ClientID=2").value("ErrorNumber", -1) == 0);
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=5&ClientID=1").value("Value", "") == "5");
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=6&ClientID=2").value("Value", "") == "6");
+        EXPECT(put("/disconnect", "ClientID=1").value("ErrorNumber", -1) == 0);
+        EXPECT(scope->get_connected());  // client 2 still holds it
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=&ClientID=1").value("Value", "") == "0");
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=&ClientID=2").value("Value", "") == "6");
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9769);
+    }
+    {
+        // case: a client that leaves a telescope drops its MoveAxis lease (#2771)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9773);
+        EXPECT(registry.register_device(scope));
+        const std::string base = "/api/v1/telescope/9773";
+        const auto put = [&](const std::string& method, const std::string& body) {
+            return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.11").body());
+        };
+        EXPECT(put("/connected", "Connected=true&ClientID=1").value("ErrorNumber", -1) == 0);
+        EXPECT(put("/connected", "Connected=true&ClientID=2").value("ErrorNumber", -1) == 0);
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=5&ClientID=1").value("Value", "") == "5");
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=6&ClientID=2").value("Value", "") == "6");
+        EXPECT(put("/connected", "Connected=false&ClientID=1").value("ErrorNumber", -1) == 0);
+        EXPECT(scope->get_connected());  // client 2 still holds it
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=&ClientID=1").value("Value", "") == "0");
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=&ClientID=2").value("Value", "") == "6");
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9773);
+    }
+    {
+        // case: moveaxislease sets a lease only for a client that sent Connected=true (#2857)
+        // One LAN host cycling ClientIDs could fill the 256-lease book; a set from a key the Connected registry
+        // does not hold is now refused, while reading and clearing stay open.
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9768);
+        EXPECT(registry.register_device(scope));
+        const std::string base = "/api/v1/telescope/9768";
+        const auto put = [&](const std::string& method, const std::string& body) {
+            return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.16").body());
+        };
+        const auto lease = [&](const std::string& parameters, int client) {
+            return put("/action",
+                       "Action=moveaxislease&Parameters=" + parameters + "&ClientID=" + std::to_string(client));
+        };
+        EXPECT(put("/connected", "Connected=true&ClientID=1").value("ErrorNumber", -1) == 0);
+        EXPECT(put("/connect", "ClientID=3").value("ErrorNumber", -1) == 0);
+        // Client 2 never connected: its set is InvalidOperation and leaves nothing; its read and clear work.
+        EXPECT(lease("5", 2).value("ErrorNumber", -1) == 0x40B);
+        EXPECT(lease("", 2).value("Value", "") == "0");
+        EXPECT(lease("0", 2).value("ErrorNumber", -1) == 0);
+        // Registered clients (Connected=true, and a Platform 7 Connect) set theirs.
+        EXPECT(lease("5", 1).value("Value", "") == "5");
+        EXPECT(lease("6", 3).value("Value", "") == "6");
+        // A client that left is unregistered again; client 3 keeps the telescope connected.
+        EXPECT(put("/connected", "Connected=false&ClientID=1").value("ErrorNumber", -1) == 0);
+        EXPECT(scope->get_connected());
+        EXPECT(lease("5", 1).value("ErrorNumber", -1) == 0x40B);
+        EXPECT(lease("", 1).value("Value", "") == "0");
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9768);
+    }
+    {
+        // case: an unrenewed MoveAxis lease stops its axis once, even with the silence watchdog off (#2771)
+        // Another client's polling and requests never renew it; only the leasing client's own MoveAxis would.
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9772);
+        EXPECT(registry.register_device(scope));
+        scope->set_connected(true);
+        const auto saved_interval = router.motion_watchdog_interval();
+        router.set_motion_watchdog_interval(std::chrono::milliseconds(0));
+        const std::string base = "/api/v1/telescope/9772";
+        const auto put = [&](const std::string& method, const std::string& body) {
+            return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.12").body())
+                .value("ErrorNumber", -1);
+        };
+        EXPECT(put("/connected", "Connected=true&ClientID=1") == 0);  // a lease needs Connected=true (#2857)
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=3&ClientID=1") == 0);
+        EXPECT(put("/moveaxis", "Axis=1&Rate=2.0&ClientID=1") == 0);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int poll = 0; poll < 5; ++poll) {
+            route_request(router, "GET", base + "/slewing?ClientID=2", std::string(), "192.0.2.12");
+            route_request(router, "GET", base + "/rightascension?ClientID=2", std::string(), "192.0.2.12");
+        }
+        EXPECT(put("/moveaxis", "Axis=0&Rate=1.0&ClientID=2") == 0);  // another axis, another client
+        router.run_motion_watchdogs(t0 + std::chrono::seconds(2));
+        EXPECT(scope->axis_stops() == 0);
+        router.run_motion_watchdogs(t0 + std::chrono::seconds(3));
+        EXPECT(scope->axis_stops() == 1);
+        EXPECT(scope->moves.back() == std::make_pair(1, 0.0));
+        router.run_motion_watchdogs(t0 + std::chrono::seconds(4));
+        router.run_motion_watchdogs(t0 + std::chrono::seconds(60));
+        EXPECT(scope->axis_stops() == 1);  // one stop, and never client 2's unleased axis 0
+        EXPECT(scope->aborts == 0);
+        // MoveAxis(axis, 0) from the client ends its lease entry: nothing fires later.
+        EXPECT(put("/moveaxis", "Axis=1&Rate=2.0&ClientID=1") == 0);
+        EXPECT(put("/moveaxis", "Axis=1&Rate=0&ClientID=1") == 0);
+        const int stops = scope->axis_stops();
+        router.run_motion_watchdogs(std::chrono::steady_clock::now() + std::chrono::seconds(10));
+        EXPECT(scope->axis_stops() == stops);
+        router.set_motion_watchdog_interval(saved_interval);
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9772);
+    }
+    {
+        // case: a GoTo, Park, FindHome or AbortSlew after a leased MoveAxis is never stopped by its expiry (#2771)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9771);
+        EXPECT(registry.register_device(scope));
+        scope->set_connected(true);
+        const std::string base = "/api/v1/telescope/9771";
+        const auto put = [&](const std::string& method, const std::string& body) {
+            return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.13").body())
+                .value("ErrorNumber", -1);
+        };
+        EXPECT(put("/connected", "Connected=true&ClientID=1") == 0);  // a lease needs Connected=true (#2857)
+        EXPECT(put("/action", "Action=moveaxislease&Parameters=2&ClientID=1") == 0);
+        // The synchronous slews need CanSlew; the stub's Slewing reads false at once, so their wait ends at once.
+        scope->can_slew_flags = true;
+        for (const char* motion : {"/slewtocoordinatesasync?RightAscension=5&Declination=10", "/slewtotargetasync",
+                                   "/slewtoaltazasync?Altitude=45&Azimuth=90", "/park", "/findhome", "/abortslew",
+                                   "/slewtocoordinates?RightAscension=5&Declination=10", "/slewtotarget"}) {
+            EXPECT(put("/moveaxis", "Axis=0&Rate=1.0&ClientID=1") == 0);
+            EXPECT(put(motion, "ClientID=1") == 0);
+            router.run_motion_watchdogs(std::chrono::steady_clock::now() + std::chrono::seconds(5));
+            EXPECT(scope->axis_stops() == 0);
+        }
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9771);
+    }
+    {
+        // case: silence stops a MoveAxis after the MoveAxis interval and a GoTo after the configured one (#2771)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9770);
+        EXPECT(registry.register_device(scope));
+        scope->set_connected(true);
+        scope->slewing_polls_left = 1000000;
+        const auto saved_interval = router.motion_watchdog_interval();
+        router.set_motion_watchdog_interval(std::chrono::seconds(30));
+        const std::string base = "/api/v1/telescope/9770";
+        const auto put = [&](const std::string& method, const std::string& body) {
+            return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.14").body())
+                .value("ErrorNumber", -1);
+        };
+        EXPECT(put("/moveaxis", "Axis=0&Rate=1.0&ClientID=1") == 0);  // no lease
+        const auto t0 = std::chrono::steady_clock::now();
+        router.run_motion_watchdogs(t0 + alpacacore::util::kMoveAxisSilenceStopInterval - std::chrono::seconds(1));
+        EXPECT(scope->aborts == 0);
+        router.run_motion_watchdogs(t0 + alpacacore::util::kMoveAxisSilenceStopInterval + std::chrono::seconds(1));
+        EXPECT(scope->aborts == 1);
+        EXPECT(put("/slewtocoordinatesasync?RightAscension=5&Declination=10", "ClientID=1") == 0);
+        const auto t1 = std::chrono::steady_clock::now();
+        router.run_motion_watchdogs(t1 + std::chrono::seconds(29));
+        EXPECT(scope->aborts == 1);
+        router.run_motion_watchdogs(t1 + std::chrono::seconds(31));
+        EXPECT(scope->aborts == 2);
+        router.set_motion_watchdog_interval(saved_interval);
+        scope->slewing_polls_left = 0;
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9770);
+    }
+    {
+        // case: a Connect ends the MoveAxis a lost link left in the lease book, with no timer tick between (#2856)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto scope = std::make_shared<TelescopeClockStubDriver>(9856);
+        EXPECT(registry.register_device(scope));
+        const std::string base = "/api/v1/telescope/9856";
+        for (const std::string connect : {"/connect", "/connected"}) {
+            const auto put = [&](const std::string& method, const std::string& body) {
+                return nlohmann::json::parse(route_request(router, "PUT", base + method, body, "192.0.2.15").body())
+                    .value("ErrorNumber", -1);
+            };
+            EXPECT(put("/connected", "Connected=true&ClientID=1") == 0);
+            EXPECT(put("/moveaxis", "Axis=0&Rate=1.0&ClientID=1") == 0);
+            EXPECT(scope->move_axis_leases().move_axis_running());
+            scope->set_connected(false);  // the link was lost: the relink stop goes out inside the next Connect
+            EXPECT(put(connect, "Connected=true&ClientID=1") == 0);
+            EXPECT(scope->get_connected());
+            EXPECT(!scope->move_axis_leases().move_axis_running());
+            EXPECT(put("/connected", "Connected=false&ClientID=1") == 0);
+        }
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9856);
     }
 
     {
@@ -1967,8 +2302,8 @@ int main() {
             EXPECT(!json.is_discarded() && json.value("ErrorNumber", -1) == 0);
         }
         // A verb no Alpaca endpoint accepts (POST, DELETE) is a wrong verb
-        // too; a foreign Origin is still refused with 403 first, so the
-        // cross-origin guard UTCDate carries (#401) stays in front.
+        // too; a foreign Origin is still refused with 403 first: the device
+        // guard runs before the verb check (decision 0007 rule 2).
         {
             const auto send = [&](const std::string& verb, const std::string& member, const std::string& origin) {
                 std::ostringstream raw;
@@ -1987,9 +2322,8 @@ int main() {
             EXPECT(send("POST", "utcdate", "").status_code() == 400);
             EXPECT(send("POST", "utcdate", "http://evil.example").status_code() == 403);
             EXPECT(send("DELETE", "altitude", "http://evil.example").status_code() == 403);
-            // The Site* setters' #444 guard sits in their PUT branch only, so
-            // a forged POST reaches the router's verb check; it must be
-            // refused with 403 there, not answered 400 (or 200/0x400 before #574).
+            // A forged POST to a Site* setter is refused with 403, not
+            // answered 400 (or 200/0x400 before #574).
             EXPECT(send("POST", "sitelatitude", "http://evil.example").status_code() == 403);
             EXPECT(send("POST", "sitelatitude", "").status_code() == 400);
         }
@@ -3966,6 +4300,189 @@ int main() {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+    {
+        // case: remotealpaca observingconditions config round-trips every field (#1753)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "remotealpaca"},
+                                           {"deviceType", "observingconditions"},
+                                           {"deviceNumber", 9630},
+                                           {"upstreamHost", "omnisim.test"},
+                                           {"upstreamPort", 32324},
+                                           {"upstreamDeviceNumber", 2},
+                                           {"pollPeriodSeconds", 7}},
+                                          "ObservingConditions", 9630);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("upstreamHost", "") == "omnisim.test");
+        EXPECT(cfg.value("upstreamPort", -1) == 32324);
+        EXPECT(cfg.value("upstreamDeviceNumber", -1) == 2);
+        EXPECT(cfg.value("pollPeriodSeconds", -1) == 7);
+        remove_device(router, "remotealpaca", "observingconditions", 9630);
+    }
+    {
+        // case: remotealpaca safetymonitor config round-trips every field (#1753)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "remotealpaca"},
+                                           {"deviceType", "safetymonitor"},
+                                           {"deviceNumber", 9632},
+                                           {"upstreamHost", "omnisim.test"},
+                                           {"upstreamPort", 32325},
+                                           {"upstreamDeviceNumber", 3},
+                                           {"pollPeriodSeconds", 11}},
+                                          "SafetyMonitor", 9632);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("upstreamHost", "") == "omnisim.test");
+        EXPECT(cfg.value("upstreamPort", -1) == 32325);
+        EXPECT(cfg.value("upstreamDeviceNumber", -1) == 3);
+        EXPECT(cfg.value("pollPeriodSeconds", -1) == 11);
+        remove_device(router, "remotealpaca", "safetymonitor", 9632);
+    }
+    {
+        // case: remotealpaca rotator config round-trips every field (#2708)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "remotealpaca"},
+                                           {"deviceType", "rotator"},
+                                           {"deviceNumber", 9658},
+                                           {"upstreamHost", "omnisim.test"},
+                                           {"upstreamPort", 32327},
+                                           {"upstreamDeviceNumber", 4},
+                                           {"pollPeriodSeconds", 17}},
+                                          "Rotator", 9658);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("upstreamHost", "") == "omnisim.test");
+        EXPECT(cfg.value("upstreamPort", -1) == 32327);
+        EXPECT(cfg.value("upstreamDeviceNumber", -1) == 4);
+        EXPECT(cfg.value("pollPeriodSeconds", -1) == 17);
+        remove_device(router, "remotealpaca", "rotator", 9658);
+    }
+    {
+        // case: remotealpaca filterwheel config round-trips every field (#1753)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "remotealpaca"},
+                                           {"deviceType", "filterwheel"},
+                                           {"deviceNumber", 9640},
+                                           {"upstreamHost", "omnisim.test"},
+                                           {"upstreamPort", 32327},
+                                           {"upstreamDeviceNumber", 4},
+                                           {"pollPeriodSeconds", 17}},
+                                          "FilterWheel", 9640);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("upstreamHost", "") == "omnisim.test");
+        EXPECT(cfg.value("upstreamPort", -1) == 32327);
+        EXPECT(cfg.value("upstreamDeviceNumber", -1) == 4);
+        EXPECT(cfg.value("pollPeriodSeconds", -1) == 17);
+        remove_device(router, "remotealpaca", "filterwheel", 9640);
+    }
+    {
+        // case: remotealpaca switch config round-trips every field (#1753)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "remotealpaca"},
+                                           {"deviceType", "switch"},
+                                           {"deviceNumber", 9640},
+                                           {"upstreamHost", "omnisim.test"},
+                                           {"upstreamPort", 32327},
+                                           {"upstreamDeviceNumber", 4},
+                                           {"pollPeriodSeconds", 17}},
+                                          "Switch", 9640);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("upstreamHost", "") == "omnisim.test");
+        EXPECT(cfg.value("upstreamPort", -1) == 32327);
+        EXPECT(cfg.value("upstreamDeviceNumber", -1) == 4);
+        EXPECT(cfg.value("pollPeriodSeconds", -1) == 17);
+        remove_device(router, "remotealpaca", "switch", 9640);
+    }
+    {
+        // case: remotealpaca telescope config round-trips every field (#2710)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "remotealpaca"},
+                                           {"deviceType", "telescope"},
+                                           {"deviceNumber", 9660},
+                                           {"upstreamHost", "omnisim.test"},
+                                           {"upstreamPort", 32328},
+                                           {"upstreamDeviceNumber", 2},
+                                           {"pollPeriodSeconds", 13}},
+                                          "Telescope", 9660);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("upstreamHost", "") == "omnisim.test");
+        EXPECT(cfg.value("upstreamPort", -1) == 32328);
+        EXPECT(cfg.value("upstreamDeviceNumber", -1) == 2);
+        EXPECT(cfg.value("pollPeriodSeconds", -1) == 13);
+        remove_device(router, "remotealpaca", "telescope", 9660);
+    }
+    {
+        // case: remotealpaca focuser config round-trips every field (#1753)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "remotealpaca"},
+                                           {"deviceType", "focuser"},
+                                           {"deviceNumber", 9634},
+                                           {"upstreamHost", "omnisim.test"},
+                                           {"upstreamPort", 32326},
+                                           {"upstreamDeviceNumber", 2},
+                                           {"pollPeriodSeconds", 13}},
+                                          "Focuser", 9634);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("upstreamHost", "") == "omnisim.test");
+        EXPECT(cfg.value("upstreamPort", -1) == 32326);
+        EXPECT(cfg.value("upstreamDeviceNumber", -1) == 2);
+        EXPECT(cfg.value("pollPeriodSeconds", -1) == 13);
+        remove_device(router, "remotealpaca", "focuser", 9634);
+    }
+    {
+        // case: remotealpaca camera config round-trips every field (#2703)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "remotealpaca"},
+                                           {"deviceType", "camera"},
+                                           {"deviceNumber", 9683},
+                                           {"upstreamHost", "omnisim.test"},
+                                           {"upstreamPort", 32328},
+                                           {"upstreamDeviceNumber", 2},
+                                           {"pollPeriodSeconds", 13}},
+                                          "Camera", 9683);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("upstreamHost", "") == "omnisim.test");
+        EXPECT(cfg.value("upstreamPort", -1) == 32328);
+        EXPECT(cfg.value("upstreamDeviceNumber", -1) == 2);
+        EXPECT(cfg.value("pollPeriodSeconds", -1) == 13);
+        remove_device(router, "remotealpaca", "camera", 9683);
+    }
+    {
+        // case: remotealpaca dome config round-trips every field (#2705)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "remotealpaca"},
+                                           {"deviceType", "dome"},
+                                           {"deviceNumber", 9670},
+                                           {"upstreamHost", "omnisim.test"},
+                                           {"upstreamPort", 32328},
+                                           {"upstreamDeviceNumber", 2},
+                                           {"pollPeriodSeconds", 23}},
+                                          "Dome", 9670);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("upstreamHost", "") == "omnisim.test");
+        EXPECT(cfg.value("upstreamPort", -1) == 32328);
+        EXPECT(cfg.value("upstreamDeviceNumber", -1) == 2);
+        EXPECT(cfg.value("pollPeriodSeconds", -1) == 23);
+        remove_device(router, "remotealpaca", "dome", 9670);
+    }
+    {
+        // case: remotealpaca cover calibrator config round-trips every field (#2704)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "remotealpaca"},
+                                           {"deviceType", "covercalibrator"},
+                                           {"deviceNumber", 9673},
+                                           {"upstreamHost", "omnisim.test"},
+                                           {"upstreamPort", 32328},
+                                           {"upstreamDeviceNumber", 5},
+                                           {"pollPeriodSeconds", 19}},
+                                          "CoverCalibrator", 9673);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("upstreamHost", "") == "omnisim.test");
+        EXPECT(cfg.value("upstreamPort", -1) == 32328);
+        EXPECT(cfg.value("upstreamDeviceNumber", -1) == 5);
+        EXPECT(cfg.value("pollPeriodSeconds", -1) == 19);
+        remove_device(router, "remotealpaca", "covercalibrator", 9673);
+    }
+#endif
+
 #ifdef ALPACACORE_ENABLE_IOPTRON
     {
         // ioptron / telescope — asserts mountIndex survival: it is read by the
@@ -4264,6 +4781,90 @@ int main() {
         remove_device(router, "synscan", "telescope", 9616);
     }
 #endif
+
+    {
+        // case: each management handler that reads the saved list sees it on a fresh Router's first request (#2483)
+        // The constructor's load is the only one: every handler below runs as the first request of a new
+        // Router over the same file, so a handler that needed its own load would miss the entries.
+        // attacheddevices is the first request of a fresh Router in the "attacheddevices lists a fake port
+        // with its candidates, the configured marker and a lister error" case, so it is not repeated here.
+        const ScopedCwd scratch;
+        const std::filesystem::path file = std::filesystem::path("config") / "registered_devices.json";
+        // stubvendor has no descriptor, so every entry fails to load and stays saved. A full list
+        // (128, PersistedConfigStore::kMaxEntries) makes configuredevice's entry cap read it.
+        nlohmann::json saved = nlohmann::json::array();
+        saved.push_back({{"vendor", "stubvendor"}, {"deviceType", "telescope"}, {"deviceNumber", 9670}});
+        for (int number = 9700; saved.size() < 128; ++number) {
+            saved.push_back({{"vendor", "stubvendor"}, {"deviceType", "focuser"}, {"deviceNumber", number}});
+        }
+        const auto file_entry = [&](const std::string& type, int number) {
+            std::ifstream in(file);
+            const auto parsed = nlohmann::json::parse(in, nullptr, false);
+            if (parsed.is_array()) {
+                for (const auto& entry : parsed) {
+                    if (entry.value("deviceType", "") == type && entry.value("deviceNumber", -1) == number) {
+                        return entry;
+                    }
+                }
+            }
+            return nlohmann::json();
+        };
+        // 128 failed loads per Router: keep them out of the test log.
+        auto previous_sink = alpacacore::logging::get_log_sink();
+        alpacacore::logging::set_log_sink([](alpacacore::logging::LogLevel, std::string_view, std::string_view) {});
+        const auto fresh_router = [&]() {
+            std::filesystem::create_directories(file.parent_path());
+            {
+                std::ofstream out(file, std::ios::trunc);
+                out << saved.dump();
+            }
+            return std::make_unique<alpacahttp::Router>();
+        };
+        const auto error_number = [](const alpacahttp::Response& r) {
+            const auto json = nlohmann::json::parse(r.body(), nullptr, false);
+            return json.is_discarded() ? -1 : json.value("ErrorNumber", -1);
+        };
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        {
+            // configureddevices: a live telescope at a saved number shows the saved entry's vendor.
+            auto router = fresh_router();
+            EXPECT(registry.register_device(std::make_shared<TelescopeClockStubDriver>(9670)));
+            EXPECT(listed_entry(*router, "Telescope", 9670).value("Vendor", "") == "stubvendor");
+            EXPECT(registry.unregister_device(alpacacore::DeviceType::Telescope, 9670));
+        }
+        {
+            // faileddevices: the saved entry that did not load.
+            auto router = fresh_router();
+            EXPECT(!listed_failed_entry(*router, "focuser", 9700).is_null());
+        }
+        {
+            // configuredevice: the saved list is full, so a new device is refused before it registers.
+            auto router = fresh_router();
+            const nlohmann::json body = {{"vendor", "stubvendor"}, {"deviceType", "focuser"}, {"deviceNumber", 9699}};
+            const auto json = nlohmann::json::parse(
+                route_request(*router, "POST", "/management/v1/configuredevice", body.dump()).body(), nullptr, false);
+            EXPECT(!json.is_discarded() &&
+                   json.value("ErrorNumber", -1) == alpacahttp::util::ErrorCode::INVALID_OPERATION);
+            EXPECT(json.value("ErrorMessage", "").find("configured devices") != std::string::npos);
+        }
+        {
+            // removedevice: a saved entry with no live driver is removed from the file.
+            auto router = fresh_router();
+            const nlohmann::json body = {{"vendor", "stubvendor"}, {"deviceType", "focuser"}, {"deviceNumber", 9701}};
+            EXPECT(error_number(route_request(*router, "POST", "/management/v1/removedevice", body.dump())) == 0);
+            EXPECT(file_entry("focuser", 9701).is_null() && !file_entry("focuser", 9702).is_null());
+        }
+        {
+            // updatedevice: the optics reach the saved entry.
+            auto router = fresh_router();
+            EXPECT(registry.register_device(std::make_shared<TelescopeClockStubDriver>(9670)));
+            const nlohmann::json body = {{"deviceType", "telescope"}, {"deviceNumber", 9670}, {"focalLength", 0.7}};
+            EXPECT(error_number(route_request(*router, "POST", "/management/v1/updatedevice", body.dump())) == 0);
+            EXPECT(std::fabs(file_entry("telescope", 9670).value("focalLength", 0.0) - 0.7) < 1e-9);
+            EXPECT(registry.unregister_device(alpacacore::DeviceType::Telescope, 9670));
+        }
+        alpacacore::logging::set_log_sink(previous_sink);
+    }
 
     {
         // case: updatedevice sets telescope optics in place (#2057)
@@ -5409,14 +6010,13 @@ int main() {
         entries.push_back({{"vendor", "bisque"}, {"deviceType", "telescope"}, {"deviceNumber", 9646}, {"host", ""}});
 #endif
 #ifdef ALPACACORE_ENABLE_ONSTEP
-        // OnStep is serial-only, so its valid list is shorter: a persisted
-        // "network" is unrecognised HERE even though it is valid for the other
-        // four, and normalises to serial rather than dropping the device.
+        // #2220: OnStep takes "network" too; a persisted one with an empty
+        // host is warned about and registered (#380), not dropped.
         entries.push_back({{"vendor", "onstep"},
                            {"deviceType", "telescope"},
                            {"deviceNumber", 9645},
                            {"connectionType", "network"},
-                           {"host", "192.168.1.50"}});
+                           {"host", ""}});
 #endif
         std::filesystem::create_directories(persisted.parent_path());
         {
@@ -5538,7 +6138,7 @@ int main() {
 #endif
 #ifdef ALPACACORE_ENABLE_ONSTEP
             if (w.find("telescope 9645") != std::string::npos &&
-                w.find("has connectionType \"network\"") != std::string::npos) {
+                w.find("Host IP address is required") != std::string::npos) {
                 warned_onstep_network = true;
             }
 #endif
@@ -5596,6 +6196,13 @@ int main() {
         // The focus motor has no auto-detect, so the API refuses it without a port (issue #896).
         reject({{"vendor", "celestron"}, {"deviceType", "focuser"}, {"deviceNumber", 9648}, {"portPath", ""}},
                "Serial port path is required for the Celestron focus motor");
+        // The dew heater controller auto-detects; Manual (serial) names the port, so it needs one.
+        reject({{"vendor", "celestron"},
+                {"deviceType", "switch"},
+                {"deviceNumber", 9649},
+                {"connectionType", "serial"},
+                {"portPath", ""}},
+               "Serial port path is required when Connection is Manual");
 #endif
     }
 
@@ -5604,27 +6211,113 @@ int main() {
 #ifdef ALPACACORE_ENABLE_ONSTEP
     {
         // onstep / telescope — same mountIndex allowlist gap class as
-        // ioptron/synscan above; also asserts no "network" fields leak
-        // through (OnStep is serial-only for end users in this project): the
-        // posted host and tcpPort are dropped (#1762).
+        // ioptron/synscan above. #2220: host and tcpPort are declared fields
+        // now (the network connection type), so every field of a network
+        // entry survives, the unused serial ones included (ADR 0004).
         const auto cfg = roundtrip_config(router,
                                           {{"vendor", "onstep"},
                                            {"deviceType", "telescope"},
                                            {"deviceNumber", 9622},
-                                           {"connectionType", "serial"},
+                                           {"connectionType", "network"},
+                                           {"host", "192.168.0.1"},
+                                           {"tcpPort", 9996},
+                                           {"responseTimeoutMs", 3000},
                                            {"portPath", "/dev/ttyACM0"},
                                            {"baudRate", 9600},
-                                           {"mountIndex", 1},
-                                           {"host", "h"},
-                                           {"tcpPort", 1}},
+                                           {"mountIndex", 1}},
                                           "Telescope", 9622);
         EXPECT(cfg.is_object() && !cfg.empty());
-        EXPECT(cfg.value("connectionType", "") == "serial");
+        EXPECT(cfg.value("connectionType", "") == "network");
+        EXPECT(cfg.value("host", "") == "192.168.0.1");
+        EXPECT(cfg.value("tcpPort", -1) == 9996);
+        EXPECT(cfg.value("responseTimeoutMs", -1) == 3000);
         EXPECT(cfg.value("portPath", "") == "/dev/ttyACM0");
         EXPECT(cfg.value("baudRate", -1) == 9600);
         EXPECT(cfg.value("mountIndex", -1) == 1);
-        EXPECT(!cfg.contains("host") && !cfg.contains("tcpPort"));
         remove_device(router, "onstep", "telescope", 9622);
+    }
+    {
+        // case: onstep focuser config round-trips
+        // #2223: the focuser shares the telescope's connection fields and adds focuserNumber; every field of a
+        // serial entry survives the sanitizer, the unused network ones included (ADR 0004).
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "onstep"},
+                                           {"deviceType", "focuser"},
+                                           {"deviceNumber", 9629},
+                                           {"connectionType", "serial"},
+                                           {"portPath", "/dev/ttyACM0"},
+                                           {"baudRate", 19200},
+                                           {"host", "192.168.0.2"},
+                                           {"tcpPort", 9997},
+                                           {"responseTimeoutMs", 2500},
+                                           {"mountIndex", 1},
+                                           {"focuserNumber", 4}},
+                                          "Focuser", 9629);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("vendor", "") == "onstep");
+        EXPECT(cfg.value("connectionType", "") == "serial");
+        EXPECT(cfg.value("portPath", "") == "/dev/ttyACM0");
+        EXPECT(cfg.value("baudRate", -1) == 19200);
+        EXPECT(cfg.value("host", "") == "192.168.0.2");
+        EXPECT(cfg.value("tcpPort", -1) == 9997);
+        EXPECT(cfg.value("responseTimeoutMs", -1) == 2500);
+        EXPECT(cfg.value("mountIndex", -1) == 1);
+        EXPECT(cfg.value("focuserNumber", -1) == 4);
+        remove_device(router, "onstep", "focuser", 9629);
+    }
+    {
+        // case: onstep rotator config round-trips
+        // #2221: the rotator shares the telescope's connection fields; every field of a network entry survives the
+        // sanitizer, the unused serial ones included (ADR 0004).
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "onstep"},
+                                           {"deviceType", "rotator"},
+                                           {"deviceNumber", 9630},
+                                           {"connectionType", "network"},
+                                           {"portPath", "/dev/ttyACM1"},
+                                           {"baudRate", 38400},
+                                           {"host", "192.168.0.3"},
+                                           {"tcpPort", 9996},
+                                           {"responseTimeoutMs", 1500},
+                                           {"mountIndex", 2}},
+                                          "Rotator", 9630);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("vendor", "") == "onstep");
+        EXPECT(cfg.value("connectionType", "") == "network");
+        EXPECT(cfg.value("portPath", "") == "/dev/ttyACM1");
+        EXPECT(cfg.value("baudRate", -1) == 38400);
+        EXPECT(cfg.value("host", "") == "192.168.0.3");
+        EXPECT(cfg.value("tcpPort", -1) == 9996);
+        EXPECT(cfg.value("responseTimeoutMs", -1) == 1500);
+        EXPECT(cfg.value("mountIndex", -1) == 2);
+        remove_device(router, "onstep", "rotator", 9630);
+    }
+    {
+        // case: onstep switch config round-trips
+        // #2222: the switch shares the telescope's connection fields; every field of an auto entry survives the
+        // sanitizer, the unused serial and network ones included (ADR 0004).
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "onstep"},
+                                           {"deviceType", "switch"},
+                                           {"deviceNumber", 9631},
+                                           {"connectionType", "auto"},
+                                           {"portPath", "/dev/ttyUSB3"},
+                                           {"baudRate", 57600},
+                                           {"host", "192.168.0.4"},
+                                           {"tcpPort", 9997},
+                                           {"responseTimeoutMs", 3000},
+                                           {"mountIndex", 3}},
+                                          "Switch", 9631);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("vendor", "") == "onstep");
+        EXPECT(cfg.value("connectionType", "") == "auto");
+        EXPECT(cfg.value("portPath", "") == "/dev/ttyUSB3");
+        EXPECT(cfg.value("baudRate", -1) == 57600);
+        EXPECT(cfg.value("host", "") == "192.168.0.4");
+        EXPECT(cfg.value("tcpPort", -1) == 9997);
+        EXPECT(cfg.value("responseTimeoutMs", -1) == 3000);
+        EXPECT(cfg.value("mountIndex", -1) == 3);
+        remove_device(router, "onstep", "switch", 9631);
     }
 #endif
 
@@ -5902,9 +6595,14 @@ int main() {
 #endif
 
 #ifdef ALPACACORE_ENABLE_ONSTEP
+        // #2220: host and tcpPort are declared, so a serial entry keeps them too (ADR 0004); an undeclared
+        // key (udpPort) still drops.
         add("onstep", "telescope", "Telescope", "serial",
-            R"({"connectionType":"serial","portPath":"/dev/ttyACM0","baudRate":9600,"mountIndex":1,"host":"h"})",
-            R"({"connectionType":"serial","portPath":"/dev/ttyACM0","baudRate":9600,"mountIndex":1})");
+            R"({"connectionType":"serial","portPath":"/dev/ttyACM0","baudRate":9600,"mountIndex":1,"host":"h","udpPort":1})",
+            R"({"connectionType":"serial","portPath":"/dev/ttyACM0","baudRate":9600,"mountIndex":1,"host":"h"})");
+        add("onstep", "telescope", "Telescope", "network",
+            R"({"connectionType":"network","host":"192.168.0.1","tcpPort":9998})",
+            R"({"connectionType":"network","host":"192.168.0.1","tcpPort":9998})");
         add("onstep", "telescope", "Telescope", "auto", R"({"connectionType":"auto","mountIndex":1})",
             R"({"connectionType":"auto","mountIndex":1})");  // #659
 #endif
@@ -5928,6 +6626,12 @@ int main() {
             R"({"protocol":"cgx-aux","connectionType":"serial","portPath":"/dev/ttyUSB-cgx",)"
             R"("siteLatitude":-33.87,"siteLongitude":151.21,"siteElevation":0.0,)"
             R"("apertureDiameter":0.2,"focalLength":1.0})");
+        // The CGX over the SkyPortal WiFi adapter: the host and TCP port, and the USB port path it keeps unused.
+        add("celestron", "telescope", "Telescope", "cgx-aux SkyPortal WiFi",
+            R"({"protocol":"cgx-aux","connectionType":"network","host":"1.2.3.4","tcpPort":2000,)"
+            R"("portPath":"/dev/ttyUSB-cgx","siteLatitude":45.5,"siteLongitude":-75.25,"siteElevation":80.0})",
+            R"({"protocol":"cgx-aux","connectionType":"network","host":"1.2.3.4","tcpPort":2000,)"
+            R"("portPath":"/dev/ttyUSB-cgx","siteLatitude":45.5,"siteLongitude":-75.25,"siteElevation":80.0})");
         // #860: a known alignmentMode survives; an unknown string or a non-string drops.
         add("celestron", "telescope", "Telescope", "alignmentMode auto",
             R"({"connectionType":"auto","mountIndex":1,"alignmentMode":"auto"})",
@@ -5942,6 +6646,11 @@ int main() {
         add("celestron", "focuser", "Focuser", "",
             R"({"portPath":"/dev/ttyUSB-focus","baudRate":9600,"connectionType":"serial"})",
             R"({"portPath":"/dev/ttyUSB-focus"})");
+        // Smart DewHeater Controller: auto-detect by default, or a named port; it has no baud rate.
+        add("celestron", "switch", "Switch", "auto", R"({"connectionType":"auto"})", R"({"connectionType":"auto"})");
+        add("celestron", "switch", "Switch", "serial",
+            R"({"connectionType":"serial","portPath":"/dev/ttyACM-dew","baudRate":115200})",
+            R"({"connectionType":"serial","portPath":"/dev/ttyACM-dew"})");
 #endif
 
 #ifdef ALPACACORE_ENABLE_BISQUE
@@ -6122,7 +6831,7 @@ int main() {
         mounts.push_back({"celestron", kAutoOrSerialOrNetwork, ""});
 #endif
 #ifdef ALPACACORE_ENABLE_ONSTEP
-        mounts.push_back({"onstep", "Invalid connection type. Use 'auto' or 'serial'", ""});
+        mounts.push_back({"onstep", kAutoOrSerialOrNetwork, ""});
 #endif
 #ifdef ALPACACORE_ENABLE_ZWO
         mounts.push_back({"zwo", "Invalid connection type. Use 'serial', 'network', or 'auto'", ""});
@@ -6149,15 +6858,9 @@ int main() {
             // way into registration and into the stored entry, so "Network"
             // behaves exactly as "network" from the API and from a saved file:
             // registered as a network mount, host kept, no fallback WARN, and
-            // configureddevices lists the folded "network". OnStep has no
-            // network type, so there the folded value is refused (API) or
-            // read as "serial" (saved), naming the folded value.
-            if (vendor == "onstep") {
-                pin("connectionType \"Network\" (#508 item 2)", vendor, "telescope", "Telescope",
-                    obj({R"("connectionType":"Network")", site}), m.bad_type_message, "{}", true,
-                    obj({R"("connectionType":"network")", site}), {"has connectionType \"network\"", warned_serial},
-                    {"Skipping persisted device"});
-            } else {
+            // configureddevices lists the folded "network" (OnStep too since
+            // #2220).
+            {
                 const std::string network = obj({R"("connectionType":"network","host":"192.0.2.60")", site});
                 pin("connectionType \"Network\" (#508 item 2)", vendor, "telescope", "Telescope",
                     obj({R"("connectionType":"Network","host":"192.0.2.60")", site}), "", network, true, network, {},
@@ -6197,13 +6900,19 @@ int main() {
         }
 
 #ifdef ALPACACORE_ENABLE_ONSTEP
-        // #380: OnStep is serial-only, so a saved "network" is unrecognised for
-        // it (the other network-capable mounts accept it). The entry keeps
-        // "network" but not its host.
-        pin("connectionType \"network\" (#380)", "onstep", "telescope", "Telescope",
-            R"({"connectionType":"network","host":"192.168.1.60"})", "Invalid connection type. Use 'auto' or 'serial'",
-            "{}", true, R"({"connectionType":"network"})",
-            {"has connectionType \"network\"", "treating it as \"serial\""}, {"Skipping persisted device"});
+        // #2220 (the #380 rule): an OnStep network entry with an empty host, or a
+        // TCP port outside 1-65535, is refused from the API naming the field,
+        // and a saved one is warned about, kept as saved and registered, so
+        // the connect refuses it.
+        pin("OnStep network with empty host (#2220)", "onstep", "telescope", "Telescope",
+            R"({"connectionType":"network","host":""})", "Host IP address is required", "{}", true,
+            R"({"connectionType":"network","host":""})", {"config normalized: Host IP address is required"},
+            {"Skipping persisted device", "treating it as \"serial\""});
+        pin("OnStep network with port 0 (#2220)", "onstep", "telescope", "Telescope",
+            R"({"connectionType":"network","host":"192.0.2.61","tcpPort":0})",
+            "tcpPort is out of range (min 1) (max 65535)", "{}", true,
+            R"({"connectionType":"network","host":"192.0.2.61","tcpPort":0})",
+            {"config normalized: tcpPort is out of range (min 1) (max 65535)"}, {"Skipping persisted device"});
 #endif
 
 #ifdef ALPACACORE_ENABLE_SYNSCAN
@@ -6437,6 +7146,53 @@ int main() {
             }
         }
         EXPECT(seen == 5);
+    }
+
+    // A driver's exception text reaches the router's log lines escaped (issue
+    // #2087): a newline in it must not start a forged log line, nor an escape
+    // sequence drive the operator's terminal.
+    {
+        // case: configureddevices logs a throwing driver's message escaped
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto forged = std::make_shared<FirmwareStubDriver>(9518, std::nullopt);
+        forged->connected_throws = true;
+        forged->connected_error = "probe failed\n2026-11-13 [ERROR] forged line\x1b[31m";
+        EXPECT(registry.register_device(forged));
+        std::mutex lines_mutex;
+        std::vector<std::string> lines;
+        auto previous_sink = alpacacore::logging::get_log_sink();
+        alpacacore::logging::set_log_sink(
+            [&](alpacacore::logging::LogLevel, std::string_view, std::string_view message) {
+                if (message.find("forged line") != std::string_view::npos) {
+                    std::lock_guard<std::mutex> lock(lines_mutex);
+                    lines.emplace_back(message);
+                }
+            });
+        route_request(router, "GET", "/management/v1/configureddevices");
+        alpacacore::logging::set_log_sink(previous_sink);
+        registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9518);
+        EXPECT(lines.size() == 1);
+        EXPECT(lines[0].find("Connected query failed") != std::string::npos);
+        EXPECT(lines[0].find("probe failed\\x0a2026-11-13 [ERROR] forged line\\x1b[31m") != std::string::npos);
+        EXPECT(lines[0].find_first_of("\n\x1b") == std::string::npos);
+    }
+
+    {
+        // case: configureddevices lists each device's Description
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto dev = std::make_shared<FirmwareStubDriver>(9517, std::nullopt);
+        EXPECT(registry.register_device(dev));
+        const auto json =
+            nlohmann::json::parse(route_request(router, "GET", "/management/v1/configureddevices").body());
+        int seen = 0;
+        for (const auto& entry : json["Value"]) {
+            if (entry.value("DeviceType", "") == "CoverCalibrator" && entry.value("DeviceNumber", -1) == 9517) {
+                EXPECT(entry.value("Description", "") == "fake device");
+                ++seen;
+            }
+        }
+        EXPECT(seen == 1);
+        registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9517);
     }
 
     // A device mid-connect is listed Connected=false without get_connected()
@@ -6714,35 +7470,47 @@ int main() {
         }
     }
 
+    {
+        // case: static files take the content type from the extension and a web/ directory is 404 (#1741)
+        const auto index = route_request(router, "GET", "/web/index.html");
+        EXPECT(index.status_code() == 200);  // the web root resolves from the test's cwd
+        EXPECT(index.get_header("Content-Type") == "text/html");
+        EXPECT(route_request(router, "GET", "/web/app.js").get_header("Content-Type") == "application/javascript");
+        EXPECT(route_request(router, "GET", "/web/favicon.ico").get_header("Content-Type") == "image/x-icon");
+        EXPECT(route_request(router, "GET", "/web/assets").status_code() == 404);
+    }
+
     // Security: Content-Length must be bounded and validated (audit finding
     // M1). An absurd or malformed value must fail parsing rather than drive a
     // multi-gigabyte body_.resize().
     {
-        alpacahttp::Request bad_request;
-
+        // case: request body length must be a whole in-range number
         // Hostile size (about 4 GB) — over the kMaxBodyBytes cap.
         std::string oversize =
             "POST /management/v1/configuredevice HTTP/1.1\r\n"
             "Content-Length: 4294967295\r\n\r\n{}";
-        EXPECT(!bad_request.parse(oversize));
+        EXPECT(!alpacahttp::Request{}.parse(oversize));
 
         // Just over the cap.
         std::string over_cap =
             "POST /management/v1/configuredevice HTTP/1.1\r\n"
             "Content-Length: " +
             std::to_string(alpacahttp::Request::kMaxBodyBytes + 1) + "\r\n\r\n{}";
-        EXPECT(!bad_request.parse(over_cap));
+        EXPECT(!alpacahttp::Request{}.parse(over_cap));
 
         // Non-numeric and overflowing values must be rejected, not ignored.
         std::string non_numeric =
             "POST /management/v1/configuredevice HTTP/1.1\r\n"
             "Content-Length: banana\r\n\r\n{}";
-        EXPECT(!bad_request.parse(non_numeric));
+        EXPECT(!alpacahttp::Request{}.parse(non_numeric));
 
         std::string overflow =
             "POST /management/v1/configuredevice HTTP/1.1\r\n"
             "Content-Length: 99999999999999999999999999\r\n\r\n{}";
-        EXPECT(!bad_request.parse(overflow));
+        EXPECT(!alpacahttp::Request{}.parse(overflow));
+
+        EXPECT(!alpacahttp::Request{}.parse(
+            "POST /management/v1/configuredevice HTTP/1.1\r\nContent-Length: 2x\r\n\r\n{}"));
 
         // A well-formed request within the cap still parses.
         alpacahttp::Request good_request;
@@ -6768,6 +7536,14 @@ int main() {
             std::string(65536, 'x');
         EXPECT(at_64k_request.parse(at_64k));
         EXPECT(at_64k_request.body().size() == 65536);
+    }
+
+    {
+        // case: a request rejects a repeated Content-Length field
+        const char* raw =
+            "POST /message HTTP/1.1\r\nContent-Length: 2\r\n"
+            "content-length: 2\r\n\r\nOK";
+        EXPECT(!alpacahttp::Request{}.parse(raw));
     }
 
     {
@@ -6832,13 +7608,14 @@ int main() {
             return desc["Value"][key];
         };
 
-        // The sub-blocks below (six, the last carrying the five UTCDate
+        // The sub-blocks below (eight, the last carrying the five UTCDate
         // ladder cases) share this stub, so each starts from a known count
         // rather than inheriting the previous block's. Calling
         // this is what makes a block order-independent; a block that forgets
         // would assert against a carried-over number.
         auto fresh_counts = [&] {
             scope->utc_writes = 0;
+            scope->utc_throw_code = 0;
             scope->on_utc_write = nullptr;
         };
 
@@ -6882,6 +7659,48 @@ int main() {
             EXPECT(clock_field(desc, "ClockSource") == "client");
         }
 
+        // The host step does not depend on the driver accepting the write: a
+        // rejection (Bisque refuses every write; most drivers throw
+        // NotConnected before connect, the ZWO AM mount caches the write and
+        // succeeds) says nothing about the client's time.
+        // The step happens first, once, and the driver's error goes back to
+        // the client unchanged.
+        for (const int code :
+             {alpacacore::AlpacaError::PropertyNotImplemented, alpacacore::AlpacaError::NotConnected}) {
+            int set_calls = 0;
+            alpacahttp::Router clock_router;
+            clock_router.set_host_clock_hooks([] { return false; },
+                                              [&](std::chrono::system_clock::time_point, std::string&) {
+                                                  ++set_calls;
+                                                  return true;
+                                              });
+            fresh_counts();
+            scope->utc_throw_code = code;
+            const auto response = route_request(clock_router, "PUT", base + "/utcdate", client_utc_body);
+            scope->utc_throw_code = 0;
+            const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+            EXPECT(!json.is_discarded() && json.value("ErrorNumber", -1) == code);
+            EXPECT(set_calls == 1);
+            EXPECT(scope->utc_writes == 1);
+        }
+
+        // A malformed date is refused before the clock or the driver is touched.
+        {
+            int set_calls = 0;
+            alpacahttp::Router clock_router;
+            clock_router.set_host_clock_hooks([] { return false; },
+                                              [&](std::chrono::system_clock::time_point, std::string&) {
+                                                  ++set_calls;
+                                                  return true;
+                                              });
+            fresh_counts();
+            const auto response = route_request(clock_router, "PUT", base + "/utcdate", R"({"UTCDate":"not-a-date"})");
+            EXPECT(response.status_code() != 200 ||
+                   nlohmann::json::parse(response.body(), nullptr, false).value("ErrorNumber", 0) != 0);
+            EXPECT(set_calls == 0);
+            EXPECT(scope->utc_writes == 0);
+        }
+
         // A disciplined host (NTP/chrony/GPS) is never stepped, however wrong
         // the client is -- but the driver still receives the value, because
         // UTCDate is the client's property to set.
@@ -6899,6 +7718,7 @@ int main() {
             EXPECT(!json.is_discarded() && json.value("ErrorNumber", -1) == 0);
             EXPECT(set_calls == 0);
             EXPECT(scope->utc_writes == 1);
+            EXPECT(scope->get_utc_date() == expected);
 
             const auto desc = nlohmann::json::parse(
                 route_request(clock_router, "GET", "/management/v1/description").body(), nullptr, false);
@@ -7554,10 +8374,81 @@ int main() {
         registry.unregister_device(alpacacore::DeviceType::Telescope, 9813);
     }
 
+    {
+        // case: Sync Time via HostClock: fake hooks set the clock, write the RTC, latch trust (#2479)
+        using alpacacore::util::HostClock;
+        using alpacacore::util::HostClockTrust;
+        HostClockTrustRestore untrusted(false);
+        const auto clock_field = [](const nlohmann::json& desc, const char* key) -> nlohmann::json {
+            if (desc.is_discarded() || !desc.contains("Value") || !desc["Value"].contains(key)) {
+                return nlohmann::json();
+            }
+            return desc["Value"][key];
+        };
+        const auto sync_time = [](alpacahttp::Router& r) {
+            return nlohmann::json::parse(
+                route_request(r, "POST", "/management/v1/synctime", R"({"Epoch": 978307200})").body(), nullptr, false);
+        };
+        // Set: the epoch reaches the setter, the RTC is written, trust latches.
+        {
+            int rtc_writes = 0;
+            int set_calls = 0;
+            std::chrono::system_clock::time_point set_to{};
+            alpacahttp::Router clock_router;
+            clock_router.set_host_clock_hooks([] { return false; },
+                                              [&](std::chrono::system_clock::time_point tp, std::string&) {
+                                                  ++set_calls;
+                                                  set_to = tp;
+                                                  return true;
+                                              },
+                                              [] { return false; },
+                                              [&](std::string& device, std::string&) {
+                                                  ++rtc_writes;
+                                                  device = "/dev/rtc0";
+                                                  return HostClock::RtcWrite::Written;
+                                              });
+            const auto json = sync_time(clock_router);
+            EXPECT(!json.is_discarded() && json.value("ErrorNumber", -1) == 0);
+            EXPECT(json.value("Value", int64_t{0}) == 978307200);
+            EXPECT(set_calls == 1);
+            EXPECT(set_to == std::chrono::system_clock::time_point(std::chrono::seconds(978307200)));
+            EXPECT(rtc_writes == 1);
+            EXPECT(HostClockTrust::latched());
+            const auto desc = nlohmann::json::parse(
+                route_request(clock_router, "GET", "/management/v1/description").body(), nullptr, false);
+            EXPECT(clock_field(desc, "ClockSource") == "client");
+        }
+        HostClockTrust::reset_for_testing();
+        // Refused: the setter's error text goes back, nothing is trusted or written.
+        {
+            int rtc_writes = 0;
+            alpacahttp::Router clock_router;
+            clock_router.set_host_clock_hooks(
+                [] { return false; },
+                [](std::chrono::system_clock::time_point, std::string& error) {
+                    error = "clock_settime failed (requires CAP_SYS_TIME): Operation not permitted";
+                    return false;
+                },
+                [] { return false; },
+                [&](std::string&, std::string&) {
+                    ++rtc_writes;
+                    return HostClock::RtcWrite::Written;
+                });
+            const auto json = sync_time(clock_router);
+            EXPECT(!json.is_discarded() && json.value("ErrorNumber", 0) == alpacacore::AlpacaError::DriverException);
+            EXPECT(json.value("ErrorMessage", std::string()) ==
+                   "clock_settime failed (requires CAP_SYS_TIME): Operation not permitted");
+            EXPECT(rtc_writes == 0);
+            EXPECT(!HostClockTrust::latched());
+        }
+    }
+
     // synctime management endpoint: GET reads the clock, POST validates the
-    // epoch range before touching it. The actual clock_settime() succeeds only
-    // with CAP_SYS_TIME, so the happy-path set is validated on hardware; here
-    // we pin the routing, the read path, and every rejection path.
+    // epoch range before touching it. A default Router still uses the real
+    // hooks, whose clock_settime() succeeds only with CAP_SYS_TIME, so this
+    // block pins the routing, the read path, and every rejection path; the
+    // "Sync Time via HostClock" case above covers the successful set with fake
+    // hooks.
     {
         alpacahttp::Router router;
 
@@ -7806,16 +8697,24 @@ int main() {
         const auto status_json = nlohmann::json::parse(status_response.body(), nullptr, false);
         EXPECT(!status_json.is_discarded() && status_json.contains("ErrorNumber"));
 
-        // Unknown sub-endpoint and wrong methods are rejected.
+        // An unknown sub-endpoint is rejected with an error envelope, HTTP 200.
+        {
+            const auto response = route_request(router, "GET", "/management/v1/wifi/bogus");
+            const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+            EXPECT(response.status_code() == 200);
+            EXPECT(!json.is_discarded() && json.value("ErrorNumber", 0) != 0);
+        }
+        // A wrong verb on a known sub-endpoint is a 405 with Allow (#2648, test_route_table section G).
         for (const auto& [method, path] : {
-                 std::pair{"GET", "/management/v1/wifi/bogus"},
                  std::pair{"PUT", "/management/v1/wifi/status"},
                  std::pair{"GET", "/management/v1/wifi/connect"},
                  std::pair{"DELETE", "/management/v1/wifi/profiles"},
              }) {
             const auto response = route_request(router, method, path);
             const auto json = nlohmann::json::parse(response.body(), nullptr, false);
-            EXPECT(!json.is_discarded() && json.value("ErrorNumber", 0) != 0);
+            EXPECT(response.status_code() == 405);
+            EXPECT(!response.get_header("Allow").empty());
+            EXPECT(!json.is_discarded() && json.value("ErrorNumber", 0) == alpacacore::AlpacaError::InvalidOperation);
         }
 
         // CSRF guard: a cross-origin mutating request (browser-attached
@@ -7863,6 +8762,37 @@ int main() {
             const auto json = nlohmann::json::parse(response.body(), nullptr, false);
             EXPECT(!json.is_discarded() && json.value("ErrorNumber", 0) != 0);
         }
+    }
+
+    {
+        // case: PUT wifi/adapter refuses a missing or malformed Mac before NetworkManager, and a cross-origin write
+        // (#856)
+        alpacahttp::Router router;
+        for (const char* body : {"{}", "{\"Mac\": 5}", "{\"Mac\": \"wlan1\"}", "{\"Mac\": \"aa:bb:cc:dd:ee\"}",
+                                 "{\"Mac\": \"aa:bb:cc:dd:ee:ff:00:11\"}", "not json"}) {
+            const auto response = route_request(router, "PUT", "/management/v1/wifi/adapter", body);
+            const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+            const auto message = json.is_discarded() ? std::string{} : json.value("ErrorMessage", std::string{});
+            EXPECT(!json.is_discarded() && json.value("ErrorNumber", 0) != 0);
+            // The refusal names the field: it came from the validation, not from a missing system bus.
+            EXPECT(message.find("Mac") != std::string::npos || message.find("JSON object") != std::string::npos);
+        }
+        // GET is not a route for it: a state change is never a GET (decision 0007 rule 1).
+        const auto get = route_request(router, "GET", "/management/v1/wifi/adapter");
+        EXPECT(get.status_code() == 405);
+        EXPECT(get.get_header("Allow") == "POST, PUT");
+
+        alpacahttp::Request cross_origin;
+        const std::string body = "{\"Mac\": \"aa:bb:cc:dd:ee:ff\"}";
+        std::ostringstream raw;
+        raw << "PUT /management/v1/wifi/adapter HTTP/1.1\r\n"
+            << "Host: localhost\r\n"
+            << "Origin: http://evil.example\r\n"
+            << "Content-Type: application/json\r\n"
+            << "Content-Length: " << body.size() << "\r\n\r\n"
+            << body;
+        EXPECT(cross_origin.parse(raw.str()));
+        EXPECT(router.route(cross_origin, 1).status_code() == 403);
     }
 
     {
@@ -8679,10 +9609,11 @@ int main() {
         // The one documented asymmetry, pinned so docs/wifi-api.md cannot
         // drift from it: the collection's guard sits inside its DELETE
         // branch, so a cross-origin PUT here is answered by the method check
-        // rather than refused, while the per-file form returns 403.
+        // (405, #2484) rather than refused, while the per-file form returns 403.
         const auto collection_put =
             router.route(request_with("PUT", "/management/v1/logfiles", "http://evil.example", ""), 1);
-        EXPECT(collection_put.status_code() == 200);
+        EXPECT(collection_put.status_code() == 405);
+        EXPECT(collection_put.get_header("Allow") == "GET, DELETE");
         const auto collection_json = nlohmann::json::parse(collection_put.body(), nullptr, false);
         EXPECT(!collection_json.is_discarded() && collection_json.value("ErrorNumber", 0) != 0);
         const auto item_put =
@@ -8775,16 +9706,19 @@ int main() {
         EXPECT(scripted->starts == 1);
         EXPECT(json["Value"]["Installer"]["State"] == "running");
 
-        // Wrong verb or unknown sub-endpoint: INVALID_VALUE, still HTTP 200.
+        // A known sub-endpoint with the wrong verb is a 405 with Allow (#2648, test_route_table section G).
         const auto wrong_verb = route_request(router, "GET", "/management/v1/update/install");
-        EXPECT(wrong_verb.status_code() == 200);
+        EXPECT(wrong_verb.status_code() == 405);
+        EXPECT(wrong_verb.get_header("Allow") == "POST, PUT");
         json = nlohmann::json::parse(wrong_verb.body(), nullptr, false);
-        EXPECT(json.value("ErrorNumber", 0) == alpacahttp::util::ErrorCode::INVALID_VALUE);
-        json = nlohmann::json::parse(route_request(router, "POST", "/management/v1/update/status", "{}").body(),
-                                     nullptr, false);
-        EXPECT(json.value("ErrorNumber", 0) == alpacahttp::util::ErrorCode::INVALID_VALUE);
-        json =
-            nlohmann::json::parse(route_request(router, "GET", "/management/v1/update/bogus").body(), nullptr, false);
+        EXPECT(json.value("ErrorNumber", 0) == alpacacore::AlpacaError::InvalidOperation);
+        const auto wrong_status = route_request(router, "POST", "/management/v1/update/status", "{}");
+        EXPECT(wrong_status.status_code() == 405);
+        EXPECT(wrong_status.get_header("Allow") == "GET");
+        // An unknown sub-endpoint: INVALID_VALUE, still HTTP 200.
+        const auto unknown = route_request(router, "GET", "/management/v1/update/bogus");
+        EXPECT(unknown.status_code() == 200);
+        json = nlohmann::json::parse(unknown.body(), nullptr, false);
         EXPECT(json.value("ErrorNumber", 0) == alpacahttp::util::ErrorCode::INVALID_VALUE);
         {
             // case: update channel route
@@ -8815,7 +9749,7 @@ int main() {
             const auto refused = route_request(router, "PUT", "/management/v1/update/channel", R"({"Channel":"nope"})");
             EXPECT(refused.status_code() == 400);
             EXPECT(refused.get_header("Content-Type").find("application/json") == 0);
-            EXPECT(route_request(router, "GET", "/management/v1/update/channel").status_code() == 200);
+            EXPECT(route_request(router, "GET", "/management/v1/update/channel").status_code() == 405);
             EXPECT(scripted->switches.empty());
             {
                 const auto [status, reply] = channel_json("POST", R"({"Channel":"beta"})");
@@ -8891,7 +9825,7 @@ int main() {
     // fixture tests/fixtures/devicecatalog.json (a fixture change is a
     // deliberate commit). The catalog under test holds the built-in Altair, Astroasis
     // and the Bisque, Celestron, Gemini, gphoto, OnStep, Player One, SkyWatcher (open-astro#744), QHY, SVBONY, SynScan,
-    // ToupTek, WandererAstro, WeeWX and ZWO descriptors plus the "zzz" test descriptor, schema only, so
+    // ToupTek, WandererAstro, WeeWX, remotealpaca and ZWO descriptors plus the "zzz" test descriptor, schema only, so
     // its `available` is false.
     {
         alpacahttp::Router router;
@@ -8902,7 +9836,7 @@ int main() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 43);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 57);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build
@@ -9050,6 +9984,13 @@ int main() {
             }
             if (entry.value("vendor", "") == "weewx") {
 #ifdef ALPACACORE_ENABLE_WEEWX
+                entry["available"] = true;
+#else
+                entry["available"] = false;
+#endif
+            }
+            if (entry.value("vendor", "") == "remotealpaca") {
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
                 entry["available"] = true;
 #else
                 entry["available"] = false;
@@ -9211,6 +10152,297 @@ int main() {
         EXPECT(thrown.value("ErrorMessage", "").find("SDK listing failed") != std::string::npos);
     }
 
+    // GET /management/v1/networkadapters?vendor=<v> serves the catalog's network adapter finder for the
+    // Celestron CGX form's "Find adapter" button (the SkyPortal WiFi beacon), in the management envelope.
+    {
+        // case: networkadapters serves the vendor's finder result from the catalog
+        alpacahttp::Router router;
+        int finder_calls = 0;
+        router.catalog().add_network_adapter_finder("zzz", [&finder_calls] {
+            ++finder_calls;
+            return std::vector<alpacacore::catalog::FoundNetworkAdapter>{{"1.2.3.4", "Celestron-AFFC", "Telit WE310G4"},
+                                                                         {"192.168.4.20", "", ""}};
+        });
+        const auto response =
+            route_request(router, "GET", "/management/v1/networkadapters?vendor=zzz&ClientTransactionID=33");
+        EXPECT(response.status_code() == 200);
+        const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+        EXPECT(!json.is_discarded());
+        EXPECT(json.value("ErrorNumber", -1) == 0);
+        EXPECT(json.value("ClientTransactionID", 0) == 33);
+        EXPECT(finder_calls == 1);
+        EXPECT(json.contains("Value") && json["Value"].is_array() && json["Value"].size() == 2);
+        if (json.contains("Value") && json["Value"].size() == 2) {
+            EXPECT(json["Value"][0] ==
+                   nlohmann::json({{"Host", "1.2.3.4"}, {"Ssid", "Celestron-AFFC"}, {"Module", "Telit WE310G4"}}));
+            EXPECT(json["Value"][1] == nlohmann::json({{"Host", "192.168.4.20"}, {"Ssid", ""}, {"Module", ""}}));
+        }
+        const auto unversioned = nlohmann::json::parse(
+            route_request(router, "GET", "/management/networkadapters?vendor=zzz").body(), nullptr, false);
+        EXPECT(!unversioned.is_discarded() && unversioned.value("ErrorNumber", -1) == 0);
+    }
+    {
+        // case: networkadapters refuses an unknown vendor and any verb but GET, and reports a throwing finder
+        alpacahttp::Router router;
+        router.catalog().add_network_adapter_finder(
+            "zzz", []() -> std::vector<alpacacore::catalog::FoundNetworkAdapter> {
+                throw alpacacore::AlpacaException("Celestron SkyPortal beacon: cannot bind UDP port 55555",
+                                                  alpacacore::AlpacaError::DriverException);
+            });
+        const auto unknown = nlohmann::json::parse(
+            route_request(router, "GET", "/management/v1/networkadapters?vendor=nope").body(), nullptr, false);
+        EXPECT(!unknown.is_discarded() && unknown.value("ErrorNumber", 0) == 0x401);
+        const auto put = route_request(router, "PUT", "/management/v1/networkadapters", "vendor=zzz");
+        EXPECT(put.status_code() == 405);
+        EXPECT(put.get_header("Allow") == "GET");
+        const auto thrown = nlohmann::json::parse(
+            route_request(router, "GET", "/management/v1/networkadapters?vendor=zzz").body(), nullptr, false);
+        EXPECT(!thrown.is_discarded() && thrown.value("ErrorNumber", 0) == 0x500);
+        EXPECT(thrown.value("ErrorMessage", "").find("cannot bind UDP port 55555") != std::string::npos);
+        // A failed search ends the search: the next one runs.
+        const auto again = nlohmann::json::parse(
+            route_request(router, "GET", "/management/v1/networkadapters?vendor=zzz").body(), nullptr, false);
+        EXPECT(!again.is_discarded() && again.value("ErrorNumber", 0) == 0x500);
+    }
+    {
+        // case: a networkadapters search holds no lock: other requests are served while it listens, and a second search
+        // is refused at once
+        alpacahttp::Router router;
+        std::mutex gate_mutex;
+        std::condition_variable gate_cv;
+        bool entered = false;
+        bool released = false;
+        router.catalog().add_network_adapter_finder("zzz", [&] {
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            entered = true;
+            gate_cv.notify_all();
+            // Bounded: a broken release fails the case instead of hanging it.
+            gate_cv.wait_for(lock, std::chrono::seconds(10), [&] { return released; });
+            return std::vector<alpacacore::catalog::FoundNetworkAdapter>{
+                {"1.2.3.4", "Celestron-AFFC", "Telit WE310G4"}};
+        });
+        const auto release = [&] {
+            std::lock_guard<std::mutex> lock(gate_mutex);
+            released = true;
+            gate_cv.notify_all();
+        };
+        auto search = std::async(std::launch::async, [&] {
+            return route_request(router, "GET", "/management/v1/networkadapters?vendor=zzz");
+        });
+        {
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            EXPECT(gate_cv.wait_for(lock, std::chrono::seconds(5), [&] { return entered; }));
+        }
+        // A client and the web UI keep being served while the search listens.
+        auto listing = std::async(std::launch::async,
+                                  [&] { return route_request(router, "GET", "/management/v1/configureddevices"); });
+        const bool listing_served = listing.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+        auto second = std::async(std::launch::async, [&] {
+            return route_request(router, "GET", "/management/v1/networkadapters?vendor=zzz");
+        });
+        const bool second_answered = second.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+        release();
+        EXPECT(listing_served);
+        EXPECT(listing.get().status_code() == 200);
+        EXPECT(second_answered);
+        const auto refused = nlohmann::json::parse(second.get().body(), nullptr, false);
+        EXPECT(!refused.is_discarded() && refused.value("ErrorNumber", 0) == 0x40B);
+        EXPECT(refused.value("ErrorMessage", "").find("already running") != std::string::npos);
+        const auto first = nlohmann::json::parse(search.get().body(), nullptr, false);
+        EXPECT(!first.is_discarded() && first.value("ErrorNumber", -1) == 0);
+        EXPECT(first.contains("Value") && first["Value"].size() == 1);
+        // Once the first search ended, the next one runs.
+        const auto next = nlohmann::json::parse(
+            route_request(router, "GET", "/management/v1/networkadapters?vendor=zzz").body(), nullptr, false);
+        EXPECT(!next.is_discarded() && next.value("ErrorNumber", -1) == 0);
+    }
+
+    {
+        // case: networkadapters refuses an unknown vendor with InvalidValue while a search runs (#2542)
+        // The vendor is checked before the one-search flag, so the request never touches the running search.
+        alpacahttp::Router router;
+        std::mutex gate_mutex;
+        std::condition_variable gate_cv;
+        bool entered = false;
+        bool released = false;
+        router.catalog().add_network_adapter_finder("zzz", [&] {
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            entered = true;
+            gate_cv.notify_all();
+            // Bounded: a broken release fails the case instead of hanging it.
+            gate_cv.wait_for(lock, std::chrono::seconds(10), [&] { return released; });
+            return std::vector<alpacacore::catalog::FoundNetworkAdapter>{{"1.2.3.4", "", ""}};
+        });
+        auto search = std::async(std::launch::async, [&] {
+            return route_request(router, "GET", "/management/v1/networkadapters?vendor=zzz");
+        });
+        {
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            EXPECT(gate_cv.wait_for(lock, std::chrono::seconds(5), [&] { return entered; }));
+        }
+        const auto unknown = nlohmann::json::parse(
+            route_request(router, "GET", "/management/v1/networkadapters?vendor=nope").body(), nullptr, false);
+        {
+            std::lock_guard<std::mutex> lock(gate_mutex);
+            released = true;
+            gate_cv.notify_all();
+        }
+        EXPECT(!unknown.is_discarded() && unknown.value("ErrorNumber", 0) == 0x401);
+        EXPECT(unknown.value("ErrorMessage", "").find("No network adapter search for vendor 'nope'") !=
+               std::string::npos);
+        const auto first = nlohmann::json::parse(search.get().body(), nullptr, false);
+        EXPECT(!first.is_discarded() && first.value("ErrorNumber", -1) == 0);
+        const auto next = nlohmann::json::parse(
+            route_request(router, "GET", "/management/v1/networkadapters?vendor=zzz").body(), nullptr, false);
+        EXPECT(!next.is_discarded() && next.value("ErrorNumber", -1) == 0);
+    }
+
+    // GET /management/v1/attacheddevices (#2312): every detected serial, HID and
+    // camera device with the catalog entries it could be, over a fake tree.
+    {
+        // case: attacheddevices lists a fake port with its candidates, the configured marker and a lister error
+        using alpacacore::catalog::FieldRef;
+        using alpacacore::catalog::Role;
+        static const std::vector<FieldRef> serial_fields = [] {
+            FieldRef connection;
+            connection.key = "connectionType";
+            connection.role = Role::Discriminator;
+            connection.default_value = std::string("auto");
+            FieldRef port;
+            port.key = "portPath";
+            port.role = Role::PortPath;
+            port.applies_when = alpacacore::catalog::AppliesWhen{"connectionType", "serial"};
+            port.default_value = std::string();
+            return std::vector<FieldRef>{connection, port};
+        }();
+        static const std::vector<FieldRef> camera_fields = [] {
+            FieldRef index;
+            index.key = "cameraIndex";
+            index.kind = FieldRef::Kind::Int;
+            index.role = Role::EnumerationIndex;
+            index.default_value = std::int64_t{0};
+            return std::vector<FieldRef>{index};
+        }();
+        const auto schema = [](alpacacore::catalog::DeviceKey key, const std::vector<FieldRef>& fields) {
+            alpacacore::catalog::Schema s;
+            s.key = std::move(key);
+            s.display_name = "Attached";
+            s.build_option = "ALPACACORE_ENABLE_ATTACHED";
+            s.fields = fields;
+            return s;
+        };
+        const alpacacore::catalog::DeviceKey focuser{"yyy", alpacacore::DeviceType::Focuser};
+        const alpacacore::catalog::DeviceKey mount{"xxx", alpacacore::DeviceType::Telescope};
+
+        alpacacore::test::FakeUsbSerialTree tree;
+        const std::string node = tree.add_port("ttyUSB0", "1a86", "", "USB Serial", "usb-1a86_USB_Serial-if00-port0");
+        const std::string by_id = (tree.by_id() / "usb-1a86_USB_Serial-if00-port0").string();
+        const std::string node_canonical = std::filesystem::canonical(node).string();
+
+        // A saved yyy focuser on the raw node. yyy has no factory, so it fails
+        // to load and stays a saved entry, which is what the marker reads.
+        const ScopedCwd scratch;
+        std::filesystem::create_directories("config");
+        std::ofstream("config/registered_devices.json") << nlohmann::json::array({{{"vendor", "yyy"},
+                                                                                   {"deviceType", "focuser"},
+                                                                                   {"deviceNumber", 9491},
+                                                                                   {"connectionType", "serial"},
+                                                                                   {"portPath", node}}})
+                                                               .dump();
+        alpacahttp::Router router([&](alpacacore::catalog::DeviceCatalog& c) {
+            c.add(schema(focuser, serial_fields));
+            c.add(schema(mount, serial_fields));
+            c.add(schema({"yyy", alpacacore::DeviceType::Camera}, camera_fields));
+            c.add_usb_serial_identity({focuser, {"1a86", "CH340"}, {}});
+            c.add_usb_serial_identity({mount, {"CH340", "USB_Serial"}, {}});
+            c.add_camera_lister(
+                "yyy", [] { return std::vector<alpacacore::catalog::AttachedCamera>{{0, "ZWO ASI432MM", "1a2b"}}; });
+            c.add_hid_lister({"yyy", alpacacore::DeviceType::Focuser},
+                             []() -> std::vector<alpacacore::catalog::AttachedHidDevice> {
+                                 throw std::runtime_error("hid_init failed");
+                             });
+        });
+        router.set_attached_device_roots(tree.roots());
+
+        const auto response = route_request(router, "GET", "/management/v1/attacheddevices?ClientTransactionID=33");
+        EXPECT(response.status_code() == 200);
+        const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+        EXPECT(!json.is_discarded() && json.value("ErrorNumber", -1) == 0);
+        EXPECT(json.value("ClientTransactionID", 0) == 33);
+        // An all-vendors build registers the built-in serial identities and listers too: a built-in vendor that
+        // ships a CH340 adds its own candidates to the same port, and a built-in lister may add a device or an
+        // error. The test reads only the entries of its own vendors (yyy, xxx), in the order they were registered.
+        const auto own = [](const nlohmann::json& list, const char* key) {
+            nlohmann::json kept = nlohmann::json::array();
+            for (const auto& item : list) {
+                const std::string name = item.value(key, std::string());
+                if (name == "yyy" || name == "xxx" || name.rfind("yyy ", 0) == 0) kept.push_back(item);
+            }
+            return kept;
+        };
+        const nlohmann::json devices = json["Value"].value("Devices", nlohmann::json::array());
+        const nlohmann::json* port = nullptr;
+        const nlohmann::json* camera = nullptr;
+        for (const auto& device : devices) {
+            if (device.value("Port", "") == by_id) port = &device;
+            const auto candidates = device.value("Candidates", nlohmann::json::array());
+            if (device.value("Kind", "") == "camera" && !candidates.empty() &&
+                candidates[0].value("Vendor", "") == "yyy") {
+                camera = &device;
+            }
+        }
+        EXPECT(port != nullptr && camera != nullptr);
+        if (port != nullptr && camera != nullptr) {
+            EXPECT(port->value("Kind", "") == "serial");
+            EXPECT(port->value("Node", "") == node_canonical);
+            EXPECT(port->value("Name", "") == "usb-1a86_USB_Serial-if00-port0");
+            EXPECT(own((*port)["Candidates"], "Vendor") == nlohmann::json::array({{{"Vendor", "yyy"},
+                                                                                   {"DeviceType", "Focuser"},
+                                                                                   {"Config",
+                                                                                    {{"vendor", "yyy"},
+                                                                                     {"deviceType", "focuser"},
+                                                                                     {"connectionType", "serial"},
+                                                                                     {"portPath", by_id}}}},
+                                                                                  {{"Vendor", "xxx"},
+                                                                                   {"DeviceType", "Telescope"},
+                                                                                   {"Config",
+                                                                                    {{"vendor", "xxx"},
+                                                                                     {"deviceType", "telescope"},
+                                                                                     {"connectionType", "serial"},
+                                                                                     {"portPath", by_id}}}}}));
+            EXPECT(port->value("Configured", false));
+            EXPECT((*port)["ConfiguredAs"] ==
+                   nlohmann::json::array({{{"DeviceType", "Focuser"}, {"DeviceNumber", 9491}}}));
+            EXPECT(camera->value("Index", -1) == 0);
+            EXPECT(camera->value("SerialNumber", "") == "1a2b");
+            EXPECT(!camera->value("Configured", true));
+            EXPECT((*camera)["Candidates"] ==
+                   nlohmann::json::array(
+                       {{{"Vendor", "yyy"},
+                         {"DeviceType", "Camera"},
+                         {"Config", {{"vendor", "yyy"}, {"deviceType", "camera"}, {"cameraIndex", 0}}}}}));
+        }
+        EXPECT(own(json["Value"]["Errors"], "Source") ==
+               nlohmann::json::array({{{"Source", "yyy HID lister"}, {"Message", "hid_init failed"}}}));
+
+        // The unversioned alias answers the same; any verb but GET is 405.
+        const auto alias =
+            nlohmann::json::parse(route_request(router, "GET", "/management/attacheddevices").body(), nullptr, false);
+        EXPECT(!alias.is_discarded() && alias["Value"]["Devices"] == json["Value"]["Devices"]);
+        const auto put = route_request(router, "PUT", "/management/v1/attacheddevices", "");
+        EXPECT(put.status_code() == 405);
+        EXPECT(put.get_header("Allow") == "GET");
+        const auto put_json = nlohmann::json::parse(put.body(), nullptr, false);
+        EXPECT(!put_json.is_discarded() && put_json.value("ErrorNumber", 0) == 0x40B);
+
+        // attachedcameras keeps its own shape over the same lister.
+        const auto cameras = nlohmann::json::parse(
+            route_request(router, "GET", "/management/v1/attachedcameras?vendor=yyy").body(), nullptr, false);
+        EXPECT(!cameras.is_discarded() &&
+               cameras["Value"] ==
+                   nlohmann::json::array({{{"Index", 0}, {"Name", "ZWO ASI432MM"}, {"Serial", "1a2b"}}}));
+    }
+
     {
         // case: thermal switch camera bindings refuse a bad serial or an index below Auto
         alpacahttp::Router router;
@@ -9317,6 +10549,45 @@ int main() {
         store(learned);
         EXPECT(listed_entry(router, "Focuser", 9262).dump().find("learned-at-connect") == std::string::npos);
         remove_device(router, "zzz", "focuser", 9262);
+    }
+
+    {
+        // case: a removed vendor's driver cannot store its learned config into another vendor's entry at that number
+        alpacahttp::Router router;
+        alpacahttp::test_catalog::add_schema_and_bind_factory(router.catalog());
+        auto other_schema = alpacahttp::test_catalog::make_schema();
+        other_schema.key.vendor = "yyy";
+        auto other_factory = alpacahttp::test_catalog::make_factory();
+        other_factory.key.vendor = "yyy";
+        router.catalog().add(other_schema);
+        router.catalog().add(other_factory);
+        EXPECT(
+            api_attempt(
+                router,
+                nlohmann::json{
+                    {"vendor", "zzz"}, {"deviceType", "focuser"}, {"deviceNumber", 9263}, {"count", 7}, {"ratio", 3.0}},
+                "Focuser")
+                .ok);
+        const auto store = alpacahttp::test_catalog::last_learned_at_connect;
+        EXPECT(static_cast<bool>(store));
+        const std::string uid = raw_listed_config(router, "Focuser", 9263).value("uniqueId", std::string());
+        remove_device(router, "zzz", "focuser", 9263);
+        // The web UI's edit flow: another vendor configured at the number, sending the old UniqueID (decision 0018).
+        EXPECT(api_attempt(router,
+                           nlohmann::json{{"vendor", "yyy"},
+                                          {"deviceType", "focuser"},
+                                          {"deviceNumber", 9263},
+                                          {"count", 5},
+                                          {"uniqueId", uid}},
+                           "Focuser")
+                   .ok);
+        alpacacore::catalog::DeviceConfig learned;
+        learned.set("host", std::string("learned-at-connect"));
+        store(learned);
+        const auto kept = listed_entry(router, "Focuser", 9263);
+        EXPECT(!kept.is_null() && kept.dump().find("learned-at-connect") == std::string::npos);
+        EXPECT(raw_listed_config(router, "Focuser", 9263).value("vendor", std::string()) == "yyy");
+        remove_device(router, "yyy", "focuser", 9263);
     }
 
     {
@@ -10421,6 +11692,48 @@ int main() {
         }
     }
 
+    // A key indented with a tab (not valid YAML indentation, but a hand edit
+    // can leave one) stays inside its section (issue #2087). The writer read
+    // the tab as column 0: it ended the section there, appended both keys
+    // above that line and left the old allowed_hosts below it as a duplicate.
+    // The writer and the reader must agree, so the file is read back too.
+    {
+        // case: a tab-indented key stays inside its config section
+        char path_template[] = "/tmp/alpacahttp_test_routing_tab_XXXXXX";
+        int fd = ::mkstemp(path_template);
+        EXPECT(fd >= 0);
+        ::close(fd);
+        const std::string config_path = path_template;
+        {
+            std::ofstream out(config_path);
+            out << "http:\n"
+                   "\thost_check_enabled: false  # tabbed\n"
+                   "  allowed_hosts: \"\"\n"
+                   "server:\n"
+                   "  location: \"Old\"\n";
+        }
+        alpacahttp::Router router;
+        router.set_config_path(config_path);
+        EXPECT(route_with_host(router, "PUT", "/management/v1/description", std::nullopt,
+                               R"({"HostCheckEnabled": true, "AllowedHosts": ".lan"})")
+                   .status_code() == 200);
+        std::ifstream in(config_path);
+        std::stringstream buf;
+        buf << in.rdbuf();
+        EXPECT(buf.str() ==
+               "http:\n"
+               "\thost_check_enabled: \"true\"  # tabbed\n"
+               "  allowed_hosts: \".lan\"\n"
+               "server:\n"
+               "  location: \"Old\"\n");
+        alpacahttp::Config reloaded;
+        EXPECT(reloaded.load(config_path));
+        EXPECT(reloaded.host_check_enabled());
+        EXPECT((reloaded.allowed_hosts() == std::vector<std::string>{".lan"}));
+        EXPECT(reloaded.location() == "Old");
+        std::remove(config_path.c_str());
+    }
+
     // A key missing from an existing section is added after the section's last
     // content line, ahead of its trailing blank and comment lines.
     {
@@ -10583,6 +11896,156 @@ int main() {
         EXPECT(off.message == "WeeWX support not enabled. Rebuild with -DALPACACORE_ENABLE_WEEWX=ON");
         EXPECT(off.error_number == 0x400);  // NotImplemented
         EXPECT(listed_entry(router, "ObservingConditions", 9264).is_null());
+    }
+#endif
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+    {
+        // case: configuredevice refuses a remotealpaca upstream that is this server (decision 0023 rule 4)
+        // The router knows the port the server listens on (here 6800) and that it binds every address, so a proxied
+        // device whose upstream is 127.0.0.1:6800 would call itself: refused when configured, and not registered.
+        // Another port of the same host is another server.
+        alpacahttp::Router router(alpacahttp::Router::CatalogExtension{}, 6800);
+        const nlohmann::json loop = {{"vendor", "remotealpaca"},
+                                     {"deviceType", "observingconditions"},
+                                     {"deviceNumber", 9631},
+                                     {"upstreamHost", "127.0.0.1"},
+                                     {"upstreamPort", 6800}};
+        const auto refused = api_attempt(router, loop, "ObservingConditions");
+        EXPECT(!refused.ok);
+        EXPECT(refused.message.find("is this server") != std::string::npos);
+        EXPECT(listed_entry(router, "ObservingConditions", 9631).is_null());
+
+        nlohmann::json other = loop;
+        other["upstreamPort"] = 6801;
+        EXPECT(api_attempt(router, other, "ObservingConditions").ok);
+        remove_device(router, "remotealpaca", "observingconditions", 9631);
+    }
+    {
+        // case: configuredevice refuses a remotealpaca safetymonitor upstream that is this server (#1753)
+        // Decision 0023 rule 4, as for the observing conditions above.
+        alpacahttp::Router router(alpacahttp::Router::CatalogExtension{}, 6800);
+        const nlohmann::json loop = {{"vendor", "remotealpaca"},
+                                     {"deviceType", "safetymonitor"},
+                                     {"deviceNumber", 9633},
+                                     {"upstreamHost", "localhost"},
+                                     {"upstreamPort", 6800}};
+        const auto refused = api_attempt(router, loop, "SafetyMonitor");
+        EXPECT(!refused.ok);
+        EXPECT(refused.message.find("is this server") != std::string::npos);
+        EXPECT(listed_entry(router, "SafetyMonitor", 9633).is_null());
+    }
+    {
+        // case: configuredevice refuses a remotealpaca rotator upstream that is this server (#2708)
+        // Decision 0023 rule 4, as for the other proxied devices above.
+        alpacahttp::Router router(alpacahttp::Router::CatalogExtension{}, 6800);
+        const nlohmann::json loop = {{"vendor", "remotealpaca"},
+                                     {"deviceType", "rotator"},
+                                     {"deviceNumber", 9659},
+                                     {"upstreamHost", "localhost"},
+                                     {"upstreamPort", 6800}};
+        const auto refused = api_attempt(router, loop, "Rotator");
+        EXPECT(!refused.ok);
+        EXPECT(refused.message.find("is this server") != std::string::npos);
+        EXPECT(listed_entry(router, "Rotator", 9659).is_null());
+    }
+    {
+        // case: configuredevice refuses a remotealpaca filterwheel upstream that is this server (#1753)
+        // Decision 0023 rule 4, as for the other proxied devices above.
+        alpacahttp::Router router(alpacahttp::Router::CatalogExtension{}, 6800);
+        const nlohmann::json loop = {{"vendor", "remotealpaca"},
+                                     {"deviceType", "filterwheel"},
+                                     {"deviceNumber", 9641},
+                                     {"upstreamHost", "localhost"},
+                                     {"upstreamPort", 6800}};
+        const auto refused = api_attempt(router, loop, "FilterWheel");
+        EXPECT(!refused.ok);
+        EXPECT(refused.message.find("is this server") != std::string::npos);
+        EXPECT(listed_entry(router, "FilterWheel", 9641).is_null());
+    }
+    {
+        // case: configuredevice refuses a remotealpaca switch upstream that is this server (#1753)
+        // Decision 0023 rule 4, as for the other proxied devices above.
+        alpacahttp::Router router(alpacahttp::Router::CatalogExtension{}, 6800);
+        const nlohmann::json loop = {{"vendor", "remotealpaca"},
+                                     {"deviceType", "switch"},
+                                     {"deviceNumber", 9641},
+                                     {"upstreamHost", "localhost"},
+                                     {"upstreamPort", 6800}};
+        const auto refused = api_attempt(router, loop, "Switch");
+        EXPECT(!refused.ok);
+        EXPECT(refused.message.find("is this server") != std::string::npos);
+        EXPECT(listed_entry(router, "Switch", 9641).is_null());
+    }
+    {
+        // case: configuredevice refuses a remotealpaca telescope upstream that is this server (#2710)
+        // Decision 0023 rule 4, as for the other proxied devices above.
+        alpacahttp::Router router(alpacahttp::Router::CatalogExtension{}, 6800);
+        const nlohmann::json loop = {{"vendor", "remotealpaca"},
+                                     {"deviceType", "telescope"},
+                                     {"deviceNumber", 9661},
+                                     {"upstreamHost", "localhost"},
+                                     {"upstreamPort", 6800}};
+        const auto refused = api_attempt(router, loop, "Telescope");
+        EXPECT(!refused.ok);
+        EXPECT(refused.message.find("is this server") != std::string::npos);
+        EXPECT(listed_entry(router, "Telescope", 9661).is_null());
+    }
+    {
+        // case: configuredevice refuses a remotealpaca focuser upstream that is this server (#1753)
+        // Decision 0023 rule 4, as for the other proxied devices above.
+        alpacahttp::Router router(alpacahttp::Router::CatalogExtension{}, 6800);
+        const nlohmann::json loop = {{"vendor", "remotealpaca"},
+                                     {"deviceType", "focuser"},
+                                     {"deviceNumber", 9635},
+                                     {"upstreamHost", "localhost"},
+                                     {"upstreamPort", 6800}};
+        const auto refused = api_attempt(router, loop, "Focuser");
+        EXPECT(!refused.ok);
+        EXPECT(refused.message.find("is this server") != std::string::npos);
+        EXPECT(listed_entry(router, "Focuser", 9635).is_null());
+    }
+    {
+        // case: configuredevice refuses a remotealpaca camera upstream that is this server (#2703)
+        // Decision 0023 rule 4, as for the other proxied devices above.
+        alpacahttp::Router router(alpacahttp::Router::CatalogExtension{}, 6800);
+        const nlohmann::json loop = {{"vendor", "remotealpaca"},
+                                     {"deviceType", "camera"},
+                                     {"deviceNumber", 9684},
+                                     {"upstreamHost", "localhost"},
+                                     {"upstreamPort", 6800}};
+        const auto refused = api_attempt(router, loop, "Camera");
+        EXPECT(!refused.ok);
+        EXPECT(refused.message.find("is this server") != std::string::npos);
+        EXPECT(listed_entry(router, "Camera", 9684).is_null());
+    }
+    {
+        // case: configuredevice refuses a remotealpaca dome upstream that is this server (#2705)
+        // Decision 0023 rule 4, as for the other proxied devices above.
+        alpacahttp::Router router(alpacahttp::Router::CatalogExtension{}, 6800);
+        const nlohmann::json loop = {{"vendor", "remotealpaca"},
+                                     {"deviceType", "dome"},
+                                     {"deviceNumber", 9671},
+                                     {"upstreamHost", "localhost"},
+                                     {"upstreamPort", 6800}};
+        const auto refused = api_attempt(router, loop, "Dome");
+        EXPECT(!refused.ok);
+        EXPECT(refused.message.find("is this server") != std::string::npos);
+        EXPECT(listed_entry(router, "Dome", 9671).is_null());
+    }
+    {
+        // case: configuredevice refuses a remotealpaca cover calibrator upstream that is this server (#2704)
+        // Decision 0023 rule 4, as for the other proxied devices above.
+        alpacahttp::Router router(alpacahttp::Router::CatalogExtension{}, 6800);
+        const nlohmann::json loop = {{"vendor", "remotealpaca"},
+                                     {"deviceType", "covercalibrator"},
+                                     {"deviceNumber", 9674},
+                                     {"upstreamHost", "localhost"},
+                                     {"upstreamPort", 6800}};
+        const auto refused = api_attempt(router, loop, "CoverCalibrator");
+        EXPECT(!refused.ok);
+        EXPECT(refused.message.find("is this server") != std::string::npos);
+        EXPECT(listed_entry(router, "CoverCalibrator", 9674).is_null());
     }
 #endif
 
@@ -10804,6 +12267,41 @@ int main() {
         expect_allow("GET", "/management/v1/shutdown", "POST, PUT");
         expect_allow("GET", "/management/v1/restart", "POST, PUT");
         expect_allow("DELETE", "/management/v1/synctime", "GET, POST, PUT");
+    }
+    {
+        // case: a wrong verb on a log endpoint answers 405 with Allow, not 200 (#2484)
+        alpacahttp::Router router;
+        const auto expect_allow = [&](const std::string& method, const std::string& path, const std::string& allow) {
+            const auto resp = route_request(router, method, path, "");
+            EXPECT(resp.status_code() == 405);
+            EXPECT(resp.get_header("Allow") == allow);
+            const auto json = nlohmann::json::parse(resp.body(), nullptr, false);
+            EXPECT(!json.is_discarded() && json.value("ErrorNumber", 0) == 0x40B);
+        };
+        // Each probe uses a verb the endpoint does not accept: DELETE is real on both logfiles forms.
+        for (const std::string prefix : {"/management/v1", "/management"}) {
+            expect_allow("DELETE", prefix + "/loglevel", "GET, POST, PUT");
+            expect_allow("PUT", prefix + "/logs", "GET");
+            expect_allow("PUT", prefix + "/logfiles", "GET, DELETE");
+            expect_allow("POST", prefix + "/logfiles/alpaca.log", "GET, DELETE");
+        }
+    }
+    {
+        // case: every AlpacaBridge-only 405 carries InvalidOperation (0x40B) (#2484)
+        alpacahttp::Router router;
+        const auto expect_invalid_operation = [&](const std::string& method, const std::string& path) {
+            const auto resp = route_request(router, method, path, "");
+            EXPECT(resp.status_code() == 405);
+            const auto json = nlohmann::json::parse(resp.body(), nullptr, false);
+            EXPECT(!json.is_discarded() && json.value("ErrorNumber", 0) == 0x40B);
+        };
+        expect_invalid_operation("PUT", "/management/v1/faileddevices");
+        expect_invalid_operation("GET", "/management/v1/configuredevice");
+        expect_invalid_operation("GET", "/management/v1/removedevice");
+        expect_invalid_operation("GET", "/management/v1/updatedevice");
+        expect_invalid_operation("GET", "/management/v1/shutdown");
+        expect_invalid_operation("GET", "/management/v1/restart");
+        expect_invalid_operation("DELETE", "/management/v1/synctime");
     }
     {
         // case: routes outside the Alpaca schema are rejected (#576)
@@ -11171,6 +12669,763 @@ int main() {
         EXPECT(json.is_object());
         EXPECT(json.value("ErrorNumber", 0) == 0x40B);
         EXPECT(json.value("ErrorMessage", "") == "Log archive build already in progress; retry shortly");
+    }
+
+    {
+        // case: configureddevices reports ActiveClients and LastClientRequestAgeMs from the client registry (#1764)
+        const ScopedCwd scratch;
+        auto now = std::chrono::steady_clock::now();
+        alpacahttp::Router router({}, 0, [&now] { return now; });
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto stub = std::make_shared<ConnectStubDriver>(9764);
+        EXPECT(registry.register_device(stub));
+        const std::string base = "/api/v1/covercalibrator/9764";
+        const auto row = [&router] { return listed_entry(router, "CoverCalibrator", 9764); };
+
+        // No client yet: zero active clients and no age.
+        EXPECT(row().value("ActiveClients", -1) == 0);
+        EXPECT(!row().contains("LastClientRequestAgeMs"));
+
+        put_connected(router, base, "1", true);
+        EXPECT(row().value("ActiveClients", -1) == 1);
+        EXPECT(row().value("LastClientRequestAgeMs", -1) == 0);
+
+        // Past 60 s the age is reported, still one active client; reading the
+        // listing is not client activity.
+        now += std::chrono::seconds(61);
+        EXPECT(row().value("LastClientRequestAgeMs", -1) == 61000);
+        EXPECT(row().value("LastClientRequestAgeMs", -1) == 61000);
+        EXPECT(row().value("ActiveClients", -1) == 1);
+
+        // Any request from the client refreshes it; a second client counts too.
+        route_request(router, "GET", base + "/name?ClientID=1");
+        EXPECT(row().value("LastClientRequestAgeMs", -1) == 0);
+        now += std::chrono::seconds(5);
+        put_connected(router, base, "2", true);
+        EXPECT(row().value("ActiveClients", -1) == 2);
+        EXPECT(row().value("LastClientRequestAgeMs", -1) == 0);
+
+        // Past the 10 minute window no slot is active and no age is reported;
+        // the device itself stays connected (the window is unchanged).
+        now += std::chrono::minutes(10) + std::chrono::seconds(1);
+        EXPECT(row().value("ActiveClients", -1) == 0);
+        EXPECT(!row().contains("LastClientRequestAgeMs"));
+        EXPECT(stub->get_connected());
+
+        registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9764);
+    }
+
+    {
+        // case: the web UI's own device requests do not refresh client activity (#1764)
+        const ScopedCwd scratch;
+        auto now = std::chrono::steady_clock::now();
+        alpacahttp::Router router({}, 0, [&now] { return now; });
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto stub = std::make_shared<ConnectStubDriver>(9765);
+        EXPECT(registry.register_device(stub));
+        const std::string base = "/api/v1/covercalibrator/9765";
+        const auto age = [&router] {
+            return listed_entry(router, "CoverCalibrator", 9765).value("LastClientRequestAgeMs", -1);
+        };
+        // A ClientID-less client and the browser share the peer address, so
+        // they share the anonymous slot: only the header tells them apart.
+        const std::string peer = "192.168.1.50";
+        put_connected(router, base, "", true, peer);
+        now += std::chrono::seconds(61);
+
+        const auto from_web_ui = [&] {
+            alpacahttp::Request request;
+            request.set_remote_address(peer);
+            EXPECT(request.parse("GET " + base +
+                                 "/name HTTP/1.1\r\nHost: localhost\r\nX-AlpacaBridge-Client: web-ui\r\n\r\n"));
+            return router.route(request, 1);
+        };
+        EXPECT(from_web_ui().status_code() == 200);
+        EXPECT(age() == 61000);
+
+        route_request(router, "GET", base + "/name", "", peer);
+        EXPECT(age() == 0);
+
+        put_connected(router, base, "", false, peer);
+        registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9765);
+    }
+
+    {
+        // case: an over-long Command, Action or Parameters is InvalidValue before the driver (#2292)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto stub = std::make_shared<CommandRecordingStubDriver>(9292);
+        EXPECT(registry.register_device(stub));
+        alpacahttp::Router router;
+        const std::string base = "/api/v1/covercalibrator/9292";
+        const auto error_of = [](const alpacahttp::Response& response) {
+            EXPECT(response.status_code() == 200);
+            const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+            EXPECT(!json.is_discarded());
+            return std::make_pair(json.value("ErrorNumber", -1), json.value("ErrorMessage", std::string()));
+        };
+        for (const char* method : {"commandblind", "commandbool", "commandstring"}) {
+            const int before = stub->calls;
+            const auto [code, message] =
+                error_of(route_request(router, "PUT", base + "/" + method, "Command=" + std::string(1025, 'c')));
+            EXPECT(code == 0x401);
+            EXPECT(message == "Command is 1025 bytes; the limit is 1024");
+            EXPECT(stub->calls == before);
+            EXPECT(error_of(route_request(router, "PUT", base + "/" + method, "Command=" + std::string(1024, 'c')))
+                       .first == 0);
+            EXPECT(stub->calls == before + 1);
+        }
+        const int before = stub->calls;
+        const auto [name_code, name_message] =
+            error_of(route_request(router, "PUT", base + "/action", "Action=" + std::string(257, 'a')));
+        EXPECT(name_code == 0x401);
+        EXPECT(name_message == "Action is 257 bytes; the limit is 256");
+        const auto [params_code, params_message] =
+            error_of(route_request(router, "PUT", base + "/action", "Action=x&Parameters=" + std::string(8193, 'p')));
+        EXPECT(params_code == 0x401);
+        EXPECT(params_message == "Parameters is 8193 bytes; the limit is 8192");
+        EXPECT(stub->calls == before);
+        EXPECT(error_of(route_request(router, "PUT", base + "/action",
+                                      "Action=" + std::string(256, 'a') + "&Parameters=" + std::string(8192, 'p')))
+                   .first == 0);
+        EXPECT(stub->calls == before + 1);
+        registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9292);
+    }
+
+    {
+        // case: an over-long switch name or filter name is InvalidValue before the driver (#2292)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(std::make_shared<route_table_stubs::SwitchStub>(9294)));
+        EXPECT(registry.register_device(std::make_shared<route_table_stubs::FilterWheelStub>(9294)));
+        alpacahttp::Router router;
+        const auto error_of = [&router](const std::string& path, const std::string& body) {
+            const auto response = route_request(router, "PUT", path, body);
+            EXPECT(response.status_code() == 200);
+            const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+            EXPECT(!json.is_discarded());
+            return std::make_pair(json.value("ErrorNumber", -1), json.value("ErrorMessage", std::string()));
+        };
+        const std::string switch_path = "/api/v1/switch/9294/setswitchname";
+        const auto [switch_code, switch_message] = error_of(switch_path, "Id=0&Name=" + std::string(257, 'n'));
+        EXPECT(switch_code == 0x401);
+        EXPECT(switch_message == "Name is 257 bytes; the limit is 256");
+        EXPECT(error_of(switch_path, "Id=0&Name=" + std::string(256, 'n')).first == 0);
+        const std::string names_path = "/api/v1/filterwheel/9294/names";
+        const auto [names_code, names_message] =
+            error_of(names_path, nlohmann::json{{"Names", {"L", std::string(257, 'f')}}}.dump());
+        EXPECT(names_code == 0x401);
+        EXPECT(names_message == "A filter name is 257 bytes; the limit is 256");
+        EXPECT(error_of(names_path, nlohmann::json{{"Names", {"L", std::string(256, 'f')}}}.dump()).first == 0);
+        registry.unregister_device(alpacacore::DeviceType::Switch, 9294);
+        registry.unregister_device(alpacacore::DeviceType::FilterWheel, 9294);
+    }
+
+    {
+        // case: a Location or ProfileName over 256 bytes is refused with 400 and not applied (#2292)
+        const ScopedCwd scratch;
+        alpacahttp::Router router;
+        const std::string path = "/management/v1/description";
+        const auto described = [&] {
+            const auto json = nlohmann::json::parse(route_request(router, "GET", path).body(), nullptr, false);
+            EXPECT(!json.is_discarded());
+            return json.value("Value", nlohmann::json::object());
+        };
+        for (const char* field : {"Location", "ProfileName"}) {
+            const nlohmann::json before = described();
+            const auto response =
+                route_request(router, "PUT", path, nlohmann::json{{field, std::string(257, 'l')}}.dump());
+            EXPECT(response.status_code() == 400);
+            const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+            EXPECT(!json.is_discarded() && json.value("ErrorNumber", 0) == 0x401);
+            EXPECT(json.value("ErrorMessage", std::string()) == std::string(field) + " is 257 bytes; the limit is 256");
+            EXPECT(described() == before);
+            const std::string at_limit(256, 'l');
+            EXPECT(route_request(router, "PUT", path, nlohmann::json{{field, at_limit}}.dump()).status_code() == 200);
+            EXPECT(described().value(field, std::string()) == at_limit);
+        }
+    }
+
+    {
+        // case: a device holds at most 256 client registrations and refuses a new client past them (#2292)
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto stub = std::make_shared<ConnectStubDriver>(9293);
+        EXPECT(registry.register_device(stub));
+        auto now = std::chrono::steady_clock::now();
+        alpacahttp::Router router({}, 0, [&now] { return now; });
+        const std::string base = "/api/v1/covercalibrator/9293";
+        for (int id = 1; id <= 256; ++id) {
+            put_connected(router, base, std::to_string(id), true);
+        }
+        const auto refused = route_request(router, "PUT", base + "/connected", "Connected=true&ClientID=257");
+        const auto json = nlohmann::json::parse(refused.body(), nullptr, false);
+        EXPECT(!json.is_discarded() && json.value("ErrorNumber", 0) == 0x40B);
+        EXPECT(!get_connected_value(router, base, "257"));
+        // The Platform 7 connect registers the same way and is refused the same way.
+        const auto refused_connect = route_request(router, "PUT", base + "/connect", "ClientID=257");
+        const auto connect_json = nlohmann::json::parse(refused_connect.body(), nullptr, false);
+        EXPECT(!connect_json.is_discarded() && connect_json.value("ErrorNumber", 0) == 0x40B);
+        EXPECT(!get_connected_value(router, base, "257"));
+        // The refusal leaves the driver as the 256 clients left it.
+        EXPECT(stub->get_connected());
+        put_connected(router, base, "1", true);  // a registered client still refreshes
+        put_connected(router, base, "1", false);
+        put_connected(router, base, "257", true);  // a slot left, so the newcomer gets it
+        EXPECT(get_connected_value(router, base, "257"));
+        // Registrations past the stale window no longer count.
+        now += std::chrono::minutes(11);
+        put_connected(router, base, "258", true);
+        EXPECT(get_connected_value(router, base, "258"));
+        put_connected(router, base, "258", false);
+        EXPECT(!stub->get_connected());
+        registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9293);
+    }
+
+    {
+        // case: configuredevice keeps at most 128 entries and a removal frees a place (#2292)
+        const ScopedCwd scratch;
+        alpacahttp::Router router;
+        alpacahttp::test_catalog::add_schema_and_factory(router.catalog());
+        const auto configure = [&](int number) {
+            const nlohmann::json body = {{"vendor", "zzz"}, {"deviceType", "focuser"}, {"deviceNumber", number}};
+            const auto response = route_request(router, "POST", "/management/v1/configuredevice", body.dump());
+            const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+            EXPECT(!json.is_discarded());
+            return std::make_pair(json.value("ErrorNumber", -1), json.value("ErrorMessage", std::string()));
+        };
+        for (int number = 12000; number < 12128; ++number) {
+            EXPECT(configure(number).first == 0);
+        }
+        const auto [code, message] = configure(12128);
+        EXPECT(code == 0x40B);
+        EXPECT(message ==
+               "The server holds 128 configured devices, the most it keeps; remove one before adding another");
+        EXPECT(listed_entry(router, "Focuser", 12128).is_null());
+        remove_device(router, "zzz", "focuser", 12000);
+        EXPECT(configure(12128).first == 0);
+        for (int number = 12001; number <= 12128; ++number) {
+            remove_device(router, "zzz", "focuser", number);
+        }
+    }
+
+    {
+        // case: a cross-origin device PUT that reaches a driver gets 403 and never calls it (decision 0007 rule 2)
+        // The guard used to sit only on the wrong-verb path (and on UTCDate and
+        // Site*), so a cross-origin PUT reached the driver and only the missing
+        // CORS preflight answer stood in the way. Same-origin and no-Origin PUTs
+        // (NINA, ConformU, Ara) still reach the driver.
+        struct CountingTelescope : route_table_stubs::TelescopeStub {
+            using TelescopeStub::TelescopeStub;
+            int calls = 0;
+            void slew_to_coordinates_async(double, double) override { ++calls; }
+        };
+        struct CountingCamera : route_table_stubs::CameraStub {
+            using CameraStub::CameraStub;
+            int calls = 0;
+            void start_exposure(double, bool) override { ++calls; }
+        };
+        struct CountingFocuser : route_table_stubs::FocuserStub {
+            using FocuserStub::FocuserStub;
+            int calls = 0;
+            void move(int) override { ++calls; }
+        };
+        struct CountingSwitch : route_table_stubs::SwitchStub {
+            using SwitchStub::SwitchStub;
+            int calls = 0;
+            void set_switch(int, bool) override { ++calls; }
+        };
+        auto telescope = std::make_shared<CountingTelescope>(9871);
+        auto camera = std::make_shared<CountingCamera>(9872);
+        auto focuser = std::make_shared<CountingFocuser>(9873);
+        auto sw = std::make_shared<CountingSwitch>(9874);
+        auto connect = std::make_shared<ConnectStubDriver>(9875);
+        auto command = std::make_shared<CommandRecordingStubDriver>(9876);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        for (const std::shared_ptr<alpacacore::AlpacaDriver>& device :
+             std::initializer_list<std::shared_ptr<alpacacore::AlpacaDriver>>{telescope, camera, focuser, sw, connect,
+                                                                              command}) {
+            EXPECT(registry.register_device(device));
+        }
+        alpacahttp::Router router;
+        const auto send = [&](const std::string& path, const std::string& body, const std::string& origin) {
+            std::ostringstream raw;
+            raw << "PUT " << path << " HTTP/1.1\r\nHost: localhost\r\n";
+            if (!origin.empty()) {
+                raw << "Origin: " << origin << "\r\n";
+            }
+            raw << "Content-Type: application/x-www-form-urlencoded\r\n"
+                << "Content-Length: " << body.size() << "\r\n\r\n"
+                << body;
+            alpacahttp::Request request;
+            EXPECT(request.parse(raw.str()));
+            return router.route(request, 1);
+        };
+        struct Case {
+            std::string path;
+            std::string body;
+            std::string second_body;  // the no-Origin request; differs only for Connected
+            std::function<int()> calls;
+        };
+        const Case cases[] = {
+            {"/api/v1/telescope/9871/slewtocoordinatesasync", "RightAscension=1&Declination=2&ClientID=1", "",
+             [&] { return telescope->calls; }},
+            {"/api/v1/camera/9872/startexposure", "Duration=1&Light=true&ClientID=1", "",
+             [&] { return camera->calls; }},
+            {"/api/v1/focuser/9873/move", "Position=100&ClientID=1", "", [&] { return focuser->calls; }},
+            {"/api/v1/switch/9874/setswitch", "Id=0&State=true&ClientID=1", "", [&] { return sw->calls; }},
+            {"/api/v1/covercalibrator/9875/connected", "Connected=true&ClientID=1", "Connected=false&ClientID=1",
+             [&] { return connect->connect_count + connect->disconnect_count; }},
+            {"/api/v1/covercalibrator/9876/action", "Action=x&Parameters=y&ClientID=1", "",
+             [&] { return command->calls; }},
+        };
+        for (const auto& c : cases) {
+            const auto blocked = send(c.path, c.body + "&ClientTransactionID=55", "http://evil.example");
+            EXPECT(blocked.status_code() == 403);
+            const auto json = nlohmann::json::parse(blocked.body(), nullptr, false);
+            EXPECT(!json.is_discarded());
+            EXPECT(json.value("ClientTransactionID", 0U) == 55U);
+            EXPECT(json.value("ErrorMessage", "") == "Cross-origin device method requests are not allowed");
+            EXPECT(c.calls() == 0);
+
+            EXPECT(send(c.path, c.body, "http://localhost").status_code() == 200);
+            EXPECT(c.calls() == 1);
+            EXPECT(send(c.path, c.second_body.empty() ? c.body : c.second_body, "").status_code() == 200);
+            EXPECT(c.calls() == 2);
+        }
+        registry.unregister_device(alpacacore::DeviceType::Telescope, 9871);
+        registry.unregister_device(alpacacore::DeviceType::Camera, 9872);
+        registry.unregister_device(alpacacore::DeviceType::Focuser, 9873);
+        registry.unregister_device(alpacacore::DeviceType::Switch, 9874);
+        registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9875);
+        registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9876);
+    }
+
+    {
+        // case: every Telescope setter and parameterised command hands the parsed value to the driver (#2897)
+        struct RecordingTelescope : route_table_stubs::TelescopeStub {
+            using TelescopeStub::TelescopeStub;
+            std::vector<std::string> calls;
+            void note(const std::string& what, const nlohmann::json& args) { calls.push_back(what + args.dump()); }
+            void set_does_refraction(bool v) override { note("does_refraction", {v}); }
+            void set_slew_settle_time(int v) override { note("slew_settle_time", {v}); }
+            void set_tracking(bool v) override { note("tracking", {v}); }
+            void set_declination_rate(double v) override { note("declination_rate", {v}); }
+            void set_right_ascension_rate(double v) override { note("right_ascension_rate", {v}); }
+            void set_tracking_rate(int v) override { note("tracking_rate", {v}); }
+            void set_target_declination(double v) override { note("target_declination", {v}); }
+            void set_target_right_ascension(double v) override { note("target_right_ascension", {v}); }
+            void set_side_of_pier(int v) override { note("side_of_pier", {v}); }
+            void set_site_elevation(double v) override { note("site_elevation", {v}); }
+            void set_site_latitude(double v) override { note("site_latitude", {v}); }
+            void set_site_longitude(double v) override { note("site_longitude", {v}); }
+            void sync_to_alt_az(double alt, double az) override { note("sync_to_alt_az", {alt, az}); }
+            void sync_to_coordinates(double ra, double dec) override { note("sync_to_coordinates", {ra, dec}); }
+            void pulse_guide(int direction, int duration) override { note("pulse_guide", {direction, duration}); }
+        };
+        constexpr int kNum = 9921;
+        auto telescope = std::make_shared<RecordingTelescope>(kNum);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(telescope));
+        alpacahttp::Router router;
+        const std::string base = "/api/v1/telescope/" + std::to_string(kNum) + "/";
+        const std::pair<const char*, const char*> puts[] = {
+            {"doesrefraction", "DoesRefraction=true"},
+            {"slewsettletime", "SlewSettleTime=3"},
+            {"tracking", "Tracking=true"},
+            {"declinationrate", "DeclinationRate=0.5"},
+            {"rightascensionrate", "RightAscensionRate=-0.25"},
+            {"trackingrate", "TrackingRate=2"},
+            {"targetdeclination", "TargetDeclination=45.5"},
+            {"targetrightascension", "TargetRightAscension=12.25"},
+            {"sideofpier", "SideOfPier=1"},
+            {"siteelevation", "SiteElevation=250.5"},
+            {"sitelatitude", "SiteLatitude=51.5"},
+            {"sitelongitude", "SiteLongitude=-0.25"},
+            {"synctoaltaz", "Altitude=30.5&Azimuth=120.25"},
+            {"synctocoordinates", "RightAscension=6.5&Declination=-20.25"},
+            {"pulseguide", "Direction=2&Duration=150"},
+        };
+        for (const auto& [method, body] : puts) {
+            const auto value = routed_value(router, "PUT", base + method, body);
+            if (!value.is_null()) std::cerr << "  PUT " << method << ": " << value.dump() << "\n";
+            EXPECT(value.is_null());
+        }
+        const std::vector<std::string> expected = {
+            "does_refraction[true]",
+            "slew_settle_time[3]",
+            "tracking[true]",
+            "declination_rate[0.5]",
+            "right_ascension_rate[-0.25]",
+            "tracking_rate[2]",
+            "target_declination[45.5]",
+            "target_right_ascension[12.25]",
+            "side_of_pier[1]",
+            "site_elevation[250.5]",
+            "site_latitude[51.5]",
+            "site_longitude[-0.25]",
+            "sync_to_alt_az[30.5,120.25]",
+            "sync_to_coordinates[6.5,-20.25]",
+            "pulse_guide[2,150]",
+        };
+        for (const auto& call : telescope->calls) std::cerr << "  driver saw " << call << "\n";
+        EXPECT(telescope->calls == expected);
+        registry.unregister_device(alpacacore::DeviceType::Telescope, kNum);
+    }
+
+    {
+        // case: Telescope TrackingRates lists the driver's rates and DestinationSideOfPier needs RA and Dec (#2897)
+        struct ListingTelescope : route_table_stubs::TelescopeStub {
+            using TelescopeStub::TelescopeStub;
+            mutable std::vector<std::pair<double, double>> asked;
+            std::vector<int> get_tracking_rates() const override { return {0, 2, 3}; }
+            int get_destination_side_of_pier(double ra, double dec) const override {
+                asked.emplace_back(ra, dec);
+                return ra > dec ? 1 : 0;
+            }
+        };
+        constexpr int kNum = 9922;
+        auto telescope = std::make_shared<ListingTelescope>(kNum);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(telescope));
+        alpacahttp::Router router;
+        const std::string base = "/api/v1/telescope/" + std::to_string(kNum) + "/";
+        EXPECT(routed_value(router, "GET", base + "trackingrates") == nlohmann::json::array({0, 2, 3}));
+        EXPECT(routed_value(router, "GET", base + "destinationsideofpier?RightAscension=21.5&Declination=20") ==
+               nlohmann::json(1));
+        EXPECT((telescope->asked == std::vector<std::pair<double, double>>{{21.5, 20.0}}));
+        // Missing Declination is a request the server cannot interpret: 400 text, no driver call.
+        const auto missing = route_request(router, "GET", base + "destinationsideofpier?RightAscension=13.5");
+        EXPECT(missing.status_code() == 400);
+        EXPECT(missing.body() == "Missing parameter: Declination");
+        EXPECT(telescope->asked.size() == 1);
+        registry.unregister_device(alpacacore::DeviceType::Telescope, kNum);
+    }
+
+    {
+        // case: PUT UTCDate keeps three fraction digits, pads a short fraction and refuses a non-numeric one (#2897)
+        constexpr int kNum = 9923;
+        auto scope = std::make_shared<TelescopeClockStubDriver>(kNum);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(scope));
+        alpacahttp::Router router;
+        // A disciplined host is never stepped, so only the driver sees the value.
+        router.set_host_clock_hooks([] { return true; },
+                                    [](std::chrono::system_clock::time_point, std::string&) { return false; });
+        const std::string path = "/api/v1/telescope/" + std::to_string(kNum) + "/utcdate";
+        using namespace std::chrono;
+        const auto second = sys_days{year{2026} / 1 / 2} + hours{3} + minutes{4} + seconds{5};
+        EXPECT(routed_value(router, "PUT", path, R"({"UTCDate":"2026-01-02T03:04:05.12345Z"})").is_null());
+        EXPECT(scope->get_utc_date() == second + milliseconds{123});
+        EXPECT(routed_value(router, "PUT", path, R"({"UTCDate":"2026-01-02T03:04:05.5Z"})").is_null());
+        EXPECT(scope->get_utc_date() == second + milliseconds{500});
+        const auto garbled = route_request(router, "PUT", path, R"({"UTCDate":"2026-01-02T03:04:05.x9Z"})");
+        EXPECT(garbled.status_code() == 400);
+        EXPECT(garbled.body() == "Invalid UTC date format: 2026-01-02T03:04:05.x9Z");
+        EXPECT(scope->utc_writes == 2);
+        registry.unregister_device(alpacacore::DeviceType::Telescope, kNum);
+    }
+
+    {
+        // case: PUT UTCDate one second before the epoch reaches the driver (#2897)
+        // timegm() answers -1 for 1969-12-31T23:59:59, a valid instant. The route took
+        // that for a failed conversion and answered 400, so the driver never saw it.
+        constexpr int kNum = 9933;
+        auto scope = std::make_shared<TelescopeClockStubDriver>(kNum);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(scope));
+        alpacahttp::Router router;
+        router.set_host_clock_hooks([] { return true; },
+                                    [](std::chrono::system_clock::time_point, std::string&) { return false; });
+        const std::string path = "/api/v1/telescope/" + std::to_string(kNum) + "/utcdate";
+        const auto value = routed_value(router, "PUT", path, R"({"UTCDate":"1969-12-31T23:59:59Z"})");
+        if (!value.is_null()) std::cerr << "  PUT utcdate 1969-12-31T23:59:59Z: " << value.dump() << "\n";
+        EXPECT(value.is_null());
+        EXPECT(scope->utc_writes == 1);
+        EXPECT(scope->get_utc_date() == std::chrono::system_clock::from_time_t(-1));
+        registry.unregister_device(alpacacore::DeviceType::Telescope, kNum);
+    }
+
+    {
+        // case: every Camera setter hands the parsed value to the driver (#2897)
+        struct RecordingCamera : route_table_stubs::CameraStub {
+            using CameraStub::CameraStub;
+            std::vector<std::string> calls;
+            void note(const std::string& what, const nlohmann::json& args) { calls.push_back(what + args.dump()); }
+            void set_bin_x(int v) override { note("bin_x", {v}); }
+            void set_bin_y(int v) override { note("bin_y", {v}); }
+            void set_fast_readout(bool v) override { note("fast_readout", {v}); }
+            void set_cooler_on(bool v) override { note("cooler_on", {v}); }
+            void set_set_ccd_temperature(double v) override { note("set_ccd_temperature", {v}); }
+            void set_num_x(int v) override { note("num_x", {v}); }
+            void set_num_y(int v) override { note("num_y", {v}); }
+            void set_offset(int v) override { note("offset", {v}); }
+            void set_readout_mode(int v) override { note("readout_mode", {v}); }
+            void set_start_x(int v) override { note("start_x", {v}); }
+            void set_start_y(int v) override { note("start_y", {v}); }
+            void set_sub_exposure_duration(double v) override { note("sub_exposure_duration", {v}); }
+            void pulse_guide(int direction, int duration) override { note("pulse_guide", {direction, duration}); }
+        };
+        constexpr int kNum = 9924;
+        auto camera = std::make_shared<RecordingCamera>(kNum);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(camera));
+        alpacahttp::Router router;
+        const std::string base = "/api/v1/camera/" + std::to_string(kNum) + "/";
+        const std::pair<const char*, const char*> puts[] = {
+            {"binx", "BinX=2"},
+            {"biny", "BinY=3"},
+            {"fastreadout", "FastReadout=true"},
+            {"cooleron", "CoolerOn=true"},
+            {"setccdtemperature", "SetCCDTemperature=-10.5"},
+            {"numx", "NumX=640"},
+            {"numy", "NumY=480"},
+            {"offset", "Offset=12"},
+            {"readoutmode", "ReadoutMode=1"},
+            {"startx", "StartX=16"},
+            {"starty", "StartY=8"},
+            {"subexposureduration", "SubExposureDuration=0.25"},
+            {"pulseguide", "Direction=3&Duration=200"},
+        };
+        for (const auto& [method, body] : puts) {
+            const auto value = routed_value(router, "PUT", base + method, body);
+            if (!value.is_null()) std::cerr << "  PUT " << method << ": " << value.dump() << "\n";
+            EXPECT(value.is_null());
+        }
+        const std::vector<std::string> expected = {
+            "bin_x[2]",
+            "bin_y[3]",
+            "fast_readout[true]",
+            "cooler_on[true]",
+            "set_ccd_temperature[-10.5]",
+            "num_x[640]",
+            "num_y[480]",
+            "offset[12]",
+            "readout_mode[1]",
+            "start_x[16]",
+            "start_y[8]",
+            "sub_exposure_duration[0.25]",
+            "pulse_guide[3,200]",
+        };
+        for (const auto& call : camera->calls) std::cerr << "  driver saw " << call << "\n";
+        EXPECT(camera->calls == expected);
+        registry.unregister_device(alpacacore::DeviceType::Camera, kNum);
+    }
+
+    {
+        // case: Camera Gains, Offsets and ReadoutModes list the driver's names and PercentCompleted is whole (#2897)
+        struct ListingCamera : route_table_stubs::CameraStub {
+            using CameraStub::CameraStub;
+            std::vector<std::string> get_gains() const override { return {"Low", "High"}; }
+            std::vector<std::string> get_offsets() const override { return {"Zero", "Ten"}; }
+            std::vector<std::string> get_readout_modes() const override { return {"Normal", "Fast"}; }
+            alpacacore::CameraState get_camera_state() const override { return alpacacore::CameraState::Exposing; }
+            double get_percent_completed() const override { return 42.9; }
+        };
+        constexpr int kNum = 9925;
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(std::make_shared<ListingCamera>(kNum)));
+        alpacahttp::Router router;
+        const std::string base = "/api/v1/camera/" + std::to_string(kNum) + "/";
+        EXPECT(routed_value(router, "GET", base + "gains") == nlohmann::json::array({"Low", "High"}));
+        EXPECT(routed_value(router, "GET", base + "offsets") == nlohmann::json::array({"Zero", "Ten"}));
+        EXPECT(routed_value(router, "GET", base + "readoutmodes") == nlohmann::json::array({"Normal", "Fast"}));
+        const auto percent = routed_value(router, "GET", base + "percentcompleted");
+        EXPECT(percent.is_number_integer() && percent == 42);
+        registry.unregister_device(alpacacore::DeviceType::Camera, kNum);
+    }
+
+    {
+        // case: every Switch Id getter answers for the Id asked and SetAsync and SetAsyncValue reach the driver (#2897)
+        struct RecordingSwitch : route_table_stubs::SwitchStub {
+            using SwitchStub::SwitchStub;
+            std::vector<std::string> calls;
+            bool get_can_write(int id) const override { return id == 1; }
+            bool get_switch(int id) const override { return id == 2; }
+            double get_switch_value(int id) const override { return id * 1.5; }
+            std::string get_switch_name(int id) const override { return "Switch " + std::to_string(id); }
+            std::string get_switch_description(int id) const override { return "Port " + std::to_string(id); }
+            double get_min_switch_value(int id) const override { return -id; }
+            double get_max_switch_value(int id) const override { return id * 10.0; }
+            bool get_state_change_complete(int id) const override { return id == 3; }
+            double get_switch_step(int id) const override { return id * 0.5; }
+            void set_async(int id, bool state) override {
+                calls.push_back("set_async" + nlohmann::json{id, state}.dump());
+            }
+            void set_async_value(int id, double value) override {
+                calls.push_back("set_async_value" + nlohmann::json{id, value}.dump());
+            }
+        };
+        constexpr int kNum = 9926;
+        auto sw = std::make_shared<RecordingSwitch>(kNum);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(sw));
+        alpacahttp::Router router;
+        const std::string base = "/api/v1/switch/" + std::to_string(kNum) + "/";
+        EXPECT(routed_value(router, "GET", base + "canwrite?Id=1") == true);
+        EXPECT(routed_value(router, "GET", base + "getswitch?Id=2") == true);
+        EXPECT(routed_value(router, "GET", base + "getswitchvalue?Id=3") == 4.5);
+        EXPECT(routed_value(router, "GET", base + "getswitchname?Id=8") == "Switch 8");
+        EXPECT(routed_value(router, "GET", base + "getswitchdescription?Id=4") == "Port 4");
+        EXPECT(routed_value(router, "GET", base + "minswitchvalue?Id=5") == -5.0);
+        EXPECT(routed_value(router, "GET", base + "maxswitchvalue?Id=6") == 60.0);
+        EXPECT(routed_value(router, "GET", base + "statechangecomplete?Id=3") == true);
+        EXPECT(routed_value(router, "GET", base + "switchstep?Id=7") == 3.5);
+        EXPECT(routed_value(router, "PUT", base + "setasync", "Id=1&State=true").is_null());
+        EXPECT(routed_value(router, "PUT", base + "setasyncvalue", "Id=2&Value=7.5").is_null());
+        EXPECT((sw->calls == std::vector<std::string>{"set_async[1,true]", "set_async_value[2,7.5]"}));
+        registry.unregister_device(alpacacore::DeviceType::Switch, kNum);
+    }
+
+    {
+        // case: every Rotator setter and move hands the parsed position to the driver (#2897)
+        struct RecordingRotator : route_table_stubs::RotatorStub {
+            using RotatorStub::RotatorStub;
+            std::vector<std::string> calls;
+            void note(const std::string& what, const nlohmann::json& args) { calls.push_back(what + args.dump()); }
+            void set_reverse(bool v) override { note("reverse", {v}); }
+            void move(double v) override { note("move", {v}); }
+            void move_absolute(double v) override { note("move_absolute", {v}); }
+            void move_mechanical(double v) override { note("move_mechanical", {v}); }
+            void sync(double v) override { note("sync", {v}); }
+            void set_target_position(double v) override { note("target_position", {v}); }
+        };
+        constexpr int kNum = 9927;
+        auto rotator = std::make_shared<RecordingRotator>(kNum);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(rotator));
+        alpacahttp::Router router;
+        const std::string base = "/api/v1/rotator/" + std::to_string(kNum) + "/";
+        const std::pair<const char*, const char*> puts[] = {
+            {"reverse", "Reverse=true"},        {"move", "Position=10.5"},
+            {"moveabsolute", "Position=90.25"}, {"movemechanical", "Position=180.5"},
+            {"sync", "Position=45.75"},         {"targetposition", "TargetPosition=270.5"},
+        };
+        for (const auto& [method, body] : puts) {
+            EXPECT(routed_value(router, "PUT", base + method, body).is_null());
+        }
+        EXPECT((rotator->calls == std::vector<std::string>{"reverse[true]", "move[10.5]", "move_absolute[90.25]",
+                                                           "move_mechanical[180.5]", "sync[45.75]",
+                                                           "target_position[270.5]"}));
+        registry.unregister_device(alpacacore::DeviceType::Rotator, kNum);
+    }
+
+    {
+        // case: every Dome setter and slew hands the parsed value to the driver (#2897)
+        struct RecordingDome : route_table_stubs::DomeStub {
+            using DomeStub::DomeStub;
+            std::vector<std::string> calls;
+            void note(const std::string& what, const nlohmann::json& args) { calls.push_back(what + args.dump()); }
+            void set_slaved(bool v) override { note("slaved", {v}); }
+            void slew_to_azimuth(double v) override { note("slew_to_azimuth", {v}); }
+            void slew_to_altitude(double v) override { note("slew_to_altitude", {v}); }
+            void sync_to_azimuth(double v) override { note("sync_to_azimuth", {v}); }
+        };
+        constexpr int kNum = 9928;
+        auto dome = std::make_shared<RecordingDome>(kNum);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(dome));
+        alpacahttp::Router router;
+        const std::string base = "/api/v1/dome/" + std::to_string(kNum) + "/";
+        EXPECT(routed_value(router, "PUT", base + "slaved", "Slaved=true").is_null());
+        EXPECT(routed_value(router, "PUT", base + "slewtoazimuth", "Azimuth=123.5").is_null());
+        EXPECT(routed_value(router, "PUT", base + "slewtoaltitude", "Altitude=45.25").is_null());
+        EXPECT(routed_value(router, "PUT", base + "synctoazimuth", "Azimuth=200.75").is_null());
+        EXPECT((dome->calls == std::vector<std::string>{"slaved[true]", "slew_to_azimuth[123.5]",
+                                                        "slew_to_altitude[45.25]", "sync_to_azimuth[200.75]"}));
+        registry.unregister_device(alpacacore::DeviceType::Dome, kNum);
+    }
+
+    {
+        // case: Focuser TempComp PUT hands the parsed value to the driver (#2897)
+        struct RecordingFocuser : route_table_stubs::FocuserStub {
+            using FocuserStub::FocuserStub;
+            std::vector<bool> temp_comp;
+            void set_temp_comp(bool v) override { temp_comp.push_back(v); }
+        };
+        constexpr int kNum = 9929;
+        auto focuser = std::make_shared<RecordingFocuser>(kNum);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(focuser));
+        alpacahttp::Router router;
+        const std::string path = "/api/v1/focuser/" + std::to_string(kNum) + "/tempcomp";
+        EXPECT(routed_value(router, "PUT", path, "TempComp=true").is_null());
+        EXPECT(routed_value(router, "PUT", path, "TempComp=false").is_null());
+        EXPECT((focuser->temp_comp == std::vector<bool>{true, false}));
+        registry.unregister_device(alpacacore::DeviceType::Focuser, kNum);
+    }
+
+    {
+        // case: ObservingConditions reads the sensor name from the query, a JSON body or a form body (#2897)
+        struct NamingConditions : route_table_stubs::ObservingConditionsStub {
+            using ObservingConditionsStub::ObservingConditionsStub;
+            mutable std::vector<std::string> asked;
+            double get_time_since_last_update(std::string_view name) const override {
+                asked.emplace_back(name);
+                return 2.5;
+            }
+            std::string get_sensor_description(std::string_view name) const override {
+                asked.emplace_back(name);
+                return "sensor " + std::string(name);
+            }
+        };
+        constexpr int kNum = 9930;
+        auto conditions = std::make_shared<NamingConditions>(kNum);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(conditions));
+        alpacahttp::Router router;
+        const std::string base = "/api/v1/observingconditions/" + std::to_string(kNum) + "/";
+        EXPECT(routed_value(router, "GET", base + "timesincelastupdate?PropertyName=Humidity") == 2.5);
+        EXPECT(routed_value(router, "GET", base + "sensordescription?SensorName=Pressure") == "sensor Pressure");
+        EXPECT(routed_value(router, "GET", base + "sensordescription", R"({"PropertyName":"Temperature"})") ==
+               "sensor Temperature");
+        EXPECT(routed_value(router, "GET", base + "sensordescription", R"({"SensorName":"WindSpeed"})") ==
+               "sensor WindSpeed");
+        EXPECT(routed_value(router, "GET", base + "sensordescription", "PropertyName=SkyQuality") ==
+               "sensor SkyQuality");
+        EXPECT(routed_value(router, "GET", base + "sensordescription", "SensorName=RainRate") == "sensor RainRate");
+        // A JSON name that is not a string is a request the server cannot interpret.
+        for (const char* body : {R"({"PropertyName":5})", R"({"SensorName":true})"}) {
+            const auto refused = route_request(router, "GET", base + "sensordescription", body);
+            EXPECT(refused.status_code() == 400);
+            EXPECT(refused.body().rfind("Invalid JSON value for parameter: ", 0) == 0);
+        }
+        EXPECT((conditions->asked == std::vector<std::string>{"Humidity", "Pressure", "Temperature", "WindSpeed",
+                                                              "SkyQuality", "RainRate"}));
+        registry.unregister_device(alpacacore::DeviceType::ObservingConditions, kNum);
+    }
+
+    {
+        // case: ObservingConditions AveragePeriod PUT hands the parsed period to the driver (#2897)
+        struct PeriodConditions : route_table_stubs::ObservingConditionsStub {
+            using ObservingConditionsStub::ObservingConditionsStub;
+            std::vector<double> periods;
+            void set_average_period(double hours) override { periods.push_back(hours); }
+        };
+        constexpr int kNum = 9931;
+        auto conditions = std::make_shared<PeriodConditions>(kNum);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(conditions));
+        alpacahttp::Router router;
+        EXPECT(routed_value(router, "PUT", "/api/v1/observingconditions/" + std::to_string(kNum) + "/averageperiod",
+                            "AveragePeriod=0.5")
+                   .is_null());
+        EXPECT((conditions->periods == std::vector<double>{0.5}));
+        registry.unregister_device(alpacacore::DeviceType::ObservingConditions, kNum);
+    }
+
+    {
+        // case: FilterWheel Names PUT refuses a value that is not an array of strings with 400 (#2897)
+        constexpr int kNum = 9932;
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(std::make_shared<route_table_stubs::FilterWheelStub>(kNum)));
+        alpacahttp::Router router;
+        const std::string path = "/api/v1/filterwheel/" + std::to_string(kNum) + "/names";
+        for (const char* body : {R"({"Names":"Red"})", R"({"Names":["Red",5]})"}) {
+            const auto refused = route_request(router, "PUT", path, body);
+            EXPECT(refused.status_code() == 400);
+            EXPECT(refused.body() == "Names must be an array of strings");
+        }
+        EXPECT(routed_value(router, "PUT", path, R"({"Names":["Red","Green"]})").is_null());
+        EXPECT(routed_value(router, "GET", path) == nlohmann::json::array({"Red", "Green"}));
+        registry.unregister_device(alpacacore::DeviceType::FilterWheel, kNum);
     }
 
     std::cout << "All routing tests passed!\n";

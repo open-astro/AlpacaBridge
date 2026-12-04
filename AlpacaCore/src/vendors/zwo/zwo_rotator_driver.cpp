@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
+#include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/link_health.h>
@@ -76,7 +77,7 @@ public:
         shutdown_connection();
         if (link_.is_open()) {
             try {
-                set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall)
+                set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall): most-derived class
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN("ZWO", "Error during CAA destruction: " + std::string(e.what()));
             }
@@ -90,7 +91,7 @@ public:
     std::string get_name() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         if (rotator_info_valid_ && !rotator_info_.name.empty()) {
-            return rotator_info_.name;
+            return util::branded_name("ZWO", rotator_info_.name);
         }
         return "ZWO CAA";
     }
@@ -162,15 +163,7 @@ public:
         return status_cache_.fault();
     }
 
-    void connect() override {
-        start_connection_task(true);
-    }
-
-    void disconnect() override {
-        start_connection_task(false);
-    }
-
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake
@@ -253,31 +246,6 @@ public:
             return std::nullopt;
         }
         return firmware_;
-    }
-
-    std::vector<std::string> get_supported_actions() const override {
-        return {};
-    }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name),
-                              AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override {
-        return false;
-    }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
     bool get_can_reverse() const override {
@@ -602,10 +570,10 @@ private:
     // (an earlier connect in this process) every Connect scans for it, so a replug that moved the rotator to another
     // SDK id, or swapped two rotators' ids, still opens the same rotator and never another one (issue #1668).
     // TODO(#1668): confirm on a rig that CAAOpen of a candidate does not move it (the EFW does not, 2026-10-31).
-    SharedOpenTable::Opened bind_rotator_locked() {
+    SharedOpenTable::Opened bind_rotator_locked(SharedOpenTable::Opened opened = {}) {
         if (bound_serial_.empty()) {
             const int id = resolve_rotator_id();
-            auto opened = sdk_.open_rotator_link(id);
+            opened = sdk_.open_rotator_link(id);
             open_id_ = id;
             open_link_ = opened.link;
             bound_serial_ = opened.serial;
@@ -685,11 +653,9 @@ private:
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
-        if (rotator_id_.has_value()) {
-            return rotator_id_.value();
-        }
-
-        throw AlpacaException("Rotator ID not specified", AlpacaError::InvalidValue);
+        // Only an index-bound entry can clear its resolved ID.
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access): the by-ID factory supplies this ID.
+        return rotator_id_.value();
     }
 
     // Reads the connect-time state from the device, then publishes it: the id an index binding resolved to, the info,
@@ -781,10 +747,7 @@ private:
 
     double normalize_angle(double angle) const {
         const double max_degree = max_degree_.load();
-        double wrap = max_degree > 0.0 ? max_degree : 360.0;
-        if (wrap <= 0.0) {
-            return angle;
-        }
+        const double wrap = max_degree > 0.0 ? max_degree : 360.0;  // never 0 or below: NaN takes 360 too
         double normalized = std::fmod(angle, wrap);
         if (normalized < 0.0) {
             normalized += wrap;

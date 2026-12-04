@@ -11,19 +11,30 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/qhy/qhy_cfw3_filterwheel_driver.h>
 #include <alpacacore/vendor/qhy/qhy_cfw3_protocol_wrapper.h>
+#include <alpacacore/vendor/qhy/qhy_filterwheel_driver.h>
 #include <alpacacore/version.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <termios.h>
+#include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <functional>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_qhy_cfw3.h"
+#include "fake_qhy_sdk.h"
 #include "fake_task_clock.h"
 #include "stalled_outq_probe.h"
 
@@ -45,6 +56,32 @@ alpacacore::vendor::qhy::Cfw3Settings fast_settings() {
 
 std::unique_ptr<alpacacore::FilterWheelDriver> make_driver(const FakeQhyCfw3& fake, int device_number = 0) {
     return alpacacore::vendor::qhy::create_qhy_cfw3_filterwheel(device_number, fake.slave_path(), fast_settings());
+}
+
+// The wrapper's connection settings from fast_settings().
+alpacacore::vendor::qhy::Cfw3ConnectionConfig wrapper_config(const FakeQhyCfw3& fake) {
+    alpacacore::vendor::qhy::Cfw3ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    config.boot_timeout_ms = fast_settings().boot_timeout_ms;
+    config.reply_timeout_ms = fast_settings().reply_timeout_ms;
+    config.move_timeout_ms = fast_settings().move_timeout_ms;
+    return config;
+}
+
+// Read what the fake sent within @p ms on an fd opened on its slave.
+std::string read_for(int fd, int ms) {
+    std::string out;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        struct pollfd pfd {};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        if (::poll(&pfd, 1, 10) <= 0) continue;
+        char buf[16];
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n > 0) out.append(buf, static_cast<std::size_t>(n));
+    }
+    return out;
 }
 
 // Poll Position until it stops reading -1 (the move worker has published).
@@ -94,10 +131,12 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - Unsupported actions", "[qhy][filterwhe
 
     CHECK(driver->get_supported_actions().empty());
     CHECK(driver->can_action("anything") == false);
-    CHECK_THROWS_AS(driver->action("test", ""), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_blind("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_bool("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_string("test", false), alpacacore::AlpacaException);
+    require_alpaca_error([&]() { driver->action("test", ""); }, alpacacore::AlpacaError::ActionNotImplemented);
+    require_alpaca_error([&]() { driver->command_blind("test", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&]() { driver->command_bool("test", false); }, alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&]() { driver->command_string("test", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
 }
 
 TEST_CASE("QHY CFW3 Filter Wheel Driver - Names and focus offsets configurable while disconnected",
@@ -724,4 +763,235 @@ TEST_CASE("QHY CFW3 protocol - link loss is stamped on the task clock (#2065)",
     const auto lost = wrapper.consume_link_lost_at();
     REQUIRE(lost.has_value());
     CHECK(*lost == clock.now());
+}
+
+// Issue #2262: the CFW3's errno verdict is now the shared util::SerialLink one. EBADF on the wheel's own fd stays a
+// lost link (this wrapper already counted it in its own list, now gone), with the vendor text, the stamp and the
+// port release it had, and a disconnect() clears the loss, the link's verdict included.
+TEST_CASE("QHY CFW3 protocol - EBADF on a command write is a lost link (#2262)",
+          "[qhy][filterwheel][cfw3][unit][link-lost][issue2262]") {
+    FakeQhyCfw3 fake(7);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper(clock);
+    alpacacore::vendor::qhy::Cfw3ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    config.boot_timeout_ms = fast_settings().boot_timeout_ms;
+    config.reply_timeout_ms = fast_settings().reply_timeout_ms;
+    config.move_timeout_ms = fast_settings().move_timeout_ms;
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    (void)wrapper.connect(config);
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+    REQUIRE(wrapper.link_alive());
+    REQUIRE(alpacacore::test::make_fd_unwritable(fd));  // the NOW write meets EBADF
+
+    require_alpaca_error([&]() { (void)wrapper.get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK(wrapper.link_fault() == "QHYCFW3 link lost on " + fake.slave_path());
+    CHECK(alpacacore::test::fds_open_on(fake.slave_path()) == before);  // the port was released at the loss
+    const auto lost = wrapper.consume_link_lost_at();
+    REQUIRE(lost.has_value());
+    CHECK(*lost == clock.now());
+    require_alpaca_error([&]() { (void)wrapper.get_position(); }, alpacacore::AlpacaError::NotConnected);
+
+    wrapper.disconnect();
+    CHECK(wrapper.link_alive());
+    CHECK(wrapper.link_fault().empty());
+}
+
+TEST_CASE("FakeQhyCfw3 - set_reply answers a query with the given bytes and send_raw writes unasked",
+          "[qhy][filterwheel][cfw3][unit][fake]") {
+    FakeQhyCfw3 fake(7);
+    const int fd = ::open(fake.slave_path().c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    REQUIRE(fd >= 0);
+    struct termios tty {};
+    REQUIRE(::tcgetattr(fd, &tty) == 0);
+    ::cfmakeraw(&tty);
+    REQUIRE(::tcsetattr(fd, TCSANOW, &tty) == 0);
+
+    REQUIRE(::write(fd, "MXP", 3) == 3);
+    CHECK(read_for(fd, 200) == "7");
+    fake.set_reply("MXP", "77");
+    REQUIRE(::write(fd, "MXP", 3) == 3);
+    CHECK(read_for(fd, 200) == "77");
+    REQUIRE(::write(fd, "NOW", 3) == 3);  // only the query it names changes
+    CHECK(read_for(fd, 200) == "0");
+    fake.send_raw("x5");
+    CHECK(read_for(fd, 200) == "x5");
+    ::close(fd);
+}
+
+TEST_CASE("QHY CFW3 protocol - a second connect while connected is InvalidOperation",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    (void)wrapper.connect(wrapper_config(fake));
+    const int handshakes = fake.connects();
+
+    require_alpaca_error([&]() { (void)wrapper.connect(wrapper_config(fake)); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    CHECK(wrapper.is_connected());
+    CHECK(fake.connects() == handshakes);  // refused before the wire
+}
+
+TEST_CASE("QHY CFW3 protocol - a VRS reply of the wrong shape leaves the firmware unknown and connects",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    fake.set_reply("VRS", "2018");  // four bytes, not yyyymmdd
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    const auto info = wrapper.connect(wrapper_config(fake));
+
+    CHECK(info.firmware.empty());
+    CHECK(info.slot_count == 7);
+    CHECK(wrapper.is_connected());
+}
+
+TEST_CASE("QHY CFW3 protocol - a position the slot count does not hold refuses the handshake as out of step",
+          "[qhy][filterwheel][cfw3][unit]") {
+    // An arrival byte read as the MXP answer looks like this: a count at or below the position.
+    FakeQhyCfw3 fake(7);
+    fake.set_reply("MXP", "3");
+    fake.set_position(5);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&]() { (void)wrapper.connect(wrapper_config(fake)); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("out of step (slot count 3, position 6)") != std::string::npos);
+    CHECK_FALSE(wrapper.is_connected());
+}
+
+TEST_CASE("QHY CFW3 protocol - Position reads NOW from the wire; a reply that is no slot is a DriverException",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    (void)wrapper.connect(wrapper_config(fake));
+
+    fake.set_position(4);
+    CHECK(wrapper.get_position() == 4);
+
+    fake.set_reply("NOW", "x");
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&]() { (void)wrapper.get_position(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message == "QHYCFW3 did not answer NOW (x)");
+    CHECK(wrapper.link_alive());
+}
+
+TEST_CASE("QHY CFW3 protocol - a goto past the 16-slot ceiling is InvalidValue and sends nothing",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    (void)wrapper.connect(wrapper_config(fake));
+    const std::size_t sent = fake.commands().size();
+
+    std::atomic<bool> cancel{false};
+    require_alpaca_error([&]() { (void)wrapper.goto_slot(16, cancel); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { (void)wrapper.goto_slot(-1, cancel); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(fake.commands().size() == sent);
+}
+
+TEST_CASE("QHY CFW3 protocol - a goto skips line noise and another slot's arrival byte until its own",
+          "[qhy][filterwheel][cfw3][unit]") {
+    // The wheel only ever reports the slot it was sent to; a late arrival byte from a move a previous session
+    // cancelled its wait on, or a noise byte, must not end this goto (PR #536 review).
+    FakeQhyCfw3 fake(7);
+    fake.set_travel_ms(200);  // slot 1 -> 3 travels two slots: 400 ms with nothing on the line
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    (void)wrapper.connect(wrapper_config(fake));
+
+    std::atomic<bool> cancel{false};
+    int arrived = -1;
+    int code = 0;
+    std::thread mover([&] {
+        try {
+            arrived = wrapper.goto_slot(2, cancel);
+        } catch (const alpacacore::AlpacaException& e) {
+            code = e.error_code();
+        }
+    });
+    const bool sent = alpacacore::test::wait_until([&] { return fake.count("2") == 1; });
+    fake.send_raw("x5");  // a noise byte, then slot 6's arrival
+    mover.join();
+
+    REQUIRE(sent);
+    CHECK(code == 0);
+    CHECK(arrived == 2);
+}
+
+TEST_CASE("QHY CFW3 protocol - a write that fails without a loss is a DriverException and keeps the link",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    (void)wrapper.connect(wrapper_config(fake));
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::make_fd_full(fd));  // the NOW write meets ENOSPC
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&]() { (void)wrapper.get_position(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("QHYCFW3 write failed") != std::string::npos);
+    CHECK(wrapper.link_alive());
+    CHECK(wrapper.is_connected());
+}
+
+TEST_CASE("QHY CFW3 Filter Wheel Driver - a refused move thread keeps Position at the slot it was",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    auto driver = make_driver(fake);
+    alpacacore::vendor::qhy::set_move_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    driver->set_connected(true);
+    REQUIRE(driver->get_position() == 0);
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&]() { driver->set_position(3); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("could not start a background thread") != std::string::npos);
+    CHECK(driver->get_position() == 0);  // not -1: no body runs
+    CHECK(fake.count("3") == 0);
+}
+
+TEST_CASE("QHY CFW3 Filter Wheel Driver - destroying a connected driver whose disconnect throws does not throw",
+          "[qhy][filterwheel][cfw3][unit]") {
+    // The destructor's teardown runs no SDK call that can throw; the log line it ends with can, through the sink.
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        alpacacore::logging::LogLevel level = alpacacore::logging::get_log_level();
+        ~SinkGuard() {
+            alpacacore::logging::set_log_sink(previous);
+            alpacacore::logging::set_log_level(level);
+        }
+    } sink_guard;
+    FakeQhyCfw3 fake(7);
+    auto driver = make_driver(fake);
+    driver->set_connected(true);
+
+    std::vector<std::string> warnings;
+    alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Info);
+    alpacacore::logging::set_log_sink(
+        [&](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
+            if (message == "QHYCFW3 disconnected") throw std::runtime_error("the sink refused the line");
+            if (level == alpacacore::logging::LogLevel::Warn) warnings.emplace_back(message);
+        });
+    REQUIRE_NOTHROW(driver.reset());
+    CHECK(std::find(warnings.begin(), warnings.end(), "Error during QHYCFW3 destruction: the sink refused the line") !=
+          warnings.end());
+}
+
+TEST_CASE("QHY CFW3 Filter Wheel Driver - the test seams leave a driver of another kind alone",
+          "[qhy][filterwheel][cfw3][unit]") {
+    auto sdk = alpacacore::test::FakeQHYSDK::with_one_camera();
+    auto integrated = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    bool hook_ran = false;
+    alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*integrated, [&] { hook_ran = true; });
+    alpacacore::vendor::qhy::set_move_spawn_for_testing(*integrated, nullptr);
+
+    CHECK_FALSE(alpacacore::vendor::qhy::consume_link_lost_at_for_testing(*integrated).has_value());
+    require_alpaca_error([&]() { integrated->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(hook_ran);
 }

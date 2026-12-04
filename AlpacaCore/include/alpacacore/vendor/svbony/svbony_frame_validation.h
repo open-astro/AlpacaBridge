@@ -43,13 +43,9 @@ inline std::size_t required_frame_storage(int width, int height, SVBImageType ty
         case SVBImageType::Unknown:
             util::throw_invalid_camera_image("SVBONY SDK returned an unsupported image format");
     }
-    const auto w = static_cast<std::size_t>(width);
-    const auto h = static_cast<std::size_t>(height);
-    constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
-    if (w > kMax / h || w * h > kMax / bytes_per_pixel) {
-        util::throw_invalid_camera_image("SVBONY SDK frame dimensions overflow buffer size");
-    }
-    return w * h * bytes_per_pixel;
+    // Two int sizes times at most 3 bytes stay below 2^64 (arm64 only): the product cannot overflow.
+    static_assert(std::numeric_limits<std::size_t>::digits >= 64);
+    return static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * bytes_per_pixel;
 }
 
 inline void validate_frame_storage(std::span<const std::uint8_t> data, int width, int height, SVBImageType type) {

@@ -15,8 +15,11 @@
 #include <alpacacore/covercalibrator_driver.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <thread>
 
 namespace alpacacore::vendor::gemini {
 
@@ -116,5 +119,16 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_v2(int device_num
                                                                   int baud_rate, util::TaskClock& clock);
 std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_pro(int device_number, const std::string& serial_port,
                                                                    int baud_rate, util::TaskClock& clock);
+
+/// Test seam: the Rev2/Pro drivers built from now on start their cover and calibrator bodies through @p spawn
+/// (@p slot is "cover" or "calibrator"), so a case can make a start refuse its thread as the OS would. An empty
+/// function restores std::thread.
+void set_gemini_flatpanel_slot_spawn_for_testing(
+    std::function<std::thread(std::string_view slot, std::function<void()> body)> spawn);
+
+/// Test seam: @p hook runs in a Rev2/Pro CalibratorOn/Off that takes the background path, after its command is
+/// queued and before the slot start, holding only that call's calibrator task lock (a running drain takes neither
+/// it nor the slot's own mutex there). An empty function removes it.
+void set_gemini_flatpanel_calibrator_queued_hook_for_testing(std::function<void()> hook);
 
 }  // namespace alpacacore::vendor::gemini

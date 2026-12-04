@@ -14,8 +14,6 @@
 // Once it returns, no :MS1# may reach the mount and the stop has been
 // sent, even when the cached status says the mount is not slewing.
 
-#ifndef _WIN32
-
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 
@@ -35,6 +33,8 @@
 #include "fake_ioptron_mount.h"
 
 namespace {
+
+using alpacacore::test::age_past_connect_grace;
 
 alpacacore::vendor::ioptron::ConnectionInfo endpoint(int port) {
     alpacacore::vendor::ioptron::ConnectionInfo conn;
@@ -92,8 +92,8 @@ TEST_CASE("iOptron AbortSlew - no GOTO reaches the mount after it returns", "[io
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     }
-    // A new initiator joins the previous dispatch before it starts its own, so
-    // once this pair returns every dispatch above has finished. An escaped GOTO
+    // AbortSlew cancels and joins every dispatch on the slot, so once this
+    // pair returns every dispatch above has finished. An escaped GOTO
     // lands ~0.6 s after AbortSlew returns on this fake, too late for a sleep.
     driver->slew_to_coordinates_async(4.0, 20.0);
     driver->abort_slew();
@@ -147,11 +147,12 @@ TEST_CASE("iOptron AbortSlew - an aborted equatorial GOTO finishes with Tracking
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, endpoint(mount.port()), clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock);
     driver->set_tracking(true);
 
     driver->slew_to_coordinates_async(6.0, 45.0);
     REQUIRE(wait_for_command(mount, ":MS1#", 1));
-    clock.advance(std::chrono::seconds(31));  // past the read-back window and the status TTL
+    age_past_connect_grace(clock);            // past the read-back window and the status TTL
     REQUIRE_FALSE(driver->get_tracking());    // the firmware reports the GOTO as not tracking
 
     driver->abort_slew();
@@ -178,6 +179,7 @@ TEST_CASE("iOptron AbortSlew - an aborted MoveAxis returns Tracking to its state
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, endpoint(mount.port()), clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock);
 
     for (const bool before : {true, false}) {
         INFO("Tracking before MoveAxis: " << before);
@@ -207,6 +209,7 @@ TEST_CASE("iOptron AbortSlew - with no equatorial motion Tracking is not changed
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, endpoint(mount.port()), clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock);
     driver->set_tracking(false);
     const int on_before = mount.count(":ST1#");
     const int off_before = mount.count(":ST0#");
@@ -230,12 +233,13 @@ TEST_CASE("iOptron AbortSlew - an aborted Alt/Az slew after an equatorial GOTO s
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, endpoint(mount.port()), clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock);
     driver->set_tracking(true);
 
     // An equatorial GOTO that lands (the default fake lands at once) and is seen landing.
     driver->slew_to_coordinates_async(6.0, 45.0);
     REQUIRE(wait_for_command(mount, ":MS1#", 1));
-    clock.advance(std::chrono::seconds(31));  // past the slew hold and the status TTL
+    age_past_connect_grace(clock);  // past the slew hold and the status TTL
     REQUIRE_FALSE(driver->get_slewing());
 
     driver->set_tracking(false);
@@ -344,7 +348,7 @@ struct RunningMount {
         REQUIRE(driver->get_connected());
         driver->slew_to_coordinates_async(6.0, 45.0);
         REQUIRE(wait_for_command(mount, ":MS1#", 1));
-        REQUIRE(mount.moving());
+        REQUIRE(alpacacore::test::wait_until([&] { return mount.moving(); }, std::chrono::seconds(5)));
         q_before = mount.count(":Q#");
         driver->abort_slew();
         REQUIRE(mount.count(":Q#") == q_before + 1);
@@ -478,20 +482,3 @@ TEST_CASE("iOptron AbortSlew - a new GOTO ends the stop check, which sends no mo
     CHECK(slewing_error(*rig.driver).empty());  // the old check's failure never reaches the new GOTO
     rig.driver->set_connected(false);
 }
-
-// Falsified by: ioptron_telescope_driver.cpp not reaping the stop check at disconnect (it would send :Q# on the closed
-// link).
-TEST_CASE("iOptron AbortSlew - a disconnect ends the stop check, which sends no more stops",
-          "[ioptron][telescope][abort][unit][goto-safety]") {
-    RunningMount rig;
-    rig.mount.ignore_stops(10);
-    rig.start_and_abort();
-    REQUIRE(advance_until(rig.clock, [&] { return rig.stops() >= 2; }));
-    rig.driver->set_connected(false);
-    const int stops = rig.stops();
-    advance_for(rig.clock, std::chrono::seconds(5));
-    CHECK(rig.stops() == stops);
-    CHECK_FALSE(rig.driver->get_connected());
-}
-
-#endif

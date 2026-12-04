@@ -23,16 +23,13 @@
 #include <alpacacore/catalog/builtin_catalog.h>
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/focuser_driver.h>
+#include <alpacacore/switch_driver.h>
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_io.h>
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include <alpacacore/util/power_port_state_store.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -48,9 +45,17 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
+#include "loopback_http_server.h"
+#include "power_port_test_dir.h"
+
+#ifdef ALPACACORE_ENABLE_IOPTRON
+#include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+#endif
 
 using namespace alpacacore;
 using namespace alpacacore::catalog;
+using alpacacore::test::require_alpaca_error;
 
 namespace {
 
@@ -395,6 +400,19 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the SVBONY camera 
 #endif
 }
 
+TEST_CASE("Builtin catalog - the Altair camera factory is available only when built", "[catalog][altair][unit]") {
+    const DeviceKey key{"altair", DeviceType::Camera};
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const DescriptorView* view = find_view(views, key);
+    REQUIRE(view != nullptr);
+#ifdef ALPACACORE_ENABLE_ALTAIR
+    CHECK(view->available);
+#else
+    CHECK_FALSE(view->available);
+#endif
+}
+
 // ---------------------------------------------------------------------------
 // gphoto camera: schema in every build, factory only when built.
 
@@ -569,6 +587,30 @@ TEST_CASE("Builtin catalog - Player One switch serial refuses control bytes and 
     CHECK(ok.config.has("serialNumber"));
 }
 
+// Falsified by: playerone_schema.cpp:41 `byte < 0x20` becomes `<=` (a space is refused); :43 serial.size() becomes 42
+// or 0 (a 65-byte serial is kept); :43 `> 64` becomes `>=` (a 64-byte serial is refused).
+TEST_CASE("Builtin catalog - Player One switch serial takes a space and 64 bytes and refuses 65",
+          "[catalog][playerone][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto with_serial = [](const std::string& serial) {
+        DeviceConfig config;
+        config.set("serialNumber", serial);
+        return config;
+    };
+
+    CHECK_FALSE(catalog.normalize(kPlayerOneSwitchKey, with_serial("POA 01"), Source::Api).rejection.has_value());
+    CHECK_FALSE(
+        catalog.normalize(kPlayerOneSwitchKey, with_serial(std::string(64, 'S')), Source::Api).rejection.has_value());
+
+    const DeviceConfig too_long = with_serial(std::string(65, 'S'));
+    CHECK(catalog.normalize(kPlayerOneSwitchKey, too_long, Source::Api).rejection.value_or("") ==
+          "Invalid value for serialNumber");
+    const auto persisted = catalog.normalize(kPlayerOneSwitchKey, too_long, Source::Persisted);
+    CHECK_FALSE(persisted.rejection.has_value());
+    CHECK_FALSE(persisted.config.has("serialNumber"));
+}
+
 TEST_CASE("Builtin catalog - register_builtin_schemas describes the Player One devices in every build",
           "[catalog][playerone][unit]") {
     DeviceCatalog catalog;
@@ -656,89 +698,36 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the Player One dev
 #endif
 }
 
+#ifdef ALPACACORE_ENABLE_PLAYERONE
+// Falsified by: playerone_catalog.cpp:45 config.find(kPlayerOneFilterNames) taken as always set (set_names()
+// reads an empty optional).
+TEST_CASE("Builtin catalog - a Player One wheel made without filterNames has no names", "[catalog][playerone][unit]") {
+    auto driver = builtin_catalog().create(kPlayerOneWheelKey, DeviceConfig{}, 0);
+    auto* wheel = dynamic_cast<FilterWheelDriver*>(driver.get());
+    REQUIRE(wheel != nullptr);
+    CHECK(wheel->get_names().empty());
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_WEEWX
 
 namespace {
 
-// A loopback HTTP endpoint the WeeWX driver can be pointed at. Answering, it
-// serves a minimal current-conditions payload to every request; silent, it
-// accepts each connection and never answers, so the client's own timeout ends
-// the request. `requests()` counts connections accepted. `padding` spaces go
-// inside the JSON body (still valid JSON); without `declare_length` the reply
-// carries no Content-Length and the body ends when the connection closes.
-class LoopbackWeeWx {
+// A loopback HTTP endpoint the WeeWX driver can be pointed at, on the shared test server (issue #1753). Answering,
+// it serves a minimal current-conditions payload to every request; silent, it accepts each connection and never
+// answers, so the client's own timeout ends the request. `requests()` counts connections accepted. `padding` spaces
+// go inside the JSON body (still valid JSON); without `declare_length` the reply carries no Content-Length and the
+// body ends when the connection closes.
+class LoopbackWeeWx : public alpacacore::test::LoopbackHttpServer {
 public:
-    explicit LoopbackWeeWx(bool answer, std::size_t padding = 0, bool declare_length = true)
-        : answer_(answer), padding_(padding), declare_length_(declare_length) {
-        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-        REQUIRE(listen_fd_ >= 0);
-        // Non-blocking, so a connection reset between poll() and accept()
-        // makes accept() fail with EAGAIN instead of blocking serve() and the
-        // destructor's join. An accepted fd does not inherit the flag on Linux.
-        REQUIRE(alpacacore::util::set_nonblocking(listen_fd_));
-        const int one = 1;
-        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port = 0;
-        REQUIRE(::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
-        REQUIRE(::listen(listen_fd_, 8) == 0);
-        socklen_t len = sizeof(addr);
-        REQUIRE(::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
-        port_ = ntohs(addr.sin_port);
-        thread_ = std::thread([this] { serve(); });
-    }
-    ~LoopbackWeeWx() {
-        stop_ = true;
-        thread_.join();
-        for (const int fd : held_) ::close(fd);
-        ::close(listen_fd_);
-    }
-    LoopbackWeeWx(const LoopbackWeeWx&) = delete;
-    LoopbackWeeWx& operator=(const LoopbackWeeWx&) = delete;
-
-    std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/current.json"; }
-    int requests() const { return requests_.load(); }
-
-private:
-    void serve() {
-        while (!stop_) {
-            pollfd pfd{listen_fd_, POLLIN, 0};
-            if (::poll(&pfd, 1, 20) <= 0) continue;
-            const int fd = ::accept(listen_fd_, nullptr, nullptr);
-            if (fd < 0) continue;
-            ++requests_;
-            if (!answer_) {
-                held_.push_back(fd);
-                continue;
-            }
-            std::string request;
-            char buf[1024];
-            while (request.find("\r\n\r\n") == std::string::npos) {
-                const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-                if (n <= 0) break;
-                request.append(buf, static_cast<std::size_t>(n));
-            }
-            const std::string body =
-                "{" + std::string(padding_, ' ') + R"("lcd_datasheet":{"current":{"outTemp":{"value":50.0}}}})";
-            std::string reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";
-            if (declare_length_) reply += "Content-Length: " + std::to_string(body.size()) + "\r\n";
-            reply += "Connection: close\r\n\r\n" + body;
-            (void)::send(fd, reply.data(), reply.size(), MSG_NOSIGNAL);
-            ::close(fd);
+    explicit LoopbackWeeWx(bool answer, std::size_t padding = 0, bool declare_length = true) {
+        set_body("{" + std::string(padding, ' ') + R"("lcd_datasheet":{"current":{"outTemp":{"value":50.0}}}})");
+        set_declare_length(declare_length);
+        if (!answer) {
+            set_mode(Mode::Stall);
         }
     }
-
-    bool answer_;
-    std::size_t padding_;
-    bool declare_length_;
-    int listen_fd_ = -1;
-    int port_ = 0;
-    std::atomic<bool> stop_{false};
-    std::atomic<int> requests_{0};
-    std::vector<int> held_;  // serve() thread only, until the join
-    std::thread thread_;
+    std::string url() const { return LoopbackHttpServer::url("/current.json"); }
 };
 
 std::string create_refusal(const DeviceCatalog& catalog, const DeviceConfig& config) {
@@ -791,6 +780,28 @@ TEST_CASE("Builtin catalog - the WeeWX factory refuses an interval or timeout ab
     CHECK(create_refusal(catalog, timeout_huge) == "timeoutMs must be at most 60000");
 }
 
+// #2959 (Mull trial): only the boundary values tell `<=` from `<` and `>` from `>=`.
+TEST_CASE("Builtin catalog - the WeeWX factory refuses a timeoutMs of 0", "[catalog][weewx][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig timeout_zero;
+    timeout_zero.set("weewxUrl", std::string{"http://weewx.test:8998/current.json"});
+    timeout_zero.set("timeoutMs", std::int64_t{0});
+    CHECK(create_refusal(catalog, timeout_zero) == "timeoutMs must be greater than 0");
+}
+
+TEST_CASE("Builtin catalog - the WeeWX factory accepts a pollIntervalSeconds of INT_MAX", "[catalog][weewx][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    constexpr std::int64_t kIntMax = std::numeric_limits<int>::max();
+    DeviceConfig at_max;
+    at_max.set("weewxUrl", std::string{"http://weewx.test:8998/current.json"});
+    at_max.set("pollIntervalSeconds", kIntMax);
+    CHECK(catalog.create(kWeeWxKey, at_max, 0) != nullptr);
+
+    DeviceConfig above_max = at_max;
+    above_max.set("pollIntervalSeconds", kIntMax + 1);
+    CHECK(create_refusal(catalog, above_max) == "pollIntervalSeconds must be at most 2147483647");
+}
+
 TEST_CASE("Builtin catalog - the WeeWX factory caps timeoutMs at 60000", "[catalog][weewx][unit]") {
     // One value governs connect and transfer; INT_MAX ms blocked a fetch for weeks.
     const DeviceCatalog catalog = builtin_catalog();
@@ -827,7 +838,7 @@ TEST_CASE("Builtin catalog - the WeeWX fetch parses a body at the 1 MiB cap and 
         big.set("weewxUrl", over_cap.url());
         auto refused = catalog.create(kWeeWxKey, big, 8);
         REQUIRE(refused != nullptr);
-        CHECK_THROWS_AS(refused->set_connected(true), AlpacaException);
+        require_alpaca_error([&] { refused->set_connected(true); }, AlpacaError::DriverException);
         CHECK_FALSE(refused->get_connected());
     }
 }
@@ -846,7 +857,7 @@ TEST_CASE("Builtin catalog - the WeeWX factory passes weewxUrl and timeoutMs thr
     // The connect reaches this endpoint (the URL) and gives up after about
     // 300 ms (the timeout); the 5000 ms default would still be waiting.
     const auto start = std::chrono::steady_clock::now();
-    CHECK_THROWS_AS(driver->set_connected(true), AlpacaException);
+    require_alpaca_error([&] { driver->set_connected(true); }, AlpacaError::DriverException);
     const auto elapsed = std::chrono::steady_clock::now() - start;
     // serve() counts after its own poll() wakes, which a starved runner can
     // schedule after the client has already given up.
@@ -975,7 +986,10 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SkyWatcher t
                                                       "backlashStepsRA",
                                                       "backlashEnabledRA",
                                                       "backlashStepsDec",
-                                                      "backlashEnabledDec"};
+                                                      "backlashEnabledDec",
+                                                      "allowRawMotionCommands",
+                                                      "moveAxisTimeLimitSeconds",
+                                                      "maxSyncOffsetDegrees"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -1347,6 +1361,8 @@ TEST_CASE("Builtin catalog - SkyWatcher sanitize keeps every declared field what
 
 #ifdef ALPACACORE_ENABLE_SKYWATCHER
 
+#include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
+
 namespace {
 
 // Every WARN the block logs, by message (the component is not part of the contract).
@@ -1393,13 +1409,21 @@ TEST_CASE("Builtin catalog - the SkyWatcher factory passes the values through an
         CHECK_FALSE(driver->get_connected());
         auto* telescope = dynamic_cast<TelescopeDriver*>(driver.get());
         REQUIRE(telescope != nullptr);
+        // #2818: the raw-motion override is off unless the config turns it on.
+        CHECK_FALSE(telescope->allow_raw_motion_commands());
+        config.set("allowRawMotionCommands", true);
+        std::unique_ptr<AlpacaDriver> allowed;
+        REQUIRE_NOTHROW(allowed = catalog.create(kSkyWatcherKey, config, 12));
+        REQUIRE(allowed != nullptr);
+        CHECK(dynamic_cast<TelescopeDriver&>(*allowed).allow_raw_motion_commands());
         // The site getters return the stored value under the mutex with no
         // connection check (the #398 test_routing case relies on the same).
         CHECK(telescope->get_site_latitude() == -33.87);
         CHECK(telescope->get_site_longitude() == 151.21);
         CHECK(telescope->get_site_elevation() == 42.0);
-        CHECK(telescope->get_aperture_diameter() == 0.2);
-        CHECK(telescope->get_focal_length() == 1.0);
+        // The optics are ASCOM members, NotConnected while disconnected; the seam reads what the factory injected.
+        require_alpaca_error([&] { (void)telescope->get_aperture_diameter(); }, AlpacaError::NotConnected);
+        CHECK(alpacacore::vendor::skywatcher::optics_for_testing(*telescope) == std::pair{0.2, 1.0});
         // A complete saved config logs nothing (rule 4's WARNING is for a missing site only).
         CHECK(warns.messages.empty());
         // The node does not exist: the connect is refused, and by the serial
@@ -1428,8 +1452,8 @@ TEST_CASE("Builtin catalog - the SkyWatcher factory passes the values through an
         auto* b = dynamic_cast<TelescopeDriver*>(untouched.get());
         REQUIRE(a != nullptr);
         REQUIRE(b != nullptr);
-        CHECK(a->get_aperture_diameter() == b->get_aperture_diameter());
-        CHECK(a->get_focal_length() == b->get_focal_length());
+        CHECK(alpacacore::vendor::skywatcher::optics_for_testing(*a) ==
+              alpacacore::vendor::skywatcher::optics_for_testing(*b));
     }
 
     // Rule 9, network: create_skywatcher_telescope with the host; constructs
@@ -1585,8 +1609,9 @@ TEST_CASE("Builtin catalog - Bisque normalize refuses an empty host from the API
 }
 
 // ---------------------------------------------------------------------------
-// OnStep telescope. Serial only (no "network"); the auto-detect factory
-// constructs without a scan (#659), so no port is opened here.
+// OnStep telescope. Serial, or a network host and TCP port (#2220); the
+// auto-detect factory constructs without a scan (#659) and scans the serial
+// ports only, so no port or socket is opened here.
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -1607,9 +1632,22 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the OnStep teles
     CHECK(v->build_option == "ALPACACORE_ENABLE_ONSTEP");
     CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
 
-    const std::vector<std::string_view> expected_keys{
-        "connectionType", "mountIndex",    "portPath",          "baudRate",         "responseTimeoutMs", "siteLatitude",
-        "siteLongitude",  "siteElevation", "syncTimeOnConnect", "apertureDiameter", "focalLength"};
+    const std::vector<std::string_view> expected_keys{"connectionType",
+                                                      "mountIndex",
+                                                      "portPath",
+                                                      "baudRate",
+                                                      "host",
+                                                      "tcpPort",
+                                                      "responseTimeoutMs",
+                                                      "siteLatitude",
+                                                      "siteLongitude",
+                                                      "siteElevation",
+                                                      "syncTimeOnConnect",
+                                                      "apertureDiameter",
+                                                      "focalLength",
+                                                      "allowRawMotionCommands",
+                                                      "moveAxisTimeLimitSeconds",
+                                                      "maxSyncOffsetDegrees"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -1625,6 +1663,17 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the OnStep teles
     REQUIRE(port != nullptr);
     REQUIRE(port->applies_when.has_value());
     CHECK(std::string_view(port->applies_when->value) == "serial");
+    // #2220: the network endpoint. 9998 is a persistent OnStepX channel (9999 closes a client after 2 s).
+    const FieldRef* host = find_field(v->fields, "host");
+    REQUIRE(host != nullptr);
+    CHECK(host->role == Role::Host);
+    REQUIRE(host->applies_when.has_value());
+    CHECK(std::string_view(host->applies_when->value) == "network");
+    const FieldRef* tcp_port = find_field(v->fields, "tcpPort");
+    REQUIRE(tcp_port != nullptr);
+    CHECK(same_scalar(tcp_port->default_value, std::int64_t{9998}));
+    REQUIRE(tcp_port->applies_when.has_value());
+    CHECK(std::string_view(tcp_port->applies_when->value) == "network");
 }
 
 TEST_CASE("Builtin catalog - register_builtin_factories makes the OnStep telescope available only when built",
@@ -1650,6 +1699,26 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the OnStep telesco
     auto serial_driver = catalog.create(kOnStepKey, serial, 5);
     REQUIRE(serial_driver != nullptr);
     CHECK(serial_driver->get_device_number() == 5);
+
+    // A network entry constructs without opening a socket (#2220).
+    DeviceConfig network;
+    network.set("connectionType", std::string{"network"});
+    network.set("host", std::string{"192.0.2.1"});
+    auto network_driver = catalog.create(kOnStepKey, network, 6);
+    REQUIRE(network_driver != nullptr);
+    CHECK(network_driver->get_device_number() == 6);
+    CHECK_FALSE(network_driver->get_connected());
+    // #2818: the raw-motion override is off unless the config turns it on, on the auto and configured paths.
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*driver).allow_raw_motion_commands());
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*network_driver).allow_raw_motion_commands());
+    config.set("allowRawMotionCommands", true);
+    auto allowed_auto = catalog.create(kOnStepKey, config, 7);
+    REQUIRE(allowed_auto != nullptr);
+    CHECK(dynamic_cast<TelescopeDriver&>(*allowed_auto).allow_raw_motion_commands());
+    network.set("allowRawMotionCommands", true);
+    auto allowed_network = catalog.create(kOnStepKey, network, 8);
+    REQUIRE(allowed_network != nullptr);
+    CHECK(dynamic_cast<TelescopeDriver&>(*allowed_network).allow_raw_motion_commands());
 #else
     CHECK_FALSE(v->available);
     try {
@@ -1661,16 +1730,17 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the OnStep telesco
 #endif
 }
 
-TEST_CASE("Builtin catalog - OnStep normalize accepts '', auto and serial, and refuses network from the API",
+TEST_CASE("Builtin catalog - OnStep normalize accepts '', auto, serial and network, and refuses other types",
           "[catalog][onstep][unit]") {
     DeviceCatalog catalog;
     register_builtin_schemas(catalog);
 
-    for (const char* type : {"", "auto", "serial"}) {
+    for (const char* type : {"", "auto", "serial", "network"}) {
         INFO(std::string("connectionType \"") + type + "\"");
         DeviceConfig config;
         config.set("connectionType", std::string{type});
         config.set("portPath", std::string{"/dev/ttyUSB3"});
+        config.set("host", std::string{"192.168.0.1"});
         const auto api = catalog.normalize(kOnStepKey, config, Source::Api);
         CHECK_FALSE(api.rejection.has_value());
         CHECK(string_at(api.config, "connectionType") == type);
@@ -1684,14 +1754,14 @@ TEST_CASE("Builtin catalog - OnStep normalize accepts '', auto and serial, and r
     no_site.set("connectionType", std::string{"auto"});
     CHECK_FALSE(catalog.normalize(kOnStepKey, no_site, Source::Api).rejection.has_value());
 
-    for (const char* type : {"network", "carrier-pigeon", "usb"}) {
+    for (const char* type : {"wifi", "carrier-pigeon", "usb"}) {
         INFO(std::string("connectionType \"") + type + "\"");
         DeviceConfig config;
         config.set("connectionType", std::string{type});
         config.set("portPath", std::string{"/dev/ttyUSB3"});
         const auto api = catalog.normalize(kOnStepKey, config, Source::Api);
         REQUIRE(api.rejection.has_value());
-        CHECK(*api.rejection == "Invalid connection type. Use 'auto' or 'serial'");
+        CHECK(*api.rejection == "Invalid connection type. Use 'auto', 'serial', or 'network'");
 
         // #380: a saved one is read as serial, never auto.
         const auto persisted = catalog.normalize(kOnStepKey, config, Source::Persisted);
@@ -1724,15 +1794,75 @@ TEST_CASE("Builtin catalog - OnStep normalize requires a serial port path from t
 
     // A saved unknown type is read as serial, so it is warned about the port too.
     DeviceConfig unknown;
-    unknown.set("connectionType", std::string{"network"});
+    unknown.set("connectionType", std::string{"usb"});
     const auto persisted = catalog.normalize(kOnStepKey, unknown, Source::Persisted);
-    CHECK(any_contains(persisted.warnings, "has connectionType \"network\""));
+    CHECK(any_contains(persisted.warnings, "has connectionType \"usb\""));
     CHECK(any_contains(persisted.warnings, "Serial port path is required"));
 
     // Auto never needs a port.
     DeviceConfig automatic;
     automatic.set("connectionType", std::string{"auto"});
     CHECK_FALSE(catalog.normalize(kOnStepKey, automatic, Source::Api).rejection.has_value());
+}
+
+// #2220 (the #380 rule): a network entry needs a host and a TCP port in 1-65535. The API refuses the entry with a
+// message naming the field; a saved one is warned about and kept as saved, so it stays listed and editable and the
+// connect refuses it (the per-field range rule would have dropped the port to the default 9998 and connected there).
+TEST_CASE("Builtin catalog - OnStep network needs a host and a TCP port in 1-65535", "[catalog][onstep][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+
+    // The default port: a host alone is a complete entry, connecting to 9998.
+    DeviceConfig defaults;
+    defaults.set("connectionType", std::string{"network"});
+    defaults.set("host", std::string{"onstep.local"});
+    const auto accepted = catalog.normalize(kOnStepKey, defaults, Source::Api);
+    REQUIRE_FALSE(accepted.rejection.has_value());
+    CHECK(accepted.config.find_value("tcpPort") == nullptr);  // unset: the factory connects to the field's 9998
+    CHECK(catalog.normalize(kOnStepKey, defaults, Source::Persisted).warnings.empty());
+    for (const std::int64_t port : {std::int64_t{1}, std::int64_t{9999}, std::int64_t{65535}}) {
+        INFO("tcpPort " << port);
+        DeviceConfig edge = defaults;
+        edge.set("tcpPort", port);
+        CHECK_FALSE(catalog.normalize(kOnStepKey, edge, Source::Api).rejection.has_value());
+    }
+
+    for (bool set_empty : {true, false}) {
+        INFO(std::string(set_empty ? "empty" : "absent") + " host");
+        DeviceConfig config;
+        config.set("connectionType", std::string{"network"});
+        if (set_empty) config.set("host", std::string{});
+        const auto api = catalog.normalize(kOnStepKey, config, Source::Api);
+        REQUIRE(api.rejection.has_value());
+        CHECK(*api.rejection == "Host IP address is required");
+        const auto persisted = catalog.normalize(kOnStepKey, config, Source::Persisted);
+        CHECK_FALSE(persisted.rejection.has_value());
+        REQUIRE(persisted.warnings.size() == 1);
+        CHECK(persisted.warnings[0] == "Host IP address is required");
+    }
+
+    for (const std::int64_t port : {std::int64_t{0}, std::int64_t{65536}, std::int64_t{-1}}) {
+        INFO("tcpPort " << port);
+        DeviceConfig config = defaults;
+        config.set("tcpPort", port);
+        const auto api = catalog.normalize(kOnStepKey, config, Source::Api);
+        REQUIRE(api.rejection.has_value());
+        CHECK(*api.rejection == "tcpPort is out of range (min 1) (max 65535)");
+        const auto persisted = catalog.normalize(kOnStepKey, config, Source::Persisted);
+        CHECK_FALSE(persisted.rejection.has_value());
+        REQUIRE(persisted.warnings.size() == 1);
+        CHECK(persisted.warnings[0] == "tcpPort is out of range (min 1) (max 65535)");
+        const auto* kept = persisted.config.find_value("tcpPort");  // kept: the connect refuses it
+        REQUIRE(kept != nullptr);
+        CHECK(std::get<std::int64_t>(*kept) == port);
+    }
+
+    // The endpoint rules follow the connection type: a serial entry's unused network fields are not checked.
+    DeviceConfig serial;
+    serial.set("connectionType", std::string{"serial"});
+    serial.set("portPath", std::string{"/dev/ttyACM0"});
+    serial.set("tcpPort", std::int64_t{0});
+    CHECK_FALSE(catalog.normalize(kOnStepKey, serial, Source::Api).rejection.has_value());
 }
 
 TEST_CASE("Builtin catalog - OnStep site range is per-field", "[catalog][onstep][unit]") {
@@ -1747,6 +1877,181 @@ TEST_CASE("Builtin catalog - OnStep site range is per-field", "[catalog][onstep]
     config.set("siteLatitude", 90.0);
     config.set("siteLongitude", -180.0);
     CHECK_FALSE(catalog.normalize(kOnStepKey, config, Source::Api).rejection.has_value());
+}
+
+// The OnStep focuser (#2223): the telescope's connection fields and rules, plus the focuser number 1-6; auto-detect
+// is the telescope's scan with the same mount index, at connect time.
+TEST_CASE("Builtin catalog - the OnStep focuser joins the telescope's connection fields with a focuser number 1-6",
+          "[catalog][onstep][focuser][unit]") {
+    const DeviceKey key{"onstep", DeviceType::Focuser};
+    {
+        DeviceCatalog catalog;
+        register_builtin_schemas(catalog);
+        const auto views = catalog.describe();
+        const DescriptorView* v = find_view(views, key);
+        REQUIRE(v != nullptr);
+        CHECK(v->display_name == "OnStep");
+        CHECK(v->build_option == "ALPACACORE_ENABLE_ONSTEP");
+        const std::vector<std::string_view> expected_keys{"connectionType",    "mountIndex",   "portPath",
+                                                          "baudRate",          "host",         "tcpPort",
+                                                          "responseTimeoutMs", "focuserNumber"};
+        REQUIRE(v->fields.size() == expected_keys.size());
+        for (std::size_t i = 0; i < expected_keys.size(); ++i) {
+            CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
+        }
+        const FieldRef* number = find_field(v->fields, "focuserNumber");
+        REQUIRE(number != nullptr);
+        CHECK(same_scalar(number->default_value, std::int64_t{1}));
+
+        DeviceConfig config;
+        config.set("connectionType", std::string{"auto"});
+        config.set("focuserNumber", std::int64_t{7});
+        const auto api = catalog.normalize(key, config, Source::Api);
+        REQUIRE(api.rejection.has_value());
+        CHECK(*api.rejection == "focuserNumber is out of range (min 1) (max 6)");
+        config.set("focuserNumber", std::int64_t{6});
+        CHECK_FALSE(catalog.normalize(key, config, Source::Api).rejection.has_value());
+        // The telescope's endpoint rules apply as they are.
+        DeviceConfig network;
+        network.set("connectionType", std::string{"network"});
+        const auto no_host = catalog.normalize(key, network, Source::Api);
+        REQUIRE(no_host.rejection.has_value());
+        CHECK(*no_host.rejection == "Host IP address is required");
+    }
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, key);
+    REQUIRE(v != nullptr);
+#ifdef ALPACACORE_ENABLE_ONSTEP
+    CHECK(v->available);
+    DeviceConfig config;  // auto: constructs without a scan
+    config.set("connectionType", std::string{"auto"});
+    config.set("focuserNumber", std::int64_t{2});
+    auto driver = catalog.create(key, config, 3);
+    REQUIRE(driver != nullptr);
+    CHECK(driver->get_device_type() == DeviceType::Focuser);
+    CHECK(driver->get_device_number() == 3);
+    CHECK(driver->get_description() == "OnStepX focuser 2 (LX200 protocol)");
+    CHECK_FALSE(driver->get_connected());
+    DeviceConfig network;
+    network.set("connectionType", std::string{"network"});
+    network.set("host", std::string{"192.0.2.1"});
+    auto network_driver = catalog.create(key, network, 4);
+    REQUIRE(network_driver != nullptr);
+    CHECK(network_driver->get_description() == "OnStepX focuser 1 (LX200 protocol)");  // the default number
+    CHECK_FALSE(network_driver->get_connected());
+#else
+    CHECK_FALSE(v->available);
+#endif
+}
+
+// #2221: the rotator joins the controller's link with the telescope's connection fields and nothing else.
+// Falsified by: onstep_schema.cpp register_onstep_schema() not adding the rotator Schema.
+TEST_CASE("Builtin catalog - the OnStep rotator joins the telescope's connection fields",
+          "[catalog][onstep][rotator][unit]") {
+    const DeviceKey key{"onstep", DeviceType::Rotator};
+    {
+        DeviceCatalog catalog;
+        register_builtin_schemas(catalog);
+        const auto views = catalog.describe();
+        const DescriptorView* v = find_view(views, key);
+        REQUIRE(v != nullptr);
+        CHECK(v->display_name == "OnStep");
+        CHECK(v->build_option == "ALPACACORE_ENABLE_ONSTEP");
+        const std::vector<std::string_view> expected_keys{
+            "connectionType", "mountIndex", "portPath", "baudRate", "host", "tcpPort", "responseTimeoutMs"};
+        REQUIRE(v->fields.size() == expected_keys.size());
+        for (std::size_t i = 0; i < expected_keys.size(); ++i) {
+            CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
+        }
+        // The telescope's endpoint rules apply as they are.
+        DeviceConfig serial;
+        serial.set("connectionType", std::string{"serial"});
+        const auto no_port = catalog.normalize(key, serial, Source::Api);
+        REQUIRE(no_port.rejection.has_value());
+        CHECK(*no_port.rejection == "Serial port path is required");
+        DeviceConfig network;
+        network.set("connectionType", std::string{"network"});
+        network.set("host", std::string{"192.0.2.1"});
+        network.set("tcpPort", std::int64_t{65536});
+        const auto bad_port = catalog.normalize(key, network, Source::Api);
+        REQUIRE(bad_port.rejection.has_value());
+        CHECK(*bad_port.rejection == "tcpPort is out of range (min 1) (max 65535)");
+    }
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, key);
+    REQUIRE(v != nullptr);
+#ifdef ALPACACORE_ENABLE_ONSTEP
+    CHECK(v->available);
+    DeviceConfig config;  // auto: constructs without a scan
+    config.set("connectionType", std::string{"auto"});
+    auto driver = catalog.create(key, config, 3);
+    REQUIRE(driver != nullptr);
+    CHECK(driver->get_device_type() == DeviceType::Rotator);
+    CHECK(driver->get_device_number() == 3);
+    CHECK(driver->get_name() == "OnStep Rotator");
+    CHECK_FALSE(driver->get_connected());
+    DeviceConfig network;
+    network.set("connectionType", std::string{"network"});
+    network.set("host", std::string{"192.0.2.1"});
+    auto network_driver = catalog.create(key, network, 4);
+    REQUIRE(network_driver != nullptr);
+    CHECK(network_driver->get_device_type() == DeviceType::Rotator);
+    CHECK_FALSE(network_driver->get_connected());
+#else
+    CHECK_FALSE(v->available);
+#endif
+}
+
+// #2222: the auxiliary features join the controller's link as one Switch, with the telescope's connection fields.
+// Falsified by: onstep_schema.cpp register_onstep_schema() not adding the switch Schema.
+TEST_CASE("Builtin catalog - the OnStep switch joins the telescope's connection fields",
+          "[catalog][onstep][switch][unit]") {
+    const DeviceKey key{"onstep", DeviceType::Switch};
+    {
+        DeviceCatalog catalog;
+        register_builtin_schemas(catalog);
+        const auto views = catalog.describe();
+        const DescriptorView* v = find_view(views, key);
+        REQUIRE(v != nullptr);
+        CHECK(v->display_name == "OnStep");
+        CHECK(v->build_option == "ALPACACORE_ENABLE_ONSTEP");
+        const std::vector<std::string_view> expected_keys{
+            "connectionType", "mountIndex", "portPath", "baudRate", "host", "tcpPort", "responseTimeoutMs"};
+        REQUIRE(v->fields.size() == expected_keys.size());
+        for (std::size_t i = 0; i < expected_keys.size(); ++i) {
+            CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
+        }
+        DeviceConfig network;
+        network.set("connectionType", std::string{"network"});
+        const auto no_host = catalog.normalize(key, network, Source::Api);
+        REQUIRE(no_host.rejection.has_value());
+        CHECK(*no_host.rejection == "Host IP address is required");
+    }
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, key);
+    REQUIRE(v != nullptr);
+#ifdef ALPACACORE_ENABLE_ONSTEP
+    CHECK(v->available);
+    DeviceConfig config;  // auto: constructs without a scan
+    config.set("connectionType", std::string{"auto"});
+    auto driver = catalog.create(key, config, 3);
+    REQUIRE(driver != nullptr);
+    CHECK(driver->get_device_type() == DeviceType::Switch);
+    CHECK(driver->get_device_number() == 3);
+    CHECK(driver->get_name() == "OnStep Switch");
+    CHECK_FALSE(driver->get_connected());
+    DeviceConfig serial;
+    serial.set("connectionType", std::string{"serial"});
+    serial.set("portPath", std::string{"/dev/null"});
+    auto serial_driver = catalog.create(key, serial, 4);
+    REQUIRE(serial_driver != nullptr);
+    CHECK(serial_driver->get_device_type() == DeviceType::Switch);
+#else
+    CHECK_FALSE(v->available);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -1771,10 +2076,24 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the Celestron te
     CHECK(v->build_option == "ALPACACORE_ENABLE_CELESTRON");
     CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
 
-    const std::vector<std::string_view> expected_keys{
-        "protocol",      "connectionType", "mountIndex",        "portPath",         "baudRate",
-        "host",          "tcpPort",        "responseTimeoutMs", "alignmentMode",    "siteLatitude",
-        "siteLongitude", "siteElevation",  "syncTimeOnConnect", "apertureDiameter", "focalLength"};
+    const std::vector<std::string_view> expected_keys{"protocol",
+                                                      "connectionType",
+                                                      "mountIndex",
+                                                      "portPath",
+                                                      "baudRate",
+                                                      "host",
+                                                      "tcpPort",
+                                                      "responseTimeoutMs",
+                                                      "alignmentMode",
+                                                      "siteLatitude",
+                                                      "siteLongitude",
+                                                      "siteElevation",
+                                                      "syncTimeOnConnect",
+                                                      "apertureDiameter",
+                                                      "focalLength",
+                                                      "allowRawMotionCommands",
+                                                      "moveAxisTimeLimitSeconds",
+                                                      "maxSyncOffsetDegrees"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -1806,20 +2125,26 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the Celestron tele
     CHECK(driver->get_device_type() == DeviceType::Telescope);
     CHECK(driver->get_device_number() == 4);
     CHECK_FALSE(driver->get_connected());
+    // #2818: the raw-motion override is off unless the config turns it on, on every NexStar path.
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*driver).allow_raw_motion_commands());
 
     DeviceConfig serial;
     serial.set("connectionType", std::string{"serial"});
     serial.set("portPath", std::string{"/dev/ttyUSB-no-such-celestron"});
+    serial.set("allowRawMotionCommands", true);
     auto serial_driver = catalog.create(kCelestronKey, serial, 5);
     REQUIRE(serial_driver != nullptr);
     CHECK(serial_driver->get_device_number() == 5);
+    CHECK(dynamic_cast<TelescopeDriver&>(*serial_driver).allow_raw_motion_commands());
 
     DeviceConfig network;
     network.set("connectionType", std::string{"network"});
     network.set("host", std::string{"192.0.2.1"});
+    network.set("allowRawMotionCommands", true);
     auto network_driver = catalog.create(kCelestronKey, network, 6);
     REQUIRE(network_driver != nullptr);
     CHECK(network_driver->get_device_number() == 6);
+    CHECK(dynamic_cast<TelescopeDriver&>(*network_driver).allow_raw_motion_commands());
 
     DeviceConfig direct_usb;
     direct_usb.set("protocol", std::string{"cgx-aux"});
@@ -1910,7 +2235,7 @@ TEST_CASE("Builtin catalog - Celestron normalize requires the endpoint from the 
     CHECK_FALSE(catalog.normalize(kCelestronKey, automatic, Source::Api).rejection.has_value());
 }
 
-TEST_CASE("Builtin catalog - Celestron CGX AUX protocol requires explicit serial configuration",
+TEST_CASE("Builtin catalog - Celestron CGX AUX protocol requires an explicit USB or WiFi connection",
           "[catalog][celestron][unit]") {
     DeviceCatalog catalog;
     register_builtin_schemas(catalog);
@@ -1923,6 +2248,16 @@ TEST_CASE("Builtin catalog - Celestron CGX AUX protocol requires explicit serial
     direct.set("siteLongitude", -75.0);
     CHECK_FALSE(catalog.normalize(kCelestronKey, direct, Source::Api).rejection.has_value());
 
+    DeviceConfig wifi;
+    wifi.set("protocol", std::string{"cgx-aux"});
+    wifi.set("connectionType", std::string{"network"});
+    wifi.set("host", std::string{"1.2.3.4"});
+    wifi.set("siteLatitude", 45.0);
+    wifi.set("siteLongitude", -75.0);
+    const auto wifi_api = catalog.normalize(kCelestronKey, wifi, Source::Api);
+    CHECK_FALSE(wifi_api.rejection.has_value());
+    CHECK(string_at(wifi_api.config, "connectionType") == "network");
+
     DeviceConfig no_site;
     no_site.set("protocol", std::string{"cgx-aux"});
     no_site.set("connectionType", std::string{"serial"});
@@ -1930,18 +2265,129 @@ TEST_CASE("Builtin catalog - Celestron CGX AUX protocol requires explicit serial
     const auto missing_site = catalog.normalize(kCelestronKey, no_site, Source::Api);
     REQUIRE(missing_site.rejection.has_value());
     CHECK(*missing_site.rejection == "Direct Celestron CGX USB requires SiteLatitude and SiteLongitude");
+    DeviceConfig wifi_no_site = wifi;
+    wifi_no_site.erase("siteLatitude");
+    const auto wifi_missing_site = catalog.normalize(kCelestronKey, wifi_no_site, Source::Api);
+    REQUIRE(wifi_missing_site.rejection.has_value());
+    CHECK(*wifi_missing_site.rejection == "Celestron CGX over WiFi requires SiteLatitude and SiteLongitude");
 
-    DeviceConfig automatic;
-    automatic.set("protocol", std::string{"cgx-aux"});
-    automatic.set("connectionType", std::string{"auto"});
-    const auto api = catalog.normalize(kCelestronKey, automatic, Source::Api);
-    REQUIRE(api.rejection.has_value());
-    CHECK(*api.rejection == "Celestron CGX AUX requires Connection Type 'serial' and a USB port path");
-
-    const auto persisted = catalog.normalize(kCelestronKey, automatic, Source::Persisted);
-    CHECK(string_at(persisted.config, "connectionType") == "serial");
-    CHECK_FALSE(persisted.warnings.empty());
+    for (const char* type : {"auto", "", "carrier-pigeon"}) {
+        INFO(std::string("connectionType \"") + type + "\"");
+        DeviceConfig other;
+        other.set("protocol", std::string{"cgx-aux"});
+        other.set("connectionType", std::string{type});
+        other.set("portPath", std::string{"/dev/ttyUSB3"});
+        other.set("siteLatitude", 45.0);
+        other.set("siteLongitude", -75.0);
+        const auto api = catalog.normalize(kCelestronKey, other, Source::Api);
+        REQUIRE(api.rejection.has_value());
+        CHECK(*api.rejection ==
+              "Celestron CGX AUX requires Connection Type 'serial' (direct USB) or 'network' (SkyPortal WiFi)");
+        // A saved one is the direct USB link, never WiFi and never an auto-probe.
+        const auto persisted = catalog.normalize(kCelestronKey, other, Source::Persisted);
+        CHECK(string_at(persisted.config, "connectionType") == "serial");
+        CHECK_FALSE(persisted.warnings.empty());
+    }
 }
+
+TEST_CASE("Builtin catalog - a saved Celestron CGX entry without a connection type is direct USB",
+          "[catalog][celestron][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    // The shape every saved CGX entry had before WiFi, minus the connection type: an older or hand-edited file.
+    DeviceConfig saved;
+    saved.set("protocol", std::string{"cgx-aux"});
+    saved.set("portPath", std::string{"/dev/serial/by-id/usb-Celestron_CGX__CGX_v1-if00"});
+    saved.set("host", std::string{"1.2.3.4"});  // a stale WiFi address does not select WiFi
+    saved.set("siteLatitude", 45.0);
+    saved.set("siteLongitude", -75.0);
+    const auto persisted = catalog.normalize(kCelestronKey, saved, Source::Persisted);
+    REQUIRE_FALSE(persisted.rejection.has_value());
+    CHECK(string_at(persisted.config, "connectionType") == "serial");
+    CHECK(string_at(persisted.config, "portPath") == "/dev/serial/by-id/usb-Celestron_CGX__CGX_v1-if00");
+#ifdef ALPACACORE_ENABLE_CELESTRON
+    register_builtin_factories(catalog);
+    auto driver = catalog.create(kCelestronKey, persisted.config, 2);
+    REQUIRE(driver != nullptr);
+    CHECK(driver->get_description() == "Celestron CGX/CGX-L direct USB mount");
+#endif
+}
+
+TEST_CASE("Builtin catalog - Celestron CGX over WiFi takes the adapter's address or host name",
+          "[catalog][celestron][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto wifi_with = [](const std::string& host) {
+        DeviceConfig config;
+        config.set("protocol", std::string{"cgx-aux"});
+        config.set("connectionType", std::string{"network"});
+        config.set("host", host);
+        config.set("siteLatitude", 45.0);
+        config.set("siteLongitude", -75.0);
+        return config;
+    };
+    // The wrapper looks a name up inside the connect timeout since #2712, so the catalog takes one too.
+    for (const char* host : {"1.2.3.4", "192.168.4.37", "fe80::1", "::1", "cgx.local", "skyportal.local"}) {
+        INFO(host);
+        const auto api = catalog.normalize(kCelestronKey, wifi_with(host), Source::Api);
+        CHECK_FALSE(api.rejection.has_value());
+        CHECK(api.warnings.empty());
+        CHECK(string_at(api.config, "host") == host);
+    }
+
+    // The lookup reads up to a NUL, so "1.2.3.4\0evil" would reach 1.2.3.4: it is refused.
+    const std::string with_nul("1.2.3.4\0evil", 12);
+    const std::string nul_refusal = "Celestron CGX over WiFi: the host must not contain a NUL character";
+    const auto api = catalog.normalize(kCelestronKey, wifi_with(with_nul), Source::Api);
+    REQUIRE(api.rejection.has_value());
+    CHECK(*api.rejection == nul_refusal);
+    // A saved one is kept, so it stays listed and editable (#380).
+    const auto persisted = catalog.normalize(kCelestronKey, wifi_with(with_nul), Source::Persisted);
+    CHECK_FALSE(persisted.rejection.has_value());
+    CHECK(string_at(persisted.config, "host") == with_nul);
+    REQUIRE(persisted.warnings.size() == 1);
+    CHECK(persisted.warnings[0] == nul_refusal);
+
+    const auto empty = catalog.normalize(kCelestronKey, wifi_with(""), Source::Api);
+    REQUIRE(empty.rejection.has_value());
+    CHECK(*empty.rejection == "Host IP address is required");
+    DeviceConfig bad_port = wifi_with("1.2.3.4");
+    bad_port.set("tcpPort", std::int64_t{70000});
+    CHECK(catalog.normalize(kCelestronKey, bad_port, Source::Api).rejection.has_value());
+
+    // The NexStar network bridge keeps its host as it was: a name is still its business.
+    DeviceConfig nexstar;
+    nexstar.set("connectionType", std::string{"network"});
+    nexstar.set("host", std::string{"skyportal.local"});
+    CHECK_FALSE(catalog.normalize(kCelestronKey, nexstar, Source::Api).rejection.has_value());
+}
+
+#ifdef ALPACACORE_ENABLE_CELESTRON
+TEST_CASE("Builtin catalog - the Celestron CGX factory follows the USB or WiFi selector",
+          "[catalog][celestron][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config;
+    config.set("protocol", std::string{"cgx-aux"});
+    config.set("portPath", std::string{"/dev/ttyUSB-cgx"});
+    config.set("host", std::string{"1.2.3.4"});
+    config.set("tcpPort", std::int64_t{2000});
+    config.set("siteLatitude", 45.0);
+    config.set("siteLongitude", -75.0);
+
+    config.set("connectionType", std::string{"serial"});
+    auto usb = catalog.create(kCelestronKey, catalog.normalize(kCelestronKey, config, Source::Api).config, 1);
+    REQUIRE(usb != nullptr);
+    CHECK(usb->get_description() == "Celestron CGX/CGX-L direct USB mount");
+
+    config.set("connectionType", std::string{"network"});
+    auto wifi = catalog.create(kCelestronKey, catalog.normalize(kCelestronKey, config, Source::Api).config, 2);
+    REQUIRE(wifi != nullptr);
+    CHECK(wifi->get_device_number() == 2);
+    CHECK(wifi->get_name() == "Celestron CGX/CGX-L");
+    CHECK(wifi->get_description().find("SkyPortal WiFi") != std::string::npos);
+    CHECK_FALSE(wifi->get_connected());
+}
+#endif
 
 TEST_CASE("Builtin catalog - Celestron alignmentMode keeps a known value and drops an unknown one (#860)",
           "[catalog][celestron][unit]") {
@@ -2039,10 +2485,24 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the SynScan tele
     CHECK(v->build_option == "ALPACACORE_ENABLE_SYNSCAN");
     CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
 
-    const std::vector<std::string_view> expected_keys{
-        "connectionType", "mountIndex",    "synscanVersion",    "portPath",         "baudRate",
-        "host",           "tcpPort",       "responseTimeoutMs", "alignmentMode",    "siteLatitude",
-        "siteLongitude",  "siteElevation", "syncTimeOnConnect", "apertureDiameter", "focalLength"};
+    const std::vector<std::string_view> expected_keys{"connectionType",
+                                                      "mountIndex",
+                                                      "synscanVersion",
+                                                      "portPath",
+                                                      "baudRate",
+                                                      "host",
+                                                      "tcpPort",
+                                                      "responseTimeoutMs",
+                                                      "alignmentMode",
+                                                      "siteLatitude",
+                                                      "siteLongitude",
+                                                      "siteElevation",
+                                                      "syncTimeOnConnect",
+                                                      "apertureDiameter",
+                                                      "focalLength",
+                                                      "allowRawMotionCommands",
+                                                      "moveAxisTimeLimitSeconds",
+                                                      "maxSyncOffsetDegrees"};
     REQUIRE(v->fields.size() == expected_keys.size());
     for (std::size_t i = 0; i < expected_keys.size(); ++i) {
         CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
@@ -2074,13 +2534,24 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the SynScan telesc
     CHECK(driver->get_device_type() == DeviceType::Telescope);
     CHECK(driver->get_device_number() == 4);
     CHECK_FALSE(driver->get_connected());
+    // #2818: the raw-motion override is off unless the config turns it on, on the auto and direct paths.
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*driver).allow_raw_motion_commands());
 
     DeviceConfig serial;
     serial.set("connectionType", std::string{"serial"});
     serial.set("portPath", std::string{"/dev/ttyUSB-no-such-synscan"});
+    serial.set("allowRawMotionCommands", true);
     auto serial_driver = catalog.create(kSynScanKey, serial, 5);
     REQUIRE(serial_driver != nullptr);
     CHECK(serial_driver->get_device_number() == 5);
+    CHECK(dynamic_cast<TelescopeDriver&>(*serial_driver).allow_raw_motion_commands());
+
+    DeviceConfig automatic;
+    automatic.set("connectionType", std::string{"auto"});
+    automatic.set("allowRawMotionCommands", true);
+    auto auto_driver = catalog.create(kSynScanKey, automatic, 7);
+    REQUIRE(auto_driver != nullptr);
+    CHECK(dynamic_cast<TelescopeDriver&>(*auto_driver).allow_raw_motion_commands());
 
     DeviceConfig network;
     network.set("connectionType", std::string{"network"});
@@ -2371,7 +2842,7 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the QHY devices av
     // #508 item 1: built anyway so a saved entry stays registered; its connect refuses (the wheel's
     // own test pins the text).
     CHECK(catalog.create(kQhyWheelKey, no_port, 9) != nullptr);
-    CHECK_THROWS_AS(catalog.create(kQhyCameraKey, DeviceConfig{}, 10), AlpacaException);
+    require_alpaca_error([&] { (void)catalog.create(kQhyCameraKey, DeviceConfig{}, 10); }, AlpacaError::InvalidValue);
 #endif
 }
 
@@ -2607,6 +3078,14 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
     REQUIRE(focuser_driver != nullptr);
     CHECK(focuser_driver->get_device_type() == DeviceType::Focuser);
 
+    // No id: the factory binds by index (#2892).
+    DeviceConfig focuser_by_index;
+    focuser_by_index.set("focuserIndex", std::int64_t{2});
+    auto focuser_by_index_driver = catalog.create(kTouptekFocuserKey, focuser_by_index, 9);
+    REQUIRE(focuser_by_index_driver != nullptr);
+    CHECK(focuser_by_index_driver->get_device_type() == DeviceType::Focuser);
+    CHECK(focuser_by_index_driver->get_device_number() == 9);
+
     DeviceConfig wheel;
     wheel.set("filterwheelIndex", std::int64_t{1});
     wheel.set("filterNames", std::vector<std::string>{"L", "R"});
@@ -2627,15 +3106,9 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
     REQUIRE(thermal_driver != nullptr);
     CHECK(thermal_driver->get_device_type() == DeviceType::Switch);
 
-    CHECK_THROWS_AS(catalog.create(
-                        kTouptekSwitchKey,
-                        [] {
-                            DeviceConfig bad;
-                            bad.set("switchType", std::string{"Thermal"});
-                            return bad;
-                        }(),
-                        7),
-                    AlpacaException);
+    DeviceConfig bad_thermal;
+    bad_thermal.set("switchType", std::string{"Thermal"});
+    require_alpaca_error([&] { (void)catalog.create(kTouptekSwitchKey, bad_thermal, 7); }, AlpacaError::InvalidValue);
 #ifdef ALPACACORE_TOUPTEK_STELLAVITA
     auto powerbox = catalog.create(kTouptekSwitchKey, DeviceConfig{}, 8);  // the default is stellavita
     REQUIRE(powerbox != nullptr);
@@ -2648,6 +3121,39 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
         CHECK(std::string(e.what()).find("ToupTek StellaVita switch not built") != std::string::npos);
     }
 #endif
+#endif
+}
+
+// attachedcameras?vendor=touptek / playerone (#2313): a built vendor registers its camera lister. Only the
+// registration is checked here; the listers run over the vendors' fake C libraries in their *_c_api_tests.
+TEST_CASE("Builtin catalog - ToupTek and Player One register a camera lister only when built",
+          "[catalog][touptek][playerone][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto vendors = catalog.camera_lister_vendors();
+    const auto has = [&vendors](const char* vendor) {
+        return std::find(vendors.begin(), vendors.end(), vendor) != vendors.end();
+    };
+#ifdef ALPACACORE_ENABLE_TOUPTEK
+    CHECK(has("touptek"));
+#else
+    CHECK_FALSE(has("touptek"));
+#endif
+#ifdef ALPACACORE_ENABLE_PLAYERONE
+    CHECK(has("playerone"));
+#else
+    CHECK_FALSE(has("playerone"));
+#endif
+}
+
+// Falsified by: touptek_thermal_listing.cpp:25 the built-in catalog not registering the ToupTek thermal lister (the
+// thermal camera picker gets no list for touptek).
+TEST_CASE("Builtin catalog - ToupTek registers a thermal camera lister only when built", "[catalog][touptek][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+#ifdef ALPACACORE_ENABLE_TOUPTEK
+    // The real ToupTek library: a runner has no camera, so only the registration is checked.
+    CHECK(catalog.list_thermal_cameras("touptek").has_value());
+#else
+    CHECK_FALSE(catalog.list_thermal_cameras("touptek").has_value());
 #endif
 }
 
@@ -2672,6 +3178,41 @@ TEST_CASE("Builtin catalog - ToupTek switch normalize accepts thermal and stella
         CHECK(*api.rejection ==
               std::string("Unknown ToupTek switchType '") + bad + "' (expected 'thermal' or 'stellavita')");
     }
+}
+
+TEST_CASE("Builtin catalog - a ToupTek thermal cameraIndex below -1 is refused by the API and loads as Auto",
+          "[catalog][touptek][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    DeviceConfig cfg;
+    cfg.set("switchType", std::string{"thermal"});
+    cfg.set("cameraIndex", std::int64_t{-2});
+
+    const auto api = catalog.normalize(kTouptekSwitchKey, cfg, Source::Api);
+    REQUIRE(api.rejection.has_value());
+    CHECK(*api.rejection == "cameraIndex must be -1 (Auto) or a camera index");
+
+    const auto stored = catalog.normalize(kTouptekSwitchKey, cfg, Source::Persisted);
+    CHECK_FALSE(stored.rejection.has_value());
+    CHECK(stored.warnings == std::vector<std::string>{"cameraIndex below -1 loads as Auto"});
+}
+
+// Falsified by: touptek_schema.cpp:51 the cameraIndex bound `< -1` becoming `<= -1` (Auto is refused by the API and
+// warned about on load).
+TEST_CASE("Builtin catalog - a ToupTek thermal cameraIndex of -1 is Auto and accepted with no warning",
+          "[catalog][touptek][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    DeviceConfig cfg;
+    cfg.set("switchType", std::string{"thermal"});
+    cfg.set("cameraIndex", std::int64_t{-1});
+
+    const auto api = catalog.normalize(kTouptekSwitchKey, cfg, Source::Api);
+    CHECK_FALSE(api.rejection.has_value());
+    CHECK(api.warnings.empty());
+    const auto stored = catalog.normalize(kTouptekSwitchKey, cfg, Source::Persisted);
+    CHECK_FALSE(stored.rejection.has_value());
+    CHECK(stored.warnings.empty());
 }
 
 #ifdef ALPACACORE_TOUPTEK_STELLAVITA
@@ -2709,6 +3250,105 @@ TEST_CASE("Builtin catalog - ToupTek stellavita factory refuses a foreign gpioCh
         CHECK(std::string(e.what()).rfind("Hardware config refused: 'gpioChip'", 0) == 0);
     }
 #endif
+}
+
+#ifdef ALPACACORE_ENABLE_TOUPTEK
+// Falsified by: touptek_catalog.cpp:51 pwmFrequencyHz not passed to the switch (a fixed frequency is built).
+TEST_CASE("Builtin catalog - ToupTek stellavita factory refuses a pwmFrequencyHz of 0 or above 100000",
+          "[catalog][touptek][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    for (const std::int64_t bad : {std::int64_t{0}, std::int64_t{100001}}) {
+        DeviceConfig cfg;
+        cfg.set("pwmFrequencyHz", bad);
+        require_alpaca_error([&] { (void)catalog.create(kTouptekSwitchKey, cfg, 8); }, AlpacaError::InvalidValue);
+    }
+    DeviceConfig top;
+    top.set("pwmFrequencyHz", std::int64_t{100000});
+    CHECK(catalog.create(kTouptekSwitchKey, top, 8) != nullptr);
+}
+
+// Falsified by: touptek_catalog.cpp:53-58 the ports overrides dropped, applied from the wrong record or to the wrong
+// port, a missing name or pwm read as set, or pwm false read as true.
+TEST_CASE("Builtin catalog - ToupTek stellavita ports overrides set each port's name and pwm in order",
+          "[catalog][touptek][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig dew;
+    dew.set("name", std::string{"Dew"});
+    dew.set("pwm", true);
+    DeviceConfig fan;
+    fan.set("name", std::string{"Fan"});
+    fan.set("pwm", false);
+    DeviceConfig unnamed;
+    unnamed.set("pwm", true);
+    DeviceConfig cfg;
+    cfg.set("ports", std::vector<DeviceConfig>{dew, fan, unnamed});
+    auto driver = catalog.create(kTouptekSwitchKey, cfg, 8);
+    auto& sw = dynamic_cast<SwitchDriver&>(*driver);
+    REQUIRE(sw.get_max_switch() == 4);
+    CHECK(sw.get_switch_name(0) == "Dew");
+    CHECK(sw.get_switch_name(1) == "Fan");
+    CHECK(sw.get_switch_name(2) == "Port 3");
+    CHECK(sw.get_switch_name(3) == "Port 4");
+    CHECK(sw.get_max_switch_value(0) == 100.0);
+    CHECK(sw.get_max_switch_value(1) == 1.0);
+    CHECK(sw.get_max_switch_value(2) == 100.0);
+    CHECK(sw.get_max_switch_value(3) == 1.0);
+}
+
+// Falsified by: touptek_catalog.cpp:55 the override loop bound past the four ports (the fifth record is written past
+// the port table).
+TEST_CASE("Builtin catalog - ToupTek stellavita takes only the first four ports overrides",
+          "[catalog][touptek][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    std::vector<DeviceConfig> records;
+    for (const char* name : {"A", "B", "C", "D", "E"}) {
+        DeviceConfig record;
+        record.set("name", std::string{name});
+        records.push_back(record);
+    }
+    DeviceConfig cfg;
+    cfg.set("ports", records);
+    auto driver = catalog.create(kTouptekSwitchKey, cfg, 8);
+    auto& sw = dynamic_cast<SwitchDriver&>(*driver);
+    REQUIRE(sw.get_max_switch() == 4);
+    CHECK(sw.get_switch_name(0) == "A");
+    CHECK(sw.get_switch_name(3) == "D");
+}
+
+// Falsified by: touptek_catalog.cpp:61 powerOnState not mapped (leave becomes a policy that restores saved values).
+TEST_CASE("Builtin catalog - ToupTek stellavita with powerOnState leave touches no port at start",
+          "[catalog][touptek][unit]") {
+    alpacacore::test::TempPowerPortDir dir;
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig cfg;
+    cfg.set("powerOnState", std::string{"leave"});
+    auto driver = catalog.create(kTouptekSwitchKey, cfg, 8);
+    REQUIRE(util::PowerPortStateStore::save(driver->get_unique_id(), 0, 100.0));
+
+    // Any log from the board (the INFO of a write, or the WARN of a chip that does not open) means a port was tried.
+    std::vector<std::string> logs;
+    const auto previous = logging::get_log_sink();
+    logging::set_log_sink([&logs](logging::LogLevel, std::string_view component, std::string_view message) {
+        if (component == "TOUPTEK_STELLAVITA") logs.emplace_back(message);
+    });
+    driver->apply_power_on_state(true);
+    logging::set_log_sink(previous);
+    CHECK(logs.empty());
+}
+#endif
+#endif
+
+#ifdef ALPACACORE_ENABLE_TOUPTEK
+// Falsified by: touptek_catalog.cpp:86 and :98 focuserId and filterwheelId ignored (the factory binds by index).
+TEST_CASE("Builtin catalog - a ToupTek focuserId or filterwheelId names the device's UniqueID",
+          "[catalog][touptek][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig focuser;
+    focuser.set("focuserId", std::string{"AAF-TEST-1"});
+    CHECK(catalog.create(kTouptekFocuserKey, focuser, 4)->get_unique_id() == "TOUPTEK_AAF_AAF-TEST-1");
+    DeviceConfig wheel;
+    wheel.set("filterwheelId", std::string{"W-1"});
+    CHECK(catalog.create(kTouptekWheelKey, wheel, 5)->get_unique_id() == "TOUPTEK_AFW_W-1");
 }
 #endif
 
@@ -2876,11 +3516,11 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the Gemini devices
     hub_no_port.set("connectionType", std::string{"serial"});
     auto hub_unported = catalog.create(kGeminiSwitchKey, hub_no_port, 10);
     REQUIRE(hub_unported != nullptr);
-    CHECK_THROWS_AS(hub_unported->set_connected(true), AlpacaException);
+    require_alpaca_error([&] { hub_unported->set_connected(true); }, AlpacaError::NotConnected);
     CHECK_FALSE(hub_unported->get_connected());
     DeviceConfig hub_bad_type;
     hub_bad_type.set("switchType", std::string{"not-a-backend"});
-    CHECK_THROWS_AS(catalog.create(kGeminiSwitchKey, hub_bad_type, 11), AlpacaException);
+    require_alpaca_error([&] { (void)catalog.create(kGeminiSwitchKey, hub_bad_type, 11); }, AlpacaError::InvalidValue);
 #endif
 }
 
@@ -3044,7 +3684,7 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the WandererAstro 
         no_port.set("connectionType", std::string{"serial"});
         auto unported = catalog.create(key, no_port, 5);
         REQUIRE(unported != nullptr);
-        CHECK_THROWS_AS(unported->set_connected(true), AlpacaException);
+        require_alpaca_error([&] { unported->set_connected(true); }, AlpacaError::NotConnected);
         CHECK_FALSE(unported->get_connected());
     }
 
@@ -3056,7 +3696,7 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the WandererAstro 
 
     DeviceConfig bad_type;
     bad_type.set("switchType", std::string{"not-a-backend"});
-    CHECK_THROWS_AS(catalog.create(kWandererBoxKey, bad_type, 7), AlpacaException);
+    require_alpaca_error([&] { (void)catalog.create(kWandererBoxKey, bad_type, 7); }, AlpacaError::InvalidValue);
 #endif
 }
 
@@ -3293,6 +3933,12 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ZWO devices av
     REQUIRE(telescope != nullptr);
     CHECK(telescope->get_device_type() == DeviceType::Telescope);
     CHECK_FALSE(telescope->get_connected());
+    // #2818: the raw-motion override is off unless the config turns it on.
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*telescope).allow_raw_motion_commands());
+    scope.set("allowRawMotionCommands", true);
+    auto allowed_telescope = catalog.create(kZwoTelescopeKey, scope, 12);
+    REQUIRE(allowed_telescope != nullptr);
+    CHECK(dynamic_cast<TelescopeDriver&>(*allowed_telescope).allow_raw_motion_commands());
     // Auto mode scans at connect, never at registration.
     REQUIRE(catalog.create(kZwoTelescopeKey, DeviceConfig{}, 5) != nullptr);
 
@@ -3313,7 +3959,7 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ZWO devices av
 
     DeviceConfig bad_type;
     bad_type.set("switchType", std::string{"not-a-backend"});
-    CHECK_THROWS_AS(catalog.create(kZwoSwitchKey, bad_type, 9), AlpacaException);
+    require_alpaca_error([&] { (void)catalog.create(kZwoSwitchKey, bad_type, 9); }, AlpacaError::InvalidValue);
 #endif
 }
 
@@ -3673,7 +4319,8 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the iOptron devi
     CHECK(keys_of(find_view(views, kIoptronTelescopeKey)) ==
           std::vector<std::string>{"connectionType", "mountIndex", "portPath", "baudRate", "host", "tcpPort",
                                    "responseTimeoutMs", "siteLatitude", "siteLongitude", "siteElevation",
-                                   "syncTimeOnConnect", "apertureDiameter", "focalLength"});
+                                   "syncTimeOnConnect", "apertureDiameter", "focalLength", "allowRawMotionCommands",
+                                   "acceptLowAltitudeLimit", "moveAxisTimeLimitSeconds", "maxSyncOffsetDegrees"});
     CHECK(keys_of(find_view(views, kIoptronSwitchKey)) ==
           std::vector<std::string>{"gpioChip", "pwmFrequencyHz", "ports", "powerOnState"});
     CHECK(keys_of(find_view(views, kIoptronFocuserKey)) ==
@@ -3732,6 +4379,17 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
     }
 #endif
 #ifdef ALPACACORE_ENABLE_IOPTRON
+    const auto& identities = catalog.usb_serial_identities();
+    for (const auto& key : {kIoptronTelescopeKey, kIoptronFocuserKey, kIoptronFilterWheelKey}) {
+        CAPTURE(static_cast<int>(key.type));
+        const auto identity = std::find_if(identities.begin(), identities.end(),
+                                           [&](const UsbSerialIdentity& row) { return row.key == key; });
+        REQUIRE(identity != identities.end());
+        const auto& tokens = identity->tokens;
+        CHECK(std::find(tokens.begin(), tokens.end(), "Prolific") != tokens.end());
+        const bool matches_ftdi = std::find(tokens.begin(), tokens.end(), "FTDI") != tokens.end();
+        CHECK(matches_ftdi == (key.type == DeviceType::Telescope));
+    }
     // Nothing here opens a port: the auto paths resolve at connect (#659).
     for (const char* type : {"auto", "serial", "network"}) {
         DeviceConfig config;
@@ -3741,6 +4399,18 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
         CHECK(telescope->get_device_type() == DeviceType::Telescope);
         CHECK(telescope->get_device_number() == 3);
         CHECK_FALSE(telescope->get_connected());
+        // #2818: the raw-motion override is off unless the config turns it on, on every connection type.
+        CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*telescope).allow_raw_motion_commands());
+        config.set("allowRawMotionCommands", true);
+        auto allowed = catalog.create(kIoptronTelescopeKey, config, 3);
+        REQUIRE(allowed != nullptr);
+        CHECK(dynamic_cast<TelescopeDriver&>(*allowed).allow_raw_motion_commands());
+        // #2766: the "Accept a low altitude limit" override is off unless the config turns it on.
+        CHECK_FALSE(alpacacore::vendor::ioptron::accept_low_altitude_limit(dynamic_cast<TelescopeDriver&>(*telescope)));
+        config.set("acceptLowAltitudeLimit", true);
+        auto accepting = catalog.create(kIoptronTelescopeKey, config, 3);
+        REQUIRE(accepting != nullptr);
+        CHECK(alpacacore::vendor::ioptron::accept_low_altitude_limit(dynamic_cast<TelescopeDriver&>(*accepting)));
     }
     DeviceConfig serial_focuser;
     serial_focuser.set("connectionType", std::string{"serial"});
@@ -3765,7 +4435,8 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
     // The factory refuses what normalize refuses: a serial wheel with no port.
     DeviceConfig wheel_no_port;
     wheel_no_port.set("connectionType", std::string{"serial"});
-    CHECK_THROWS_AS(catalog.create(kIoptronFilterWheelKey, wheel_no_port, 8), AlpacaException);
+    require_alpaca_error([&] { (void)catalog.create(kIoptronFilterWheelKey, wheel_no_port, 8); },
+                         AlpacaError::InvalidValue);
 
     // The switch is registered whether or not libgpiod was found.
     DeviceConfig sw;
@@ -3945,4 +4616,822 @@ TEST_CASE("Builtin catalog - iOptron sanitize keeps the declared fields per devi
     const DeviceConfig kept_camera = catalog.sanitize(kIoptronCameraKey, camera);
     CHECK(kept_camera.has("cameraIndex"));
     CHECK_FALSE(kept_camera.has("connectionType"));
+}
+
+TEST_CASE(
+    "Builtin catalog - a network mount's port outside 1 to 65535 is refused from the API and kept when saved (#2292)",
+    "[catalog][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+
+    struct Row {
+        DeviceKey key;
+        const char* port_key;
+        bool has_connection_type;
+        bool needs_site;  // Sky-Watcher stores no site (decision 0019 rule 3)
+    };
+    const std::vector<Row> rows = {
+        {kBisqueKey, "tcpPort", false, false},          {kCelestronKey, "tcpPort", true, false},
+        {kIoptronTelescopeKey, "tcpPort", true, false}, {kSkyWatcherKey, "udpPort", true, true},
+        {kSynScanKey, "tcpPort", true, false},          {kZwoTelescopeKey, "tcpPort", true, false},
+        {kOnStepKey, "tcpPort", true, false},  // the rule's source (#2220)
+    };
+    for (const Row& row : rows) {
+        INFO(row.key.vendor);
+        DeviceConfig site;
+        if (row.needs_site) {
+            site.set("siteLatitude", 40.0);
+            site.set("siteLongitude", -74.0);
+        }
+        DeviceConfig network = site;
+        if (row.has_connection_type) network.set("connectionType", std::string{"network"});
+        network.set("host", std::string{"mount.local"});
+        for (const std::int64_t port : {std::int64_t{1}, std::int64_t{65535}}) {
+            DeviceConfig edge = network;
+            edge.set(row.port_key, port);
+            CHECK_FALSE(catalog.normalize(row.key, edge, Source::Api).rejection.has_value());
+        }
+        const std::string message = std::string(row.port_key) + " is out of range (min 1) (max 65535)";
+        for (const std::int64_t port : {std::int64_t{0}, std::int64_t{65536}, std::int64_t{-1}}) {
+            INFO(row.port_key << " " << port);
+            DeviceConfig config = network;
+            config.set(row.port_key, port);
+            const auto api = catalog.normalize(row.key, config, Source::Api);
+            REQUIRE(api.rejection.has_value());
+            CHECK(*api.rejection == message);
+            const auto persisted = catalog.normalize(row.key, config, Source::Persisted);
+            CHECK_FALSE(persisted.rejection.has_value());
+            REQUIRE(persisted.warnings.size() == 1);
+            CHECK(persisted.warnings[0] == message);
+            const auto* kept = persisted.config.find_value(row.port_key);  // kept: the factory hands 0, refused
+            REQUIRE(kept != nullptr);
+            CHECK(std::get<std::int64_t>(*kept) == port);
+        }
+        if (row.has_connection_type) {
+            // A serial entry's port is unused, so it is not checked.
+            DeviceConfig serial = site;
+            serial.set("connectionType", std::string{"serial"});
+            serial.set("portPath", std::string{"/dev/ttyUSB0"});
+            serial.set(row.port_key, std::int64_t{0});
+            CHECK_FALSE(catalog.normalize(row.key, serial, Source::Api).rejection.has_value());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// remotealpaca ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator,
+// Dome and Camera (decision 0023, issue #1753): schema in every build, factory only when built. Each factory is a bind
+// hook: it refuses an upstream that is this server from the listening addresses AlpacaHTTP passes.
+
+namespace {
+
+const DeviceKey kRemoteAlpacaKey{"remotealpaca", DeviceType::ObservingConditions};
+const DeviceKey kRemoteAlpacaSafetyKey{"remotealpaca", DeviceType::SafetyMonitor};
+const DeviceKey kRemoteAlpacaRotatorKey{"remotealpaca", DeviceType::Rotator};
+const DeviceKey kRemoteAlpacaFilterWheelKey{"remotealpaca", DeviceType::FilterWheel};
+const DeviceKey kRemoteAlpacaSwitchKey{"remotealpaca", DeviceType::Switch};
+const DeviceKey kRemoteAlpacaTelescopeKey{"remotealpaca", DeviceType::Telescope};
+const DeviceKey kRemoteAlpacaFocuserKey{"remotealpaca", DeviceType::Focuser};
+const DeviceKey kRemoteAlpacaCameraKey{"remotealpaca", DeviceType::Camera};
+const DeviceKey kRemoteAlpacaDomeKey{"remotealpaca", DeviceType::Dome};
+const DeviceKey kRemoteAlpacaCoverKey{"remotealpaca", DeviceType::CoverCalibrator};
+
+DeviceConfig remote_config(const std::string& host, std::int64_t port) {
+    DeviceConfig config;
+    config.set("upstreamHost", host);
+    config.set("upstreamPort", port);
+    return config;
+}
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+// This server on port 6800, bound to every address.
+BindContext listening_on_6800() {
+    BindContext context{Source::Api, {}};
+    context.listen_addresses = [] { return std::vector<ListenAddress>{{"0.0.0.0", 6800}, {"::", 6800}}; };
+    return context;
+}
+#endif
+
+}  // namespace
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the remotealpaca observing conditions in every build",
+          "[catalog][remotealpaca][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kRemoteAlpacaKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->build_option == "ALPACACORE_ENABLE_REMOTEALPACA");
+    CHECK_FALSE(v->available);
+    REQUIRE(v->fields.size() == 4);
+    CHECK(std::string_view(v->fields[0].key) == "upstreamHost");
+    CHECK(v->fields[0].role == Role::Host);
+    CHECK(std::string_view(v->fields[1].key) == "upstreamPort");
+    CHECK(std::string_view(v->fields[2].key) == "upstreamDeviceNumber");
+    CHECK(std::string_view(v->fields[3].key) == "pollPeriodSeconds");
+    REQUIRE(std::holds_alternative<std::int64_t>(v->fields[3].default_value));
+    CHECK(std::get<std::int64_t>(v->fields[3].default_value) == 2);
+    DeviceConfig all = remote_config("omnisim.local", 32323);
+    all.set("deviceNumber", std::int64_t{4});  // the router's own key, never the upstream's
+    const DeviceConfig sanitized = catalog.sanitize(kRemoteAlpacaKey, all);
+    CHECK(sanitized.has("upstreamHost"));
+    CHECK(sanitized.has("upstreamPort"));
+    CHECK_FALSE(sanitized.has("deviceNumber"));
+}
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the remotealpaca safety monitor in every build",
+          "[catalog][remotealpaca][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kRemoteAlpacaSafetyKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Remote Alpaca Safety Monitor");
+    CHECK(v->vendor_label == "Remote Alpaca");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_REMOTEALPACA");
+    CHECK_FALSE(v->available);
+    // The same four fields as the observing conditions: every proxied device takes one upstream.
+    REQUIRE(v->fields.size() == 4);
+    CHECK(std::string_view(v->fields[0].key) == "upstreamHost");
+    CHECK(v->fields[0].role == Role::Host);
+    CHECK(std::string_view(v->fields[1].key) == "upstreamPort");
+    CHECK(std::string_view(v->fields[2].key) == "upstreamDeviceNumber");
+    CHECK(std::string_view(v->fields[3].key) == "pollPeriodSeconds");
+    DeviceConfig all = remote_config("omnisim.local", 32323);
+    all.set("upstreamDeviceNumber", std::int64_t{1});
+    all.set("pollPeriodSeconds", std::int64_t{5});
+    all.set("deviceNumber", std::int64_t{4});  // the router's own key, never the upstream's
+    const DeviceConfig sanitized = catalog.sanitize(kRemoteAlpacaSafetyKey, all);
+    CHECK(sanitized.has("upstreamHost"));
+    CHECK(sanitized.has("upstreamPort"));
+    CHECK(sanitized.has("upstreamDeviceNumber"));
+    CHECK(sanitized.has("pollPeriodSeconds"));
+    CHECK_FALSE(sanitized.has("deviceNumber"));
+}
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the remotealpaca rotator in every build",
+          "[catalog][remotealpaca][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kRemoteAlpacaRotatorKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Remote Alpaca Rotator");
+    CHECK(v->vendor_label == "Remote Alpaca");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_REMOTEALPACA");
+    CHECK_FALSE(v->available);
+    // The same four fields as the other proxied devices: every one takes one upstream.
+    REQUIRE(v->fields.size() == 4);
+    CHECK(std::string_view(v->fields[0].key) == "upstreamHost");
+    CHECK(v->fields[0].role == Role::Host);
+    CHECK(std::string_view(v->fields[1].key) == "upstreamPort");
+    CHECK(std::string_view(v->fields[2].key) == "upstreamDeviceNumber");
+    CHECK(std::string_view(v->fields[3].key) == "pollPeriodSeconds");
+    DeviceConfig all = remote_config("omnisim.local", 32323);
+    all.set("upstreamDeviceNumber", std::int64_t{1});
+    all.set("pollPeriodSeconds", std::int64_t{5});
+    all.set("deviceNumber", std::int64_t{4});  // the router's own key, never the upstream's
+    const DeviceConfig sanitized = catalog.sanitize(kRemoteAlpacaRotatorKey, all);
+    CHECK(sanitized.has("upstreamHost"));
+    CHECK(sanitized.has("upstreamPort"));
+    CHECK(sanitized.has("upstreamDeviceNumber"));
+    CHECK(sanitized.has("pollPeriodSeconds"));
+    CHECK_FALSE(sanitized.has("deviceNumber"));
+}
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the remotealpaca filter wheel in every build",
+          "[catalog][remotealpaca][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kRemoteAlpacaFilterWheelKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Remote Alpaca Filter Wheel");
+    CHECK(v->vendor_label == "Remote Alpaca");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_REMOTEALPACA");
+    CHECK_FALSE(v->available);
+    // The same four fields as the other proxied devices, and no filterNames or focusOffsets: the upstream's lineup is
+    // read at Connect.
+    REQUIRE(v->fields.size() == 4);
+    CHECK(std::string_view(v->fields[0].key) == "upstreamHost");
+    CHECK(v->fields[0].role == Role::Host);
+    CHECK(std::string_view(v->fields[1].key) == "upstreamPort");
+    CHECK(std::string_view(v->fields[2].key) == "upstreamDeviceNumber");
+    CHECK(std::string_view(v->fields[3].key) == "pollPeriodSeconds");
+    DeviceConfig all = remote_config("omnisim.local", 32323);
+    all.set("upstreamDeviceNumber", std::int64_t{1});
+    all.set("pollPeriodSeconds", std::int64_t{5});
+    all.set("deviceNumber", std::int64_t{4});  // the router's own key, never the upstream's
+    const DeviceConfig sanitized = catalog.sanitize(kRemoteAlpacaFilterWheelKey, all);
+    CHECK(sanitized.has("upstreamHost"));
+    CHECK(sanitized.has("upstreamPort"));
+    CHECK(sanitized.has("upstreamDeviceNumber"));
+    CHECK(sanitized.has("pollPeriodSeconds"));
+    CHECK_FALSE(sanitized.has("deviceNumber"));
+}
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the remotealpaca switch in every build",
+          "[catalog][remotealpaca][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kRemoteAlpacaSwitchKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Remote Alpaca Switch");
+    CHECK(v->vendor_label == "Remote Alpaca");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_REMOTEALPACA");
+    CHECK_FALSE(v->available);
+    // The same four fields as the other proxied devices: every one takes one upstream.
+    REQUIRE(v->fields.size() == 4);
+    CHECK(std::string_view(v->fields[0].key) == "upstreamHost");
+    CHECK(v->fields[0].role == Role::Host);
+    CHECK(std::string_view(v->fields[1].key) == "upstreamPort");
+    CHECK(std::string_view(v->fields[2].key) == "upstreamDeviceNumber");
+    CHECK(std::string_view(v->fields[3].key) == "pollPeriodSeconds");
+    DeviceConfig all = remote_config("omnisim.local", 32323);
+    all.set("upstreamDeviceNumber", std::int64_t{1});
+    all.set("pollPeriodSeconds", std::int64_t{5});
+    all.set("deviceNumber", std::int64_t{4});  // the router's own key, never the upstream's
+    const DeviceConfig sanitized = catalog.sanitize(kRemoteAlpacaSwitchKey, all);
+    CHECK(sanitized.has("upstreamHost"));
+    CHECK(sanitized.has("upstreamPort"));
+    CHECK(sanitized.has("upstreamDeviceNumber"));
+    CHECK(sanitized.has("pollPeriodSeconds"));
+    CHECK_FALSE(sanitized.has("deviceNumber"));
+}
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the remotealpaca telescope in every build",
+          "[catalog][remotealpaca][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kRemoteAlpacaTelescopeKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Remote Alpaca Telescope");
+    CHECK(v->vendor_label == "Remote Alpaca");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_REMOTEALPACA");
+    CHECK_FALSE(v->available);
+    // The same four fields as the other proxied devices; no optics or site field: those are the upstream's.
+    REQUIRE(v->fields.size() == 4);
+    CHECK(std::string_view(v->fields[0].key) == "upstreamHost");
+    CHECK(v->fields[0].role == Role::Host);
+    CHECK(std::string_view(v->fields[1].key) == "upstreamPort");
+    CHECK(std::string_view(v->fields[2].key) == "upstreamDeviceNumber");
+    CHECK(std::string_view(v->fields[3].key) == "pollPeriodSeconds");
+    DeviceConfig all = remote_config("omnisim.local", 32323);
+    all.set("upstreamDeviceNumber", std::int64_t{1});
+    all.set("pollPeriodSeconds", std::int64_t{5});
+    all.set("deviceNumber", std::int64_t{4});  // the router's own key, never the upstream's
+    const DeviceConfig sanitized = catalog.sanitize(kRemoteAlpacaTelescopeKey, all);
+    CHECK(sanitized.has("upstreamHost"));
+    CHECK(sanitized.has("upstreamPort"));
+    CHECK(sanitized.has("upstreamDeviceNumber"));
+    CHECK(sanitized.has("pollPeriodSeconds"));
+    CHECK_FALSE(sanitized.has("deviceNumber"));
+}
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the remotealpaca focuser in every build",
+          "[catalog][remotealpaca][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kRemoteAlpacaFocuserKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Remote Alpaca Focuser");
+    CHECK(v->vendor_label == "Remote Alpaca");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_REMOTEALPACA");
+    CHECK_FALSE(v->available);
+    // The same four fields as the other proxied devices: every one takes one upstream.
+    REQUIRE(v->fields.size() == 4);
+    CHECK(std::string_view(v->fields[0].key) == "upstreamHost");
+    CHECK(v->fields[0].role == Role::Host);
+    CHECK(std::string_view(v->fields[1].key) == "upstreamPort");
+    CHECK(std::string_view(v->fields[2].key) == "upstreamDeviceNumber");
+    CHECK(std::string_view(v->fields[3].key) == "pollPeriodSeconds");
+    DeviceConfig all = remote_config("omnisim.local", 32323);
+    all.set("upstreamDeviceNumber", std::int64_t{1});
+    all.set("pollPeriodSeconds", std::int64_t{5});
+    all.set("deviceNumber", std::int64_t{4});  // the router's own key, never the upstream's
+    const DeviceConfig sanitized = catalog.sanitize(kRemoteAlpacaFocuserKey, all);
+    CHECK(sanitized.has("upstreamHost"));
+    CHECK(sanitized.has("upstreamPort"));
+    CHECK(sanitized.has("upstreamDeviceNumber"));
+    CHECK(sanitized.has("pollPeriodSeconds"));
+    CHECK_FALSE(sanitized.has("deviceNumber"));
+}
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the remotealpaca camera in every build",
+          "[catalog][remotealpaca][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kRemoteAlpacaCameraKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Remote Alpaca Camera");
+    CHECK(v->vendor_label == "Remote Alpaca");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_REMOTEALPACA");
+    CHECK_FALSE(v->available);
+    // The same four fields as the other proxied devices: every one takes one upstream.
+    REQUIRE(v->fields.size() == 4);
+    CHECK(std::string_view(v->fields[0].key) == "upstreamHost");
+    CHECK(v->fields[0].role == Role::Host);
+    CHECK(std::string_view(v->fields[1].key) == "upstreamPort");
+    CHECK(std::string_view(v->fields[2].key) == "upstreamDeviceNumber");
+    CHECK(std::string_view(v->fields[3].key) == "pollPeriodSeconds");
+    DeviceConfig all = remote_config("omnisim.local", 32323);
+    all.set("upstreamDeviceNumber", std::int64_t{1});
+    all.set("pollPeriodSeconds", std::int64_t{5});
+    all.set("deviceNumber", std::int64_t{4});  // the router's own key, never the upstream's
+    const DeviceConfig sanitized = catalog.sanitize(kRemoteAlpacaCameraKey, all);
+    CHECK(sanitized.has("upstreamHost"));
+    CHECK(sanitized.has("upstreamPort"));
+    CHECK(sanitized.has("upstreamDeviceNumber"));
+    CHECK(sanitized.has("pollPeriodSeconds"));
+    CHECK_FALSE(sanitized.has("deviceNumber"));
+}
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the remotealpaca dome in every build",
+          "[catalog][remotealpaca][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kRemoteAlpacaDomeKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Remote Alpaca Dome");
+    CHECK(v->vendor_label == "Remote Alpaca");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_REMOTEALPACA");
+    CHECK_FALSE(v->available);
+    // The same four fields as the other proxied devices: every one takes one upstream.
+    REQUIRE(v->fields.size() == 4);
+    CHECK(std::string_view(v->fields[0].key) == "upstreamHost");
+    CHECK(v->fields[0].role == Role::Host);
+    CHECK(std::string_view(v->fields[1].key) == "upstreamPort");
+    CHECK(std::string_view(v->fields[2].key) == "upstreamDeviceNumber");
+    CHECK(std::string_view(v->fields[3].key) == "pollPeriodSeconds");
+    DeviceConfig all = remote_config("omnisim.local", 32323);
+    all.set("upstreamDeviceNumber", std::int64_t{1});
+    all.set("pollPeriodSeconds", std::int64_t{5});
+    all.set("deviceNumber", std::int64_t{4});  // the router's own key, never the upstream's
+    const DeviceConfig sanitized = catalog.sanitize(kRemoteAlpacaDomeKey, all);
+    CHECK(sanitized.has("upstreamHost"));
+    CHECK(sanitized.has("upstreamPort"));
+    CHECK(sanitized.has("upstreamDeviceNumber"));
+    CHECK(sanitized.has("pollPeriodSeconds"));
+    CHECK_FALSE(sanitized.has("deviceNumber"));
+}
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the remotealpaca cover calibrator in every build",
+          "[catalog][remotealpaca][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kRemoteAlpacaCoverKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Remote Alpaca Cover Calibrator");
+    CHECK(v->vendor_label == "Remote Alpaca");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_REMOTEALPACA");
+    CHECK_FALSE(v->available);
+    // The same four fields as the other proxied devices: every one takes one upstream.
+    REQUIRE(v->fields.size() == 4);
+    CHECK(std::string_view(v->fields[0].key) == "upstreamHost");
+    CHECK(v->fields[0].role == Role::Host);
+    CHECK(std::string_view(v->fields[1].key) == "upstreamPort");
+    CHECK(std::string_view(v->fields[2].key) == "upstreamDeviceNumber");
+    CHECK(std::string_view(v->fields[3].key) == "pollPeriodSeconds");
+    DeviceConfig all = remote_config("omnisim.local", 32323);
+    all.set("upstreamDeviceNumber", std::int64_t{1});
+    all.set("pollPeriodSeconds", std::int64_t{5});
+    all.set("deviceNumber", std::int64_t{4});  // the router's own key, never the upstream's
+    const DeviceConfig sanitized = catalog.sanitize(kRemoteAlpacaCoverKey, all);
+    CHECK(sanitized.has("upstreamHost"));
+    CHECK(sanitized.has("upstreamPort"));
+    CHECK(sanitized.has("upstreamDeviceNumber"));
+    CHECK(sanitized.has("pollPeriodSeconds"));
+    CHECK_FALSE(sanitized.has("deviceNumber"));
+}
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Builtin catalog - the remotealpaca factory refuses each field out of range with InvalidValue",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const BindContext context{Source::Api, {}};
+    const auto refusal = [&](const DeviceConfig& config) {
+        return alpacacore::test::alpaca_error_message([&] { (void)catalog.bind(kRemoteAlpacaKey, config, 0, context); },
+                                                      AlpacaError::InvalidValue);
+    };
+    CHECK(refusal(DeviceConfig{}) == "Remote Alpaca observing conditions requires upstreamHost");
+    CHECK(refusal(remote_config("127.0.0.1", 0)) == "upstreamPort must be from 1 to 65535");
+    CHECK(refusal(remote_config("127.0.0.1", 65536)) == "upstreamPort must be from 1 to 65535");
+    DeviceConfig number = remote_config("127.0.0.1", 32323);
+    number.set("upstreamDeviceNumber", std::int64_t{-1});
+    CHECK(refusal(number) == "upstreamDeviceNumber must be from 0 to 2147483647");
+    number.set("upstreamDeviceNumber", std::int64_t{2147483648});
+    CHECK(refusal(number) == "upstreamDeviceNumber must be from 0 to 2147483647");
+    for (const std::int64_t seconds : {std::int64_t{0}, std::int64_t{61}}) {
+        DeviceConfig poll = remote_config("127.0.0.1", 32323);
+        poll.set("pollPeriodSeconds", seconds);
+        CHECK(refusal(poll) == "pollPeriodSeconds must be from 1 to 60");
+    }
+    CHECK(refusal(remote_config("http://omnisim", 32323)) == "Upstream host must be a host name or an IP address");
+    // In range: built, touching no network.
+    DeviceConfig good = remote_config("127.0.0.1", 32323);
+    good.set("pollPeriodSeconds", std::int64_t{60});
+    const BindResult built = catalog.bind(kRemoteAlpacaKey, good, 5, context);
+    REQUIRE(built.driver != nullptr);
+    CHECK_FALSE(built.driver->get_connected());
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca factory takes the ends of every field's range",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const BindContext context{Source::Api, {}};
+    const auto builds = [&](const DeviceConfig& config) {
+        return catalog.bind(kRemoteAlpacaKey, config, 0, context).driver != nullptr;
+    };
+    CHECK(builds(remote_config("127.0.0.1", 1)));
+    CHECK(builds(remote_config("127.0.0.1", 65535)));
+    for (const std::int64_t number : {std::int64_t{1}, std::int64_t{100}, std::int64_t{2147483647}}) {
+        INFO(number);
+        DeviceConfig config = remote_config("127.0.0.1", 32323);
+        config.set("upstreamDeviceNumber", number);
+        CHECK(builds(config));
+    }
+    DeviceConfig poll = remote_config("127.0.0.1", 32323);
+    poll.set("pollPeriodSeconds", std::int64_t{1});
+    CHECK(builds(poll));
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca factory asks the upstream for the configured device number",
+          "[catalog][remotealpaca][unit]") {
+    alpacacore::test::LoopbackHttpServer upstream;
+    std::mutex mutex;
+    std::vector<std::string> requests;
+    upstream.set_responder([&](const std::string& request) {
+        std::lock_guard<std::mutex> lock(mutex);
+        requests.push_back(request.substr(0, request.find("\r\n")));
+        return std::pair<std::string, std::string>{"200 OK", "{}"};
+    });
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config = remote_config("127.0.0.1", upstream.port());
+    config.set("upstreamDeviceNumber", std::int64_t{3});
+    const BindResult built = catalog.bind(kRemoteAlpacaKey, config, 0, BindContext{Source::Api, {}});
+    REQUIRE(built.driver != nullptr);
+    try {
+        built.driver->set_connected(true);  // the reply is no Alpaca answer: the Connect may refuse, the request stands
+    } catch (const std::exception&) {
+    }
+    built.driver->set_connected(false);
+    std::lock_guard<std::mutex> lock(mutex);
+    REQUIRE_FALSE(requests.empty());
+    for (const std::string& line : requests) {
+        INFO(line);
+        CHECK(line.find("/api/v1/observingconditions/3/") != std::string::npos);
+    }
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca factory refuses an upstream that is this server at configure",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    for (const char* self : {"127.0.0.1", "localhost", "::1"}) {
+        INFO(self);
+        const BindResult refused = catalog.bind(kRemoteAlpacaKey, remote_config(self, 6800), 0, listening_on_6800());
+        REQUIRE(refused.rejection.has_value());
+        CHECK(refused.rejection->find("is this server") != std::string::npos);
+        CHECK(refused.driver == nullptr);
+    }
+    // The same host on another port is another server; with no listening addresses there is nothing to compare.
+    CHECK(catalog.bind(kRemoteAlpacaKey, remote_config("127.0.0.1", 6801), 0, listening_on_6800()).driver != nullptr);
+    CHECK(catalog.bind(kRemoteAlpacaKey, remote_config("127.0.0.1", 6800), 0, BindContext{Source::Api, {}}).driver !=
+          nullptr);
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca safety monitor factory refuses bad fields and this server",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const BindContext context{Source::Api, {}};
+    const auto refusal = [&](const DeviceConfig& config) {
+        return alpacacore::test::alpaca_error_message(
+            [&] { (void)catalog.bind(kRemoteAlpacaSafetyKey, config, 0, context); }, AlpacaError::InvalidValue);
+    };
+    CHECK(refusal(DeviceConfig{}) == "Remote Alpaca safety monitor requires upstreamHost");
+    CHECK(refusal(remote_config("127.0.0.1", 0)) == "upstreamPort must be from 1 to 65535");
+    DeviceConfig poll = remote_config("127.0.0.1", 32323);
+    poll.set("pollPeriodSeconds", std::int64_t{61});
+    CHECK(refusal(poll) == "pollPeriodSeconds must be from 1 to 60");
+    // In range: a SafetyMonitor, built touching no network.
+    const BindResult built = catalog.bind(kRemoteAlpacaSafetyKey, remote_config("127.0.0.1", 32323), 5, context);
+    REQUIRE(built.driver != nullptr);
+    CHECK(built.driver->get_device_type() == DeviceType::SafetyMonitor);
+    CHECK_FALSE(built.driver->get_connected());
+    // Decision 0023 rule 4 at configure, as for the observing conditions.
+    const BindResult refused =
+        catalog.bind(kRemoteAlpacaSafetyKey, remote_config("localhost", 6800), 0, listening_on_6800());
+    REQUIRE(refused.rejection.has_value());
+    CHECK(refused.rejection->find("is this server") != std::string::npos);
+    CHECK(refused.driver == nullptr);
+    CHECK(catalog.bind(kRemoteAlpacaSafetyKey, remote_config("127.0.0.1", 6801), 0, listening_on_6800()).driver !=
+          nullptr);
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca rotator factory refuses bad fields and this server",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const BindContext context{Source::Api, {}};
+    const auto refusal = [&](const DeviceConfig& config) {
+        return alpacacore::test::alpaca_error_message(
+            [&] { (void)catalog.bind(kRemoteAlpacaRotatorKey, config, 0, context); }, AlpacaError::InvalidValue);
+    };
+    CHECK(refusal(DeviceConfig{}) == "Remote Alpaca rotator requires upstreamHost");
+    CHECK(refusal(remote_config("127.0.0.1", 0)) == "upstreamPort must be from 1 to 65535");
+    DeviceConfig poll = remote_config("127.0.0.1", 32323);
+    poll.set("pollPeriodSeconds", std::int64_t{0});
+    CHECK(refusal(poll) == "pollPeriodSeconds must be from 1 to 60");
+    // In range: a Rotator, built touching no network.
+    const BindResult built = catalog.bind(kRemoteAlpacaRotatorKey, remote_config("127.0.0.1", 32323), 5, context);
+    REQUIRE(built.driver != nullptr);
+    CHECK(built.driver->get_device_type() == DeviceType::Rotator);
+    CHECK_FALSE(built.driver->get_connected());
+    // Decision 0023 rule 4 at configure, as for the other proxied devices.
+    const BindResult refused =
+        catalog.bind(kRemoteAlpacaRotatorKey, remote_config("localhost", 6800), 0, listening_on_6800());
+    REQUIRE(refused.rejection.has_value());
+    CHECK(refused.rejection->find("is this server") != std::string::npos);
+    CHECK(refused.driver == nullptr);
+    CHECK(catalog.bind(kRemoteAlpacaRotatorKey, remote_config("127.0.0.1", 6801), 0, listening_on_6800()).driver !=
+          nullptr);
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca filter wheel factory refuses bad fields and this server",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const BindContext context{Source::Api, {}};
+    const auto refusal = [&](const DeviceConfig& config) {
+        return alpacacore::test::alpaca_error_message(
+            [&] { (void)catalog.bind(kRemoteAlpacaFilterWheelKey, config, 0, context); }, AlpacaError::InvalidValue);
+    };
+    CHECK(refusal(DeviceConfig{}) == "Remote Alpaca filter wheel requires upstreamHost");
+    CHECK(refusal(remote_config("127.0.0.1", 0)) == "upstreamPort must be from 1 to 65535");
+    DeviceConfig poll = remote_config("127.0.0.1", 32323);
+    poll.set("pollPeriodSeconds", std::int64_t{0});
+    CHECK(refusal(poll) == "pollPeriodSeconds must be from 1 to 60");
+    // In range: a FilterWheel, built touching no network.
+    const BindResult built = catalog.bind(kRemoteAlpacaFilterWheelKey, remote_config("127.0.0.1", 32323), 5, context);
+    REQUIRE(built.driver != nullptr);
+    CHECK(built.driver->get_device_type() == DeviceType::FilterWheel);
+    CHECK_FALSE(built.driver->get_connected());
+    // Decision 0023 rule 4 at configure, as for the other proxied devices.
+    const BindResult refused =
+        catalog.bind(kRemoteAlpacaFilterWheelKey, remote_config("localhost", 6800), 0, listening_on_6800());
+    REQUIRE(refused.rejection.has_value());
+    CHECK(refused.rejection->find("is this server") != std::string::npos);
+    CHECK(refused.driver == nullptr);
+    CHECK(catalog.bind(kRemoteAlpacaFilterWheelKey, remote_config("127.0.0.1", 6801), 0, listening_on_6800()).driver !=
+          nullptr);
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca switch factory refuses bad fields and this server",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const BindContext context{Source::Api, {}};
+    const auto refusal = [&](const DeviceConfig& config) {
+        return alpacacore::test::alpaca_error_message(
+            [&] { (void)catalog.bind(kRemoteAlpacaSwitchKey, config, 0, context); }, AlpacaError::InvalidValue);
+    };
+    CHECK(refusal(DeviceConfig{}) == "Remote Alpaca switch requires upstreamHost");
+    CHECK(refusal(remote_config("127.0.0.1", 0)) == "upstreamPort must be from 1 to 65535");
+    DeviceConfig poll = remote_config("127.0.0.1", 32323);
+    poll.set("pollPeriodSeconds", std::int64_t{0});
+    CHECK(refusal(poll) == "pollPeriodSeconds must be from 1 to 60");
+    // In range: a Switch, built touching no network.
+    const BindResult built = catalog.bind(kRemoteAlpacaSwitchKey, remote_config("127.0.0.1", 32323), 5, context);
+    REQUIRE(built.driver != nullptr);
+    CHECK(built.driver->get_device_type() == DeviceType::Switch);
+    CHECK_FALSE(built.driver->get_connected());
+    // Decision 0023 rule 4 at configure, as for the other proxied devices.
+    const BindResult refused =
+        catalog.bind(kRemoteAlpacaSwitchKey, remote_config("localhost", 6800), 0, listening_on_6800());
+    REQUIRE(refused.rejection.has_value());
+    CHECK(refused.rejection->find("is this server") != std::string::npos);
+    CHECK(refused.driver == nullptr);
+    CHECK(catalog.bind(kRemoteAlpacaSwitchKey, remote_config("127.0.0.1", 6801), 0, listening_on_6800()).driver !=
+          nullptr);
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca telescope factory refuses bad fields and this server",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const BindContext context{Source::Api, {}};
+    const auto refusal = [&](const DeviceConfig& config) {
+        return alpacacore::test::alpaca_error_message(
+            [&] { (void)catalog.bind(kRemoteAlpacaTelescopeKey, config, 0, context); }, AlpacaError::InvalidValue);
+    };
+    CHECK(refusal(DeviceConfig{}) == "Remote Alpaca telescope requires upstreamHost");
+    CHECK(refusal(remote_config("127.0.0.1", 0)) == "upstreamPort must be from 1 to 65535");
+    DeviceConfig poll = remote_config("127.0.0.1", 32323);
+    poll.set("pollPeriodSeconds", std::int64_t{61});
+    CHECK(refusal(poll) == "pollPeriodSeconds must be from 1 to 60");
+    // In range: a Telescope, built touching no network.
+    const BindResult built = catalog.bind(kRemoteAlpacaTelescopeKey, remote_config("127.0.0.1", 32323), 5, context);
+    REQUIRE(built.driver != nullptr);
+    CHECK(built.driver->get_device_type() == DeviceType::Telescope);
+    CHECK_FALSE(built.driver->get_connected());
+    // Decision 0023 rule 4 at configure, as for the other proxied devices.
+    const BindResult refused =
+        catalog.bind(kRemoteAlpacaTelescopeKey, remote_config("localhost", 6800), 0, listening_on_6800());
+    REQUIRE(refused.rejection.has_value());
+    CHECK(refused.rejection->find("is this server") != std::string::npos);
+    CHECK(refused.driver == nullptr);
+    CHECK(catalog.bind(kRemoteAlpacaTelescopeKey, remote_config("127.0.0.1", 6801), 0, listening_on_6800()).driver !=
+          nullptr);
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca focuser factory refuses bad fields and this server",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const BindContext context{Source::Api, {}};
+    const auto refusal = [&](const DeviceConfig& config) {
+        return alpacacore::test::alpaca_error_message(
+            [&] { (void)catalog.bind(kRemoteAlpacaFocuserKey, config, 0, context); }, AlpacaError::InvalidValue);
+    };
+    CHECK(refusal(DeviceConfig{}) == "Remote Alpaca focuser requires upstreamHost");
+    CHECK(refusal(remote_config("127.0.0.1", 0)) == "upstreamPort must be from 1 to 65535");
+    DeviceConfig poll = remote_config("127.0.0.1", 32323);
+    poll.set("pollPeriodSeconds", std::int64_t{0});
+    CHECK(refusal(poll) == "pollPeriodSeconds must be from 1 to 60");
+    // In range: a Focuser, built touching no network.
+    const BindResult built = catalog.bind(kRemoteAlpacaFocuserKey, remote_config("127.0.0.1", 32323), 5, context);
+    REQUIRE(built.driver != nullptr);
+    CHECK(built.driver->get_device_type() == DeviceType::Focuser);
+    CHECK_FALSE(built.driver->get_connected());
+    // Decision 0023 rule 4 at configure, as for the other proxied devices.
+    const BindResult refused =
+        catalog.bind(kRemoteAlpacaFocuserKey, remote_config("localhost", 6800), 0, listening_on_6800());
+    REQUIRE(refused.rejection.has_value());
+    CHECK(refused.rejection->find("is this server") != std::string::npos);
+    CHECK(refused.driver == nullptr);
+    CHECK(catalog.bind(kRemoteAlpacaFocuserKey, remote_config("127.0.0.1", 6801), 0, listening_on_6800()).driver !=
+          nullptr);
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca camera factory refuses bad fields and this server",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const BindContext context{Source::Api, {}};
+    const auto refusal = [&](const DeviceConfig& config) {
+        return alpacacore::test::alpaca_error_message(
+            [&] { (void)catalog.bind(kRemoteAlpacaCameraKey, config, 0, context); }, AlpacaError::InvalidValue);
+    };
+    CHECK(refusal(DeviceConfig{}) == "Remote Alpaca camera requires upstreamHost");
+    CHECK(refusal(remote_config("127.0.0.1", 65536)) == "upstreamPort must be from 1 to 65535");
+    DeviceConfig poll = remote_config("127.0.0.1", 32323);
+    poll.set("pollPeriodSeconds", std::int64_t{61});
+    CHECK(refusal(poll) == "pollPeriodSeconds must be from 1 to 60");
+    // In range: a Camera, built touching no network.
+    const BindResult built = catalog.bind(kRemoteAlpacaCameraKey, remote_config("127.0.0.1", 32323), 5, context);
+    REQUIRE(built.driver != nullptr);
+    CHECK(built.driver->get_device_type() == DeviceType::Camera);
+    CHECK_FALSE(built.driver->get_connected());
+    // Decision 0023 rule 4 at configure, as for the other proxied devices.
+    const BindResult refused =
+        catalog.bind(kRemoteAlpacaCameraKey, remote_config("localhost", 6800), 0, listening_on_6800());
+    REQUIRE(refused.rejection.has_value());
+    CHECK(refused.rejection->find("is this server") != std::string::npos);
+    CHECK(refused.driver == nullptr);
+    CHECK(catalog.bind(kRemoteAlpacaCameraKey, remote_config("127.0.0.1", 6801), 0, listening_on_6800()).driver !=
+          nullptr);
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca dome factory refuses bad fields and this server",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const BindContext context{Source::Api, {}};
+    const auto refusal = [&](const DeviceConfig& config) {
+        return alpacacore::test::alpaca_error_message(
+            [&] { (void)catalog.bind(kRemoteAlpacaDomeKey, config, 0, context); }, AlpacaError::InvalidValue);
+    };
+    CHECK(refusal(DeviceConfig{}) == "Remote Alpaca dome requires upstreamHost");
+    CHECK(refusal(remote_config("127.0.0.1", 65536)) == "upstreamPort must be from 1 to 65535");
+    DeviceConfig poll = remote_config("127.0.0.1", 32323);
+    poll.set("pollPeriodSeconds", std::int64_t{61});
+    CHECK(refusal(poll) == "pollPeriodSeconds must be from 1 to 60");
+    // In range: a Dome, built touching no network.
+    const BindResult built = catalog.bind(kRemoteAlpacaDomeKey, remote_config("127.0.0.1", 32323), 5, context);
+    REQUIRE(built.driver != nullptr);
+    CHECK(built.driver->get_device_type() == DeviceType::Dome);
+    CHECK_FALSE(built.driver->get_connected());
+    // Decision 0023 rule 4 at configure, as for the other proxied devices.
+    const BindResult refused =
+        catalog.bind(kRemoteAlpacaDomeKey, remote_config("localhost", 6800), 0, listening_on_6800());
+    REQUIRE(refused.rejection.has_value());
+    CHECK(refused.rejection->find("is this server") != std::string::npos);
+    CHECK(refused.driver == nullptr);
+    CHECK(catalog.bind(kRemoteAlpacaDomeKey, remote_config("127.0.0.1", 6801), 0, listening_on_6800()).driver !=
+          nullptr);
+}
+
+TEST_CASE("Builtin catalog - the remotealpaca cover calibrator factory refuses bad fields and this server",
+          "[catalog][remotealpaca][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const BindContext context{Source::Api, {}};
+    const auto refusal = [&](const DeviceConfig& config) {
+        return alpacacore::test::alpaca_error_message(
+            [&] { (void)catalog.bind(kRemoteAlpacaCoverKey, config, 0, context); }, AlpacaError::InvalidValue);
+    };
+    CHECK(refusal(DeviceConfig{}) == "Remote Alpaca cover calibrator requires upstreamHost");
+    CHECK(refusal(remote_config("127.0.0.1", 0)) == "upstreamPort must be from 1 to 65535");
+    DeviceConfig poll = remote_config("127.0.0.1", 32323);
+    poll.set("pollPeriodSeconds", std::int64_t{0});
+    CHECK(refusal(poll) == "pollPeriodSeconds must be from 1 to 60");
+    // In range: a CoverCalibrator, built touching no network.
+    const BindResult built = catalog.bind(kRemoteAlpacaCoverKey, remote_config("127.0.0.1", 32323), 5, context);
+    REQUIRE(built.driver != nullptr);
+    CHECK(built.driver->get_device_type() == DeviceType::CoverCalibrator);
+    CHECK_FALSE(built.driver->get_connected());
+    // Decision 0023 rule 4 at configure, as for the other proxied devices.
+    const BindResult refused =
+        catalog.bind(kRemoteAlpacaCoverKey, remote_config("localhost", 6800), 0, listening_on_6800());
+    REQUIRE(refused.rejection.has_value());
+    CHECK(refused.rejection->find("is this server") != std::string::npos);
+    CHECK(refused.driver == nullptr);
+    CHECK(catalog.bind(kRemoteAlpacaCoverKey, remote_config("127.0.0.1", 6801), 0, listening_on_6800()).driver !=
+          nullptr);
+}
+#endif
+
+// #2642: every mount that uses the motion guards declares the MoveAxis cap (5-300 s, default 60) and the sync bound
+// (1-30 deg, default 5). The catalog refuses a value outside them from the API, never clamps it, and drops a saved one
+// to the default with a warning.
+TEST_CASE("Builtin catalog - each guarded mount declares the MoveAxis cap and sync bound settings with their ranges",
+          "[catalog][motion-limits][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    for (const DeviceKey& key :
+         {kBisqueKey, kCelestronKey, kIoptronTelescopeKey, kOnStepKey, kSkyWatcherKey, kSynScanKey, kZwoTelescopeKey}) {
+        INFO(key.vendor);
+        const DescriptorView* v = find_view(views, key);
+        REQUIRE(v != nullptr);
+        const FieldRef* cap = find_field(v->fields, "moveAxisTimeLimitSeconds");
+        REQUIRE(cap != nullptr);
+        CHECK(cap->kind == FieldRef::Kind::Int);
+        CHECK(same_scalar(cap->default_value, std::int64_t{60}));
+        CHECK(cap->min == 5.0);
+        CHECK(cap->max == 300.0);
+        const FieldRef* bound = find_field(v->fields, "maxSyncOffsetDegrees");
+        REQUIRE(bound != nullptr);
+        CHECK(bound->kind == FieldRef::Kind::Double);
+        CHECK(same_scalar(bound->default_value, 5.0));
+        CHECK(bound->min == 1.0);
+        CHECK(bound->max == 30.0);
+
+        for (const auto& [field, value] : std::vector<std::pair<std::string, ConfigValue>>{
+                 {"moveAxisTimeLimitSeconds", ConfigValue{std::int64_t{4}}},
+                 {"moveAxisTimeLimitSeconds", ConfigValue{std::int64_t{301}}},
+                 {"maxSyncOffsetDegrees", ConfigValue{0.99}},
+                 {"maxSyncOffsetDegrees", ConfigValue{30.01}}}) {
+            INFO(field);
+            DeviceConfig config;
+            config.set("connectionType", std::string{"auto"});
+            config.set(field, value);
+            const auto api = catalog.normalize(key, config, Source::Api);
+            REQUIRE(api.rejection.has_value());
+            CHECK(api.rejection->find(field + " is out of range") != std::string::npos);
+            const auto saved = catalog.normalize(key, config, Source::Persisted);
+            CHECK_FALSE(saved.config.has(field));  // dropped, so the default applies
+        }
+        DeviceConfig inside;
+        inside.set("connectionType", std::string{"auto"});
+        inside.set("moveAxisTimeLimitSeconds", std::int64_t{5});
+        inside.set("maxSyncOffsetDegrees", 30.0);
+        const auto ok = catalog.normalize(key, inside, Source::Api);
+        CHECK(ok.config.has("moveAxisTimeLimitSeconds"));
+        CHECK(ok.config.has("maxSyncOffsetDegrees"));
+    }
+}
+
+TEST_CASE("Builtin catalog - the factory injects the saved MoveAxis cap and sync bound, and the defaults when unset",
+          "[catalog][motion-limits][unit]") {
+    DeviceConfig config;
+    alpacacore::TelescopeDriver* telescope = nullptr;
+    std::unique_ptr<AlpacaDriver> owned;
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto make = [&](const DeviceKey& key, const DeviceConfig& c) {
+        owned = catalog.create(key, c, 7);
+        telescope = dynamic_cast<alpacacore::TelescopeDriver*>(owned.get());
+        REQUIRE(telescope != nullptr);
+    };
+#ifdef ALPACACORE_ENABLE_BISQUE
+    make(kBisqueKey, config);
+    CHECK(telescope->move_axis_time_limit() == std::chrono::seconds(60));
+    CHECK(telescope->max_sync_offset_degrees() == 5.0);
+    config.set("moveAxisTimeLimitSeconds", std::int64_t{20});
+    config.set("maxSyncOffsetDegrees", 12.5);
+    make(kBisqueKey, config);
+    CHECK(telescope->move_axis_time_limit() == std::chrono::seconds(20));
+    CHECK(telescope->max_sync_offset_degrees() == 12.5);
+    // A config that skipped normalize gets the validator's refusal, never a clamped value.
+    config.set("moveAxisTimeLimitSeconds", std::int64_t{301});
+    require_alpaca_error([&] { (void)catalog.create(kBisqueKey, config, 8); }, AlpacaError::InvalidValue);
+#endif
+    (void)make;
 }
