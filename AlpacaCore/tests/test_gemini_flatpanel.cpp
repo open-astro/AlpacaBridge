@@ -1231,8 +1231,9 @@ TEST_CASE("Gemini flat panel wrapper - a cover exchange restores the ordinary re
     fake.set_reply_override(">J#", "*J77#");
     fake.set_reply_delay(">J#", milliseconds(250));
     CHECK(wrapper.get_brightness() == 77);
-    fake.set_reply_delay(">J#", milliseconds(1300));
-    CHECK_THROWS_AS(wrapper.get_brightness(), gemini::FlatPanelReplyTimeout);
+    // The fake applies the first delay registered for each command, so use a different query.
+    fake.set_reply_delay(">S#", milliseconds(1300));
+    CHECK_THROWS_AS(wrapper.get_motorized_status(), gemini::FlatPanelReplyTimeout);
 }
 
 TEST_CASE("Gemini flat panel wrapper - the reply cap includes the terminator", "[gemini][flatpanel][unit][fake]") {
