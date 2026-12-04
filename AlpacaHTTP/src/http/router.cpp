@@ -1874,152 +1874,91 @@ void Router::add_clock_fields(nlohmann::json& desc) const {
 }
 
 Response Router::handle_description(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     try {
         if (request.method() == HttpMethod::POST || request.method() == HttpMethod::PUT) {
             if (request.body().empty()) {
-                AlpacaResponse err = make_error_response(
-                    client_tx_id, server_tx_id,
-                    util::ErrorCode::VALUE_NOT_SET,
-                    "Missing request body"
-                );
-                response.set_body(err);
+                auto response = call.error(util::ErrorCode::VALUE_NOT_SET, "Missing request body");
                 response.set_status(400, "Bad Request");  // #1476: a write it cannot interpret (ADR 0007)
                 return response;
             }
 
-            auto json_opt = parse_json(request.body());
-            if (!json_opt) {
-                AlpacaResponse err = make_error_response(
-                    client_tx_id, server_tx_id,
-                    util::ErrorCode::INVALID_VALUE,
-                    "Invalid JSON payload"
-                );
-                response.set_body(err);
+            const auto* json = call.json_body();
+            if (json == nullptr) {
+                auto response = call.error(util::ErrorCode::INVALID_VALUE, "Invalid JSON payload");
                 response.set_status(400, "Bad Request");  // #1476
                 return response;
             }
 
-            const auto& body = *json_opt;
-            auto body_client_tx = extract_client_transaction_id(body);
-            if (body_client_tx != 0) {
-                client_tx_id = body_client_tx;
-            }
-
-            // #1476: a wrong-type field is an invalid value (400), never a
-            // type_error from get<std::string>(). The first spelling present wins.
-            const auto read_string_field = [&body](std::initializer_list<const char*> keys) {
-                std::optional<std::string> value;
-                for (const char* key : keys) {
-                    if (!body.contains(key)) continue;
-                    if (!body[key].is_string()) throw_invalid_value(std::string("Invalid value for ") + key);
-                    value = body[key].get<std::string>();
-                    break;
-                }
-                return value;
+            // The first spelling present wins, including for type errors.
+            const auto read_string_field =
+                [&call](std::initializer_list<const char*> keys) -> std::optional<std::string> {
+                const char* key = nullptr;
+                const auto* value = call.json_field(keys, &key);
+                if (value == nullptr) return std::nullopt;
+                if (!value->is_string()) throw_invalid_value(std::string("Invalid value for ") + key);
+                return value->get<std::string>();
             };
-            const std::optional<std::string> new_location = read_string_field({"Location", "location"});
-            const std::optional<std::string> new_profile_name =
-                read_string_field({"ProfileName", "profileName", "profile_name"});
+            const auto read_bool_field = [&call](std::initializer_list<const char*> keys) -> std::optional<bool> {
+                const char* key = nullptr;
+                const auto* value = call.json_field(keys, &key);
+                if (value == nullptr) return std::nullopt;
+                if (value->is_boolean()) return value->get<bool>();
+                if (value->is_string()) return parse_bool_value(value->get<std::string>(), key);
+                throw_invalid_value(std::string("Invalid value for ") + key);
+            };
+            const auto new_location = read_string_field({"Location", "location"});
+            const auto new_profile_name = read_string_field({"ProfileName", "profileName", "profile_name"});
             if (new_location) refuse_over_long("Location", *new_location, kMaxNameBytes);
             if (new_profile_name) refuse_over_long("ProfileName", *new_profile_name, kMaxNameBytes);
 
-            std::optional<bool> new_sync_clock;
-            for (const char* key :
-                 {"SyncSystemClockFromClients", "syncSystemClockFromClients", "sync_system_clock_from_clients"}) {
-                if (body.contains(key)) {
-                    const auto& v = body[key];
-                    bool parsed = false;
-                    if (v.is_boolean()) {
-                        parsed = v.get<bool>();
-                    } else if (v.is_string()) {
-                        parsed = parse_bool_value(v.get<std::string>(), key);
-                    } else {
-                        throw_invalid_value(std::string("Invalid value for ") + key);
-                    }
-                    new_sync_clock = parsed;
-                    break;
-                }
-            }
-
-            // open-astro#392: the Host check settings. Types are checked
-            // here, before anything is applied.
-            std::optional<bool> new_host_check;
-            for (const char* key : {"HostCheckEnabled", "hostCheckEnabled", "host_check_enabled"}) {
-                if (body.contains(key)) {
-                    const auto& v = body[key];
-                    if (v.is_boolean()) {
-                        new_host_check = v.get<bool>();
-                    } else if (v.is_string()) {
-                        new_host_check = parse_bool_value(v.get<std::string>(), key);
-                    } else {
-                        throw_invalid_value(std::string("Invalid value for ") + key);
-                    }
-                    break;
-                }
-            }
+            const auto new_sync_clock = read_bool_field(
+                {"SyncSystemClockFromClients", "syncSystemClockFromClients", "sync_system_clock_from_clients"});
+            // Validate Host settings before applying any changes.
+            const auto new_host_check = read_bool_field({"HostCheckEnabled", "hostCheckEnabled", "host_check_enabled"});
             std::optional<std::vector<std::string>> new_allowed_hosts;
-            for (const char* key : {"AllowedHosts", "allowedHosts", "allowed_hosts"}) {
-                if (body.contains(key)) {
-                    if (!body[key].is_string()) {
-                        throw_invalid_value(std::string("Invalid value for ") + key);
-                    }
-                    std::vector<std::string> normalized_hosts;
-                    const auto problem =
-                        allowed_hosts_problem(split_host_list(body[key].get<std::string>()), normalized_hosts);
-                    if (!problem.empty()) {
-                        response.set_body(
-                            make_error_response(client_tx_id, server_tx_id, util::ErrorCode::INVALID_VALUE, problem));
-                        response.set_status(400, "Bad Request");
-                        return response;
-                    }
-                    new_allowed_hosts = std::move(normalized_hosts);
-                    break;
+            if (const auto hosts = read_string_field({"AllowedHosts", "allowedHosts", "allowed_hosts"})) {
+                std::vector<std::string> normalized_hosts;
+                const auto problem = allowed_hosts_problem(split_host_list(*hosts), normalized_hosts);
+                if (!problem.empty()) {
+                    auto response = call.error(util::ErrorCode::INVALID_VALUE, problem);
+                    response.set_status(400, "Bad Request");
+                    return response;
                 }
+                new_allowed_hosts = std::move(normalized_hosts);
             }
             // #1509: discovery.port, a JSON integer or a numeric string, 1-65535.
             std::optional<std::uint16_t> new_discovery_port;
-            for (const char* key : {"DiscoveryPort", "discoveryPort", "discovery_port"}) {
-                if (body.contains(key)) {
-                    const auto& v = body[key];
-                    long long parsed = 0;
-                    bool numeric = false;
-                    if (v.is_number_integer()) {
-                        parsed = v.get<long long>();
+            if (const auto* value = call.json_field({"DiscoveryPort", "discoveryPort", "discovery_port"})) {
+                const auto& v = *value;
+                long long parsed = 0;
+                bool numeric = false;
+                if (v.is_number_integer()) {
+                    parsed = v.get<long long>();
+                    numeric = true;
+                } else if (v.is_string()) {
+                    const std::string text = v.get<std::string>();
+                    if (!text.empty() && text.size() <= 5 &&
+                        std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c); })) {
+                        parsed = std::stoll(text);
                         numeric = true;
-                    } else if (v.is_string()) {
-                        const std::string text = v.get<std::string>();
-                        if (!text.empty() && text.size() <= 5 &&
-                            std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c); })) {
-                            parsed = std::stoll(text);
-                            numeric = true;
-                        }
                     }
-                    if (!numeric || parsed < 1 || parsed > 65535) {
-                        response.set_body(make_error_response(client_tx_id, server_tx_id,
-                                                              util::ErrorCode::INVALID_VALUE,
-                                                              "DiscoveryPort must be an integer from 1 to 65535"));
-                        response.set_status(400, "Bad Request");
-                        return response;
-                    }
-                    new_discovery_port = static_cast<std::uint16_t>(parsed);
-                    break;
                 }
+                if (!numeric || parsed < 1 || parsed > 65535) {
+                    auto response =
+                        call.error(util::ErrorCode::INVALID_VALUE, "DiscoveryPort must be an integer from 1 to 65535");
+                    response.set_status(400, "Bad Request");
+                    return response;
+                }
+                new_discovery_port = static_cast<std::uint16_t>(parsed);
             }
             if (!new_location && !new_profile_name && !new_sync_clock && !new_host_check && !new_allowed_hosts &&
                 !new_discovery_port) {
-                AlpacaResponse err = make_error_response(
-                    client_tx_id, server_tx_id, util::ErrorCode::VALUE_NOT_SET,
-                    "Request must include a 'Location', 'ProfileName', 'SyncSystemClockFromClients', "
-                    "'HostCheckEnabled', 'AllowedHosts' or 'DiscoveryPort' property");
-                response.set_body(err);
+                auto response =
+                    call.error(util::ErrorCode::VALUE_NOT_SET,
+                               "Request must include a 'Location', 'ProfileName', 'SyncSystemClockFromClients', "
+                               "'HostCheckEnabled', 'AllowedHosts' or 'DiscoveryPort' property");
                 response.set_status(400, "Bad Request");  // #1476
                 return response;
             }
@@ -2028,8 +1967,7 @@ Response Router::handle_description(const Request& request, std::uint32_t server
             std::lock_guard<std::mutex> write_lock(description_write_mutex_);
 
             const auto refuse_with_400 = [&](const std::string& message) {
-                response.set_body(
-                    make_error_response(client_tx_id, server_tx_id, util::ErrorCode::INVALID_VALUE, message));
+                auto response = call.error(util::ErrorCode::INVALID_VALUE, message);
                 response.set_status(400, "Bad Request");
                 return response;
             };
@@ -2097,10 +2035,8 @@ Response Router::handle_description(const Request& request, std::uint32_t server
                                            {"http", persist_http_values},
                                            {"discovery", persist_discovery_values}},
                                           persist_error)) {
-                    AlpacaResponse err = make_error_response(client_tx_id, server_tx_id, util::ErrorCode::DRIVER_ERROR,
-                                                             "Failed to persist server settings: " + persist_error);
-                    response.set_body(err);
-                    return response;
+                    return call.error(util::ErrorCode::DRIVER_ERROR,
+                                      "Failed to persist server settings: " + persist_error);
                 }
             }
 
@@ -2141,10 +2077,7 @@ Response Router::handle_description(const Request& request, std::uint32_t server
             }
         }
 
-        nlohmann::json desc = build_description_payload();
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = desc;
-        response.set_body(alpaca_response);
+        return call.ok(build_description_payload());
     } catch (const std::exception& e) {
         const bool is_write = request.method() == HttpMethod::POST || request.method() == HttpMethod::PUT;
         // A JSON type_error in a write is a field the server cannot interpret,
@@ -2152,8 +2085,7 @@ Response Router::handle_description(const Request& request, std::uint32_t server
         const bool type_mismatch = dynamic_cast<const nlohmann::json::type_error*>(&e) != nullptr;
         const auto error_code =
             is_write && type_mismatch ? util::ErrorCode::INVALID_VALUE : util::exception_to_error_code(e);
-        AlpacaResponse alpaca_response = make_error_response(client_tx_id, server_tx_id, error_code, e.what());
-        response.set_body(alpaca_response);
+        auto response = call.error(error_code, e.what());
         // #1476: an invalid field value in a write is a request the server
         // cannot interpret, answered 400 like the AllowedHosts refusal. A valid
         // write that fails (a persist error) stays HTTP 200.
@@ -2165,9 +2097,8 @@ Response Router::handle_description(const Request& request, std::uint32_t server
             util::log_error(std::string(is_write ? "Error writing description: " : "Error getting description: ") +
                             log_what(e));
         }
+        return response;
     }
-
-    return response;
 }
 
 Response Router::handle_configured_devices(const Request& request, std::uint32_t server_tx_id) {
