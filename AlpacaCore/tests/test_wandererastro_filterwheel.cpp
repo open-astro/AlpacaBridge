@@ -529,6 +529,7 @@ TEST_CASE("WandererAstro FilterWheel Driver - a silence fault standing 30 s lose
     CHECK(wait_until_sfw([&] { return !alpacacore::util::is_serial_port_in_use(port); },
                          std::chrono::milliseconds(2000)));
     CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(driver->get_link_fault().empty());
 }
 
 // Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp disconnect not

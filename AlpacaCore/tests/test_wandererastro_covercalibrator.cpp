@@ -480,6 +480,7 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a silence fault standing 30 s 
     CHECK(wait_until_cover([&] { return !alpacacore::util::is_serial_port_in_use(port); },
                            std::chrono::milliseconds(2000)));
     CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(driver->get_link_fault().empty());
 }
 
 // Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp disconnect not clearing
@@ -1000,6 +1001,7 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - a frame read across a write's 
     CHECK(alpaca_error_message([&] { wrapper.close_cover(); }, alpacacore::AlpacaError::NotConnected) ==
           "WandererCover link lost; Connect again once the cover is back");
     wrapper.disconnect();
+    CHECK(wrapper.link_alive());
 }
 
 // Falsified by: wandererastro_protocol_wrapper.cpp end_link_from_reader not returning when a write already latched
