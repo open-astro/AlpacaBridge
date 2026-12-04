@@ -23,6 +23,7 @@
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
+#include "pty_responder.h"
 
 namespace {
 
@@ -1317,4 +1318,53 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a Disconnect recorded before t
     CHECK_FALSE(driver->get_connected());
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(cover.slave_path()));
     CHECK(cover.commands().empty());
+}
+
+TEST_CASE("WandererAstro CoverCalibrator Driver - Only a real disconnect logs teardown",
+          "[wandererastro][covercalibrator][unit]") {
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    std::atomic<int> disconnects{0};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Info && message == "Cover disconnected") {
+                ++disconnects;
+            }
+        });
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path());
+    driver->set_connected(false);
+    CHECK(disconnects.load() == 0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->set_connected(false);
+    driver->set_connected(false);
+    CHECK(disconnects.load() == 1);
+}
+
+TEST_CASE("WandererAstro Cover Protocol Wrapper - A read timeout does not insert a byte into a partial frame",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    alpacacore::test::PtyResponder cover([](const std::string&) { return std::string{}; });
+    alpacacore::test::FakeTaskClock clock;
+    wanderer::WandererProtocolWrapper wrapper(clock);
+    auto connected = std::async(std::launch::async, [&] { return wrapper.connect(cover_config(cover.slave_path())); });
+    REQUIRE(wait_until(
+        [&] {
+            if (connected.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+                return true;
+            }
+            cover.push(kCoverFrame);
+            return false;
+        },
+        std::chrono::seconds(5)));
+    REQUIRE(connected.get() == "WandererCoverV4Pro");
+    REQUIRE(wrapper.get_status().firmware_version == 20240301);
+
+    const std::string frame = kLitCoverFrame;
+    constexpr auto split = 5;
+    alpacacore::test::wanderer::set_line_speed(cover.keepalive_fd(), B9600);
+    cover.push(frame.substr(0, split));
+    // The tty read's timeout restores B19200 even while the first part of the frame is buffered.
+    REQUIRE(wait_until([&] { return alpacacore::test::wanderer::line_speed(cover.keepalive_fd()) == B19200; },
+                       std::chrono::seconds(3)));
+    cover.push(frame.substr(split));
+    CHECK(wait_until([&] { return wrapper.get_status().firmware_version == 20250504; }, std::chrono::seconds(3)));
 }
