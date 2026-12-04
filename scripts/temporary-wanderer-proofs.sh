@@ -7,7 +7,9 @@ run_case() { "$b/tests/alpacacore_tests" "$1"; }
 proof() {
  local file="$p/$1" match="$2" replacement="$3" name="$4" rc=0
  cp "$file" "$file.original"
- trap 'cp "$file.original" "$file"; rm "$file.original"' EXIT
+ local restore
+ printf -v restore 'cp %q %q; unlink %q' "$file.original" "$file" "$file.original"
+ trap "$restore" EXIT
  python3 - "$file" "$match" "$replacement" <<'PY'
 from pathlib import Path
 import sys
@@ -17,8 +19,15 @@ assert s.count(sys.argv[2])==1
 p.write_text(s.replace(sys.argv[2],sys.argv[3]))
 PY
  compile
- run_case "$name" || rc=$?
- test "$rc" = 42
+ local output
+ output=$(mktemp)
+ run_case "$name" >"$output" 2>&1 || rc=$?
+ cat "$output"
+ if [[ "$rc" != 1 && "$rc" != 42 ]] || ! grep -q 'FAILED:' "$output"; then
+   echo "Unexpected mutation test result: $rc" >&2
+   return 1
+ fi
+ unlink "$output"
  echo "RED $1"
  cp "$file.original" "$file"
  rm "$file.original"
