@@ -1632,6 +1632,36 @@ TEST_CASE("Gemini PDH Switch Driver - Teardown is only called for a live configu
     CHECK(disconnects.load() == 1);
 }
 
+TEST_CASE("Gemini PDH Switch Driver - Reconnect discards commanded values after interrupted disconnect",
+          "[gemini][switch][unit][fake][link-lost]") {
+    FakeGeminiPdh old_hub;
+    FakeGeminiPdh replacement;
+    ReplugPort port(old_hub);
+    auto driver = gemini::create_gemini_pdh_switch(0, port.path.string(), 19200);
+    driver->set_connected(true);
+    driver->set_switch(0, false);
+    REQUIRE_FALSE(driver->get_switch(0));
+
+    {
+        gemini::GeminiPdhWrapperHooks hooks;
+        hooks.on_disconnect = [] { throw std::runtime_error("disconnect interrupted"); };
+        gemini::set_gemini_pdh_wrapper_hooks_for_testing(std::move(hooks));
+        struct Unhook {
+            ~Unhook() { gemini::set_gemini_pdh_wrapper_hooks_for_testing({}); }
+        } unhook;
+        REQUIRE_THROWS_WITH(driver->set_connected(false), "disconnect interrupted");
+    }
+    REQUIRE_FALSE(driver->get_connected());
+    const std::string old_path = old_hub.slave_path();
+    old_hub.sever_link();
+    REQUIRE(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(old_path); }, std::chrono::seconds(5)));
+
+    port.replug(replacement);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_switch(0));  // the replacement hub reports USB A on
+}
+
 TEST_CASE("Gemini PDH Switch Driver - destroying a connected hub whose disconnect throws logs it and does not throw",
           "[gemini][switch][unit][fake]") {
     FakeGeminiPdh hub;
