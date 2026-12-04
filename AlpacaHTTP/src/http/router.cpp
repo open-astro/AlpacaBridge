@@ -2809,36 +2809,7 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
         }
         else if (method_name == "commandblind") {
             if (request.method() == HttpMethod::PUT) {
-                std::string command;
-                bool raw = false;
-
-                if (const auto* val = call.json_field("Command")) {
-                    if (!val->is_string()) {
-                        throw_bad_request("Invalid JSON value for parameter: Command");
-                    }
-                    command = val->get<std::string>();
-                }
-                if (const auto* val = call.json_field("Raw")) {
-                    if (val->is_boolean()) {
-                        raw = val->get<bool>();
-                    } else if (val->is_string()) {
-                        raw = parse_bool_value(val->get<std::string>(), "Raw");
-                    } else {
-                        throw_bad_request("Invalid JSON value for parameter: Raw");
-                    }
-                }
-                if (command.empty()) {
-                    if (auto value = call.form_field("Command")) {
-                        command = *value;
-                    }
-                }
-                if (auto value = call.form_field("Raw")) {
-                    raw = parse_bool_value(*value, "Raw");
-                }
-                if (command.empty()) {
-                    throw_bad_request("Missing parameter: Command");
-                }
-                refuse_over_long("Command", command, kMaxCommandBytes);
+                const auto [command, raw] = call.command_parameters();
 
                 device->command_blind(command, raw);
                 return call.ok_void();
@@ -2846,36 +2817,7 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
         }
         else if (method_name == "commandbool") {
             if (request.method() == HttpMethod::PUT) {
-                std::string command;
-                bool raw = false;
-
-                if (const auto* val = call.json_field("Command")) {
-                    if (!val->is_string()) {
-                        throw_bad_request("Invalid JSON value for parameter: Command");
-                    }
-                    command = val->get<std::string>();
-                }
-                if (const auto* val = call.json_field("Raw")) {
-                    if (val->is_boolean()) {
-                        raw = val->get<bool>();
-                    } else if (val->is_string()) {
-                        raw = parse_bool_value(val->get<std::string>(), "Raw");
-                    } else {
-                        throw_bad_request("Invalid JSON value for parameter: Raw");
-                    }
-                }
-                if (command.empty()) {
-                    if (auto value = call.form_field("Command")) {
-                        command = *value;
-                    }
-                }
-                if (auto value = call.form_field("Raw")) {
-                    raw = parse_bool_value(*value, "Raw");
-                }
-                if (command.empty()) {
-                    throw_bad_request("Missing parameter: Command");
-                }
-                refuse_over_long("Command", command, kMaxCommandBytes);
+                const auto [command, raw] = call.command_parameters();
 
                 bool result = device->command_bool(command, raw);
                 return call.ok(result);
@@ -2883,36 +2825,7 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
         }
         else if (method_name == "commandstring") {
             if (request.method() == HttpMethod::PUT) {
-                std::string command;
-                bool raw = false;
-
-                if (const auto* val = call.json_field("Command")) {
-                    if (!val->is_string()) {
-                        throw_bad_request("Invalid JSON value for parameter: Command");
-                    }
-                    command = val->get<std::string>();
-                }
-                if (const auto* val = call.json_field("Raw")) {
-                    if (val->is_boolean()) {
-                        raw = val->get<bool>();
-                    } else if (val->is_string()) {
-                        raw = parse_bool_value(val->get<std::string>(), "Raw");
-                    } else {
-                        throw_bad_request("Invalid JSON value for parameter: Raw");
-                    }
-                }
-                if (command.empty()) {
-                    if (auto value = call.form_field("Command")) {
-                        command = *value;
-                    }
-                }
-                if (auto value = call.form_field("Raw")) {
-                    raw = parse_bool_value(*value, "Raw");
-                }
-                if (command.empty()) {
-                    throw_bad_request("Missing parameter: Command");
-                }
-                refuse_over_long("Command", command, kMaxCommandBytes);
+                const auto [command, raw] = call.command_parameters();
 
                 std::string result = device->command_string(command, raw);
                 return call.ok(result);
