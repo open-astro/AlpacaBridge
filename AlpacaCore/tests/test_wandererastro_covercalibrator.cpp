@@ -14,6 +14,7 @@
 #include <alpacacore/vendor/wandererastro/wandererastro_covercalibrator_driver.h>
 #include <alpacacore/version.h>
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <optional>
@@ -1011,6 +1012,8 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a write or read that fails on 
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
+// Falsified by: wandererastro_covercalibrator_driver.cpp setting an invalid cover target or engaging the panel
+// after a command write fails.
 TEST_CASE("WandererAstro CoverCalibrator Driver - failed commands preserve an active move and an off panel",
           "[wandererastro][covercalibrator][unit][fake]") {
     const bool opening = GENERATE(false, true);
@@ -1049,6 +1052,7 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - failed commands preserve an ac
     driver->set_connected(false);
 }
 
+// Falsified by: wandererastro_covercalibrator_driver.cpp always or never logging its unlisted model warning.
 TEST_CASE("WandererAstro CoverCalibrator Driver - only unlisted models warn at connect",
           "[wandererastro][covercalibrator][unit][fake]") {
     const bool unknown = GENERATE(false, true);
