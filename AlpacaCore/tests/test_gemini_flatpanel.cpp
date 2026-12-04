@@ -1980,6 +1980,78 @@ TEST_CASE("Gemini Flat Panel Slots - a calibrator start the OS refuses takes its
     driver->set_connected(false);
 }
 
+TEST_CASE("Gemini Flat Panel Slots - superseded drains retire while an inline command holds the wire",
+          "[gemini][flatpanel][unit][fake]") {
+    SlotSpawnReset reset;
+    std::atomic<int> entered{0};
+    std::atomic<int> exited{0};
+    gemini::set_gemini_flatpanel_slot_spawn_for_testing([&](std::string_view slot, std::function<void()> body) {
+        if (slot != "calibrator") return std::thread(std::move(body));
+        return std::thread([&, fn = std::move(body)] {
+            entered.fetch_add(1);
+            fn();
+            exited.fetch_add(1);
+        });
+    });
+    FakeGeminiFlatPanel panel;
+    auto driver = connect_slot_pro(panel);
+    panel.set_reply_delay(">B10#", milliseconds(300));
+    alpacacore::test::ConnectHoldGate gate;
+    std::atomic<int> inline_code{kNotConnected};
+    std::jthread inline_call(
+        [&] { inline_code.store(alpacacore::test::worker_code_of([&] { driver->calibrator_on(10); })); });
+    REQUIRE(gate.wait_entered(milliseconds(1500)));
+    driver->calibrator_on(20);
+    REQUIRE(slot_wait_until([&] { return entered.load() == 1; }, milliseconds(1000)));
+    // Give the first worker time to enter its condition wait before replacing it.
+    std::this_thread::sleep_for(milliseconds(75));
+    driver->calibrator_on(30);
+    const bool first_retired = slot_wait_until([&] { return exited.load() > 0; }, milliseconds(400));
+    gate.release();
+    inline_call.join();
+
+    CHECK(first_retired);
+    CHECK(inline_code.load() == 0);
+    REQUIRE(slot_wait_until([&] { return !driver->get_calibrator_changing(); }, milliseconds(3000)));
+    CHECK(panel.count(">B20#") == 1);
+    CHECK(panel.count(">B30#") == 1);
+}
+
+TEST_CASE("Gemini Flat Panel Slots - disconnect drops a drain queued behind an inline light command",
+          "[gemini][flatpanel][unit][fake]") {
+    SlotSpawnReset reset;
+    std::atomic<bool> entered{false};
+    gemini::set_gemini_flatpanel_slot_spawn_for_testing([&](std::string_view slot, std::function<void()> body) {
+        if (slot != "calibrator") return std::thread(std::move(body));
+        return std::thread([&, fn = std::move(body)] {
+            entered.store(true);
+            fn();
+        });
+    });
+    FakeGeminiFlatPanel panel;
+    auto driver = connect_slot_pro(panel);
+    panel.set_reply_delay(">B10#", milliseconds(300));
+    alpacacore::test::ConnectHoldGate gate;
+    std::atomic<int> inline_code{kNotConnected};
+    std::jthread inline_call(
+        [&] { inline_code.store(alpacacore::test::worker_code_of([&] { driver->calibrator_on(10); })); });
+    REQUIRE(gate.wait_entered(milliseconds(1500)));
+    driver->calibrator_on(20);
+    REQUIRE(slot_wait_until([&] { return entered.load(); }, milliseconds(1000)));
+    // The claimed command holds the wire; give the queued worker time to wait.
+    std::this_thread::sleep_for(milliseconds(75));
+    std::jthread disconnecting([&] { driver->set_connected(false); });
+    const bool marked_disconnected = slot_wait_until([&] { return !driver->get_connected(); }, milliseconds(1000));
+    gate.release();
+    inline_call.join();
+    disconnecting.join();
+
+    CHECK(marked_disconnected);
+    CHECK(inline_code.load() == 0);
+    CHECK(panel.count(">B10#") == 1);
+    CHECK(panel.count(">B20#") == 0);
+}
+
 TEST_CASE("Gemini Flat Panel Slots - a refused calibrator start rolls back only its own command",
           "[gemini][flatpanel][unit][fake]") {
     SlotSpawnReset reset;
