@@ -1693,5 +1693,28 @@
       36,
       "((void)(connected_), (void)(false))"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp",
+    "at": 410,
+    "mutator": "cxx_remove_void_call",
+    "line": "loss_reason_.clear();",
+    "classification": "equivalent",
+    "reason": "The loss reason starts empty and can only be set while the wrapper is connected. Connect rejects that state before reaching this clear. Disconnect joins the reader and clears the reason before releasing the I/O lock, so every successful connect sees an empty reason here."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp",
+    "at": 412,
+    "mutator": "cxx_remove_void_call",
+    "line": "link_lost_.store(false);",
+    "classification": "equivalent",
+    "reason": "The loss latch starts false and is set only while the wrapper is connected. Connect rejects that state. Disconnect joins the reader and resets the latch under the I/O lock before any next successful connect, so this store can only write the false value already present.",
+    "identity": [
+      1,
+      9,
+      0,
+      32,
+      "((void)(link_lost_), (void)(false))"
+    ]
   }
 ]
