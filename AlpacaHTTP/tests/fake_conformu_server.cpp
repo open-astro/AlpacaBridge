@@ -271,6 +271,12 @@ const std::vector<ConformuHost> kHosts = {
      "FakeWandererRotator (a simulated WandererRotator Mini over a pseudo-terminal)",
      [] { return !cu::wandererastro_rotator().slave_path().empty(); }, driver_of(cu::make_wandererastro_rotator)},
 #endif
+#ifdef FAKE_CONFORMU_DEEPSKYDAD
+    {"deepskydad", "covercalibrator", "fake_deepskydad_flatpanel.h", alpacacore::DeviceType::CoverCalibrator,
+     "deepskydad-fake", "Deep Sky Dad FP2 (fake, test only)", "ALPACACORE_ENABLE_DEEPSKYDAD",
+     "FakeDeepSkyDadFlatPanel (simulated FP2 firmware over a pseudo-terminal)",
+     [] { return !cu::deepskydad_flatpanel().slave_path().empty(); }, driver_of(cu::make_deepskydad_flatpanel)},
+#endif
 #ifdef FAKE_CONFORMU_GEMINI
     {"gemini", "covercalibrator", "fake_gemini_flatpanel.h", alpacacore::DeviceType::CoverCalibrator, "gemini-fake",
      "Gemini Flat Panel Pro (fake, test only)", "ALPACACORE_ENABLE_GEMINI",
