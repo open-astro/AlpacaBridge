@@ -917,7 +917,15 @@ TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips 
     connected->set_connected(true);
     REQUIRE(connected->get_connected());
 
+    std::atomic<bool> probed_dangling{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.starts_with("Probing ") && message.find("USB_Serial_gone") != std::string_view::npos) {
+                probed_dangling.store(true);
+            }
+        });
     const auto found = wanderer::enumerate_wandererbox_ports();
+    CHECK_FALSE(probed_dangling.load());
     REQUIRE(found.size() == 3);
     CHECK(found[0].port_path == by_id.slave_path());
     CHECK(found[0].device_id == "usb-1a86_USB_Serial-if00-port0");
