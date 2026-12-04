@@ -1027,10 +1027,12 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - a write's loss keeps its reaso
     wrapper.connect(cover_config(port));
     fd.store(wrapper_fd(port, before));
     REQUIRE(fd.load() >= 0);
+    REQUIRE(wrapper.get_status().valid);
     cover.set_muted(true);
     REQUIRE(alpacacore::test::wanderer::drain_after_mute(cover, clock));
     REQUIRE(alpacacore::test::wanderer::advance_one_pass(clock, std::chrono::milliseconds(10001)));
     REQUIRE(wrapper.link_fault().has_value());  // faulted, not lost
+    CHECK_FALSE(wrapper.get_status().valid);
     armed.store(true);
     cover.set_muted(false);
 

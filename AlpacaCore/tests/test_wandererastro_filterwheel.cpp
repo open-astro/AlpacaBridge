@@ -1042,10 +1042,12 @@ TEST_CASE(
     wrapper.connect(wheel_config(port));
     fd.store(wheel_fd(port, before));
     REQUIRE(fd.load() >= 0);
+    REQUIRE(wrapper.get_status().valid);
     wheel.set_muted(true);
     REQUIRE(alpacacore::test::wanderer::drain_after_mute(wheel, clock));
     REQUIRE(alpacacore::test::wanderer::advance_one_pass(clock, std::chrono::milliseconds(10001)));
     REQUIRE(wrapper.link_fault().has_value());
+    CHECK_FALSE(wrapper.get_status().valid);
     armed.store(true);
     wheel.set_muted(false);
 
