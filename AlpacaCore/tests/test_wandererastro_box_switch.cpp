@@ -984,6 +984,12 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - garbage and a malformed frame be
     REQUIRE(alpacacore::test::wanderer::wait_for_frames(box, 3));
     CHECK(wrapper.get_state().input_voltage == 13.1);
     CHECK(wrapper.get_state().valid);
+    std::string recovered = kBoxFrame;
+    const auto volts = recovered.find("A13.10A");
+    REQUIRE(volts != std::string::npos);
+    recovered.replace(volts + 1, 5, std::string(65, 'x') + "12.5");
+    box.set_frame(recovered);
+    REQUIRE(wait_until([&] { return wrapper.get_state().input_voltage == 12.5; }, std::chrono::seconds(5)));
     box.set_frame(kOtherBoxFrame);
     CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.0; }, std::chrono::seconds(5)));
     wrapper.disconnect();
