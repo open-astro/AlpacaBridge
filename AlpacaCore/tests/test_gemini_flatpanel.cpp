@@ -2040,14 +2040,101 @@ TEST_CASE("Gemini Flat Panel Slots - disconnect drops a drain queued behind an i
     REQUIRE(slot_wait_until([&] { return entered.load(); }, milliseconds(1000)));
     // The claimed command holds the wire; give the queued worker time to wait.
     std::this_thread::sleep_for(milliseconds(75));
-    std::jthread disconnecting([&] { driver->set_connected(false); });
+    std::atomic<int> disconnect_code{kNotConnected};
+    std::jthread disconnecting(
+        [&] { disconnect_code.store(alpacacore::test::worker_code_of([&] { driver->set_connected(false); })); });
     const bool marked_disconnected = slot_wait_until([&] { return !driver->get_connected(); }, milliseconds(1000));
     gate.release();
     inline_call.join();
     disconnecting.join();
 
     CHECK(marked_disconnected);
+    CHECK(disconnect_code.load() == 0);
     CHECK(inline_code.load() == 0);
+    CHECK(panel.count(">B10#") == 1);
+    CHECK(panel.count(">B20#") == 0);
+}
+
+TEST_CASE("Gemini Flat Panel Slots - disconnect fences the queued drain before joining the cover",
+          "[gemini][flatpanel][unit][fake]") {
+    SlotSpawnReset reset;
+    alpacacore::test::Latch cover_worker;
+    alpacacore::test::Latch calibrator_worker;
+    std::atomic<bool> calibrator_exited{false};
+    gemini::set_gemini_flatpanel_slot_spawn_for_testing([&](std::string_view slot, std::function<void()> body) {
+        const bool calibrator = slot == "calibrator";
+        return std::thread([&, calibrator, fn = std::move(body)] {
+            if (calibrator) {
+                calibrator_worker.block();
+                fn();
+                calibrator_exited.store(true);
+            } else {
+                cover_worker.block();
+                fn();
+            }
+        });
+    });
+    FakeGeminiFlatPanel panel;
+    auto driver = connect_slot_pro(panel);
+    driver->open_cover();
+    REQUIRE(cover_worker.wait_entered());
+    driver->calibrator_on(20);
+    REQUIRE(calibrator_worker.wait_entered());
+
+    std::atomic<int> disconnect_code{kNotConnected};
+    std::jthread disconnecting(
+        [&] { disconnect_code.store(alpacacore::test::worker_code_of([&] { driver->set_connected(false); })); });
+    const bool disconnected = slot_wait_until([&] { return !driver->get_connected(); }, milliseconds(750));
+    // Cover cancellation is joining the held worker, so the light slot has
+    // not been cancelled yet. It must exit because the driver is stopping.
+    calibrator_worker.release();
+    const bool exited_during_cover_join = slot_wait_until([&] { return calibrator_exited.load(); }, milliseconds(500));
+    cover_worker.release();
+    disconnecting.join();
+
+    REQUIRE(disconnected);
+    CHECK(exited_during_cover_join);
+    CHECK(disconnect_code.load() == 0);
+    CHECK(panel.count(">B20#") == 0);
+}
+
+TEST_CASE("Gemini Flat Panel Slots - disconnect drops a drain queued behind an active drain",
+          "[gemini][flatpanel][unit][fake]") {
+    SlotSpawnReset reset;
+    alpacacore::test::Latch first_worker;
+    std::atomic<int> entered{0};
+    gemini::set_gemini_flatpanel_slot_spawn_for_testing([&](std::string_view slot, std::function<void()> body) {
+        if (slot != "calibrator") return std::thread(std::move(body));
+        return std::thread([&, fn = std::move(body)] {
+            if (entered.fetch_add(1) == 0) first_worker.block();
+            fn();
+        });
+    });
+    FakeGeminiFlatPanel panel;
+    auto driver = connect_slot_pro(panel);
+    panel.set_reply_delay(">O#", milliseconds(300));
+    panel.set_reply_delay(">B10#", milliseconds(300));
+    driver->open_cover();
+    driver->calibrator_on(10);
+    REQUIRE(first_worker.wait_entered());
+    REQUIRE(
+        slot_wait_until([&] { return driver->get_cover_state() == alpacacore::CoverState::Open; }, milliseconds(1000)));
+    alpacacore::test::ConnectHoldGate gate;
+    first_worker.release();
+    REQUIRE(gate.wait_entered(milliseconds(1500)));
+
+    driver->calibrator_on(20);
+    REQUIRE(slot_wait_until([&] { return entered.load() == 2; }, milliseconds(1000)));
+    std::this_thread::sleep_for(milliseconds(75));  // The second worker reaches the drain wait.
+    std::atomic<int> disconnect_code{kNotConnected};
+    std::jthread disconnecting(
+        [&] { disconnect_code.store(alpacacore::test::worker_code_of([&] { driver->set_connected(false); })); });
+    const bool disconnected = slot_wait_until([&] { return !driver->get_connected(); }, milliseconds(1000));
+    gate.release();
+    disconnecting.join();
+
+    REQUIRE(disconnected);
+    CHECK(disconnect_code.load() == 0);
     CHECK(panel.count(">B10#") == 1);
     CHECK(panel.count(">B20#") == 0);
 }
