@@ -21,6 +21,7 @@
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_focuser_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
@@ -30,6 +31,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -511,4 +513,214 @@ TEST_CASE("Remote Alpaca Focuser Driver - Connect refuses an upstream that is th
     CHECK(text.find("is this server") != std::string::npos);
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.http.calls() == 0);
+}
+
+// Falsified by: remotealpaca_focuser_driver.cpp:105 get_connected() with the loss test replaced by false (a loss a
+// getter latched while the poll is parked still reads connected, and the next Connect returns early without relinking).
+TEST_CASE("Remote Alpaca Focuser Driver - a loss a getter latched reads Connected false at once",
+          "[remotealpaca][focuser][unit]") {
+    Rig rig;
+    rig.connect();
+    remote::set_poll_paused_for_testing(*rig.driver, true);
+    rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)rig.driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver->get_connected());
+    remote::set_poll_paused_for_testing(*rig.driver, false);
+    rig.connect();
+    CHECK(rig.upstream.calls("connect") == 2);
+}
+
+// Falsified by: remotealpaca_focuser_driver.cpp:117 the connected flag read as false (a Disconnect of a live link waits
+// for the queued connect task) or as true (a Disconnect of a lost link tears the proxy down and clears the loss text).
+TEST_CASE("Remote Alpaca Focuser Driver - a Disconnect while a connect task is queued",
+          "[remotealpaca][focuser][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& f = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a live link is torn down at once") {
+        f.connect();
+        REQUIRE(held.wait_entered());
+        f.set_connected(false);
+        const bool connected_on_return = f.get_connected();
+        const int disconnects_on_return = rig.upstream.calls("disconnect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !f.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(disconnects_on_return == 1);
+        CHECK_FALSE(f.get_connected());
+    }
+    SECTION("a lost link keeps the reason it was lost") {
+        rig.http.refuse_next(1);
+        require_alpaca_error([&] { f.move(200); }, AlpacaError::NotConnected);
+        REQUIRE_FALSE(f.get_link_fault().empty());
+        f.connect();
+        REQUIRE(held.wait_entered());
+        f.set_connected(false);
+        const std::string fault_on_return = f.get_link_fault();
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !f.get_connecting(); }, kRendezvous));
+        CHECK(fault_on_return.find("connection refused") != std::string::npos);
+        CHECK(rig.upstream.calls("disconnect") == 0);
+    }
+}
+
+// Falsified by: remotealpaca_focuser_driver.cpp:120 the connected flag read as true (a Connect never consumes the
+// Disconnect recorded against the queued connect task, and connects).
+TEST_CASE("Remote Alpaca Focuser Driver - a Connect consumes the Disconnect recorded against a queued connect",
+          "[remotealpaca][focuser][unit]") {
+    Rig rig;
+    auto& f = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a Connect that follows the Disconnect") {
+        f.connect();
+        REQUIRE(held.wait_entered());
+        f.set_connected(false);  // nothing to tear down: recorded against the queued connect
+        f.set_connected(true);   // the newer Disconnect wins: this Connect is consumed
+        const bool connected_on_return = f.get_connected();
+        const int connects_on_return = rig.upstream.calls("connect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !f.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(connects_on_return == 0);
+    }
+    SECTION("the queued connect task itself") {
+        f.connect();
+        REQUIRE(held.wait_entered());
+        f.set_connected(false);
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !f.get_connecting(); }, kRendezvous));
+        CHECK(rig.upstream.calls("connect") == 0);
+        CHECK(rig.upstream.calls("disconnect") == 0);
+        CHECK_FALSE(f.get_connected());
+    }
+}
+
+// Falsified by: remotealpaca_focuser_driver.cpp:140 get_absolute() answering the disconnected form while connected
+// (the upstream's error on Absolute is thrown once connected and not answered as true), :153 get_temp_comp_available()
+// forced true, :207 move() clamping against a MaxStep the upstream did not answer.
+TEST_CASE("Remote Alpaca Focuser Driver - Absolute and TempCompAvailable and MaxStep answer what the upstream says",
+          "[remotealpaca][focuser][unit]") {
+    SECTION("an Absolute the upstream refuses throws once connected and reads true after a Disconnect") {
+        Rig rig;
+        rig.upstream.set_error("absolute", 0x400, "Absolute is not implemented");
+        rig.connect();  // the Connect stands
+        CHECK(alpaca_error_message([&] { (void)rig.driver->get_absolute(); }, AlpacaError::NotImplemented) ==
+              kPrefix + "Absolute is not implemented");
+        rig.driver->set_connected(false);
+        CHECK(rig.driver->get_absolute());
+    }
+    SECTION("a TempCompAvailable of false") {
+        Rig rig;
+        rig.upstream.set("tempcompavailable", "false");
+        rig.connect();
+        CHECK_FALSE(rig.driver->get_temp_comp_available());
+    }
+    SECTION("a TempCompAvailable the upstream refuses") {
+        Rig rig;
+        rig.upstream.set_error("tempcompavailable", 0x400, "TempCompAvailable is not implemented");
+        rig.connect();
+        CHECK(alpaca_error_message([&] { (void)rig.driver->get_temp_comp_available(); }, AlpacaError::NotImplemented) ==
+              kPrefix + "TempCompAvailable is not implemented");
+    }
+    SECTION("a Move with no MaxStep to clamp against goes to the upstream as given") {
+        Rig rig;
+        rig.upstream.set_error("maxstep", 0x400, "MaxStep is not implemented");
+        rig.connect();
+        rig.driver->move(-5);
+        CHECK(rig.upstream.last_move() == "move -5");
+    }
+}
+
+namespace {
+
+// A Halt checked while connected, queued behind a Move, whose body runs during the next Connect: after the Connect read
+// TempCompAvailable (its last limits read) and before its first frame is published. The body wins the client's call
+// lock only between two of the Connect's calls, so `inside` says whether this attempt got there. `frame_reads` is the
+// IsMoving GETs of the reconnect: one per frame.
+struct HaltRaceOutcome {
+    bool inside = false;
+    int frame_reads = 0;
+};
+
+HaltRaceOutcome write_during_a_connect() {
+    alpacacore::test::Latch first_held;
+    alpacacore::test::Latch waiting;
+    std::atomic<bool> a_held{false};
+    std::atomic<bool> armed{false};
+    std::atomic<bool> b_put{false};
+    std::atomic<bool> b_done{false};
+    std::atomic<bool> frame_seen{false};
+    std::atomic<bool> b_inside{false};
+    Rig rig;
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        if (armed.load()) {
+            const bool get = request.method == "GET";
+            if (get && request.url.find("/tempcompavailable?") != std::string::npos) {
+                waiting.release();  // the Connect's last read of the limits: the write queues its body
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            } else if (!get && request.url.find("/halt") != std::string::npos) {
+                b_put = true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the Connect stores its limits
+            } else if (get && request.url.find("/ismoving?") != std::string::npos && b_put.load() &&
+                       !frame_seen.exchange(true)) {
+                // The first frame's first call: the write ends before the Connect publishes and reads Connected.
+                b_inside = alpacacore::test::wait_until([&] { return b_done.load(); }, kRendezvous);
+            }
+        }
+        return rig.upstream.answer(request);
+    });
+    rig.connect();
+    auto& f = *rig.driver;
+    remote::set_command_hook_for_testing(f, [&] {
+        if (!a_held.exchange(true)) first_held.block();
+    });
+    remote::set_command_waiting_hook_for_testing(f, [&] { waiting.block(); });
+    std::thread a([&] { f.move(50); });  // holds the command order
+    REQUIRE(first_held.wait_entered());
+    std::thread b([&] {
+        try {
+            f.halt();
+        } catch (const std::exception&) {  // the attempt is judged on what the Connect reads
+        }
+        b_done = true;
+    });
+    CHECK(waiting.wait_entered());  // checked while connected, waits for the order
+    first_held.release();
+    a.join();
+    f.set_connected(false);
+    const int reads = rig.upstream.calls("ismoving");
+    armed = true;
+    f.set_connected(true);
+    b.join();
+    armed = false;
+    HaltRaceOutcome outcome;
+    outcome.inside = b_inside.load();
+    outcome.frame_reads = rig.upstream.calls("ismoving") - reads;
+    return outcome;
+}
+
+}  // namespace
+
+// Falsified by: remotealpaca_focuser_driver.cpp:244 write_through's `get_connected()` replaced with true (a write whose
+// caller passed its checks before a Disconnect bumps the snapshot's epoch, drops the Connect's first frame, and the
+// Connect samples again).
+TEST_CASE("Remote Alpaca Focuser Driver - a write checked before a Disconnect changes nothing of the next Connect",
+          "[remotealpaca][focuser][unit]") {
+    bool inside = false;
+    for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
+        const HaltRaceOutcome outcome = write_during_a_connect();
+        if (!outcome.inside) continue;
+        inside = true;
+        CHECK(outcome.frame_reads == 1);  // one frame, not two
+    }
+    CHECK(inside);
 }

@@ -23,22 +23,28 @@
 // home, MoveAxis, pulses, syncs and settings as a real mount does. An unscripted member answers 0x400 (not
 // implemented), as a real server does.
 
+#include <alpacacore/alpacadriver.h>
 #include <alpacacore/util/http_client.h>
 
 #include <array>
 #include <cctype>
+#include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "fake_http_client.h"
+#include "fake_mount_motion_model.h"
 #include "fake_timed_completion.h"
 
 namespace alpacacore::test {
@@ -83,12 +89,12 @@ public:
     // With a clock, the first request after the deadline completes the move. Otherwise, finish_wheel_move() ends it.
     // Switch: a Switch 3 upstream (Platform 7) named "Alpaca Simulator Switch" with three switches: 0 "Power" (0 to 1,
     // on), 1 "Dew Heater" (0 to 100 in steps of 1, at 40, asynchronous) and 2 "Sensor" (0 to 10 in steps of 0.5, at
-    // 2.5, read-only). An asynchronous write leaves StateChangeComplete false until finish_async() applies it.
-    // Telescope: an ITelescopeV4 upstream (Platform 7) named "Alpaca Simulator Telescope", a German equatorial mount at
-    // RA 6 h, Dec 30 deg, tracking, not parked, not home, pier east, every capability true (CanSlew and CanSlewAltAz
-    // too: the driver answers its own for those), axes 0 and 1 movable at up to 4 deg/s, axis 2 not, its targets not
-    // set (InvalidOperation). A slew, Park or FindHome lands at once unless hold_motion(true): then it runs until
-    // finish_motion() or AbortSlew. A MoveAxis runs until MoveAxis(axis, 0) or AbortSlew; a pulse until
+    // 2.5, read-only). An asynchronous write leaves StateChangeComplete false until the clock deadline or an explicit
+    // finish_async(). Telescope: an ITelescopeV4 upstream (Platform 7) named "Alpaca Simulator Telescope", a German
+    // equatorial mount at RA 6 h, Dec 30 deg, tracking, not parked, not home, pier east, every capability true (CanSlew
+    // and CanSlewAltAz too: the driver answers its own for those), axes 0 and 1 movable at up to 4 deg/s, axis 2 not,
+    // its targets not set (InvalidOperation). A slew, Park or FindHome lands at once unless hold_motion(true): then it
+    // runs until finish_motion() or AbortSlew. A MoveAxis runs until MoveAxis(axis, 0) or AbortSlew; a pulse until
     // finish_pulse(). While parked a motion command, a sync and AbortSlew answer InvalidWhileParked (0x408).
     // Focuser: an absolute Focuser 4 upstream (Platform 7) named "Alpaca Simulator Focuser" at 25000 of MaxStep 50000,
     // not moving, StepSize 20, 5.0 degrees, TempComp available and off. Without a motion clock, a Move runs until
@@ -316,14 +322,17 @@ public:
         set_for("getswitch", at, value > min ? "true" : "false");
     }
 
+    // Enable timed async writes in the ConformU host. Unit tests advance the upstream with finish_async().
+    void set_switch_clock(util::TaskClock& clock) { switch_clock_ = &clock; }
+
     // A Switch: applies every asynchronous write still running and reads StateChangeComplete true again.
     void finish_async() {
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& [id, value] : pending_async_) {
-            apply_switch_value_locked(id, value);
-            replies_[{"statechangecomplete", id}] = {"true", 0, {}};
+            finish_switch_write_locked(id, value);
         }
         pending_async_.clear();
+        switch_timers_.clear();
     }
 
     // The upstream does not implement the sensor: every member for it answers 0x400.
@@ -352,19 +361,15 @@ public:
     // Ends the running move at its target, IsMoving false. A Rotator: Position the target, MechanicalPosition the
     // target less the Sync offset. A Focuser: Position the target. A Dome: ends the running slew, FindHome or Park
     // there (Slewing false; AtHome or AtPark true for those two).
+    void set_rotator_motion_clock(util::TaskClock& clock) {
+        rotator_completion_.set_clock(&clock);
+        timed_rotator_motion_ = true;
+    }
+
     void finish_move() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (dome_motion_) {
-            const DomeMotion motion = *dome_motion_;
-            dome_motion_.reset();
-            replies_[{"slewing", ""}] = {"false", 0, {}};
-            if (motion.member == "slewtoaltitude") {
-                replies_[{"altitude", ""}] = {number(motion.target), 0, {}};
-            } else {
-                replies_[{"azimuth", ""}] = {number(motion.target), 0, {}};
-            }
-            if (motion.member == "findhome") replies_[{"athome", ""}] = {"true", 0, {}};
-            if (motion.member == "park") replies_[{"atpark", ""}] = {"true", 0, {}};
+            finish_dome_motion_locked();
             return;
         }
         replies_[{"ismoving", ""}] = {"false", 0, {}};
@@ -372,8 +377,7 @@ public:
             finish_focuser_locked();
             return;
         }
-        if (rotator_target_) set_rotator_locked(*rotator_target_, *rotator_target_ - (position_ - mechanical_));
-        rotator_target_.reset();
+        if (rotator_target_) finish_rotator_locked();
     }
 
     // ConformU observes each part moving before it settles. Unit tests retain manual completion.
@@ -397,12 +401,18 @@ public:
         finish_calibrator_locked();
     }
 
+    // Enable the ConformU dome's timed travel and bounded angles. Unit fixtures set their own upstream responses.
+    void enable_timed_dome(util::TaskClock& clock) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        dome_completion_.set_clock(&clock);
+        shutter_completion_.set_clock(&clock);
+        timed_dome_ = true;
+    }
+
     // A Dome: ends the shutter's transition (Opening to Open, Closing to Closed).
     void finish_shutter() {
         std::lock_guard<std::mutex> lock(mutex_);
-        auto& status = replies_[{"shutterstatus", ""}];
-        if (status.value_json == "2") status = {"0", 0, {}};
-        if (status.value_json == "3") status = {"1", 0, {}};
+        finish_dome_shutter_locked();
     }
 
     // A Rotator or a Focuser: the member and the Position of the last move PUT, as sent ("" before any). A Dome: the
@@ -432,6 +442,12 @@ public:
     }
 
     // A Camera: ends the running exposure with an image (CameraState Idle, ImageReady true, LastExposure* set).
+    void set_camera_clock(util::TaskClock& clock) {
+        camera_clock_enabled_ = true;
+        exposure_completion_.set_clock(&clock);
+        pulse_completion_.set_clock(&clock);
+    }
+
     void finish_exposure() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (exposing_) finish_exposure_locked();
@@ -450,6 +466,20 @@ public:
     }
 
     static std::string number(double value) { return std::to_string(value); }
+
+    // Run the ConformU upstream on the shared mount's axes. Scripted unit fixtures keep their explicit replies.
+    void enable_mount_motion(FakeMountMotionModel::Clock clock = [] { return std::chrono::system_clock::now(); }) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        FakeMountMotionModel::Config cfg;
+        cfg.latitude_degrees = value_locked("sitelatitude", "");
+        cfg.longitude_degrees = value_locked("sitelongitude", "");
+        cfg.home = {0.0, cfg.latitude_degrees};
+        cfg.park = cfg.home;
+        cfg.clock = std::move(clock);
+        model_.emplace(std::move(cfg));
+        model_->set_position(model_->lst_hours(), 30.0);
+        model_->set_tracking(true);
+    }
 
     // A Telescope: while true, each RightAscension read moves RA 0.01 h on while axis 0 runs a MoveAxis, and each
     // Declination read moves Dec 0.1 deg on while axis 1 does (false, the default: the position stays).
@@ -499,6 +529,10 @@ public:
         std::function<void()> hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (timed_dome_) {
+                if (dome_motion_ && dome_completion_.ready()) finish_dome_motion_locked();
+                if (shutter_completion_.ready()) finish_dome_shutter_locked();
+            }
             hook = call_hook_;
         }
         if (hook) hook();
@@ -513,14 +547,34 @@ public:
             if (wheel_clock_ && !wheel_target_.empty() && wheel_completion_.ready()) {
                 finish_wheel_move_locked();
             }
+            if (camera_ && camera_clock_enabled_) {
+                if (exposing_ && exposure_completion_.ready()) finish_exposure_locked();
+                if (pulse_completion_.ready()) replies_[{"ispulseguiding", ""}] = {"false", 0, {}};
+            }
             if (request.method == "GET" && member == "imagearray" && camera_) {
                 return image_locked(request.accept == "application/imagebytes" && !image_json_, transaction);
             }
+            if (switch_clock_) {
+                const std::string id = key_of(params);
+                const auto timer = switch_timers_.find(id);
+                if (timer != switch_timers_.end() && timer->second.ready()) {
+                    finish_switch_write_locked(id, pending_async_.at(id));
+                    pending_async_.erase(id);
+                    switch_timers_.erase(timer);
+                }
+            }
+            if (model_) sample_model_locked();
             if (request.method == "PUT") {
                 reply = put_locked(member, params);
+            } else if (model_ && member == "destinationsideofpier") {
+                const double ra = std::stod(decode(field(params, "RightAscension")));
+                reply = {std::to_string(model_destination_side_locked(ra)), 0, {}};
             } else if (member == "connected") {
                 reply = {connected_ ? "true" : "false", 0, {}};
             } else {
+                if (timed_rotator_motion_ && rotator_target_ && rotator_completion_.ready()) {
+                    finish_rotator_locked();
+                }
                 if (telescope_ && move_positions_ && request.method == "GET") {
                     if (member == "rightascension" && axis_rate_[0] != 0.0)
                         set_mount_locked(mount_ra_ + 0.01, mount_dec_);
@@ -543,6 +597,12 @@ public:
     }
 
 private:
+    void finish_rotator_locked() {
+        set_rotator_locked(*rotator_target_, wrap(*rotator_target_ - (position_ - mechanical_)));
+        rotator_target_.reset();
+        replies_[{"ismoving", ""}] = {"false", 0, {}};
+    }
+
     void finish_focuser_locked() {
         if (!focuser_target_.empty()) replies_[{"position", ""}] = {focuser_target_, 0, {}};
         focuser_target_.clear();
@@ -564,7 +624,17 @@ private:
         const auto scripted = put_errors_.find(member);
         if (scripted != put_errors_.end()) return scripted->second;
         if (telescope_) {
-            if (auto reply = telescope_put_locked(member, params)) return *reply;
+            if (model_ && member == "tracking" && at_park_ && lower(field(params, "Tracking")) == "true") {
+                return {{}, 0x408, "The mount is parked"};
+            }
+            if (model_ && (member == "rightascensionrate" || member == "declinationrate") &&
+                value_locked("trackingrate", "") != 0.0) {
+                return {{}, 0x40B, "Tracking offsets require sidereal tracking"};
+            }
+            if (auto reply = telescope_put_locked(member, params)) {
+                if (model_ && reply->error_number == 0) apply_model_command_locked(member, params);
+                return *reply;
+            }
         }
         if (camera_ && member != "connect" && member != "disconnect" && member != "connected") {
             return camera_put_locked(member, params);
@@ -593,6 +663,7 @@ private:
                                   : member == "moveabsolute" ? value
                                                              : value + (position_ - mechanical_);
             rotator_target_ = wrap(target);
+            rotator_completion_.start(std::chrono::milliseconds(250));
             replies_[{"targetposition", ""}] = {number(*rotator_target_), 0, {}};
             replies_[{"ismoving", ""}] = {"true", 0, {}};
         } else if (member == "halt") {
@@ -613,23 +684,38 @@ private:
             const std::string sent = decode(field(params, member == "slewtoaltitude" ? "Altitude" : "Azimuth"));
             last_move_ = sent.empty() ? member : member + " " + sent;
             const double target = member == "findhome" ? 0.0 : member == "park" ? dome_park_ : std::stod(sent);
+            if (timed_dome_ && ((member == "slewtoaltitude" && (target < 0.0 || target > 90.0)) ||
+                                (member == "slewtoazimuth" && (target < 0.0 || target >= 360.0)))) {
+                return {{}, 0x401, "Dome target angle outside its range"};
+            }
+            dome_completion_.start(std::chrono::seconds(2));
             dome_motion_ = DomeMotion{member, target};
             replies_[{"slewing", ""}] = {"true", 0, {}};
             replies_[{"athome", ""}] = {"false", 0, {}};
             replies_[{"atpark", ""}] = {"false", 0, {}};
         } else if (member == "abortslew") {
             dome_motion_.reset();
+            if (dome_shutter_moving_locked()) {
+                replies_[{"shutterstatus", ""}] = {"4", 0, {}};  // stopped between its known end positions
+            }
             replies_[{"slewing", ""}] = {"false", 0, {}};
             replies_[{"slaved", ""}] = {"false", 0, {}};
         } else if (member == "openshutter") {
+            shutter_completion_.start(std::chrono::seconds(2));
+            replies_[{"slewing", ""}] = {"true", 0, {}};
             replies_[{"shutterstatus", ""}] = {"2", 0, {}};
         } else if (member == "closeshutter") {
+            shutter_completion_.start(std::chrono::seconds(2));
+            replies_[{"slewing", ""}] = {"true", 0, {}};
             replies_[{"shutterstatus", ""}] = {"3", 0, {}};
         } else if (member == "setpark") {
             const auto it = replies_.find({"azimuth", ""});
             if (it != replies_.end() && !it->second.value_json.empty()) dome_park_ = std::stod(it->second.value_json);
         } else if (member == "synctoazimuth") {
-            replies_[{"azimuth", ""}] = {number(wrap(std::stod(decode(field(params, "Azimuth"))))), 0, {}};
+            const double target = std::stod(decode(field(params, "Azimuth")));
+            if (timed_dome_ && (target < 0.0 || target >= 360.0))
+                return {{}, 0x401, "Dome sync angle outside its range"};
+            replies_[{"azimuth", ""}] = {number(wrap(target)), 0, {}};
         } else if (member == "slaved") {
             replies_[{"slaved", ""}] = {lower(field(params, "Slaved")), 0, {}};
         } else if (member == "opencover" || member == "closecover") {
@@ -679,6 +765,14 @@ private:
         replies_[{"getswitch", id}] = {value > value_locked("minswitchvalue", id) ? "true" : "false", 0, {}};
     }
 
+    util::TaskClock* switch_clock_ = nullptr;
+    std::map<std::string, FakeTimedCompletion> switch_timers_;
+
+    void finish_switch_write_locked(const std::string& id, double value) {
+        apply_switch_value_locked(id, value);
+        replies_[{"statechangecomplete", id}] = {"true", 0, {}};
+    }
+
     // A Switch write, as a real server takes it: a read-only switch refuses it, an asynchronous one runs until
     // finish_async().
     Reply put_switch_locked(const std::string& member, const std::string& params) {
@@ -695,6 +789,11 @@ private:
                 return {{}, 0x400, "Switch " + id + " cannot be set asynchronously"};
             }
             pending_async_[id] = value;
+            if (switch_clock_) {
+                auto& timer = switch_timers_[id];
+                timer.set_clock(switch_clock_);
+                timer.start(std::chrono::milliseconds(250));
+            }
             replies_[{"statechangecomplete", id}] = {"false", 0, {}};
         } else {
             apply_switch_value_locked(id, value);
@@ -799,6 +898,16 @@ private:
             return Reply{};
         }
         if (member == "utcdate") {
+            if (model_) {
+                const std::string text = value("UTCDate");
+                std::tm fields{};
+                const char* end = strptime(text.c_str(), "%Y-%m-%dT%H:%M:%S", &fields);
+                if (!end) return Reply{{}, 0x401, "Invalid UTCDate"};
+                const auto seconds = std::chrono::system_clock::from_time_t(timegm(&fields));
+                const auto fraction = std::chrono::duration<double>(*end == '.' ? std::stod(end) : 0.0);
+                model_utc_offset_ =
+                    seconds + std::chrono::duration_cast<std::chrono::system_clock::duration>(fraction) - model_->now();
+            }
             replies_[{member, ""}] = {"\"" + value("UTCDate") + "\"", 0, {}};
             return Reply{};
         }
@@ -888,6 +997,98 @@ private:
         replies_[{"targetrightascension", ""}] = {number(ra), 0, {}};
         replies_[{"targetdeclination", ""}] = {number(dec), 0, {}};
     }
+    // Horizontal coordinates use north through east; the inverse uses atan2 to retain the quadrant at zenith.
+    std::pair<double, double> model_radec_locked(double alt, double az) const {
+        constexpr double rad = std::numbers::pi / 180.0;
+        const double lat = model_->site_latitude_degrees() * rad;
+        alt *= rad;
+        az *= rad;
+        const double dec = std::asin(
+            std::clamp(std::sin(alt) * std::sin(lat) + std::cos(alt) * std::cos(lat) * std::cos(az), -1.0, 1.0));
+        const double ha = std::atan2(-std::sin(az) * std::cos(alt),
+                                     std::sin(alt) * std::cos(lat) - std::cos(alt) * std::sin(lat) * std::cos(az));
+        return {util::wrap_hours(model_->lst_hours() - ha / rad / 15.0), dec / rad};
+    }
+
+    void sample_model_locked() {
+        const auto state = model_->state();
+        // Keep the small RA-rate tests well above the upstream coordinate resolution.
+        const auto coordinate = [](double value) {
+            std::array<char, 64> buffer{};
+            const auto result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
+            return std::string(buffer.data(), result.ptr);
+        };
+        replies_[{"rightascension", ""}] = {coordinate(state.ra_hours), 0, {}};
+        replies_[{"declination", ""}] = {coordinate(state.dec_degrees), 0, {}};
+        at_park_ = state.parked;
+        const auto flag = [this](const char* key, bool value) {
+            replies_[{key, ""}] = {value ? "true" : "false", 0, {}};
+        };
+        flag("slewing", state.slewing || state.axis_moving[0] || state.axis_moving[1]);
+        flag("atpark", state.parked);
+        flag("athome", state.at_home);
+        flag("ispulseguiding", state.pulse_active);
+        flag("tracking", state.tracking);
+        replies_[{"siderealtime", ""}] = {number(model_->lst_hours()), 0, {}};
+        replies_[{"altitude", ""}] = {number(model_->altitude_degrees()), 0, {}};
+        replies_[{"azimuth", ""}] = {number(model_->azimuth_degrees()), 0, {}};
+        replies_[{"utcdate", ""}] = {"\"" + device_state_timestamp(model_->now() + model_utc_offset_) + "\"", 0, {}};
+    }
+
+    int model_destination_side_locked(double ra) const {
+        return util::pier_side_for_hour_angle(util::wrap_hour_angle(model_->lst_hours() - ra));
+    }
+
+    void select_model_side_locked(double ra) {
+        replies_[{"sideofpier", ""}] = {std::to_string(model_destination_side_locked(ra)), 0, {}};
+    }
+
+    void apply_model_command_locked(const std::string& member, const std::string& params) {
+        using Axis = FakeMountMotionModel::Axis;
+        const auto n = [&](const char* key) { return std::stod(decode(field(params, key))); };
+        if (member == "slewtocoordinatesasync" || member == "slewtotargetasync") {
+            select_model_side_locked(*target_ra_);
+            model_->goto_radec(*target_ra_, *target_dec_);
+        } else if (member == "synctocoordinates" || member == "synctotarget") {
+            model_->set_position(*target_ra_, *target_dec_);
+        } else if (member == "slewtoaltazasync" || member == "synctoaltaz") {
+            const auto [ra, dec] = model_radec_locked(n("Altitude"), n("Azimuth"));
+            if (member == "synctoaltaz")
+                model_->set_position(ra, dec);
+            else {
+                select_model_side_locked(ra);
+                model_->goto_radec(ra, dec);
+            }
+        } else if (member == "moveaxis") {
+            model_->move_axis(n("Axis") == 0 ? Axis::Ra : Axis::Dec, n("Rate"));
+        } else if (member == "pulseguide") {
+            const int direction = std::stoi(field(params, "Direction"));
+            const bool dec = direction < 2;
+            const double sign = direction == 0 || direction == 2 ? 1.0 : -1.0;
+            const double rate = value_locked(dec ? "guideratedeclination" : "guideraterightascension", "");
+            model_->pulse(dec ? Axis::Dec : Axis::Ra, sign * rate,
+                          std::chrono::milliseconds(std::stol(field(params, "Duration"))));
+        } else if (member == "tracking") {
+            model_->set_tracking(lower(field(params, "Tracking")) == "true");
+        } else if (member == "declinationrate" || member == "rightascensionrate") {
+            // ITelescopeV4: RA seconds per sidereal second, Dec arcseconds per SI second.
+            model_->set_rate_offset(value_locked("rightascensionrate", "") * 15.0 * 1.00273790935 / 3600.0,
+                                    value_locked("declinationrate", "") / 3600.0);
+        } else if (member == "setpark")
+            model_->set_park_here();
+        else if (member == "park")
+            model_->park();
+        else if (member == "unpark")
+            model_->unpark();
+        else if (member == "findhome")
+            model_->go_home();
+        else if (member == "abortslew")
+            model_->stop();
+        else if (member == "sitelatitude" || member == "sitelongitude") {
+            model_->set_site(value_locked("sitelatitude", ""), value_locked("sitelongitude", ""));
+        }
+    }
+
     // --- The Camera ---
 
     // In the constructor: set() takes the mutex.
@@ -975,6 +1176,17 @@ private:
             }
             exposing_ = true;
             exposure_duration_ = duration;
+            if (camera_clock_enabled_) {
+                const auto started = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+                std::tm utc{};
+                char text[32]{};
+                if (::gmtime_r(&started, &utc)) {
+                    std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%S", &utc);
+                    exposure_start_ = "\"" + std::string(text) + "\"";
+                }
+            }
+            exposure_completion_.start(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::duration<double>(std::stod(duration))));
             last_start_ = duration + " " + lower(field(params, "Light"));
             image_.clear();
             replies_[{"camerastate", ""}] = {"2", 0, {}};
@@ -991,6 +1203,7 @@ private:
             return {{}, 0, {}};
         }
         if (member == "pulseguide") {
+            pulse_completion_.start(std::chrono::milliseconds(std::stoi(field(params, "Duration"))));
             replies_[{"ispulseguiding", ""}] = {"true", 0, {}};
             return {{}, 0, {}};
         }
@@ -1002,6 +1215,13 @@ private:
             if (member == "cooleron") value = lower(value);
             if ((member == "binx" || member == "biny") && std::stoi(value) > 2) {
                 return {{}, 0x401, "Bin " + value + " is above MaxBin"};
+            }
+            if ((member == "gain" || member == "offset") &&
+                (std::stoi(value) < 0 || std::stoi(value) > int_locked(member + "max"))) {
+                return {{}, 0x401, "Setting is out of range"};
+            }
+            if (member == "setccdtemperature" && (std::stod(value) < -273.15 || std::stod(value) > 50.0)) {
+                return {{}, 0x401, "Temperature is out of range"};
             }
             replies_[{member, ""}] = {value, 0, {}};
             // No asymmetric binning: one bin sets both.
@@ -1023,7 +1243,7 @@ private:
         end_exposure_locked();
         replies_[{"imageready", ""}] = {"true", 0, {}};
         replies_[{"lastexposureduration", ""}] = {exposure_duration_, 0, {}};
-        replies_[{"lastexposurestarttime", ""}] = {"\"2026-11-26T12:00:00.5\"", 0, {}};
+        replies_[{"lastexposurestarttime", ""}] = {exposure_start_, 0, {}};
         image_width_ = int_locked("numx");
         image_height_ = int_locked("numy");
         image_.assign(static_cast<std::size_t>(image_width_ * image_height_), 0);
@@ -1136,6 +1356,8 @@ private:
     double position_ = 0.0;
     double mechanical_ = 0.0;
     std::optional<double> rotator_target_;
+    FakeTimedCompletion rotator_completion_;
+    bool timed_rotator_motion_ = false;
     std::string last_move_;
     std::map<std::string, double> pending_async_;  // a Switch's running asynchronous writes, by Id
     util::TaskClock* wheel_clock_;
@@ -1144,6 +1366,8 @@ private:
     std::string last_position_put_;
     // A Telescope's motion, axes, park, targets and the PUTs it took.
     bool telescope_ = false;
+    std::optional<FakeMountMotionModel> model_;
+    std::chrono::system_clock::duration model_utc_offset_{};
     bool hold_motion_ = false;
     bool move_positions_ = false;
     double mount_ra_ = 0.0;
@@ -1159,6 +1383,10 @@ private:
     std::string focuser_target_;  // a Focuser's running move; empty while none runs
     // A Camera's exposure, its last StartExposure and its image (x-major, NumX x NumY when it finished).
     bool camera_ = false;
+    std::string exposure_start_ = "\"2026-11-26T12:00:00.5\"";
+    bool camera_clock_enabled_ = false;
+    FakeTimedCompletion exposure_completion_;
+    FakeTimedCompletion pulse_completion_;
     bool exposing_ = false;
     bool image_json_ = false;
     std::string exposure_duration_;
@@ -1166,7 +1394,35 @@ private:
     std::vector<int> image_;
     int image_width_ = 0;
     int image_height_ = 0;
-    // A Dome's running motion (none while none runs) and its park azimuth.
+    bool dome_shutter_moving_locked() const {
+        const auto status = replies_.find({"shutterstatus", ""});
+        return status != replies_.end() && (status->second.value_json == "2" || status->second.value_json == "3");
+    }
+
+    void finish_dome_motion_locked() {
+        const DomeMotion motion = *dome_motion_;
+        dome_motion_.reset();
+        replies_[{"slewing", ""}] = {dome_shutter_moving_locked() ? "true" : "false", 0, {}};
+        if (motion.member == "slewtoaltitude") {
+            replies_[{"altitude", ""}] = {number(motion.target), 0, {}};
+        } else {
+            replies_[{"azimuth", ""}] = {number(motion.target), 0, {}};
+        }
+        if (motion.member == "findhome") replies_[{"athome", ""}] = {"true", 0, {}};
+        if (motion.member == "park") replies_[{"atpark", ""}] = {"true", 0, {}};
+    }
+
+    void finish_dome_shutter_locked() {
+        auto& status = replies_[{"shutterstatus", ""}];
+        if (!dome_shutter_moving_locked()) return;
+        replies_[{"slewing", ""}] = {dome_motion_ ? "true" : "false", 0, {}};
+        if (status.value_json == "2") status = {"0", 0, {}};
+        if (status.value_json == "3") status = {"1", 0, {}};
+    }
+
+    bool timed_dome_{false};
+    FakeTimedCompletion dome_completion_;
+    FakeTimedCompletion shutter_completion_;
     struct DomeMotion {
         std::string member;
         double target = 0.0;

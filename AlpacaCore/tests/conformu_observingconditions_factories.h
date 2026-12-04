@@ -24,8 +24,10 @@
 
 #ifdef FAKE_CONFORMU_REMOTEALPACA
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_filterwheel_driver.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
+#include <alpacacore/vendor/remotealpaca/remotealpaca_rotator_driver.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_safetymonitor_driver.h>
 
 #include "alpaca_upstream_script.h"
@@ -61,6 +63,39 @@ inline FakeHttpClient& remotealpaca_upstream() {
     (void)installed;
     return http;
 }
+inline std::unique_ptr<CameraDriver> make_remotealpaca_camera(int device_number) {
+    static AlpacaUpstreamScript upstream(AlpacaUpstreamScript::Kind::Camera);
+    static FakeHttpClient http;
+    static const bool installed = [] {
+        upstream.set_camera_clock(util::default_task_clock());
+        upstream.install(http);
+        return true;
+    }();
+    (void)installed;
+    vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 32323;
+    config.poll_period = std::chrono::seconds(1);
+    return vendor::remotealpaca::create_remotealpaca_camera(device_number, config, http.client(), {},
+                                                            util::default_task_clock());
+}
+
+inline std::unique_ptr<RotatorDriver> make_remotealpaca_rotator(int device_number) {
+    static AlpacaUpstreamScript upstream(AlpacaUpstreamScript::Kind::Rotator);
+    static FakeHttpClient http;
+    static const bool installed = [] {
+        upstream.set_rotator_motion_clock(util::default_task_clock());
+        upstream.install(http);
+        return true;
+    }();
+    (void)installed;
+    vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 32323;
+    return vendor::remotealpaca::create_remotealpaca_rotator(device_number, config, http.client(), {},
+                                                             util::default_task_clock());
+}
+
 inline std::unique_ptr<ObservingConditionsDriver> make_remotealpaca_observingconditions(int device_number) {
     vendor::remotealpaca::RemoteObservingConditionsConfig config;
     config.host = "127.0.0.1";  // never resolved: every request goes to the fake
