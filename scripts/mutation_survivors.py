@@ -35,6 +35,7 @@ import collections
 import io
 import json
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -96,7 +97,7 @@ def new_baseline(found):
             for f, n, m, t, s in sorted(found) if s in SURVIVED]
 
 
-def run(doc, baseline, baseline_label, root=ROOT, out=sys.stdout):
+def run(doc, baseline, baseline_label, root=ROOT, out=sys.stdout, scope=None):
     found = mutants(doc, root)
     if not found:
         out.write("ERROR: the report has no mutants; the build did not run the Mull plugin\n")
@@ -106,6 +107,12 @@ def run(doc, baseline, baseline_label, root=ROOT, out=sys.stdout):
             out.write("ERROR: baseline entry %s:%s %s needs a classification (%s) and a reason\n"
                       % (e.get("file"), e.get("at"), e.get("mutator"), ", ".join(CLASSIFICATIONS)))
             return 2
+    if scope is not None:
+        outside = sorted({file for file, *_ in found if not scope.search(file)})
+        if outside:
+            out.write("ERROR: report contains mutations outside its source scope: %s\n" % ", ".join(outside))
+            return 2
+        baseline = [entry for entry in baseline if scope.search(entry["file"])]
     survived = sum(1 for m in found if m[4] in SURVIVED)
     killed = len(found) - survived
     out.write("Mutation score: %d killed of %d (%.1f%%), %d survived, %d accepted in %s\n"
@@ -147,14 +154,24 @@ def self_test():
         return {"file": "A/d.cpp", "at": at, "mutator": mutator, "line": line,
                 "classification": "equivalent", "reason": "fixture"}
 
-    def go(doc, baseline):
+    def go(doc, baseline, scope=None):
         out = io.StringIO()
-        return run(doc, baseline, "b.json", root, out), out.getvalue()
+        return run(doc, baseline, "b.json", root, out, scope), out.getvalue()
 
     base = [entry("cxx_remove_void_call", "f();", 3)]
     rc, text = go(report(("cxx_remove_void_call", 3, "Survived"), ("cxx_assign_const", 2, "Killed")), base)
     check("an accepted survivor passes", rc == 0 and "No new survivors" in text)
     check("the score counts killed of total", "1 killed of 2 (50.0%)" in text)
+
+    outside_entry = dict(base[0], file="A/other.cpp")
+    shard = re.compile(r"A/d[.]cpp$")
+    rc, text = go(report(("cxx_remove_void_call", 3, "Survived")), base + [outside_entry], shard)
+    check("scoped comparison ignores other shards' baseline entries",
+          rc == 0 and "1 accepted" in text and "no longer survive" not in text)
+    rc, text = go(report(("cxx_assign_const", 2, "Survived")), base + [outside_entry], shard)
+    check("a new scoped survivor still fails", rc == 1 and "1 NEW survivors" in text)
+    rc, text = go(report(("cxx_assign_const", 2, "Killed")), base, re.compile(r"A/other[.]cpp$"))
+    check("a report outside its source scope fails", rc == 2 and "A/d.cpp" in text)
 
     moved = dict(report(), files={"/repo/A/d.cpp": {"source": "\n\n" + src, "mutants": [
         {"id": "cxx_remove_void_call:/repo/A/d.cpp:5:3:5:6", "mutatorName": "cxx_remove_void_call",
@@ -210,12 +227,21 @@ def main(argv):
     p.add_argument("--report", help="Mull's Mutation Testing Elements JSON report")
     p.add_argument("--baseline", help="the driver's accepted survivors (scripts/mutation_baselines/<vendor>.json)")
     p.add_argument("--new-baseline", action="store_true", help="print the report's survivors as untriaged entries")
+    p.add_argument("--scope", help="source path regex for one compiler-filtered shard of the baseline")
     p.add_argument("--root", default=ROOT, help="the repository root the report's paths are made relative to")
     args = p.parse_args(argv)
     if args.self_test:
         return self_test()
     if not args.report or bool(args.baseline) == args.new_baseline:
         p.error("give --report and exactly one of --baseline or --new-baseline")
+    scope = None
+    if args.scope is not None:
+        if args.new_baseline:
+            p.error("--scope requires --baseline")
+        try:
+            scope = re.compile(args.scope)
+        except re.error as exc:
+            p.error("invalid --scope regex: %s" % exc)
     with open(args.report) as fh:
         doc = json.load(fh)
     root = os.path.abspath(args.root)
@@ -225,7 +251,7 @@ def main(argv):
         return 0
     with open(args.baseline) as fh:
         baseline = json.load(fh)
-    return run(doc, baseline, args.baseline, root)
+    return run(doc, baseline, args.baseline, root, scope=scope)
 
 
 if __name__ == "__main__":
