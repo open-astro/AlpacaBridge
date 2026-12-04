@@ -18,6 +18,7 @@
 #include <alpacacore/vendor/gemini/gemini_protocol_wrapper.h>
 #include <alpacacore/version.h>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 
 #include <algorithm>
@@ -629,6 +630,54 @@ TEST_CASE("Gemini protocol wrapper - each listed baud rate sets the line, any ot
         CHECK(cfgetospeed(&tty) == speed);
         wrapper.disconnect();
     }
+}
+
+// Falsified by: passing a different tty descriptor to any connect-time input/output flush.
+TEST_CASE("Gemini protocol wrapper - connect leaves input queued on another tty",
+          "[gemini][focuser][unit][fake]") {
+    const int fd = GENERATE(0, 42);
+    alpacacore::test::PtyPair unrelated("Gemini unrelated tty");
+    termios mode{};
+    REQUIRE(tcgetattr(unrelated.keepalive_fd(), &mode) == 0);
+    cfmakeraw(&mode);
+    REQUIRE(tcsetattr(unrelated.keepalive_fd(), TCSANOW, &mode) == 0);
+
+    // Give the unrelated tty the exact descriptor used by the source mutations.
+    const int original_flags = fcntl(fd, F_GETFD);
+    const int saved_fd = original_flags >= 0 ? fcntl(fd, F_DUPFD_CLOEXEC, 43) : -1;
+    REQUIRE((original_flags >= 0 ? saved_fd >= 0 : errno == EBADF));
+    struct RestoreFd {
+        int target;
+        int backup;
+        int flags;
+
+        ~RestoreFd() {
+            if (backup >= 0) {
+                (void)dup2(backup, target);
+                (void)fcntl(target, F_SETFD, flags);
+                close(backup);
+            } else {
+                close(target);
+            }
+        }
+    } restore{fd, saved_fd, original_flags};
+    REQUIRE(dup2(unrelated.keepalive_fd(), fd) == fd);
+
+    const std::string queued = "unrelated reply";
+    const std::atomic<bool> stop{false};
+    REQUIRE(alpacacore::test::pty_write_bounded(unrelated.master_fd(), queued, stop) == queued.size());
+    int ready = 0;
+    REQUIRE(alpacacore::test::wait_until(
+        [&] { return ioctl(fd, FIONREAD, &ready) == 0 && ready == static_cast<int>(queued.size()); },
+        std::chrono::seconds(5)));
+
+    alpacacore::test::FakeGeminiFocuser fake;
+    gemini::GeminiProtocolWrapper wrapper;
+    gemini::ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    REQUIRE(wrapper.connect(config) == 311);
+    REQUIRE(ioctl(fd, FIONREAD, &ready) == 0);
+    CHECK(ready == static_cast<int>(queued.size()));
 }
 
 TEST_CASE("Gemini protocol wrapper - a write that fails without losing the port throws DriverException",
