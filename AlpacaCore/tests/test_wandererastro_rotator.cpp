@@ -1128,7 +1128,16 @@ TEST_CASE("WandererRotator scan - lists rotators by-id and by raw node and skips
     connected->set_connected(true);
     REQUIRE(connected->get_connected());
 
+    std::atomic<bool> tried_dangling_link{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Info &&
+                message.find("(usb-1a86_USB_Serial_gone-if00)") != std::string_view::npos) {
+                tried_dangling_link.store(true);
+            }
+        });
     const auto found = wanderer::enumerate_wanderer_rotator_ports();
+    CHECK_FALSE(tried_dangling_link.load());
     REQUIRE(found.size() == 3);
     CHECK(found[0].port_path == by_id.slave_path());
     CHECK(found[0].device_id == "usb-1a86_USB_Serial-if00-port0");
