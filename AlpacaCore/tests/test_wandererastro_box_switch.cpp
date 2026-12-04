@@ -1003,6 +1003,20 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - silence invalidates the cached f
     wrapper.disconnect();
 }
 
+// Falsified by: removing the destructor's disconnect, leaving the reader thread joinable.
+TEST_CASE("WandererAstro Box Protocol Wrapper - destruction joins the reader and releases the port",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    const auto port = box.slave_path();
+    {
+        wanderer::WandererBoxProtocolWrapper wrapper(clock);
+        REQUIRE(wrapper.connect(box_config(port)) == "ZXWBProV3");
+        REQUIRE(alpacacore::util::is_serial_port_in_use(port));
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
 // Falsified by: await_frame accepting status fields before it has seen a model token,
 // or staying in-frame after rejecting malformed fields.
 TEST_CASE("WandererAstro Box Protocol Wrapper - headerless status never establishes a connection",
