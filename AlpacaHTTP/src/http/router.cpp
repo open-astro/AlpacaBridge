@@ -3093,9 +3093,9 @@ Response Router::handle_api_versions(const Request& request, std::uint32_t serve
         // Currently only version 1 is defined
         nlohmann::json versions = nlohmann::json::array({1});
 
-        return call.ok(versions);
-
+        auto response = call.ok(versions);
         util::log_info("API versions response: " + versions.dump());
+        return response;
     } catch (const std::exception& e) {
         util::log_error("Error getting API versions: " + log_what(e));
         return call.failure("", e);
