@@ -400,6 +400,19 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the SVBONY camera 
 #endif
 }
 
+TEST_CASE("Builtin catalog - the Altair camera factory is available only when built", "[catalog][altair][unit]") {
+    const DeviceKey key{"altair", DeviceType::Camera};
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const DescriptorView* view = find_view(views, key);
+    REQUIRE(view != nullptr);
+#ifdef ALPACACORE_ENABLE_ALTAIR
+    CHECK(view->available);
+#else
+    CHECK_FALSE(view->available);
+#endif
+}
+
 // ---------------------------------------------------------------------------
 // gphoto camera: schema in every build, factory only when built.
 
