@@ -73,6 +73,9 @@ TEST_CASE("Gemini PDH Switch Driver - Not connected throws", "[gemini][switch][u
     REQUIRE_FALSE(driver->get_connected());
     require_alpaca_error([&]() { driver->get_switch(0); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_switch_value(0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver->set_switch(6, false); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver->set_switch(15, false); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver->set_switch_value(15, 1.0); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->set_switch(7, false); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->set_switch_value(11, 50.0); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->set_async(7, false); }, alpacacore::AlpacaError::NotConnected);
@@ -111,6 +114,8 @@ TEST_CASE("Gemini PDH Switch Driver - Value range validation", "[gemini][switch]
     require_alpaca_error([&]() { driver->get_switch(-1); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->get_switch(24); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->get_switch_value(24); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch(24, true); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch(-1, false); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->set_switch_value(24, 0.5); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->set_async_value(-1, 0.5); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->get_state_change_complete(24); }, alpacacore::AlpacaError::InvalidValue);
@@ -212,6 +217,8 @@ TEST_CASE("Gemini PDH Protocol Wrapper - Handshake discrimination", "[gemini][sw
     CHECK_FALSE(is_pdh_handshake_reply(""));
     CHECK_FALSE(is_pdh_handshake_reply("#"));
 
+    CHECK(format_pdh_firmware(100) == "1.0.0");
+    CHECK(format_pdh_firmware(999) == "9.9.9");
     CHECK(format_pdh_firmware(308) == "3.0.8");
     CHECK(format_pdh_firmware(310) == "3.1.0");
     CHECK(format_pdh_firmware(1001) == "1001");
@@ -255,6 +262,12 @@ TEST_CASE("Gemini PDH Protocol Wrapper - Status frame parsing", "[gemini][switch
     CHECK(s.input_voltage == 13.1);
     CHECK(s.output_current == 0.85);
     CHECK(s.output_power == 11.2);
+
+    const auto nonfinite = parse_pdh_status_frame("*G1010U111000A1T1D1M0D0M2B25C60SinfH21.3V45.2P8.9DnanC0.85B11.2#");
+    REQUIRE(nonfinite.has_value());
+    CHECK(nonfinite->lens_temp == -127.0);
+    CHECK(nonfinite->input_voltage == 0.0);
+    CHECK_FALSE(parse_pdh_status_frame("*G10x0U111000A1T1D1M0D0M2B25C60S1H2V3P4D5C6B7#").has_value());
 
     // Absent sensors: the temperature fields take the -127 degC sentinel and
     // humidity 0, whatever the firmware put in those fields (vendor shows NaN).
@@ -485,6 +498,21 @@ TEST_CASE("Gemini PDH Switch Driver - Writes go on the wire and read back as com
     CHECK(wait_until([&] { return hub.received(">Y33#"); }, std::chrono::milliseconds(500)));
     CHECK(driver->get_switch_value(12) == 33.0);
 
+    // The numbered USB channels preserve their offset and include the top wire channel.
+    for (const int id : {1, 3, 5}) {
+        driver->set_switch(id, false);
+        REQUIRE(wait_until([&] { return hub.received(">C" + std::to_string(id + 6) + "#"); },
+                           std::chrono::milliseconds(500)));
+        driver->set_switch(id, true);
+        CHECK(wait_until([&] { return hub.received(">O" + std::to_string(id + 6) + "#"); },
+                         std::chrono::milliseconds(500)));
+        CHECK(driver->get_switch(id));
+    }
+    CHECK_NOTHROW(driver->set_switch_value(11, 0.0));
+    CHECK(wait_until([&] { return hub.received(">X0#"); }, std::chrono::milliseconds(500)));
+    CHECK_NOTHROW(driver->set_switch_value(12, 100.0));
+    CHECK(wait_until([&] { return hub.received(">Y100#"); }, std::chrono::milliseconds(500)));
+
     // Switching DEW6 to Auto (>M10#) turns its output into an on/off enable (>Z1x#).
     driver->set_switch_value(13, 0.0);
     CHECK(wait_until([&] { return hub.received(">M10#"); }, std::chrono::milliseconds(500)));
@@ -512,6 +540,25 @@ TEST_CASE("Gemini PDH Switch Driver - Writes go on the wire and read back as com
     require_alpaca_error([&]() { driver->set_switch(15, false); }, alpacacore::AlpacaError::NotImplemented);
     CHECK_FALSE(hub.received(">C1#"));
     CHECK_FALSE(hub.received(">O1#"));
+}
+
+TEST_CASE("Gemini PDH Switch Driver - Reconnect reads each dew channel from the hub frame",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    auto driver = connect_fake_hub(hub);
+    driver->set_connected(true);
+    CHECK(hub.count(">H#") == 1);
+    CHECK(driver->get_switch_value(12) == 0.0);
+    CHECK_FALSE(driver->get_switch(12));
+
+    driver->set_switch_value(13, 0.0);
+    driver->set_switch_value(12, 55.0);
+    REQUIRE(wait_until([&] { return hub.dew_manual_pwm(7) == 55; }, std::chrono::milliseconds(500)));
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(driver->get_max_switch_value(11) == 1.0);
+    CHECK(driver->get_max_switch_value(12) == 100.0);
+    CHECK(driver->get_switch_value(12) == 55.0);
 }
 
 TEST_CASE("Gemini PDH Switch Driver - Streamed status frames are routed to the cache, not the handshake",
@@ -1139,7 +1186,11 @@ TEST_CASE("Gemini PDH Protocol Wrapper - a second connect on a live wrapper is r
     require_alpaca_error([&] { wrapper.connect(hub_config(hub)); }, alpacacore::AlpacaError::InvalidOperation);
     CHECK(wrapper.is_connected());
     CHECK(hub.count(">H#") == 1);  // the refused connect never reached the wire
+    wrapper.set_output(1, true);
+    CHECK(wait_until([&] { return hub.received(">O1#"); }, std::chrono::milliseconds(500)));
+    CHECK(wrapper.get_firmware() == "3.0.8");
     wrapper.disconnect();
+    CHECK_FALSE(wrapper.get_firmware().has_value());
 }
 
 TEST_CASE("Gemini PDH Protocol Wrapper - an unparseable firmware or first status frame refuses the connect",
@@ -1152,7 +1203,19 @@ TEST_CASE("Gemini PDH Protocol Wrapper - an unparseable firmware or first status
     CHECK(what == "Gemini power hub returned an unparseable firmware version: *Vabc");
     CHECK_FALSE(wrapper.is_connected());
 
+    hub.set_reply_override(">V#", "*V#");
+    std::tie(code, what) = error_of([&] { wrapper.connect(hub_config(hub)); });
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what == "Gemini power hub returned an unparseable firmware version: *V");
+
     hub.set_reply_override(">V#", "");
+    hub.set_firmware(0);
+    std::tie(code, what) = error_of([&] { wrapper.connect(hub_config(hub)); });
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what ==
+          "Gemini power hub firmware 0 is older than the minimum 3.0.8; upgrade with the vendor's FirmwareUpgradeTool");
+
+    hub.set_firmware(308);
     hub.set_reply_override(">G#", "*Gbad#");
     std::tie(code, what) = error_of([&] { wrapper.connect(hub_config(hub)); });
     CHECK(code == alpacacore::AlpacaError::NotConnected);
@@ -1201,6 +1264,27 @@ TEST_CASE("Gemini PDH Protocol Wrapper - CR/LF, a stray reply and an unparseable
     hub.set_muted(true);  // from here only the pushed frame can carry 12.0 V: the 2 s re-polls go unanswered
     hub.push_unsolicited("\r\n*G1111U111111A1T1D0M1D0M1B0C0S12.5H21.3V45.2P8.9D12.00C0.85B11.2#\r\n");
     CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.0; }, std::chrono::seconds(5)));
+    CHECK(wrapper.get_state().valid);
+    CHECK_FALSE(wrapper.link_fault().has_value());
+    wrapper.disconnect();
+}
+
+TEST_CASE("Gemini PDH Protocol Wrapper - Accepts the longest status frame and resets overlong input",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    FakeTaskClock clock;
+    gemini::GeminiPdhProtocolWrapper wrapper(clock);
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    hub.set_muted(true);
+
+    std::string boundary = "*G1111U111111A1T1D0M1D0M1B0C0S12.5H21.3V45.2P8.9D12.0C0.85B11.2#";
+    boundary.insert(boundary.find("12.0"), 257 - boundary.size(), ' ');
+    REQUIRE(boundary.size() == 257);  // 256 payload bytes followed by the terminator
+    hub.push_unsolicited(boundary);
+    REQUIRE(wait_until([&] { return wrapper.get_state().input_voltage == 12.0; }, std::chrono::seconds(2)));
+
+    hub.push_unsolicited(std::string(257, 'x') + kSampleFrame);
+    CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 13.1; }, std::chrono::seconds(2)));
     CHECK(wrapper.get_state().valid);
     CHECK_FALSE(wrapper.link_fault().has_value());
     wrapper.disconnect();
