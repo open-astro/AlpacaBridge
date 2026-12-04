@@ -1701,8 +1701,9 @@ private:
             timing.start = std::chrono::system_clock::now();
             pending_progress_start_ = opened_at;
         }
+        util::TaskClock::clock::time_point held_from;
         const auto shutter_close = [&] {
-            timing.duration = std::chrono::duration<double>(clock_.now() - opened_at).count();
+            timing.duration = std::chrono::duration<double>(clock_.now() - held_from).count();
             if (use_remote_release) {
                 sdk.set_choice_value(handle, "eosremoterelease", remote_release_choice_);
             } else {
@@ -1711,6 +1712,8 @@ private:
         };
 
         shutter_open();
+        // The open command's own round trip (about 80 ms on a Canon EOS 70D, #3201) is not counted as exposure.
+        held_from = clock_.now();
         hold_with_events(handle, std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(duration_s)),
                          shutter_close);
         return wait_for_bulb_file(handle, duration_s);
@@ -1741,10 +1744,11 @@ private:
             pending_progress_start_ = opened_at;
         }
         press();
+        const auto held_from = clock_.now();  // the press's round trip is not exposure (#3201)
         if (hold) {
             hold_with_events(
                 handle, std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(duration_s)), [&] {
-                    timing.duration = std::chrono::duration<double>(clock_.now() - opened_at).count();
+                    timing.duration = std::chrono::duration<double>(clock_.now() - held_from).count();
                     release();
                 });
         } else {
