@@ -286,6 +286,96 @@
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_covercalibrator_driver.cpp",
+    "at": 58,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "identity": [
+      1,
+      9,
+      0,
+      30,
+      ""
+    ],
+    "classification": "misreport",
+    "reason": "The matching source edit failed the existing ARM64 test."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_covercalibrator_driver.cpp",
+    "at": 59,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      1,
+      13,
+      0,
+      30,
+      "((void)(connected_), false)"
+    ],
+    "classification": "equivalent",
+    "reason": "When false is forced, the protocol member destructor still runs its disconnect and joins its reader. When true is forced on a disconnected driver, the wrapper disconnect repeats its empty-state resets and idempotent close. An injected clock can count the reset on destruction; the close and wire traffic are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_covercalibrator_driver.cpp",
+    "at": 59,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      1,
+      13,
+      0,
+      30,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "When false is forced, the protocol member destructor still runs its disconnect and joins its reader. When true is forced on a disconnected driver, the wrapper disconnect repeats its empty-state resets and idempotent close. An injected clock can count the reset on destruction; the close and wire traffic are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_covercalibrator_driver.cpp",
+    "at": 65,
+    "mutator": "cxx_remove_void_call",
+    "line": "connected_.store(false);",
+    "identity": [
+      1,
+      13,
+      0,
+      36,
+      "((void)(connected_), (void)(false))"
+    ],
+    "classification": "equivalent",
+    "reason": "The atomic write only changes a driver member during final destruction, after the background connect task was joined and after the protocol disconnect. No later destructor operation reads the field."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_covercalibrator_driver.cpp",
+    "at": 144,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      2,
+      17,
+      0,
+      34,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "When the driver is already disconnected, the extra teardown repeats the empty-state/cache resets and idempotent close before Connect opens the port. An injected clock can count the extra reset; real connection state and wire traffic are unchanged. In the actual lost-link case the original already tears down."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_covercalibrator_driver.cpp",
+    "at": 152,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {",
+    "identity": [
+      1,
+      17,
+      0,
+      46,
+      "((void)(effective.serial_port), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "Explicit-port factories leave the index at -1, and the by-index factory leaves the configured port empty, so forcing the first operand true cannot enable autodetect for an explicit port."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_covercalibrator_driver.cpp",
     "at": 487,
     "mutator": "cxx_assign_const",
     "line": "config.type = ConnectionType::Serial;",
@@ -297,7 +387,7 @@
       "= 1;"
     ],
     "classification": "equivalent",
-    "reason": "The explicit-port factory stores ConnectionConfig::type, but the driver and wrapper never read it. The selected port and fixed serial mode are unchanged."
+    "reason": "ConnectionConfig::type is never read by the driver or wrapper. The explicit port and fixed serial mode are unchanged."
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_covercalibrator_driver.cpp",
@@ -312,7 +402,7 @@
       "= 42;"
     ],
     "classification": "equivalent",
-    "reason": "The driver and wrapper never read ConnectionConfig::baud_rate. The serial line is always configured with B19200, regardless of this assignment."
+    "reason": "ConnectionConfig::baud_rate is never read. configure_line always uses B19200."
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_covercalibrator_driver.cpp",
@@ -327,7 +417,7 @@
       "= 1;"
     ],
     "classification": "equivalent",
-    "reason": "The by-index factory stores ConnectionConfig::type, but the driver and wrapper never read it. The discovery index and fixed serial mode are unchanged."
+    "reason": "ConnectionConfig::type is never read by the driver or wrapper. Discovery index and fixed serial mode are unchanged."
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_driver.cpp",
@@ -793,6 +883,231 @@
     ],
     "classification": "misreport",
     "reason": "Deleting byte-hook installation fails a slot read across a write\u2019s loss leaves the cache cleared because the hook never fires."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 167,
+    "mutator": "cxx_remove_void_call",
+    "line": "probe.close();",
+    "identity": [
+      1,
+      5,
+      0,
+      18,
+      "(void)(probe)"
+    ],
+    "classification": "equivalent",
+    "reason": "SerialLink RAII closes the probe at return. The only in-between effects assign output model, firmware and path after restoring serial settings."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 277,
+    "mutator": "cxx_remove_void_call",
+    "line": "~Impl() { disconnect(); }",
+    "identity": [
+      1,
+      15,
+      0,
+      27,
+      ""
+    ],
+    "classification": "misreport",
+    "reason": "The matching source edit failed the existing ARM64 test."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 301,
+    "mutator": "cxx_remove_void_call",
+    "line": "loss_reason_.clear();",
+    "identity": [
+      1,
+      13,
+      0,
+      33,
+      "(void)(loss_reason_)"
+    ],
+    "classification": "equivalent",
+    "reason": "A connect enters only when wrapper connected_ is false. A lost published session keeps the flag true until disconnect, which clears loss_reason_. A failed pre-publication session does not latch a loss reason."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 303,
+    "mutator": "cxx_remove_void_call",
+    "line": "link_lost_.store(false);",
+    "identity": [
+      1,
+      9,
+      0,
+      32,
+      "((void)(link_lost_), (void)(false))"
+    ],
+    "classification": "equivalent",
+    "reason": "A connect enters only when wrapper connected_ is false. A lost published session keeps the flag true until disconnect, which resets link_lost_. A failed pre-publication session does not latch the loss flag."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 318,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const bool identified = s.valid && s.model.rfind(kModelPrefix, 0) == 0;",
+    "identity": [
+      1,
+      48,
+      0,
+      78,
+      "((void)(s.model), (void)(kModelPrefix), (void)(0), 0)"
+    ],
+    "classification": "equivalent",
+    "reason": "Only parse_status_line can publish a valid frame, and it already refuses every model without the same prefix; published disconnect/loss resets mark status invalid."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 399,
+    "mutator": "cxx_remove_void_call",
+    "line": "void open_cover() { send_command(\"1001\"); }",
+    "identity": [
+      1,
+      25,
+      0,
+      45,
+      "(void)(\"1001\")"
+    ],
+    "classification": "misreport",
+    "reason": "The matching source edit failed the existing ARM64 test."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 400,
+    "mutator": "cxx_remove_void_call",
+    "line": "void close_cover() { send_command(\"1000\"); }",
+    "identity": [
+      1,
+      26,
+      0,
+      46,
+      "(void)(\"1000\")"
+    ],
+    "classification": "misreport",
+    "reason": "The matching source edit failed the existing ARM64 test."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 401,
+    "mutator": "cxx_remove_void_call",
+    "line": "void turn_off_light() { send_command(\"9999\"); }",
+    "identity": [
+      1,
+      29,
+      0,
+      49,
+      "(void)(\"9999\")"
+    ],
+    "classification": "misreport",
+    "reason": "The matching source edit failed the existing ARM64 test."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 414,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command(\"9999\");",
+    "identity": [
+      1,
+      13,
+      0,
+      33,
+      "(void)(\"9999\")"
+    ],
+    "classification": "misreport",
+    "reason": "The matching source edit failed the existing ARM64 test."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 416,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command(std::to_string(brightness));",
+    "identity": [
+      1,
+      13,
+      0,
+      53,
+      "(void)(std::to_string(brightness))"
+    ],
+    "classification": "misreport",
+    "reason": "The matching source edit failed the existing ARM64 test."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 494,
+    "mutator": "cxx_init_const",
+    "line": "char ch = 0;",
+    "identity": [
+      1,
+      23,
+      0,
+      24,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The byte is consumed only after tty_read reports and writes one byte. Neither timeout nor read failure reaches the downstream uses."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 516,
+    "mutator": "cxx_remove_void_call",
+    "line": "end_link_from_reader(\"Serial link lost (errno \" + std::to_string(err) + \")\");",
+    "identity": [
+      1,
+      21,
+      0,
+      97,
+      "(void)(\"Serial link lost (errno \" + std::to_string(err) + \")\")"
+    ],
+    "classification": "misreport",
+    "reason": "The matching source edit failed the existing ARM64 test."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 537,
+    "mutator": "cxx_init_const",
+    "line": "bool restored = false;",
+    "identity": [
+      1,
+      37,
+      0,
+      42,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "No path reads the initial value. The loss branch continues, while the normal path assigns the return of link_.on_frame before reading restored."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 540,
+    "mutator": "cxx_remove_void_call",
+    "line": "buffer.clear();",
+    "identity": [
+      1,
+      25,
+      0,
+      39,
+      "(void)(buffer)"
+    ],
+    "classification": "equivalent",
+    "reason": "The removed clear is in the branch reached only after a writer set link_lost_ and stopped running_. The loop continues to its false condition, destroys the local buffer and cannot publish it. Connect cannot start a new reader before joining this one."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 695,
+    "mutator": "cxx_remove_void_call",
+    "line": "impl_->set_byte_hook(std::move(hook));",
+    "identity": [
+      1,
+      5,
+      0,
+      42,
+      "((void)(impl_->), (void)(std::move(hook)))"
+    ],
+    "classification": "misreport",
+    "reason": "The matching source edit failed the existing ARM64 test."
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp",
