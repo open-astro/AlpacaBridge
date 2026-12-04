@@ -1159,6 +1159,12 @@ TEST_CASE("WandererAstro FilterWheel Driver - a Disconnect recorded before the c
           "[wandererastro][filterwheel][unit][fake]") {
     alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
     auto driver = wanderer::create_wandererastro_filterwheel(0, wheel.slave_path());
+    const bool already_connected = GENERATE(false, true);
+    CAPTURE(already_connected);
+    if (already_connected) {
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+    }
     alpacacore::test::Latch held;
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
@@ -1167,6 +1173,8 @@ TEST_CASE("WandererAstro FilterWheel Driver - a Disconnect recorded before the c
     driver->connect();
     REQUIRE(held.wait_entered());
     driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(wheel.slave_path()));
     held.release();
     CHECK(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
     CHECK_FALSE(driver->get_connected());
