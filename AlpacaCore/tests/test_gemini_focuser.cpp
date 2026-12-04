@@ -918,8 +918,8 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     tree.add_by_id_link("usb-1a86_USB_Serial_F-if00-port0", other.slave_path());
     tree.add_by_id_link("usb-1a86_USB_Serial_G-if00-port0", pulled.slave_path());
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00-port0", found_raw.slave_path());  // not a candidate name
-    tree.add_linked_port("ttyUSB0", found_by_id.slave_path(), "1a86", "", "USB Serial");
-    tree.add_linked_port("ttyUSB1", found_raw.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB0", found_raw.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB1", found_by_id.slave_path(), "1a86", "", "USB Serial");
     std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
     alpacacore::test::FakeGeminiFocuser final_raw;
     alpacacore::test::FakeGeminiFocuser beyond_raw;
@@ -959,11 +959,19 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     using Clock = std::chrono::steady_clock;
     std::atomic<Clock::time_point> first_probe{};
     found_by_id.before_reply_to(":03#", [&] { first_probe.store(Clock::now()); });
+    std::atomic<bool> probed_dangling{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.starts_with("Probing ") && message.find("USB_Serial_B") != std::string_view::npos) {
+                probed_dangling.store(true);
+            }
+        });
     const auto scan_started = Clock::now();
     const auto ports = gemini::enumerate_gemini_ports();
     send_old_firmware.join();
     pull.join();
 
+    CHECK_FALSE(probed_dangling.load());
     REQUIRE(old_firmware_queued.load());
     REQUIRE(ports.size() == 4);
     CHECK(ports[0].port_path == found_by_id.slave_path());
