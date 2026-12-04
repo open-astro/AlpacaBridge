@@ -61,7 +61,31 @@
 #include "fake_ioptron_mount.h"
 #endif
 
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_telescope_driver.h>
+
+#include "alpaca_upstream_script.h"
+#endif
+
 namespace alpacacore::test::conformu {
+
+#ifdef FAKE_CONFORMU_REMOTEALPACA
+inline std::unique_ptr<TelescopeDriver> make_remotealpaca_telescope(int device_number) {
+    static AlpacaUpstreamScript upstream(AlpacaUpstreamScript::Kind::Telescope);
+    static FakeHttpClient http;
+    static const bool installed = [] {
+        upstream.enable_mount_motion();
+        upstream.install(http);
+        return true;
+    }();
+    (void)installed;
+    vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 32323;
+    return vendor::remotealpaca::create_remotealpaca_telescope(device_number, config, http.client(), {},
+                                                               util::default_task_clock());
+}
+#endif
 
 #ifdef FAKE_CONFORMU_IOPTRON
 // The HAE16 EQ (":MountInfo#" 0012) in ConformU mode: it answers from the shared motion model (#2614), so a GOTO

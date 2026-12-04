@@ -22,6 +22,8 @@
 #include <alpacacore/covercalibrator_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/http_client.h>
+#include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_covercalibrator_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
@@ -29,8 +31,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -609,4 +613,251 @@ TEST_CASE("Remote Alpaca CoverCalibrator Driver - Connect refuses an upstream th
     CHECK(text.find("is this server") != std::string::npos);
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.http.calls() == 0);
+}
+
+// Falsified by: remotealpaca_covercalibrator_driver.cpp:117 get_connected() with the loss test replaced by false (a
+// loss a getter latched while the poll is parked still reads connected, and the next Connect returns early without
+// relinking).
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - a loss a getter latched reads Connected false at once",
+          "[remotealpaca][covercalibrator][unit]") {
+    Rig rig;
+    rig.connect();
+    remote::set_poll_paused_for_testing(*rig.driver, true);
+    rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)rig.driver->get_brightness(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver->get_connected());
+    remote::set_poll_paused_for_testing(*rig.driver, false);
+    rig.connect();
+    CHECK(rig.upstream.calls("connect") == 2);
+}
+
+// Falsified by: remotealpaca_covercalibrator_driver.cpp:129 the connected flag read as false (a Disconnect of a live
+// link waits for the queued connect task) or as true (a Disconnect of a lost link tears the proxy down and clears the
+// loss text).
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - a Disconnect while a connect task is queued",
+          "[remotealpaca][covercalibrator][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a live link is torn down at once") {
+        c.connect();
+        REQUIRE(held.wait_entered());
+        c.set_connected(false);
+        const bool connected_on_return = c.get_connected();
+        const int disconnects_on_return = rig.upstream.calls("disconnect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !c.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(disconnects_on_return == 1);
+        CHECK_FALSE(c.get_connected());
+    }
+    SECTION("a lost link keeps the reason it was lost") {
+        rig.http.refuse_next(1);
+        require_alpaca_error([&] { c.open_cover(); }, AlpacaError::NotConnected);
+        REQUIRE_FALSE(c.get_link_fault().empty());
+        c.connect();
+        REQUIRE(held.wait_entered());
+        c.set_connected(false);
+        const std::string fault_on_return = c.get_link_fault();
+        const int disconnects_on_return = rig.upstream.calls("disconnect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !c.get_connecting(); }, kRendezvous));
+        CHECK(fault_on_return.find("connection refused") != std::string::npos);
+        CHECK(disconnects_on_return == 0);
+    }
+}
+
+// Falsified by: remotealpaca_covercalibrator_driver.cpp:132 the connected flag read as true (a Connect never consumes
+// the Disconnect recorded against the queued connect task, and connects).
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - a Connect consumes the Disconnect recorded against a queued connect",
+          "[remotealpaca][covercalibrator][unit]") {
+    Rig rig;
+    auto& c = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a Connect that follows the Disconnect") {
+        c.connect();
+        REQUIRE(held.wait_entered());
+        c.set_connected(false);  // nothing to tear down: recorded against the queued connect
+        c.set_connected(true);   // the newer Disconnect wins: this Connect is consumed
+        const bool connected_on_return = c.get_connected();
+        const int connects_on_return = rig.upstream.calls("connect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !c.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(connects_on_return == 0);
+    }
+    SECTION("the queued connect task itself") {
+        c.connect();
+        REQUIRE(held.wait_entered());
+        c.set_connected(false);
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !c.get_connecting(); }, kRendezvous));
+        CHECK(rig.upstream.calls("connect") == 0);
+        CHECK(rig.upstream.calls("disconnect") == 0);
+        CHECK_FALSE(c.get_connected());
+    }
+}
+
+// Falsified by: remotealpaca_covercalibrator_driver.cpp:244 calibrator_on, :268 calibrator_off and :348 start_cover
+// with proxy_.require_connected() removed (the Connect's limits outlive a Disconnect, so the part checks answer first).
+TEST_CASE(
+    "Remote Alpaca CoverCalibrator Driver - a Disconnect leaves every command NotConnected before the part checks",
+    "[remotealpaca][covercalibrator][unit]") {
+    SECTION("CalibratorOn above the MaxBrightness the Connect read") {
+        Rig rig;
+        rig.connect();
+        rig.driver->set_connected(false);
+        require_alpaca_error([&] { rig.driver->calibrator_on(500); }, AlpacaError::NotConnected);
+    }
+    SECTION("a calibrator the upstream has NotPresent") {
+        Rig rig;
+        rig.upstream.set("calibratorstate", "0");
+        rig.connect();
+        rig.driver->set_connected(false);
+        require_alpaca_error([&] { rig.driver->calibrator_on(10); }, AlpacaError::NotConnected);
+        require_alpaca_error([&] { rig.driver->calibrator_off(); }, AlpacaError::NotConnected);
+    }
+    SECTION("a cover the upstream has NotPresent") {
+        Rig rig;
+        rig.upstream.set("coverstate", "0");
+        rig.connect();
+        rig.driver->set_connected(false);
+        require_alpaca_error([&] { rig.driver->open_cover(); }, AlpacaError::NotConnected);
+        require_alpaca_error([&] { rig.driver->close_cover(); }, AlpacaError::NotConnected);
+    }
+}
+
+// Falsified by: remotealpaca_covercalibrator_driver.cpp:247 the `max.value` test forced true (the range check reads the
+// MaxBrightness of an upstream that answered it with an error). INT_MAX exceeds any value the empty slot may hold.
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - an upstream that cannot answer MaxBrightness takes the largest int",
+          "[remotealpaca][covercalibrator][unit]") {
+    Rig rig;
+    rig.upstream.set_error("maxbrightness", 0x500, "MaxBrightness unavailable");
+    rig.connect();
+    rig.upstream.set_put_error("calibratoron", 0x401, "Brightness is outside its range");
+    CHECK(alpaca_error_message([&] { rig.driver->calibrator_on(std::numeric_limits<int>::max()); },
+                               AlpacaError::InvalidValue) == kPrefix + "Brightness is outside its range");
+    CHECK(rig.upstream.calls("calibratoron") == 1);
+}
+
+// Falsified by: remotealpaca_covercalibrator_driver.cpp:285 set_poll_paused() and :459 set_poll_paused_for_testing()
+// with the pause removed (the poll keeps sampling while paused).
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - a paused poll samples nothing",
+          "[remotealpaca][covercalibrator][unit]") {
+    Rig rig;
+    rig.connect();
+    remote::set_poll_paused_for_testing(*rig.driver, true);
+    const int before = rig.upstream.calls("coverstate");
+    for (int i = 0; i < 5; ++i) rig.poll();
+    CHECK(rig.upstream.calls("coverstate") == before);
+    remote::set_poll_paused_for_testing(*rig.driver, false);
+    rig.poll();
+    CHECK(rig.upstream.calls("coverstate") == before + 1);
+}
+
+// Falsified by: remotealpaca_covercalibrator_driver.cpp:380 the `> kLastState` bound as `>=` (CoverState Error and
+// CalibratorState Error, 5, read as not an ASCOM state).
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - the last ASCOM state of each enumeration is served",
+          "[remotealpaca][covercalibrator][unit]") {
+    Rig rig;
+    rig.upstream.set("coverstate", "5");
+    rig.upstream.set("calibratorstate", "5");
+    rig.connect();
+    CHECK(rig.driver->get_cover_state() == CoverState::Error);
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Error);
+}
+
+namespace {
+
+// A CalibratorOff checked while connected, queued behind OpenCover, whose body runs during the next Connect: after the
+// Connect read MaxBrightness (its last limits read) and before its first frame is published. The body wins the client's
+// call lock only between two of the Connect's calls, so `inside` says whether this attempt got there. `state_reads` is
+// the CalibratorState GETs of the reconnect: the limits' one and one frame.
+struct CoverRaceOutcome {
+    bool inside = false;
+    int state_reads = 0;
+};
+
+CoverRaceOutcome write_during_a_connect() {
+    alpacacore::test::Latch first_held;
+    alpacacore::test::Latch waiting;
+    std::atomic<bool> a_held{false};
+    std::atomic<bool> armed{false};
+    std::atomic<bool> b_put{false};
+    std::atomic<bool> b_done{false};
+    std::atomic<bool> frame_seen{false};
+    std::atomic<bool> b_inside{false};
+    Rig rig;
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        if (armed.load()) {
+            const bool get = request.method == "GET";
+            if (get && request.url.find("/maxbrightness?") != std::string::npos) {
+                waiting.release();  // the Connect's last read of the limits: the write queues its body
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            } else if (!get && request.url.find("/calibratoroff") != std::string::npos) {
+                b_put = true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the Connect stores its limits
+            } else if (get && request.url.find("/coverstate?") != std::string::npos && b_put.load() &&
+                       !frame_seen.exchange(true)) {
+                // The first frame's first call: the write ends before the Connect publishes and reads Connected.
+                b_inside = alpacacore::test::wait_until([&] { return b_done.load(); }, kRendezvous);
+            }
+        }
+        return rig.upstream.answer(request);
+    });
+    rig.connect();
+    auto& c = *rig.driver;
+    remote::set_command_hook_for_testing(c, [&] {
+        if (!a_held.exchange(true)) first_held.block();
+    });
+    remote::set_command_waiting_hook_for_testing(c, [&] { waiting.block(); });
+    std::thread a([&] { c.open_cover(); });  // holds the command order
+    REQUIRE(first_held.wait_entered());
+    std::thread b([&] {
+        try {
+            c.calibrator_off();
+        } catch (const std::exception&) {  // the attempt is judged on what the Connect reads
+        }
+        b_done = true;
+    });
+    CHECK(waiting.wait_entered());  // checked while connected, waits for the order
+    first_held.release();
+    a.join();
+    c.set_connected(false);
+    const int reads = rig.upstream.calls("calibratorstate");
+    armed = true;
+    c.set_connected(true);
+    b.join();
+    armed = false;
+    CoverRaceOutcome outcome;
+    outcome.inside = b_inside.load();
+    outcome.state_reads = rig.upstream.calls("calibratorstate") - reads;
+    return outcome;
+}
+
+}  // namespace
+
+// Falsified by: remotealpaca_covercalibrator_driver.cpp:371 write_through's `get_connected()` replaced with true (a
+// write whose caller passed its checks before a Disconnect bumps the snapshot's epoch, drops the Connect's first frame,
+// and the Connect samples again).
+TEST_CASE(
+    "Remote Alpaca CoverCalibrator Driver - a write checked before a Disconnect changes nothing of the next Connect",
+    "[remotealpaca][covercalibrator][unit]") {
+    bool inside = false;
+    for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
+        const CoverRaceOutcome outcome = write_during_a_connect();
+        if (!outcome.inside) continue;
+        inside = true;
+        CHECK(outcome.state_reads == 2);  // one limits read and one frame
+    }
+    CHECK(inside);
 }

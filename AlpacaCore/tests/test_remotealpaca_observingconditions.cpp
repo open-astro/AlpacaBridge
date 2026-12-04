@@ -19,9 +19,14 @@
 #include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #include <atomic>
 #include <chrono>
@@ -31,6 +36,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -166,6 +172,13 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - getters serve the polled s
     CHECK(oc.get_cloud_cover() == 10.0);
     CHECK(oc.get_temperature() == 19.0);
     CHECK(oc.get_wind_speed() == 22.0);
+    CHECK(oc.get_dew_point() == 11.0);
+    CHECK(oc.get_rain_rate() == 14.0);
+    CHECK(oc.get_sky_brightness() == 15.0);
+    CHECK(oc.get_sky_quality() == 16.0);
+    CHECK(oc.get_sky_temperature() == 17.0);
+    CHECK(oc.get_wind_direction() == 20.0);
+    CHECK(oc.get_wind_gust() == 21.0);
     CHECK(oc.get_average_period() == 0.0);
     CHECK(oc.get_time_since_last_update("Temperature") == Catch::Approx(1.5));
     CHECK(oc.get_time_since_last_update("") == Catch::Approx(1.5));
@@ -182,6 +195,25 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - getters serve the polled s
     // TimeSinceLastUpdate ages with the frame on the task clock.
     rig.clock.advance(std::chrono::milliseconds(500));
     CHECK(oc.get_time_since_last_update("Temperature") == Catch::Approx(2.0));
+}
+
+TEST_CASE(
+    "Remote Alpaca ObservingConditions Driver - TimeSinceLastUpdate reads each sensor and not the any-sensor answer",
+    "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.upstream.set_for("timesincelastupdate", "Temperature", "3.0");
+    rig.connect();
+    CHECK(rig.driver->get_time_since_last_update("Temperature") == Catch::Approx(3.0));
+    CHECK(rig.driver->get_time_since_last_update("") == Catch::Approx(1.5));
+}
+
+TEST_CASE("Remote Alpaca ObservingConditions Driver - a TimeSinceLastUpdate of exactly zero still ages with the frame",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.upstream.set_for("timesincelastupdate", "", "0.0");
+    rig.connect();
+    rig.clock.advance(std::chrono::milliseconds(500));  // short of the 1 s poll
+    CHECK(rig.driver->get_time_since_last_update("") == Catch::Approx(0.5));
 }
 
 TEST_CASE("Remote Alpaca ObservingConditions Driver - Connect and Disconnect are forwarded to the upstream",
@@ -664,6 +696,49 @@ TEST_CASE("Remote Alpaca self-loop check - loopback, local and wildcard addresse
     CHECK_FALSE(remote::self_loop_refusal("::ffff:127.0.0.2", 6800, bound).has_value());
 }
 
+TEST_CASE("Remote Alpaca self-loop check - only the addresses of this host count as this server",
+          "[remotealpaca][observingconditions][unit]") {
+    const std::vector<remote::ServerAddress> wildcard{{"::", 6800}};
+    // An IPv6 address is not loopback or unspecified because it is IPv6, nor when it starts with four zero bytes.
+    CHECK_FALSE(remote::self_loop_refusal("2001:db8::1", 6800, wildcard).has_value());
+    CHECK_FALSE(remote::self_loop_refusal("::5", 6800, {{"127.0.0.1", 6800}}).has_value());
+    // A documentation address is not an address of this host.
+    CHECK_FALSE(remote::self_loop_refusal("192.0.2.1", 6800, wildcard).has_value());
+    // The text names the IPv6 address.
+    const auto v6 = remote::self_loop_refusal("::1", 6800, wildcard);
+    REQUIRE(v6.has_value());
+    CHECK(v6->find(": ::1 is one of its own addresses") != std::string::npos);
+    // A server host that is a name is not resolved: only an address literal binds.
+    CHECK_FALSE(remote::self_loop_refusal("127.0.0.1", 6800, {{"localhost", 6800}}).has_value());
+    // An empty server host is the wildcard.
+    CHECK(remote::self_loop_refusal("127.0.0.1", 6800, {{"", 6800}}).has_value());
+}
+
+TEST_CASE("Remote Alpaca self-loop check - an interface address of this host is this server behind a wildcard",
+          "[remotealpaca][observingconditions][unit]") {
+    std::string address;
+    ifaddrs* list = nullptr;
+    if (::getifaddrs(&list) == 0) {
+        for (const ifaddrs* it = list; it != nullptr && address.empty(); it = it->ifa_next) {
+            if (it->ifa_addr == nullptr || it->ifa_addr->sa_family != AF_INET) continue;
+            const auto* v4 = reinterpret_cast<const sockaddr_in*>(it->ifa_addr);
+            char text[INET_ADDRSTRLEN] = {};
+            // 127/8 is loopback and 0.0.0.0 unspecified: both are refused without the interface list.
+            if (v4->sin_addr.s_addr == 0 || (ntohl(v4->sin_addr.s_addr) >> 24) == 127) continue;
+            if (::inet_ntop(AF_INET, &v4->sin_addr, text, sizeof(text)) != nullptr) address = text;
+        }
+        ::freeifaddrs(list);
+    }
+    if (address.empty()) {
+        WARN("no non-loopback IPv4 interface address on this host");
+        return;
+    }
+    for (const char* bind : {"0.0.0.0", "::", ""}) {
+        INFO("bind \"" << bind << "\" upstream " << address);
+        CHECK(remote::self_loop_refusal(address, 6800, {{bind, 6800}}).has_value());
+    }
+}
+
 TEST_CASE("Remote Alpaca ObservingConditions Driver - the poll waits on the task clock and a disconnect ends it",
           "[remotealpaca][observingconditions][unit]") {
     Rig rig(std::chrono::seconds(2));
@@ -709,6 +784,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a write racing a reconnect
     // The Connect waits on the clock for the upstream's own connect, after it has joined the command slot.
     rig.upstream.set("connecting", "true");
     const auto waits = rig.clock.wait_count();
+    const int temperature_calls = rig.upstream.calls("temperature");
     std::thread connect([&] { rig.driver->set_connected(true); });
     REQUIRE(rig.clock.wait_for_wait_count(waits + 1, kRendezvous));
     caller.release();
@@ -721,6 +797,8 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a write racing a reconnect
     REQUIRE(rig.driver->get_connected());
     // Decision 0010 rule 8: a connected driver holds the Connect's frame.
     CHECK(rig.driver->get_temperature() == 19.0);
+    // The write must not bump the epoch: a dropped first frame costs a second sample (the probe and one sample only).
+    CHECK(rig.upstream.calls("temperature") == temperature_calls + 2);
 }
 
 TEST_CASE("Remote Alpaca ObservingConditions Driver - a refused Refresh racing a reconnect keeps the new link",
@@ -796,4 +874,156 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a state poll that cannot s
     remote::set_poll_spawn_for_testing(*rig.driver,
                                        [](std::function<void()> body) { return std::thread(std::move(body)); });
     rig.connect();
+}
+
+// Falsified by: remotealpaca_observingconditions_driver.cpp:165 the connected flag read as false (:66 zr: a Disconnect
+// of a live link waits for the queued connect task) or as true (:66 nz: a Disconnect of a lost link tears the proxy
+// down and clears the loss text).
+TEST_CASE("Remote Alpaca ObservingConditions Driver - a Disconnect while a connect task is queued",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& oc = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a live link is torn down at once") {
+        oc.connect();
+        REQUIRE(held.wait_entered());
+        oc.set_connected(false);
+        const bool connected_on_return = oc.get_connected();
+        const int disconnects_on_return = rig.upstream.calls("disconnect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !oc.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(disconnects_on_return == 1);
+        CHECK_FALSE(oc.get_connected());
+        CHECK(rig.upstream.calls("connect") == 1);  // the queued connect consumed the Disconnect and stayed down
+    }
+    SECTION("a lost link keeps the reason it was lost") {
+        rig.http.refuse_next(1);
+        rig.poll();
+        REQUIRE_FALSE(oc.get_link_fault().empty());
+        oc.connect();
+        REQUIRE(held.wait_entered());
+        oc.set_connected(false);
+        const std::string fault_on_return = oc.get_link_fault();
+        const int disconnects_on_return = rig.upstream.calls("disconnect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !oc.get_connecting(); }, kRendezvous));
+        CHECK(fault_on_return.find("connection refused") != std::string::npos);
+        CHECK(disconnects_on_return == 0);
+    }
+}
+
+// Falsified by: remotealpaca_observingconditions_driver.cpp:168 the connected flag read as true (a real Connect never
+// consumes the Disconnect recorded against the queued connect task, and connects) or as false (a no-op Connect on a
+// connected device eats the recorded Disconnect, which then never runs).
+TEST_CASE(
+    "Remote Alpaca ObservingConditions Driver - a Connect consumes the Disconnect recorded against a queued "
+    "connect",
+    "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    auto& oc = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    SECTION("a real Connect") {
+        oc.connect();
+        REQUIRE(held.wait_entered());
+        oc.set_connected(false);  // nothing to tear down: recorded against the queued connect
+        oc.set_connected(true);   // the newer Disconnect wins: this Connect is consumed
+        const bool connected_on_return = oc.get_connected();
+        const int connects_on_return = rig.upstream.calls("connect");
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !oc.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(connected_on_return);
+        CHECK(connects_on_return == 0);
+    }
+    SECTION("a no-op Connect on a connected device leaves the Disconnect for the task tail") {
+        rig.connect();
+        oc.connect();
+        REQUIRE(held.wait_entered());
+        oc.disconnect();  // an async Disconnect against the in-flight connect: recorded, nothing torn down yet
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !oc.get_connecting(); }, kRendezvous));
+        CHECK_FALSE(oc.get_connected());
+        CHECK(rig.upstream.calls("disconnect") == 1);
+    }
+}
+
+// Falsified by: upstream_proxy.h:107:89 and :110:87 (the whitespace trim predicate always true, so the spaces stay)
+// and :304:22 (an empty upstream Name taken for a model, so the Description gets an empty Name appended).
+TEST_CASE("Remote Alpaca ObservingConditions Driver - the upstream Name is trimmed and an empty one keeps the default",
+          "[remotealpaca][observingconditions][unit]") {
+    SECTION("spaces before the cut and at the end") {
+        Rig rig;
+        rig.upstream.set("name", "\"Boltwood , rev 3\"");
+        rig.connect();
+        CHECK(rig.driver->get_name() == "Remote Alpaca Boltwood");
+    }
+    SECTION("spaces at the start") {
+        Rig rig;
+        rig.upstream.set("name", "\"  Boltwood\"");
+        rig.connect();
+        CHECK(rig.driver->get_name() == "Remote Alpaca Boltwood");
+    }
+    SECTION("an empty Name") {
+        Rig rig;
+        rig.upstream.set("name", "\"\"");
+        rig.connect();
+        CHECK(rig.driver->get_name() == "Remote Alpaca ObservingConditions");
+        CHECK(rig.driver->get_description() == "ASCOM Alpaca Simulator ObservingConditions");
+    }
+}
+
+// Falsified by: upstream_proxy.h:346:36 (a Disconnect of a lost link leaves the forwarded Connect marked, so the next
+// Disconnect tells the upstream) and :473:28 (forward_disconnect leaves it marked, so a second Disconnect does).
+TEST_CASE("Remote Alpaca ObservingConditions Driver - a second Disconnect tells the upstream nothing",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.connect();
+    SECTION("a live link") {
+        rig.driver->set_connected(false);
+        rig.driver->set_connected(false);
+        CHECK(rig.upstream.calls("disconnect") == 1);
+    }
+    SECTION("a lost link") {
+        rig.http.refuse_next(1);
+        rig.poll();
+        REQUIRE_FALSE(rig.driver->get_connected());
+        rig.driver->set_connected(false);
+        rig.driver->set_connected(false);
+        CHECK(rig.upstream.calls("disconnect") == 0);
+    }
+}
+
+// Falsified by: upstream_proxy.h:269:9 (Connect no longer joins the previous poll). A loss a getter latched while the
+// poll was paused leaves that poll parked on its tick; it must be gone before the Connect, or its next tick probes the
+// upstream in the middle of it.
+TEST_CASE("Remote Alpaca ObservingConditions Driver - a Connect after a getter-latched loss leaves no old poll running",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& oc = *rig.driver;
+    remote::set_poll_paused_for_testing(oc, true);
+    rig.poll(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)oc.get_temperature(); }, AlpacaError::NotConnected);
+    remote::set_poll_paused_for_testing(oc, false);
+    rig.upstream.set("connecting", "true");
+    const auto waits = rig.clock.wait_count();
+    std::thread connect([&] { oc.set_connected(true); });
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, kRendezvous));
+    const int probes = rig.upstream.calls("temperature");
+    rig.clock.advance(std::chrono::seconds(1));
+    REQUIRE(rig.clock.wait_for_woken_settled(kRendezvous));
+    CHECK(rig.upstream.calls("temperature") == probes);
+    rig.upstream.set("connecting", "false");
+    rig.clock.advance(std::chrono::milliseconds(100));
+    connect.join();
+    CHECK(oc.get_connected());
 }

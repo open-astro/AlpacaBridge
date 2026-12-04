@@ -23,22 +23,28 @@
 // home, MoveAxis, pulses, syncs and settings as a real mount does. An unscripted member answers 0x400 (not
 // implemented), as a real server does.
 
+#include <alpacacore/alpacadriver.h>
 #include <alpacacore/util/http_client.h>
 
 #include <array>
 #include <cctype>
+#include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "fake_http_client.h"
+#include "fake_mount_motion_model.h"
 #include "fake_timed_completion.h"
 
 namespace alpacacore::test {
@@ -436,6 +442,12 @@ public:
     }
 
     // A Camera: ends the running exposure with an image (CameraState Idle, ImageReady true, LastExposure* set).
+    void set_camera_clock(util::TaskClock& clock) {
+        camera_clock_enabled_ = true;
+        exposure_completion_.set_clock(&clock);
+        pulse_completion_.set_clock(&clock);
+    }
+
     void finish_exposure() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (exposing_) finish_exposure_locked();
@@ -454,6 +466,20 @@ public:
     }
 
     static std::string number(double value) { return std::to_string(value); }
+
+    // Run the ConformU upstream on the shared mount's axes. Scripted unit fixtures keep their explicit replies.
+    void enable_mount_motion(FakeMountMotionModel::Clock clock = [] { return std::chrono::system_clock::now(); }) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        FakeMountMotionModel::Config cfg;
+        cfg.latitude_degrees = value_locked("sitelatitude", "");
+        cfg.longitude_degrees = value_locked("sitelongitude", "");
+        cfg.home = {0.0, cfg.latitude_degrees};
+        cfg.park = cfg.home;
+        cfg.clock = std::move(clock);
+        model_.emplace(std::move(cfg));
+        model_->set_position(model_->lst_hours(), 30.0);
+        model_->set_tracking(true);
+    }
 
     // A Telescope: while true, each RightAscension read moves RA 0.01 h on while axis 0 runs a MoveAxis, and each
     // Declination read moves Dec 0.1 deg on while axis 1 does (false, the default: the position stays).
@@ -521,6 +547,10 @@ public:
             if (wheel_clock_ && !wheel_target_.empty() && wheel_completion_.ready()) {
                 finish_wheel_move_locked();
             }
+            if (camera_ && camera_clock_enabled_) {
+                if (exposing_ && exposure_completion_.ready()) finish_exposure_locked();
+                if (pulse_completion_.ready()) replies_[{"ispulseguiding", ""}] = {"false", 0, {}};
+            }
             if (request.method == "GET" && member == "imagearray" && camera_) {
                 return image_locked(request.accept == "application/imagebytes" && !image_json_, transaction);
             }
@@ -533,8 +563,12 @@ public:
                     switch_timers_.erase(timer);
                 }
             }
+            if (model_) sample_model_locked();
             if (request.method == "PUT") {
                 reply = put_locked(member, params);
+            } else if (model_ && member == "destinationsideofpier") {
+                const double ra = std::stod(decode(field(params, "RightAscension")));
+                reply = {std::to_string(model_destination_side_locked(ra)), 0, {}};
             } else if (member == "connected") {
                 reply = {connected_ ? "true" : "false", 0, {}};
             } else {
@@ -590,7 +624,17 @@ private:
         const auto scripted = put_errors_.find(member);
         if (scripted != put_errors_.end()) return scripted->second;
         if (telescope_) {
-            if (auto reply = telescope_put_locked(member, params)) return *reply;
+            if (model_ && member == "tracking" && at_park_ && lower(field(params, "Tracking")) == "true") {
+                return {{}, 0x408, "The mount is parked"};
+            }
+            if (model_ && (member == "rightascensionrate" || member == "declinationrate") &&
+                value_locked("trackingrate", "") != 0.0) {
+                return {{}, 0x40B, "Tracking offsets require sidereal tracking"};
+            }
+            if (auto reply = telescope_put_locked(member, params)) {
+                if (model_ && reply->error_number == 0) apply_model_command_locked(member, params);
+                return *reply;
+            }
         }
         if (camera_ && member != "connect" && member != "disconnect" && member != "connected") {
             return camera_put_locked(member, params);
@@ -854,6 +898,16 @@ private:
             return Reply{};
         }
         if (member == "utcdate") {
+            if (model_) {
+                const std::string text = value("UTCDate");
+                std::tm fields{};
+                const char* end = strptime(text.c_str(), "%Y-%m-%dT%H:%M:%S", &fields);
+                if (!end) return Reply{{}, 0x401, "Invalid UTCDate"};
+                const auto seconds = std::chrono::system_clock::from_time_t(timegm(&fields));
+                const auto fraction = std::chrono::duration<double>(*end == '.' ? std::stod(end) : 0.0);
+                model_utc_offset_ =
+                    seconds + std::chrono::duration_cast<std::chrono::system_clock::duration>(fraction) - model_->now();
+            }
             replies_[{member, ""}] = {"\"" + value("UTCDate") + "\"", 0, {}};
             return Reply{};
         }
@@ -943,6 +997,98 @@ private:
         replies_[{"targetrightascension", ""}] = {number(ra), 0, {}};
         replies_[{"targetdeclination", ""}] = {number(dec), 0, {}};
     }
+    // Horizontal coordinates use north through east; the inverse uses atan2 to retain the quadrant at zenith.
+    std::pair<double, double> model_radec_locked(double alt, double az) const {
+        constexpr double rad = std::numbers::pi / 180.0;
+        const double lat = model_->site_latitude_degrees() * rad;
+        alt *= rad;
+        az *= rad;
+        const double dec = std::asin(
+            std::clamp(std::sin(alt) * std::sin(lat) + std::cos(alt) * std::cos(lat) * std::cos(az), -1.0, 1.0));
+        const double ha = std::atan2(-std::sin(az) * std::cos(alt),
+                                     std::sin(alt) * std::cos(lat) - std::cos(alt) * std::sin(lat) * std::cos(az));
+        return {util::wrap_hours(model_->lst_hours() - ha / rad / 15.0), dec / rad};
+    }
+
+    void sample_model_locked() {
+        const auto state = model_->state();
+        // Keep the small RA-rate tests well above the upstream coordinate resolution.
+        const auto coordinate = [](double value) {
+            std::array<char, 64> buffer{};
+            const auto result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
+            return std::string(buffer.data(), result.ptr);
+        };
+        replies_[{"rightascension", ""}] = {coordinate(state.ra_hours), 0, {}};
+        replies_[{"declination", ""}] = {coordinate(state.dec_degrees), 0, {}};
+        at_park_ = state.parked;
+        const auto flag = [this](const char* key, bool value) {
+            replies_[{key, ""}] = {value ? "true" : "false", 0, {}};
+        };
+        flag("slewing", state.slewing || state.axis_moving[0] || state.axis_moving[1]);
+        flag("atpark", state.parked);
+        flag("athome", state.at_home);
+        flag("ispulseguiding", state.pulse_active);
+        flag("tracking", state.tracking);
+        replies_[{"siderealtime", ""}] = {number(model_->lst_hours()), 0, {}};
+        replies_[{"altitude", ""}] = {number(model_->altitude_degrees()), 0, {}};
+        replies_[{"azimuth", ""}] = {number(model_->azimuth_degrees()), 0, {}};
+        replies_[{"utcdate", ""}] = {"\"" + device_state_timestamp(model_->now() + model_utc_offset_) + "\"", 0, {}};
+    }
+
+    int model_destination_side_locked(double ra) const {
+        return util::pier_side_for_hour_angle(util::wrap_hour_angle(model_->lst_hours() - ra));
+    }
+
+    void select_model_side_locked(double ra) {
+        replies_[{"sideofpier", ""}] = {std::to_string(model_destination_side_locked(ra)), 0, {}};
+    }
+
+    void apply_model_command_locked(const std::string& member, const std::string& params) {
+        using Axis = FakeMountMotionModel::Axis;
+        const auto n = [&](const char* key) { return std::stod(decode(field(params, key))); };
+        if (member == "slewtocoordinatesasync" || member == "slewtotargetasync") {
+            select_model_side_locked(*target_ra_);
+            model_->goto_radec(*target_ra_, *target_dec_);
+        } else if (member == "synctocoordinates" || member == "synctotarget") {
+            model_->set_position(*target_ra_, *target_dec_);
+        } else if (member == "slewtoaltazasync" || member == "synctoaltaz") {
+            const auto [ra, dec] = model_radec_locked(n("Altitude"), n("Azimuth"));
+            if (member == "synctoaltaz")
+                model_->set_position(ra, dec);
+            else {
+                select_model_side_locked(ra);
+                model_->goto_radec(ra, dec);
+            }
+        } else if (member == "moveaxis") {
+            model_->move_axis(n("Axis") == 0 ? Axis::Ra : Axis::Dec, n("Rate"));
+        } else if (member == "pulseguide") {
+            const int direction = std::stoi(field(params, "Direction"));
+            const bool dec = direction < 2;
+            const double sign = direction == 0 || direction == 2 ? 1.0 : -1.0;
+            const double rate = value_locked(dec ? "guideratedeclination" : "guideraterightascension", "");
+            model_->pulse(dec ? Axis::Dec : Axis::Ra, sign * rate,
+                          std::chrono::milliseconds(std::stol(field(params, "Duration"))));
+        } else if (member == "tracking") {
+            model_->set_tracking(lower(field(params, "Tracking")) == "true");
+        } else if (member == "declinationrate" || member == "rightascensionrate") {
+            // ITelescopeV4: RA seconds per sidereal second, Dec arcseconds per SI second.
+            model_->set_rate_offset(value_locked("rightascensionrate", "") * 15.0 * 1.00273790935 / 3600.0,
+                                    value_locked("declinationrate", "") / 3600.0);
+        } else if (member == "setpark")
+            model_->set_park_here();
+        else if (member == "park")
+            model_->park();
+        else if (member == "unpark")
+            model_->unpark();
+        else if (member == "findhome")
+            model_->go_home();
+        else if (member == "abortslew")
+            model_->stop();
+        else if (member == "sitelatitude" || member == "sitelongitude") {
+            model_->set_site(value_locked("sitelatitude", ""), value_locked("sitelongitude", ""));
+        }
+    }
+
     // --- The Camera ---
 
     // In the constructor: set() takes the mutex.
@@ -1030,6 +1176,17 @@ private:
             }
             exposing_ = true;
             exposure_duration_ = duration;
+            if (camera_clock_enabled_) {
+                const auto started = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+                std::tm utc{};
+                char text[32]{};
+                if (::gmtime_r(&started, &utc)) {
+                    std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%S", &utc);
+                    exposure_start_ = "\"" + std::string(text) + "\"";
+                }
+            }
+            exposure_completion_.start(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::duration<double>(std::stod(duration))));
             last_start_ = duration + " " + lower(field(params, "Light"));
             image_.clear();
             replies_[{"camerastate", ""}] = {"2", 0, {}};
@@ -1046,6 +1203,7 @@ private:
             return {{}, 0, {}};
         }
         if (member == "pulseguide") {
+            pulse_completion_.start(std::chrono::milliseconds(std::stoi(field(params, "Duration"))));
             replies_[{"ispulseguiding", ""}] = {"true", 0, {}};
             return {{}, 0, {}};
         }
@@ -1057,6 +1215,13 @@ private:
             if (member == "cooleron") value = lower(value);
             if ((member == "binx" || member == "biny") && std::stoi(value) > 2) {
                 return {{}, 0x401, "Bin " + value + " is above MaxBin"};
+            }
+            if ((member == "gain" || member == "offset") &&
+                (std::stoi(value) < 0 || std::stoi(value) > int_locked(member + "max"))) {
+                return {{}, 0x401, "Setting is out of range"};
+            }
+            if (member == "setccdtemperature" && (std::stod(value) < -273.15 || std::stod(value) > 50.0)) {
+                return {{}, 0x401, "Temperature is out of range"};
             }
             replies_[{member, ""}] = {value, 0, {}};
             // No asymmetric binning: one bin sets both.
@@ -1078,7 +1243,7 @@ private:
         end_exposure_locked();
         replies_[{"imageready", ""}] = {"true", 0, {}};
         replies_[{"lastexposureduration", ""}] = {exposure_duration_, 0, {}};
-        replies_[{"lastexposurestarttime", ""}] = {"\"2026-11-26T12:00:00.5\"", 0, {}};
+        replies_[{"lastexposurestarttime", ""}] = {exposure_start_, 0, {}};
         image_width_ = int_locked("numx");
         image_height_ = int_locked("numy");
         image_.assign(static_cast<std::size_t>(image_width_ * image_height_), 0);
@@ -1201,6 +1366,8 @@ private:
     std::string last_position_put_;
     // A Telescope's motion, axes, park, targets and the PUTs it took.
     bool telescope_ = false;
+    std::optional<FakeMountMotionModel> model_;
+    std::chrono::system_clock::duration model_utc_offset_{};
     bool hold_motion_ = false;
     bool move_positions_ = false;
     double mount_ra_ = 0.0;
@@ -1216,6 +1383,10 @@ private:
     std::string focuser_target_;  // a Focuser's running move; empty while none runs
     // A Camera's exposure, its last StartExposure and its image (x-major, NumX x NumY when it finished).
     bool camera_ = false;
+    std::string exposure_start_ = "\"2026-11-26T12:00:00.5\"";
+    bool camera_clock_enabled_ = false;
+    FakeTimedCompletion exposure_completion_;
+    FakeTimedCompletion pulse_completion_;
     bool exposing_ = false;
     bool image_json_ = false;
     std::string exposure_duration_;

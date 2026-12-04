@@ -108,6 +108,13 @@ public:
         begin_slew_to_axes_locked(Kind::Goto, at);
     }
 
+    /// Record the current mechanical position as the next park destination.
+    void set_park_here() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        advance_locked();
+        config_.park = {ha_degrees_locked() / 15.0, dec_};
+    }
+
     void park() {
         std::lock_guard<std::mutex> lock(mutex_);
         advance_locked();

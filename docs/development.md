@@ -209,6 +209,7 @@ Line coverage says a line ran; a mutation run says whether a test fails when the
 [Mull](https://github.com/mull-project/mull) mutates one driver's sources, runs the whole test binary
 against each mutant and reports the mutants that no test killed (the survivors). Issue #2959 tried it on
 WeeWX and Astroasis and made it a weekly job; gphoto, SVBONY, ToupTek and Player One followed. It is not a pull request check.
+Bisque and RemoteAlpaca have baselines but no weekly row yet (#3166).
 
 #### The weekly job
 
@@ -335,6 +336,18 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   Keep both out of the tree. Its two wrappers' cases are in a second binary,
   `alpacacore_playerone_c_api_tests`, that the weekly job does not run. The baseline lists every
   wrapper mutant that binary kills (170) as `misreport`, 46 of them by the cases of the Player One triage. The catalog's thermal lister registration is `skipped-gap`.
+- RemoteAlpaca has 2626 mutants and its binary runs about 103 s, so the trial used `--timeout 308400`
+  (308.4 s, 3 times the 102.8 s warm-up) and ran the binary with `"~[contract-sweep-guard]"`.
+  The run took 791 minutes on 6 shared x86_64 workers, which is above the 360 minutes a hosted job may
+  run, so RemoteAlpaca has no weekly row until the run fits (#3166); check its baseline by hand.
+  The baseline lists 168 `equivalent`, 147 `misreport` and 11 `skipped-gap` survivors.
+- Bisque has 888 mutants and needs no SDK (it talks TCP to TheSkyX, and the tests use a fake mount). Its
+  binary runs about 159 s, so the trial used `--timeout 475800` (3 times the 158.6 s warm-up). The second
+  run took 690 minutes on 6 shared x86_64 workers, more than the 360 minutes a hosted job may run, so
+  Bisque has no weekly row until the run fits (#3166); check its baseline by hand. There is no second
+  test binary. Mull's `cxx_remove_void_call` on a call that takes a by-value `std::function` or
+  `std::string` drops that temporary's destructor, so those mutants survive in Mull while the same edit by
+  hand fails a case; the baseline lists them as `misreport`.
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 

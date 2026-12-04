@@ -20,6 +20,7 @@
 #include <alpacacore/vendor/remotealpaca/remote_alpaca_client.h>
 
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
@@ -82,6 +83,17 @@ TEST_CASE("Remote Alpaca client - a GET sends canonical casing, its own ClientID
     CHECK(requests[1].query == "ClientID=42&ClientTransactionID=2");
     CHECK(requests[2].query == "SensorName=Sky%20Quality%261&ClientID=42&ClientTransactionID=3");
     CHECK(requests[2].body.empty());
+}
+
+TEST_CASE("Remote Alpaca client - the ClientTransactionID keeps counting past 42", "[remotealpaca][client]") {
+    FakeAlpacaServer server;
+    server.set_value("temperature", "21.5");
+    RemoteAlpacaClient client(curl_client(), upstream_at(server.port()), 42);
+    for (int i = 0; i < 44; ++i) CHECK(client.get_double("temperature") == 21.5);
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 44);
+    CHECK(requests[42].query == "ClientID=42&ClientTransactionID=43");
+    CHECK(requests[43].query == "ClientID=42&ClientTransactionID=44");
 }
 
 TEST_CASE("Remote Alpaca client - a PUT sends its parameters in a form body", "[remotealpaca][client]") {
@@ -246,8 +258,12 @@ TEST_CASE("Remote Alpaca client - a malformed upstream is refused when the clien
     CHECK(refused({"10.0.0.5:11111", 11111, "observingconditions", 0}));  // a port in the host is not IPv6
     CHECK(refused({"host", 0, "observingconditions", 0}));
     CHECK(refused({"host", 65536, "observingconditions", 0}));
+    CHECK_FALSE(refused({"host", 65535, "observingconditions", 0}));  // the top port is valid
     CHECK(refused({"host", 11111, "ObservingConditions", 0}));
     CHECK(refused({"host", 11111, "observingconditions", -1}));
+    CHECK(refused({std::string(254, 'a'), 11111, "observingconditions", 0}));  // longer than a DNS name
+    CHECK(refused({"::g", 11111, "observingconditions", 0}));                  // not a hex digit in an IPv6 address
+    CHECK(refused({"::1/x", 11111, "observingconditions", 0}));                // a path in an IPv6 address
     try {
         RemoteAlpacaClient client(nullptr, {"host", 11111, "observingconditions", 0}, 1);
         FAIL("a client with no HTTP client was built");
@@ -259,6 +275,9 @@ TEST_CASE("Remote Alpaca client - a malformed upstream is refused when the clien
     CHECK(ipv6.member_url("issafe") == "http://[::1]:32323/api/v1/safetymonitor/2/issafe");
     RemoteAlpacaClient named(http.client(), {"omnisim.local", 32323, "safetymonitor", 0}, 1);
     CHECK(named.member_url("issafe") == "http://omnisim.local:32323/api/v1/safetymonitor/0/issafe");
+    RemoteAlpacaClient mapped(http.client(), {"::ffff:10.0.0.5", 32323, "safetymonitor", 0}, 1);
+    CHECK(mapped.member_url("issafe") == "http://[::ffff:10.0.0.5]:32323/api/v1/safetymonitor/0/issafe");
+    CHECK_FALSE(refused({std::string(253, 'a'), 11111, "observingconditions", 0}));  // the longest DNS name
 }
 
 TEST_CASE("Remote Alpaca client - a malformed member name is refused before any request", "[remotealpaca][client]") {
@@ -327,6 +346,9 @@ TEST_CASE("Remote Alpaca client - the JSON reader refuses a malformed string or 
              "\"open",              // no closing quote
              "-",                   // a sign with no digits
              "1e",                  // an exponent with no digits
+             "\"\\uDFFF\"",         // the highest low surrogate alone
+             "01",                  // a leading zero
+             "-01",                 // a leading zero after the sign
          }) {
         INFO(bad);
         rig.value = bad;
@@ -334,6 +356,73 @@ TEST_CASE("Remote Alpaca client - the JSON reader refuses a malformed string or 
         CHECK(failure.first);
         CHECK(std::string(failure.second.what()).find("is not an Alpaca JSON object") != std::string::npos);
     }
+}
+
+TEST_CASE("Remote Alpaca client - an int Value takes the lowest and highest int and refuses one past either",
+          "[remotealpaca][client]") {
+    ValueRig rig;
+    rig.value = "-2147483648";
+    CHECK(rig.client.get_int("interfaceversion") == std::numeric_limits<int>::min());
+    rig.value = "2147483647";
+    CHECK(rig.client.get_int("interfaceversion") == std::numeric_limits<int>::max());
+    for (const char* past : {"-2147483649", "2147483648"}) {
+        INFO(past);
+        rig.value = past;
+        CHECK(thrown_by([&] { (void)rig.client.get_int("interfaceversion"); }).first);
+    }
+}
+
+TEST_CASE(
+    "Remote Alpaca client - the JSON reader decodes escaped code points at each UTF-8 length and surrogate boundary",
+    "[remotealpaca][client]") {
+    ValueRig rig;
+    const auto decoded = [&](const char* value) {
+        rig.value = value;
+        return rig.client.get_string("description");
+    };
+    // The first code point of the two- and three-byte forms.
+    CHECK(decoded("\"\\u0080\"") == "\xC2\x80");
+    CHECK(decoded("\"\\u0800\"") == "\xE0\xA0\x80");
+    // The lowest and highest high and low surrogates: U+10000, U+10FFFF and U+1F400.
+    CHECK(decoded("\"\\uD800\\uDC00\"") == "\xF0\x90\x80\x80");
+    CHECK(decoded("\"\\uDBFF\\uDFFF\"") == "\xF4\x8F\xBF\xBF");
+    CHECK(decoded("\"\\uD83D\\uDC00\"") == "\xF0\x9F\x90\x80");
+    // The ends of the lower- and upper-case hex digit ranges.
+    CHECK(decoded("\"\\u00aa\"") == "\xC2\xAA");
+    CHECK(decoded("\"\\u00ff\"") == "\xC3\xBF");
+    CHECK(decoded("\"\\u00FF\"") == "\xC3\xBF");
+}
+
+TEST_CASE("Remote Alpaca client - the JSON reader skips whitespace inside empty containers and between members",
+          "[remotealpaca][client]") {
+    ValueRig rig;
+    // ValueRig's Value starts at offset 43 of the reply, so these spaces sit past offset 42.
+    rig.value = "[1, 2]";
+    CHECK(rig.client.get_int_list("focusoffsets") == std::vector<int>{1, 2});
+    rig.value = "[ ]";
+    CHECK(rig.client.get_string_list("supportedactions").empty());
+    for (const char* object : {"{ }", R"({"a":1, "b":2})"}) {
+        INFO(object);
+        rig.value = object;
+        const auto failure = thrown_by([&] { (void)rig.client.get_string("name"); });
+        CHECK(failure.first);
+        CHECK(std::string(failure.second.what()).find("has a object Value") != std::string::npos);
+    }
+}
+
+TEST_CASE("Remote Alpaca client - the JSON reader takes a Value nested 32 deep and refuses one 33 deep",
+          "[remotealpaca][client]") {
+    ValueRig rig;
+    const auto refusal = [&](int depth) {
+        rig.value =
+            std::string(static_cast<std::size_t>(depth), '[') + std::string(static_cast<std::size_t>(depth), ']');
+        const auto failure = thrown_by([&] { (void)rig.client.get_bool("connected"); });
+        CHECK(failure.first);
+        return std::string(failure.second.what());
+    };
+    // The reply object is depth 0, so the k-th array of its Value is depth k.
+    CHECK(refusal(32).find("has a array Value") != std::string::npos);
+    CHECK(refusal(33).find("is not an Alpaca JSON object") != std::string::npos);
 }
 
 TEST_CASE("Remote Alpaca client - a Value of the wrong kind is refused with its kind named", "[remotealpaca][client]") {
