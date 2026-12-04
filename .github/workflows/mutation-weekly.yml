@@ -186,8 +186,8 @@ jobs:
           VENDOR: ${{ matrix.vendor }}
           OPTION: ${{ matrix.option }}
           SCOPE: ${{ matrix.scope }}
-          TEST_TARGET: ${{ matrix.test_target }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
+          TEST_TARGET: ${{ matrix.test_target }}
         # MULL_CONFIG is read at build time: the plugin mutates only the
         # driver's sources. The -Wno-error flags: clang 18 with the other
         # vendors off flags unused constants under -Werror.
