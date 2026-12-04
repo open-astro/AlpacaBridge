@@ -298,6 +298,19 @@ TEST_CASE("QHY Camera Driver - a Disconnect takes precedence over a held Connect
     }
 }
 
+// Falsified by: initializing the fallback bit depth to nine instead of eight.
+TEST_CASE("QHY Camera Driver - a camera without 16-bit control reports 8-bit MaxADU", "[qhy][camera][unit]") {
+    auto fake = make_fake();
+    fake.controls_available.erase(alpacacore::vendor::qhy::control::BITS16);
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_max_adu() == 255);
+    driver->set_connected(false);
+}
+
 TEST_CASE("QHY Camera Driver - A failed connect rolls back the ref-counted open", "[qhy][camera][unit]") {
     // An unmatched open pins the handle for the life of the process: the CFW
     // driver shares the same open_count, so CloseQHYCCD would never fire.
@@ -474,6 +487,8 @@ TEST_CASE("QHY Camera Driver - Connecting by index resolves the id and connects"
     REQUIRE(driver->get_connected());
     CHECK(fake.physical_opens == 1);
     CHECK(fake.last_opened_id == "fake-qhy-0");
+    CHECK(driver->get_name() == "QHY FakeQHY600");
+    CHECK(fake.call_count("get_camera_model") == 0);
 
     driver->set_connected(false);
     CHECK(fake.physical_closes == 1);
