@@ -1732,5 +1732,13 @@
     "line": "if (!descriptor) return false;",
     "classification": "misreport",
     "reason": "The ARM64 source replay replaced the descriptor guard with true, matching the report. The existing scanner test detected the missing raw port, and the restored scanner passed all 15 assertions. Evidence: 3146-box-raw-descriptor-proof.log."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp",
+    "at": 215,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {",
+    "classification": "equivalent",
+    "reason": "The private driver is only constructed by the serial and indexed factories. Serial always retains the default auto_detect_index of -1, so the index test prevents a scan regardless of this predicate. Indexed always leaves serial_port empty. Connect changes only its local copy and reconnect starts with the same factory configuration."
   }
 ]
