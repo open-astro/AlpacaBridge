@@ -68,6 +68,8 @@ on:
       - "AlpacaCore/include/alpacacore/vendor/remotealpaca/**"
       - "AlpacaCore/src/vendors/weewx/**"
       - "AlpacaCore/include/alpacacore/vendor/weewx/**"
+      - "AlpacaCore/src/vendors/openweather/**"
+      - "AlpacaCore/include/alpacacore/vendor/openweather/**"
       # The fakes, clocks and ConformU factories that fake_conformu_server
       # includes.
       - "AlpacaCore/tests/fake_skywatcher_*.h"
@@ -251,7 +253,7 @@ jobs:
                          "playerone": "Player One", "svbony": "SVBONY",
                          "iguider": "iOptron", "gphoto": "GPhoto", "gemini": "Gemini", "touptek": "ToupTek",
                          "altair": "Altair", "remotealpaca": "Remote Alpaca",
-                         "wandererastro": "WandererAstro", "weewx": "WeeWX", "bisque": "Bisque"}
+                         "wandererastro": "WandererAstro", "weewx": "WeeWX", "openweather": "OpenWeather", "bisque": "Bisque"}
           # Test files that serve one vendor's rows only, beside its fake_<vendor>_*.h headers, or a few vendors' (a
           # tuple). A fake_*.h that is not named for a vendor counts as the vendor of the run row that names it:
           # fake_mount_server.h serves the ZWO, Celestron, SynScan and OnStep rows, so a change to it selects those
@@ -272,7 +274,7 @@ jobs:
                           "AlpacaCore/tests/fake_timed_completion.h": ("qhy", "playerone", "svbony", "remotealpaca"),
                           "AlpacaCore/tests/fake_gpio_line_backend.h": ("ioptron", "touptek"),
                           "scripts/build_bundled_gphoto.sh": "gphoto",
-                          "AlpacaCore/tests/conformu_observingconditions_factories.h": ("remotealpaca", "weewx"),
+                          "AlpacaCore/tests/conformu_observingconditions_factories.h": ("remotealpaca", "weewx", "openweather"),
                           "AlpacaCore/tests/conformu_dome_factories.h": "remotealpaca",
                           "AlpacaCore/tests/alpaca_upstream_script.h": "remotealpaca",
                           "AlpacaCore/tests/zwo_asiair_stubs.cpp": "zwo"}

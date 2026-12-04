@@ -333,6 +333,20 @@
     ]
   },
   {
+    "vendor": "openweather",
+    "deviceType": "observingconditions",
+    "displayName": "OpenWeather Observing Conditions",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_OPENWEATHER",
+    "fields": [
+      {"key": "apiKey", "type": "string", "default": "", "required": true, "secret": true, "role": "Secret"},
+      {"key": "latitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -90.0, "max": 90.0}},
+      {"key": "longitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -180.0, "max": 180.0}},
+      {"key": "pollIntervalSeconds", "type": "int", "default": 600, "required": false, "secret": false, "role": "Plain", "range": {"min": 120, "max": 3600}},
+      {"key": "timeoutMs", "type": "int", "default": 5000, "required": false, "secret": false, "role": "Plain", "range": {"min": 1, "max": 60000}}
+    ]
+  },
+  {
     "vendor": "playerone",
     "deviceType": "camera",
     "displayName": "Player One Camera",

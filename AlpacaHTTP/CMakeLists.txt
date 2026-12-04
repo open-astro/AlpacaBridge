@@ -144,6 +144,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/CMakeLists.txt")
     if(TARGET alpacacore_weewx)
         add_definitions(-DALPACACORE_ENABLE_WEEWX)
     endif()
+    if(TARGET alpacacore_openweather)
+        add_definitions(-DALPACACORE_ENABLE_OPENWEATHER)
+    endif()
     if(TARGET alpacacore_remotealpaca)
         add_definitions(-DALPACACORE_ENABLE_REMOTEALPACA)
     endif()
@@ -213,6 +216,9 @@ else()
     if(TARGET alpacacore_weewx)
         add_definitions(-DALPACACORE_ENABLE_WEEWX)
     endif()
+    if(TARGET alpacacore_openweather)
+        add_definitions(-DALPACACORE_ENABLE_OPENWEATHER)
+    endif()
     if(TARGET alpacacore_remotealpaca)
         add_definitions(-DALPACACORE_ENABLE_REMOTEALPACA)
     endif()
@@ -278,6 +284,7 @@ set(ALPACAHTTP_SOURCES
     src/http/device_call.cpp
     src/http/management_call.cpp
     src/http/persisted_config_store.cpp
+    src/http/secret_store.cpp
     src/http/image_payload.cpp
     src/http/server.cpp
     src/http/thread_join.cpp
@@ -487,6 +494,10 @@ if(ALPACAHTTP_BUILD_TESTS)
         target_link_libraries(fake_conformu_server alpacacore_weewx)
         target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_WEEWX)
     endif()
+    if(TARGET alpacacore_openweather)
+        target_link_libraries(fake_conformu_server alpacacore_openweather)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_OPENWEATHER)
+    endif()
 
     # #646: route-table snapshot, dispatch reach and rejection fixture. Own
     # working directory for the same reason as test_routing (relative
@@ -536,6 +547,12 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_link_libraries(test_persisted_config_store alpacahttp)
     target_include_directories(test_persisted_config_store PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME test_persisted_config_store COMMAND test_persisted_config_store)
+
+    # The device secrets file (issue #3195), the same internal seam as the persisted store.
+    add_executable(test_secret_store tests/test_secret_store.cpp)
+    target_link_libraries(test_secret_store alpacahttp)
+    target_include_directories(test_secret_store PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME test_secret_store COMMAND test_secret_store)
 
     # open-astro#2521: the per-client Connected bookkeeping on its own, over a
     # test clock (src/http/client_connection_ledger.h is an internal seam,

@@ -24,7 +24,7 @@ The rules a change is checked against. Each names where it applies and what chec
 2. AlpacaHTTP includes no vendor header and builds no driver outside the catalog. Scope: `AlpacaHTTP/src/**`, `AlpacaHTTP/include/**`. Checked by: `scripts/check_layering.py` (`MAX_ALPACAHTTP_VENDOR_INCLUDES` is 0).
 3. AlpacaCore holds no JSON type; AlpacaHTTP bridges JSON to the typed config in one place. Scope: `AlpacaCore/src/**`, `AlpacaCore/include/**`. Checked by: review ([decision 0013](0013-designs-to-avoid.md), section 4).
 4. A config from the API is rejected on validation failure; a persisted config is normalized with a warning and stays registered. Scope: `AlpacaCore/src/catalog/*.cpp`, `AlpacaHTTP/src/http/router.cpp`, `AlpacaHTTP/src/http/persisted_config_store.cpp`. Checked by: `AlpacaHTTP/tests/test_routing.cpp`.
-5. Sanitize keeps every declared non-secret field and drops every `Secret` field. Scope: `AlpacaCore/src/catalog/*.cpp`, `AlpacaHTTP/src/http/router.cpp`, `AlpacaHTTP/src/http/persisted_config_store.cpp`. Checked by: `AlpacaHTTP/tests/test_routing.cpp`.
+5. Sanitize keeps every declared non-secret field and drops every `Secret` field. Secret fields are persisted to the secrets file (`config/secrets.json`, mode 0600, keyed by the device's unique ID and type) and never returned: no response and no log line holds one, and a configuration that leaves a Secret field out or sends it empty keeps the stored value (issue #3195). Scope: `AlpacaCore/src/catalog/*.cpp`, `AlpacaHTTP/src/http/router.cpp`, `AlpacaHTTP/src/http/persisted_config_store.cpp`, `AlpacaHTTP/src/http/secret_store.cpp`. Checked by: `AlpacaHTTP/tests/test_routing.cpp`, `AlpacaHTTP/tests/test_secret_store.cpp`, `AlpacaHTTP/tests/test_router_management.cpp`.
 
 ## Alternatives rejected
 

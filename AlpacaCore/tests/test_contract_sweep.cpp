@@ -165,6 +165,11 @@
 
 #include "fake_http_client.h"
 #endif
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+#include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
+
+#include "fake_http_client.h"
+#endif
 #ifdef ALPACACORE_ENABLE_QHY
 #include <alpacacore/vendor/qhy/qhy_camera_driver.h>
 #include <alpacacore/vendor/qhy/qhy_cfw3_filterwheel_driver.h>
@@ -3484,6 +3489,41 @@ Tier2Host tier2_host_weewx_observingconditions() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+// The OpenWeather reply over FakeHttpClient (recipe of test_openweather_observingconditions.cpp), as WeeWX: Connect
+// makes one fetch, whose delay is the hold; the failing leg refuses every connection.
+Tier2Host tier2_host_openweather_observingconditions() {
+    Tier2Host h{"openweather_observingconditions",
+                "openweather",
+                "observingconditions",
+                "fake_http_client.h",
+                DeviceType::ObservingConditions,
+                "openweather_observingconditions",
+                {},
+                true,
+                {},
+                ""};
+    auto make = [](bool hold, bool refuse) {
+        auto http = std::make_shared<alpacacore::test::FakeHttpClient>([] {
+            const long long now = static_cast<long long>(std::time(nullptr));
+            return R"({"main":{"temp":10.0,"humidity":50,"grnd_level":962},"dt":)" + std::to_string(now) + "}";
+        });
+        if (hold) http->set_delay(kHold);
+        if (refuse) http->refuse_next(1000000);
+        alpacacore::vendor::openweather::OpenWeatherConfig config;
+        config.api_key = "0123456789abcdef0123456789abcdef";
+        Hosted hosted;
+        hosted.driver =
+            alpacacore::vendor::openweather::create_openweather_observingconditions(0, config, http->client());
+        hosted.fake = http;
+        return hosted;
+    };
+    h.connectable = [make](bool hold) { return make(hold, false); };
+    h.failing = [make]() { return make(false, true); };
+    return h;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_GEMINI
 // FakeGeminiFocuser over a pty; its handshake delay is the hold knob that makes Connecting
 // deterministic (recipe of test_gemini_focuser.cpp).
@@ -4310,6 +4350,11 @@ Tier2Host tier2_host_wandererastro_rotator() {
 #else
 #define CS2_WEEWX(X)
 #endif
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+#define CS2_OPENWEATHER(X) X(openweather_observingconditions, PRB)
+#else
+#define CS2_OPENWEATHER(X)
+#endif
 #ifdef ALPACACORE_ENABLE_QHY
 #define CS2_QHY(X) X(qhy_camera, CAM) X(qhy_filterwheel, PRB) X(qhy_filterwheel_sdk, PRB) X(qhy_focuser, NPR)
 #else
@@ -4361,6 +4406,7 @@ Tier2Host tier2_host_wandererastro_rotator() {
     CS2_ASTROASIS(X) \
     CS2_REMOTEALPACA(X) \
     CS2_WEEWX(X) \
+    CS2_OPENWEATHER(X) \
     CS2_GEMINI(X) \
     CS2_QHY(X) \
     CS2_TOUPTEK(X) \
@@ -5853,6 +5899,7 @@ const std::vector<std::string>& name_brands_of(const std::string& vendor) {
         {"iguider", {"iOptron"}},
         {"ioptron", {"iOptron", "Player One"}},  // the ioptron/camera (iCAM) entry is the Player One camera driver
         {"onstep", {"OnStep", "On-Step"}},
+        {"openweather", {"OpenWeather"}},
         {"playerone", {"Player One"}},
         {"qhy", {"QHY"}},
         // Disconnected, "Remote Alpaca ObservingConditions" or "Remote Alpaca SafetyMonitor"; connected, "Remote
@@ -6164,6 +6211,9 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
 #ifdef ALPACACORE_ENABLE_WEEWX
     CS2_ENABLED("weewx")
 #endif
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+    CS2_ENABLED("openweather")
+#endif
 #ifdef ALPACACORE_ENABLE_GEMINI
     CS2_ENABLED("gemini")
 #endif
@@ -6440,6 +6490,9 @@ TEST_CASE("Contract sweep - registry is not vacuous", "[contract][contract-sweep
 #endif
 #ifdef ALPACACORE_ENABLE_WEEWX
     CS_EXPECT_VENDOR("WEEWX", "weewx");
+#endif
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+    CS_EXPECT_VENDOR("OPENWEATHER", "openweather");
 #endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
     CS_EXPECT_VENDOR("REMOTEALPACA", "remotealpaca");

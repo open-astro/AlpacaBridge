@@ -12,6 +12,7 @@
 
 #include <alpacacore/util/atomic_file.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -131,4 +132,40 @@ TEST_CASE("write_file_atomic - a failed fsync keeps the old file and removes the
     CHECK(slurp(target) == "old");
     CHECK_FALSE(fs::exists(target.string() + ".tmp"));
     fs::remove_all(dir);
+}
+
+// Issue #3195: a file written with a mode has exactly that mode, whatever the umask and whatever mode the old file or a
+// stale temp had, and the old file's mode does not carry over.
+// Falsified by: atomic_file.cpp create_with_mode() without its fchmod() (the stale temp keeps its 0777 through
+// O_TRUNC, and so does the file).
+TEST_CASE("write_file_atomic - a mode is exact and does not carry the old file's", "[atomic-file][unit]") {
+    const fs::path dir = fs::temp_directory_path() / "atomic_file_mode";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const fs::path target = dir / "secrets.json";
+    spit(target, "old");
+    fs::permissions(target,
+                    fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read | fs::perms::others_read);
+    spit(target.string() + ".tmp", "stale");
+    fs::permissions(target.string() + ".tmp", fs::perms::all);
+    const mode_t saved = ::umask(0);
+    alpacacore::util::write_file_atomic(target, "secret", fs::perms::owner_read | fs::perms::owner_write);
+    ::umask(saved);
+    CHECK(slurp(target) == "secret");
+    CHECK((fs::status(target).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write));
+    CHECK_FALSE(fs::exists(target.string() + ".tmp"));
+    fs::remove_all(dir);
+}
+
+// A temp the mode cannot be created for (its directory is gone) throws and writes nothing.
+// Falsified by: create_with_mode() ignoring a failed open() (the ofstream's own error text instead).
+TEST_CASE("write_file_atomic - a mode on a temp it cannot create throws", "[atomic-file][unit]") {
+    const fs::path target = fs::temp_directory_path() / "atomic_file_no_dir" / "secrets.json";
+    fs::remove_all(target.parent_path());
+    try {
+        alpacacore::util::write_file_atomic(target, "secret", fs::perms::owner_read | fs::perms::owner_write);
+        FAIL("no throw");
+    } catch (const std::runtime_error& e) {
+        CHECK(std::string(e.what()).find("for writing: No such file or directory") != std::string::npos);
+    }
 }

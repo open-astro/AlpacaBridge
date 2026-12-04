@@ -9825,8 +9825,8 @@ int main() {
     // fixture tests/fixtures/devicecatalog.json (a fixture change is a
     // deliberate commit). The catalog under test holds the built-in Altair, Astroasis
     // and the Bisque, Celestron, Gemini, gphoto, OnStep, Player One, SkyWatcher (open-astro#744), QHY, SVBONY, SynScan,
-    // ToupTek, WandererAstro, WeeWX, remotealpaca and ZWO descriptors plus the "zzz" test descriptor, schema only, so
-    // its `available` is false.
+    // ToupTek, WandererAstro, WeeWX, OpenWeather, remotealpaca and ZWO descriptors plus the "zzz" test descriptor,
+    // schema only, so its `available` is false.
     {
         alpacahttp::Router router;
         alpacahttp::test_catalog::add_schema(router.catalog());
@@ -9836,7 +9836,7 @@ int main() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 57);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 58);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build
@@ -9984,6 +9984,13 @@ int main() {
             }
             if (entry.value("vendor", "") == "weewx") {
 #ifdef ALPACACORE_ENABLE_WEEWX
+                entry["available"] = true;
+#else
+                entry["available"] = false;
+#endif
+            }
+            if (entry.value("vendor", "") == "openweather") {
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
                 entry["available"] = true;
 #else
                 entry["available"] = false;

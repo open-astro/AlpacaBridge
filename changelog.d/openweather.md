@@ -1,0 +1,9 @@
+### Added
+
+- **OpenWeather observing conditions** (AlpacaCore, new vendor `openweather`, issue #3195): an ObservingConditions driver for OpenWeather's Current Weather API at a configured latitude and longitude. Serves temperature, humidity, the pressure at ground level (not the sea-level value), wind speed, direction and gust, the model's cloud cover and the last hour's rain, with DewPoint computed from temperature and humidity. `TimeSinceLastUpdate` counts from OpenWeather's observation time. Built on the WeeWX design: the fetch goes through `util::HttpClient` to a fixed `https://api.openweathermap.org` address, and link loss follows decision 0009 with the WeeWX bound.
+- **Secret device settings** (AlpacaHTTP, issue #3195): a catalog field marked Secret, such as the OpenWeather API key, is kept in `config/secrets.json` (mode 0600), never in `registered_devices.json`, and no response or log line holds it. `configureddevices` lists which secrets are set, the web form shows "set" or "not set", and saving a device with the box left empty keeps the stored value. The secrets of a removed device are dropped at the next start. Decision 0004 rule 5 says so.
+
+### Added (tests)
+
+- **OpenWeather cases** (AlpacaCore): `test_openweather_observingconditions.cpp` over `FakeHttpClient` on a fake clock (parsing, units, metadata, range checks, refusals without the key, the poll, fault and link loss, relink, logs), the `[stress]` registration, the contract sweep tier 1 entry and tier 2 host, the catalog cases and a fake ConformU row.
+- **Secret settings cases** (AlpacaHTTP): `test_secret_store.cpp` (file mode, lookup, keep-other-keys, prune, a corrupt or malformed file, a failed write that logs no value), a `test_router_management.cpp` case that saves a device with a key and finds it in no management response, log line or `registered_devices.json`, through an edit, a restart and a removal, and `write_file_atomic`'s new mode argument.

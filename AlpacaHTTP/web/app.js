@@ -1377,6 +1377,18 @@ function createZwoCameraPicker() {
 
 const zwoCameraPicker = createZwoCameraPicker();
 
+// Issue #3195: empties each Secret field's box and says in its placeholder whether the server holds a value; an
+// empty box keeps the stored value.
+function showSecretStates(states) {
+    states.forEach(({ id, set }) => {
+        const element = document.getElementById(id);
+        if (element) {
+            element.value = '';
+            element.placeholder = set ? 'Set (leave empty to keep it)' : 'Not set';
+        }
+    });
+}
+
 function setEditMode(isEditing) {
     const configureTitle = document.getElementById('configure-title');
     const submitButton = document.querySelector('#device-form button[type="submit"]');
@@ -1394,6 +1406,11 @@ function setEditMode(isEditing) {
             p.reset(null);
         });
         if (!isEditing) {
+            // A new device holds no secret: no box may keep a key, or the placeholder of an earlier edit.
+            form.querySelectorAll('input[type="password"]').forEach(element => {
+                element.value = '';
+                element.placeholder = 'Not set';
+            });
             delete form.dataset.originalDeviceType;
             delete form.dataset.originalDeviceNumber;
             delete form.dataset.originalVendor;
@@ -1531,6 +1548,9 @@ async function startEditDevice(device) {
             discriminators.push(element);
         }
     });
+
+    // Issue #3195: a Secret field is never returned; its box is emptied and says whether a value is stored.
+    showSecretStates(secretStates(descriptor, formFields, device.SecretsSet));
 
     // Hand-written residue: the fields marked data-config-fill="manual" (the
     // catalog cannot express them), the pickers, the port tables and the
@@ -3397,6 +3417,8 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('playerone-config').style.display = 'block';
     } else if (vendor === 'weewx') {
         document.getElementById('weewx-config').style.display = 'block';
+    } else if (vendor === 'openweather') {
+        document.getElementById('openweather-config').style.display = 'block';
     } else if (vendor === 'remotealpaca') {
         document.getElementById('remotealpaca-config').style.display = 'block';
         updateRemoteAlpacaConfigFields();
@@ -5221,6 +5243,16 @@ document.getElementById('device-form').addEventListener('submit', async function
         const timeoutMs = readOptionalNumber(formData, 'timeoutMs');
         if (timeoutMs !== null) {
             deviceData.timeoutMs = timeoutMs;
+        }
+    } else if (deviceData.vendor === 'openweather') {
+        // Issue #3195: an empty key keeps the one stored on the server.
+        deviceData.apiKey = formData.get('openweatherApiKey') || '';
+        for (const [name, key] of [['openweatherLatitude', 'latitude'], ['openweatherLongitude', 'longitude'],
+            ['openweatherPollIntervalSeconds', 'pollIntervalSeconds'], ['openweatherTimeoutMs', 'timeoutMs']]) {
+            const value = readOptionalNumber(formData, name);
+            if (value !== null) {
+                deviceData[key] = value;
+            }
         }
     } else if (deviceData.vendor === 'remotealpaca') {
         // The fields of the shown sub-section: remoteAlpaca* (ObservingConditions), remoteAlpacaSafety* (SafetyMonitor),

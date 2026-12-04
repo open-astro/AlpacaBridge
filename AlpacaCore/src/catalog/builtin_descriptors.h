@@ -45,6 +45,8 @@ void register_skywatcher_schema(DeviceCatalog& catalog);
 void register_skywatcher_factory(DeviceCatalog& catalog);
 void register_weewx_schema(DeviceCatalog& catalog);
 void register_weewx_factory(DeviceCatalog& catalog);
+void register_openweather_schema(DeviceCatalog& catalog);
+void register_openweather_factory(DeviceCatalog& catalog);
 void register_remotealpaca_schema(DeviceCatalog& catalog);
 void register_remotealpaca_factory(DeviceCatalog& catalog);
 void register_svbony_schema(DeviceCatalog& catalog);
