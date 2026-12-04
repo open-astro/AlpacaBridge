@@ -2158,6 +2158,31 @@ TEST_CASE("QHY Camera Driver - control caches refresh on reconnect", "[qhy][came
     CHECK(read_cached_control(*driver, property) != previous);
 }
 
+// Falsified by: retaining the explicitly set gain or offset across disconnect.
+TEST_CASE("QHY Camera Driver - readout changes do not restore gain or offset from a previous connection",
+          "[qhy][camera][unit][control-cache]") {
+    using namespace alpacacore::vendor::qhy;
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->set_gain(30);
+    driver->set_offset(40);
+    driver->set_connected(false);
+
+    fake.params[control::GAIN] = 10;
+    fake.params[control::OFFSET] = 20;
+    driver->set_connected(true);
+    const auto writes_before_mode_change = fake.call_count("set_param");
+    driver->set_readout_mode(1);
+
+    CHECK(driver->get_readout_mode() == 1);
+    CHECK(fake.call_count("set_param") == writes_before_mode_change);
+    CHECK(driver->get_gain() == 10);
+    CHECK(driver->get_offset() == 20);
+    driver->set_connected(false);
+}
+
 TEST_CASE("QHY Camera Driver - disconnect clears state before waiting for configuration I/O",
           "[qhy][camera][unit][getter-stall]") {
     // Falsified by taking disconnect's io_mutex_ before clearing connected_.
