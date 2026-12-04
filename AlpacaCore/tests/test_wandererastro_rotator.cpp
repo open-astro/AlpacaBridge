@@ -145,13 +145,15 @@ TEST_CASE("WandererAstro Rotator Driver - Not connected throws", "[wandererastro
 
     REQUIRE(driver->get_connected() == false);
     require_alpaca_error([&]() { driver->get_reverse(); }, alpacacore::AlpacaError::NotConnected);
-    require_alpaca_error([&]() { driver->set_reverse(true); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(alpacacore::test::alpaca_error_message([&] { driver->set_reverse(true); },
+                                                 alpacacore::AlpacaError::NotConnected) == "Rotator not connected");
     require_alpaca_error([&]() { driver->get_is_moving(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_mechanical_position(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_target_position(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->set_target_position(10.0); }, alpacacore::AlpacaError::NotConnected);
-    require_alpaca_error([&]() { driver->halt(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(alpacacore::test::alpaca_error_message([&] { driver->halt(); }, alpacacore::AlpacaError::NotConnected) ==
+          "Rotator not connected");
     require_alpaca_error([&]() { driver->move(10.0); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->move_absolute(10.0); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->move_mechanical(10.0); }, alpacacore::AlpacaError::NotConnected);
@@ -662,6 +664,39 @@ TEST_CASE("WandererRotator - another rotator version connects under a generic na
     CHECK(driver->get_connected());
     CHECK(driver->get_name() == "WandererAstro Rotator");
     driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - Connection diagnostics reflect the model and state",
+          "[wandererastro][rotator][unit]") {
+    const bool unlisted = GENERATE(false, true);
+    alpacacore::test::PtyResponder tty([&](const std::string& chunk) -> std::string {
+        if (chunk.find("1500001") == std::string::npos) {
+            return {};
+        }
+        return unlisted ? "WandererRotatorLiteA20250101A0A0A0A" : "WandererRotatorMiniA20250101A0A0A0A";
+    });
+    std::atomic<int> warnings{0};
+    std::atomic<int> disconnects{0};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn &&
+                message.find("Rotator reports an unlisted model") != std::string_view::npos) {
+                ++warnings;
+            }
+            if (level == alpacacore::logging::LogLevel::Info &&
+                message.find("Rotator disconnected") != std::string_view::npos) {
+                ++disconnects;
+            }
+        });
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_rotator(0, tty.slave_path());
+    driver->set_connected(false);
+    CHECK(disconnects == 0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(warnings == (unlisted ? 1 : 0));
+    driver->set_connected(false);
+    driver->set_connected(false);
+    CHECK(disconnects == 1);
 }
 
 // #2204: the step scale is the Mini's (a Lite differs), so another version is added but never moved with it.
@@ -1855,4 +1890,52 @@ TEST_CASE("WandererAstro Rotator Driver - a Disconnect recorded before the conne
     CHECK(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
     CHECK_FALSE(driver->get_connected());
     CHECK(rotator.handshakes() == handshakes_before_reconnect);
+}
+
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - An empty section ends the completion report",
+          "[wandererastro][rotator][serial][unit]") {
+    SilentMotorRotator rotator;
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(rotator.slave_path()));
+    wrapper.move_relative(12.0);
+    rotator.send("12000AA24000A");
+    REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(5)));
+    CHECK(wrapper.get_state().mechanical_angle == 12.0);
+}
+
+namespace {
+
+std::atomic<bool> rotator_read_with_stale_errno{false};
+ssize_t rotator_seed_stale_errno(int fd, void* buffer, std::size_t size) {
+    const auto bytes = ::read(fd, buffer, size);
+    if (bytes == 1 && *static_cast<char*>(buffer) == 'x') {
+        errno = EIO;
+        rotator_read_with_stale_errno.store(true);
+    }
+    return bytes;
+}
+
+}  // namespace
+
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - A quiet read does not reuse stale errno",
+          "[wandererastro][rotator][serial][unit][link-lost]") {
+    SilentMotorRotator rotator;
+    auto& read_syscall = alpacacore::util::tty_read_syscall_for_testing();
+    struct RestoreRead {
+        std::atomic<alpacacore::util::TtyReadFn>& syscall;
+        alpacacore::util::TtyReadFn previous;
+        ~RestoreRead() { syscall.store(previous); }
+    } restore{read_syscall, read_syscall.load()};
+
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(rotator.slave_path()));
+    rotator_read_with_stale_errno.store(false);
+    read_syscall.store(rotator_seed_stale_errno);
+    wrapper.move_relative(12.0);
+    rotator.send("x");
+    REQUIRE(wait_until([] { return rotator_read_with_stale_errno.load(); }, std::chrono::seconds(3)));
+    CHECK_FALSE(wait_until([&] { return !wrapper.link_alive(); }, std::chrono::milliseconds(1000)));
+    rotator.send("A12000A");
+    REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(5)));
+    CHECK(wrapper.get_state().mechanical_angle == 12.0);
 }
