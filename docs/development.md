@@ -211,6 +211,10 @@ against each mutant and reports the mutants that no test killed (the survivors).
 WeeWX and Astroasis and made it a weekly job; gphoto, SVBONY, ToupTek and Player One followed. It is not a pull request check.
 Bisque and RemoteAlpaca have baselines but no weekly row yet (#3166).
 
+Gemini uses seven scopes covering the PDH, flat-panel and focuser wire and driver
+sources, plus the shared catalog, schema and fields. Each scope compares with
+`scripts/mutation_baselines/gemini.json`.
+
 #### The weekly job
 
 `.github/workflows/mutation-weekly.yml` ("Mutation testing (weekly)") runs every Saturday at 03:17 UTC,
@@ -259,10 +263,6 @@ Use the same driver baseline for all shards. The comparison checks that the repo
 contains only in-scope mutations and reports baseline entries that disappeared within
 that scope. When adding or changing shards, verify that the union of their mutation
 IDs matches an unsharded build and that no ID appears twice.
-
-Gemini uses seven scopes covering the PDH, flat-panel and focuser wire and driver
-sources, plus the shared catalog, schema and fields. Each scope compares with
-`scripts/mutation_baselines/gemini.json`.
 
 #### Pruning a baseline
 

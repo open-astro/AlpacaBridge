@@ -83,11 +83,6 @@ jobs:
             packages: ""
             mutant_timeout_ms: 205000
             minutes: 360
-          - vendor: playerone
-            option: PLAYERONE
-            packages: ""
-            mutant_timeout_ms: 156600
-            minutes: 350
           - vendor: gemini
             shard: -pdh-wire
             scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
@@ -137,6 +132,11 @@ jobs:
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
+          - vendor: playerone
+            option: PLAYERONE
+            packages: ""
+            mutant_timeout_ms: 156600
+            minutes: 350
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.

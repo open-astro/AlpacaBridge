@@ -49,6 +49,10 @@
 #include "loopback_http_server.h"
 #include "power_port_test_dir.h"
 
+#ifdef ALPACACORE_ENABLE_IOPTRON
+#include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+#endif
+
 #ifdef ALPACACORE_ENABLE_GEMINI
 #include <alpacacore/vendor/gemini/gemini_flatpanel_protocol_wrapper.h>
 #include <alpacacore/vendor/gemini/gemini_pdh_protocol_wrapper.h>
@@ -59,10 +63,6 @@
 #include "fake_gemini_focuser.h"
 #include "fake_gemini_pdh.h"
 #include "fake_usb_serial_tree.h"
-#endif
-
-#ifdef ALPACACORE_ENABLE_IOPTRON
-#include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #endif
 
 using namespace alpacacore;
