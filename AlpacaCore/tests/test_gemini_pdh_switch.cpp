@@ -614,8 +614,12 @@ TEST_CASE("Gemini PDH Switch Driver - Silent hub faults the link, and frames res
     std::mutex logs_mutex;
     std::vector<std::string> silent_warnings;
     std::atomic<int> silent_faults{0};
+    std::atomic<bool> marker_seen{false};
     using alpacacore::logging::LogLevel;
-    CaseLogSink sink(LogLevel::Warn, [&](LogLevel level, std::string_view message) {
+    CaseLogSink sink(LogLevel::Trace, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Trace && message == "Power hub: unsolicited reply '*Zmarker'") {
+            marker_seen.store(true);
+        }
         if (level == LogLevel::Warn && message.find("Power hub: no status frame") != std::string_view::npos) {
             std::lock_guard<std::mutex> lock(logs_mutex);
             silent_warnings.emplace_back(message);
@@ -662,6 +666,12 @@ TEST_CASE("Gemini PDH Switch Driver - Silent hub faults the link, and frames res
     // DeviceState omits the unavailable members rather than failing outright.
     const auto state = driver->get_device_state();
     CHECK(state.empty());
+
+    // The marker can only be read after the preceding malformed status frame is dispatched.
+    hub.push_unsolicited("*Gjunk#*Zmarker#");
+    REQUIRE(wait_until([&] { return marker_seen.load(); }, std::chrono::seconds(2)));
+    CHECK_FALSE(driver->get_link_fault().empty());
+    CHECK(driver->get_device_state().empty());
 
     // The reader keeps polling; the next answered poll restores the link.
     hub.set_input_voltage(12.4);
@@ -889,6 +899,13 @@ TEST_CASE("Gemini PDH Switch Driver - A hub that times out the handshake with th
           "[gemini][switch][unit][fake][link-lost]") {
     FakeGeminiPdh hub;
     hub.set_muted(true);
+    std::atomic<int> premature_poll_logs{0};
+    using alpacacore::logging::LogLevel;
+    CaseLogSink sink(LogLevel::Warn, [&](LogLevel, std::string_view message) {
+        if (message.find("no status frame after a >G# poll") != std::string_view::npos) {
+            ++premature_poll_logs;
+        }
+    });
     auto driver = alpacacore::vendor::gemini::create_gemini_pdh_switch(0, hub.slave_path(), 19200);
     std::string what;
     try {
@@ -897,6 +914,8 @@ TEST_CASE("Gemini PDH Switch Driver - A hub that times out the handshake with th
         what = e.what();
     }
     CHECK(what == "Gemini power hub handshake failed after 3 attempts");
+    CHECK(premature_poll_logs.load() == 0);
+    CHECK(hub.count(">G#") == 0);
     CHECK(hub.count(">H#") == 3);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
