@@ -40,7 +40,7 @@ namespace alpacahttp {
 //    DriverError (util::exception_to_error_code).
 class ManagementCall {
 public:
-    enum class TransactionIdPrecedence { Body, Query };
+    enum class TransactionIdPrecedence : std::uint8_t { Body, Query };
     ManagementCall(const Request& request, std::uint32_t server_tx_id,
                    TransactionIdPrecedence precedence = TransactionIdPrecedence::Body);
 
