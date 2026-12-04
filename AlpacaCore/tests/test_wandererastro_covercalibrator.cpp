@@ -697,8 +697,14 @@ TEST_CASE("WandererAstro Cover scan - lists covers by-id and by raw node and ski
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
     const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
-    alpacacore::test::FakeSerialStreamer by_id(kCoverFrame, std::chrono::milliseconds(20));
-    alpacacore::test::FakeSerialStreamer raw(kLitCoverFrame, std::chrono::milliseconds(20));
+    std::string max_line = "WandererCoverV4ProA20240301A100000.0A270000.0A100000.0A12.5A0A0A0";
+    max_line.resize(256, 'A');
+    max_line += '\n';
+    alpacacore::test::FakeSerialStreamer by_id(max_line, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer raw(kCoverFrame, std::chrono::milliseconds(20));
+    REQUIRE(alpacacore::test::wanderer::stage_stale_frame(raw,
+                                                          "WandererCoverV4ProA20250504A10.0A270.0A10.0A12.5A120A0A\n"));
+    alpacacore::test::FakeSerialStreamer no_descriptor(kCoverFrame, std::chrono::milliseconds(20));
     alpacacore::test::FakeSerialStreamer unnamed(kCoverFrame, std::chrono::milliseconds(20));
     alpacacore::test::FakeSerialStreamer ftdi(kCoverFrame, std::chrono::milliseconds(20));
     alpacacore::test::FakeSerialStreamer wheel("WSFW368A20260124A2ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n",
@@ -719,13 +725,22 @@ TEST_CASE("WandererAstro Cover scan - lists covers by-id and by raw node and ski
     tree.add_linked_port("ttyUSB4", wheel.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB5", other_held.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB6", sibling.slave_path(), "1a86", "", "USB Serial");
+    std::filesystem::create_symlink(no_descriptor.slave_path(), tree.dev() / "ttyUSB7");
     auto claim = util::SerialPortClaim::acquire(other_held.slave_path(), util::SerialClaimKind::Link, "Other device");
     REQUIRE(claim);
     auto connected = wanderer::create_wandererastro_covercalibrator(1, sibling.slave_path());
     connected->set_connected(true);
     REQUIRE(connected->get_connected());
 
+    std::atomic<bool> probed_dangling{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.starts_with("Probing ") && message.find("USB_Serial_gone") != std::string_view::npos) {
+                probed_dangling.store(true);
+            }
+        });
     const auto found = wanderer::enumerate_wanderer_ports();
+    CHECK_FALSE(probed_dangling.load());
     REQUIRE(found.size() == 3);
     CHECK(found[0].port_path == by_id.slave_path());
     CHECK(found[0].device_id == "usb-1a86_USB_Serial-if00-port0");
@@ -1228,18 +1243,28 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - an idle cover between its ends
 TEST_CASE("WandererAstro CoverCalibrator Driver - a Disconnect recorded before the connect task runs keeps it down",
           "[wandererastro][covercalibrator][unit][fake]") {
     alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
-    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path());
-    // Hold the connect task at its entry log line, before it reaches set_connected(true), so the synchronous
-    // disconnect below runs while the task is in flight and finds the cover down (no thread-start race).
+    const bool initially_connected = GENERATE(false, true);
     alpacacore::test::Latch held;
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path());
+    if (initially_connected) {
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+    }
+    // Hold the new Connect at entry while the synchronous Disconnect runs. A live session must tear down now,
+    // while an idle session records the disconnect for the held task without opening a port.
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
                                            if (message == "run_connection_task: entry connect=true") held.block();
                                        });
     driver->connect();
-    REQUIRE(held.wait_entered());
-    driver->set_connected(false);  // recorded for the task in flight, nothing to tear down
+    const bool entered = held.wait_entered();
+    driver->set_connected(false);
+    const bool still_connected = driver->get_connected();
+    const bool port_held = alpacacore::util::is_serial_port_in_use(cover.slave_path());
     held.release();
+    REQUIRE(entered);
+    CHECK_FALSE(still_connected);
+    CHECK_FALSE(port_held);
     CHECK(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
     CHECK_FALSE(driver->get_connected());
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(cover.slave_path()));
