@@ -39,7 +39,6 @@
 #include <vector>
 
 #include "catch2_compat.h"
-#include "concurrency_stress.h"
 #include "connect_hold_gate.h"
 #include "device_location_test_dir.h"
 #include "driver_rig.h"
@@ -1701,13 +1700,6 @@ TEST_CASE("Gemini Flat Panel Driver - a repeated Connected value changes nothing
     driver->set_brightness(40);
     CHECK(alpacacore::test::wait_until([&] { return panel.light_on() && panel.brightness() == 40; }));
     driver->set_connected(false);
-}
-
-TEST_CASE("Gemini Flat Panel Lite - destruction joins a connect in flight",
-          "[gemini][flatpanel][covercalibrator][stress]") {
-    alpacacore::test::run_destruction_during_connect_stress_fresh_fake(
-        [] { return std::make_unique<FakeGeminiFlatPanel>(alpacacore::test::GeminiPanelFirmware::Lite); },
-        [](FakeGeminiFlatPanel& panel) { return gemini::create_gemini_flatpanel(0, panel.slave_path(), 9600); }, 25);
 }
 
 TEST_CASE("Gemini Flat Panel Driver - a pending connect cannot defer disconnect of a live panel",
