@@ -88,6 +88,55 @@ jobs:
             packages: ""
             mutant_timeout_ms: 156600
             minutes: 350
+          - vendor: gemini
+            shard: -pdh-wire
+            scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: -pdh-driver
+            scope: 'vendors/gemini/gemini_pdh_switch_driver[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: -flatpanel-wire
+            scope: 'vendors/gemini/gemini_flatpanel_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: -flatpanel-driver
+            scope: 'vendors/gemini/gemini_flatpanel_driver[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: -focuser-wire
+            scope: 'vendors/gemini/gemini_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: -focuser-driver
+            scope: 'vendors/gemini/gemini_focuser_driver[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: -catalog
+            scope: 'vendors/gemini/gemini_(catalog[.]cpp|schema[.]cpp|fields[.]h)$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.
@@ -151,6 +200,7 @@ jobs:
       - name: Run Mull
         env:
           VENDOR: ${{ matrix.vendor }}
+          SCOPE: ${{ matrix.scope }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
         # The whole binary, not the vendor's tag: catalog and stress cases kill
         # its mutants too. --allow-surviving: the compare step decides.
@@ -158,10 +208,14 @@ jobs:
         # step, so the bound is passed again here.
         working-directory: AlpacaCore/build-mull/tests
         run: |
+          test_args=()
+          if [ -n "$SCOPE" ]; then
+            test_args+=(-- --abort)
+          fi
           mull-runner-18 --workers "$(nproc)" --timeout "${MUTANT_TIMEOUT_MS}" --allow-surviving \
             --reporters IDE --reporters Elements \
             --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${VENDOR}" \
-            ./alpacacore_tests
+            ./alpacacore_tests "${test_args[@]}"
 
       - name: Upload the Mull report
         if: ${{ !cancelled() }}

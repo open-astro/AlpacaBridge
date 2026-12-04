@@ -260,6 +260,10 @@ contains only in-scope mutations and reports baseline entries that disappeared w
 that scope. When adding or changing shards, verify that the union of their mutation
 IDs matches an unsharded build and that no ID appears twice.
 
+Gemini uses seven scopes covering the PDH, flat-panel and focuser wire and driver
+sources, plus the shared catalog, schema and fields. Each scope compares with
+`scripts/mutation_baselines/gemini.json`.
+
 #### Pruning a baseline
 
 The summary lists a baseline entry that no longer survives (a new test kills it, or its line changed or
