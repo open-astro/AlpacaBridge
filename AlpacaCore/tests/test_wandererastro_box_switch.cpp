@@ -494,10 +494,11 @@ TEST_CASE("WandererAstro Box Switch Driver - another Pro version connects under 
     if (unlisted) frame.replace(0, std::string_view("ZXWBProV3").size(), "ZXWBProV4");
     alpacacore::test::FakeSerialStreamer box(frame, std::chrono::milliseconds(50));
     std::atomic<unsigned> unlisted_warnings{0};
-    alpacacore::test::CaseLogSink sink(
-        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel, std::string_view message) {
-            if (message.starts_with("Box reports an unlisted model ")) unlisted_warnings.fetch_add(1);
-        });
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.starts_with("Box reports an unlisted model "))
+                                               unlisted_warnings.fetch_add(1);
+                                       });
     auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path());
     driver->set_connected(true);
     CHECK(driver->get_connected());
