@@ -1384,6 +1384,28 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - garbage before the completio
     wrapper.disconnect();
 }
 
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a new move discards an unread old completion",
+          "[wandererastro][rotator][serial][unit]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::PtyResponder tty([](const std::string& chunk) -> std::string {
+        return chunk.find("1500001") != std::string::npos ? handshake_reply() : "";
+    });
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(tty.slave_path()));
+    tty.push("47100A");
+    pollfd queued{tty.keepalive_fd(), POLLIN, 0};
+    REQUIRE(::poll(&queued, 1, 1000) == 1);
+    REQUIRE((queued.revents & POLLIN) != 0);
+
+    wrapper.move_relative(12.0);
+    REQUIRE(wait_until([&] { return tty.received().find("1013704") != std::string::npos; }, 2s));
+    // A stale report would make the monitor finish when its 600 ms wire read expires.
+    CHECK_FALSE(wait_until([&] { return !wrapper.get_state().moving; }, 1200ms));
+    tty.push("12000A");
+    REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, 3s));
+    CHECK(wrapper.get_state().mechanical_angle == 12.0);
+}
+
 TEST_CASE("WandererAstro Rotator Protocol Wrapper - a new move clears a previous limit fault",
           "[wandererastro][rotator][serial][unit]") {
     std::atomic<int> moves{0};
