@@ -1966,12 +1966,6 @@ Response Router::handle_description(const Request& request, std::uint32_t server
             // open-astro#392: validate, persist and apply as one step.
             std::lock_guard<std::mutex> write_lock(description_write_mutex_);
 
-            const auto refuse_with_400 = [&](const std::string& message) {
-                auto response = call.error(util::ErrorCode::INVALID_VALUE, message);
-                response.set_status(400, "Bad Request");
-                return response;
-            };
-
             const bool host_settings_carried = new_host_check.has_value() || new_allowed_hosts.has_value();
             std::vector<std::string> current_hosts;
             {
@@ -1993,10 +1987,13 @@ Response Router::handle_description(const Request& request, std::uint32_t server
                         std::string shown = host.substr(0, 255);
                         std::replace_if(
                             shown.begin(), shown.end(), [](unsigned char c) { return c < 0x20 || c > 0x7e; }, '?');
-                        return refuse_with_400(
+                        auto response = call.error(
+                            util::ErrorCode::INVALID_VALUE,
                             "Host '" + shown +
-                            "' would be refused by these settings; add it to the allowed host names or use the "
-                            "IP address");
+                                "' would be refused by these settings; add it to the allowed host names or use the "
+                                "IP address");
+                        response.set_status(400, "Bad Request");
+                        return response;
                     }
                 }
             }
