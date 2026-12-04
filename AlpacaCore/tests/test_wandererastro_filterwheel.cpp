@@ -747,7 +747,8 @@ TEST_CASE("WandererAstro FilterWheel scan - lists wheels by-id and by raw node a
     const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
                                                             tree);
     alpacacore::test::FakeSerialStreamer by_id(kSfwFrame, std::chrono::milliseconds(20));
-    alpacacore::test::FakeSerialStreamer raw(kSfw50Frame, std::chrono::milliseconds(20));
+    // LF is the only delimiter between this stale token and the next model.
+    alpacacore::test::FakeSerialStreamer raw(std::string("junk\n") + kSfw50Frame, std::chrono::milliseconds(20));
     alpacacore::test::FakeSerialStreamer unnamed(kSfwFrame, std::chrono::milliseconds(20));
     alpacacore::test::FakeSerialStreamer ftdi(kSfwFrame, std::chrono::milliseconds(20));
     alpacacore::test::FakeSerialStreamer cover("WandererCoverV4ProA20240301A10.0A270.0A10.0A12.5A0A0A0\n",
@@ -830,6 +831,17 @@ TEST_CASE("WandererAstro FilterWheel Driver - auto-detect picks the indexed whee
     CHECK(first->get_connected());
     CHECK(first->get_position() == 2);
     first->set_connected(false);
+}
+
+// Falsified by: the token parser retaining the oversized token when it reaches the clear boundary.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - an oversized token is discarded before the next model",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(std::string(65, 'B') + kSfwFrame, std::chrono::milliseconds(20));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    REQUIRE(wrapper.connect(wheel_config(wheel.slave_path(), 1)) == "WSFW368");
+    CHECK(wrapper.get_status().position == 3);
+    wrapper.disconnect();
 }
 
 // Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp TokenStreamParser accepting a position above
