@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/auto_detect.h>
+#include <alpacacore/util/device_location_store.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
@@ -22,6 +23,7 @@
 #include <termios.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -87,6 +89,7 @@ TEST_CASE("Gemini Flat Panel - handshake reply discrimination", "[gemini][flatpa
     }
     SECTION("accepts a bare *H prefix (future firmware/model string)") {
         REQUIRE(is_flatpanel_handshake_reply("*H#") == true);
+        CHECK(is_flatpanel_handshake_reply("*H"));
     }
     SECTION("rejects a well-formed but wrong-letter reply (e.g. this driver's own >V#/>S#)") {
         REQUIRE(is_flatpanel_handshake_reply("*V206#") == false);
@@ -859,6 +862,8 @@ TEST_CASE("Gemini Flat Panel Lite - a cable pulled during the connect state seed
     connecting.join();
     CHECK(code.load() == kNotConnected);
     CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_firmware() == std::nullopt);
+    CHECK(driver->get_link_fault().empty());
 }
 
 TEST_CASE("Gemini Flat Panel Slots - a cable pulled during the connect state seed fails the Connect",
@@ -998,6 +1003,56 @@ TEST_CASE("Gemini Flat Panel Driver - FakeGeminiFlatPanelLite answers as the Cov
     CHECK(panel.commands().front() == ">H#");
 }
 
+TEST_CASE("Gemini flat panel wrapper - Lite replies use the trailing digit run and the light flag",
+          "[gemini][flatpanel][unit][fake]") {
+    alpacacore::test::FakeGeminiFlatPanel fake(alpacacore::test::GeminiPanelFirmware::Lite);
+    gemini::GeminiFlatPanelProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(panel_config(fake.slave_path(), gemini::FlatPanelModel::Lite)) == "206");
+
+    for (const char* reply : {"*J1x50#", "*J50x#"}) {
+        INFO(reply);
+        fake.set_reply_override(">J#", reply);
+        CHECK(wrapper.get_brightness() == 50);
+    }
+    fake.set_reply_override(">S#", "S1#");
+    CHECK(wrapper.get_light_on());
+}
+
+TEST_CASE("Gemini flat panel wrapper - motorized replies retain their individual flags",
+          "[gemini][flatpanel][unit][fake]") {
+    using alpacacore::test::GeminiPanelFirmware;
+    using gemini::FlatPanelCoverState;
+    using gemini::FlatPanelModel;
+    struct ReplyPair {
+        GeminiPanelFirmware firmware;
+        FlatPanelModel model;
+        const char* moving;
+        const char* stopped;
+    };
+    const std::array replies = {
+        ReplyPair{GeminiPanelFirmware::Rev2, FlatPanelModel::Rev2, "*S19113#", "*S99001#"},
+        ReplyPair{GeminiPanelFirmware::Pro, FlatPanelModel::Pro, "*S1M1L3C0D#", "*S0M0L1C0D#"},
+    };
+    for (const auto& pair : replies) {
+        INFO(pair.moving);
+        alpacacore::test::FakeGeminiFlatPanel fake(pair.firmware);
+        gemini::GeminiFlatPanelProtocolWrapper wrapper;
+        wrapper.connect(panel_config(fake.slave_path(), pair.model));
+
+        fake.set_reply_override(">S#", pair.moving);
+        const auto moving = wrapper.get_motorized_status();
+        CHECK(moving.motor_running);
+        CHECK(moving.light_on);
+        CHECK(moving.cover_state == FlatPanelCoverState::TimedOut);
+
+        fake.set_reply_override(">S#", pair.stopped);
+        const auto stopped = wrapper.get_motorized_status();
+        CHECK_FALSE(stopped.motor_running);
+        CHECK_FALSE(stopped.light_on);
+        CHECK(stopped.cover_state == FlatPanelCoverState::Closed);
+    }
+}
+
 TEST_CASE("Gemini flat panel wrapper - each status parser refuses a malformed reply",
           "[gemini][flatpanel][unit][fake]") {
     using gemini::FlatPanelModel;
@@ -1016,6 +1071,11 @@ TEST_CASE("Gemini flat panel wrapper - each status parser refuses a malformed re
         {alpacacore::test::GeminiPanelFirmware::Pro, FlatPanelModel::Pro, "*S1#"},        // too short
         {alpacacore::test::GeminiPanelFirmware::Pro, FlatPanelModel::Pro, "*SxM0L0C#"},   // motor not a digit
         {alpacacore::test::GeminiPanelFirmware::Pro, FlatPanelModel::Pro, "*S2M0L0C#"},   // motor 2
+        {alpacacore::test::GeminiPanelFirmware::Rev2, FlatPanelModel::Rev2, "*S0C001#"},  // nondecimal ID
+        {alpacacore::test::GeminiPanelFirmware::Rev2, FlatPanelModel::Rev2, "*S190x0#"},  // light not a digit
+        {alpacacore::test::GeminiPanelFirmware::Pro, FlatPanelModel::Pro, "*S M0L0C#"},   // motor space
+        {alpacacore::test::GeminiPanelFirmware::Pro, FlatPanelModel::Pro, "*S0M L0C#"},   // light space
+        {alpacacore::test::GeminiPanelFirmware::Pro, FlatPanelModel::Pro, "*S0M0L C#"},   // cover space
     };
     for (const auto& b : bad) {
         INFO(b.reply);
@@ -1062,6 +1122,86 @@ TEST_CASE("Gemini flat panel wrapper - a handshake that never names a flat panel
         CHECK_FALSE(wrapper.is_connected());
         CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
     }
+}
+
+TEST_CASE("Gemini flat panel wrapper - the minimum firmware warning applies to Rev2 below 402",
+          "[gemini][flatpanel][unit][fake]") {
+    using alpacacore::test::GeminiPanelFirmware;
+    constexpr auto warn = alpacacore::logging::LogLevel::Warn;
+    struct FirmwareReply {
+        GeminiPanelFirmware firmware;
+        gemini::FlatPanelModel model;
+        std::string reply;
+        int expected_warnings;
+    };
+    const std::array replies = {
+        FirmwareReply{GeminiPanelFirmware::Rev2, gemini::FlatPanelModel::Rev2, "*V401#", 1},
+        FirmwareReply{GeminiPanelFirmware::Rev2, gemini::FlatPanelModel::Rev2, "*V402#", 0},
+        FirmwareReply{GeminiPanelFirmware::Rev2, gemini::FlatPanelModel::Rev2, "*V408#", 0},
+        FirmwareReply{GeminiPanelFirmware::Rev2, gemini::FlatPanelModel::Rev2, kOverflowReply, 0},
+        FirmwareReply{GeminiPanelFirmware::Pro, gemini::FlatPanelModel::Pro, "*V107#", 0},
+    };
+    for (const auto& item : replies) {
+        INFO(item.reply);
+        alpacacore::test::FakeGeminiFlatPanel fake(item.firmware);
+        fake.set_reply_override(">V#", item.reply);
+        std::atomic<int> firmware_warnings{0};
+        alpacacore::test::CaseLogSink sink(warn, [&](auto level, std::string_view message) {
+            if (level == warn && message.find("older than the minimum (402)") != std::string_view::npos) {
+                ++firmware_warnings;
+            }
+        });
+        gemini::GeminiFlatPanelProtocolWrapper wrapper;
+        wrapper.connect(panel_config(fake.slave_path(), item.model));
+        CHECK(firmware_warnings.load() == item.expected_warnings);
+    }
+}
+
+TEST_CASE("Gemini flat panel wrapper - Rev2 rejects a Pro cover acknowledgement", "[gemini][flatpanel][unit][fake]") {
+    alpacacore::test::FakeGeminiFlatPanel fake(alpacacore::test::GeminiPanelFirmware::Rev2);
+    gemini::GeminiFlatPanelProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(panel_config(fake.slave_path(), gemini::FlatPanelModel::Rev2)) == "408");
+    fake.set_reply_override(">O#", "*O405#");
+    const auto [code, message] = error_of([&] { wrapper.open_cover(); });
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(message == "Unexpected open cover reply: *O405#");
+}
+
+TEST_CASE("Gemini Flat Panel Driver - explicit factories keep the port baud and connection identity",
+          "[gemini][flatpanel][unit][fake]") {
+    using alpacacore::test::GeminiPanelFirmware;
+    const auto firmware = GENERATE(GeminiPanelFirmware::Lite, GeminiPanelFirmware::Rev2, GeminiPanelFirmware::Pro);
+    alpacacore::test::TempLocationDir store;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeGeminiFlatPanel fake(firmware);
+    const std::string port = fake.slave_path();
+    std::unique_ptr<alpacacore::CoverCalibratorDriver> driver;
+    switch (firmware) {
+        case GeminiPanelFirmware::Lite:
+            driver = gemini::create_gemini_flatpanel(0, port, 19200);
+            break;
+        case GeminiPanelFirmware::Rev2:
+            driver = GENERATE(false, true) ? gemini::create_gemini_flatpanel_v2(0, port, 19200, clock)
+                                           : gemini::create_gemini_flatpanel_v2(0, port, 19200);
+            break;
+        case GeminiPanelFirmware::Pro:
+            driver = GENERATE(false, true) ? gemini::create_gemini_flatpanel_pro(0, port, 19200, clock)
+                                           : gemini::create_gemini_flatpanel_pro(0, port, 19200);
+            break;
+    }
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    struct termios tty {};
+    REQUIRE(tcgetattr(fake.keepalive_fd(), &tty) == 0);
+    CHECK(cfgetospeed(&tty) == B19200);
+
+    const int initial_handshakes = fake.count(">H#");
+    REQUIRE(initial_handshakes == 1);
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(fake.count(">H#") == initial_handshakes);
+    const auto key = alpacacore::util::location_key(driver->get_unique_id(), -1);
+    CHECK_FALSE(alpacacore::util::DeviceLocationStore::load(key).has_value());
 }
 
 TEST_CASE("Gemini flat panel wrapper - a firmware query that fails still connects, with no firmware",
