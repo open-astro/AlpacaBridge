@@ -211,6 +211,10 @@ against each mutant and reports the mutants that no test killed (the survivors).
 WeeWX and Astroasis and made it a weekly job; gphoto, SVBONY, ToupTek and Player One followed. It is not a pull request check.
 Bisque and RemoteAlpaca have baselines but no weekly row yet (#3166).
 
+Gemini uses seven scopes covering the PDH, flat-panel and focuser wire and driver
+sources, plus the shared catalog, schema and fields. Each scope compares with
+`scripts/mutation_baselines/gemini.json`.
+
 #### The weekly job
 
 `.github/workflows/mutation-weekly.yml` ("Mutation testing (weekly)") runs every Saturday at 03:17 UTC,
@@ -283,10 +287,6 @@ survivor on the same line.
 5. Check that the compare passes:
    `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --baseline scripts/mutation_baselines/<vendor>.json`.
 
-WandererAstro uses seven scopes for the Box and rotator protocol and driver
-sources, the cover and filter wheel sources, and the shared catalog files.
-All seven compare with `scripts/mutation_baselines/wandererastro.json`.
-
 #### Running it locally
 
 Debian 13, clang 18:
@@ -334,6 +334,9 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   `CMakeLists.txt` into a message; the tests use the fake SDK, so the stub is never called. Keep both
   out of the tree. As with gphoto, the wrapper's own cases are in a second binary,
   `alpacacore_svbony_c_api_tests`, and the baseline lists the wrapper mutants they kill as `misreport`.
+- Altair also enables ToupTek because it uses the ToupTek camera driver. The weekly row instruments
+  only `AlpacaCore/src/vendors/altair/`. The catalog test checks factory availability without
+  constructing or connecting a camera.
 - ToupTek's SDK is an arm64 shared library (`libtoupcam.so`). On x86_64 the trial linked a stub library with
   one empty function per `Toupcam_*` name and turned the architecture check in its `CMakeLists.txt` into a
   message; the tests use the fake SDK, so the stub is never called. Keep both out of the tree. The

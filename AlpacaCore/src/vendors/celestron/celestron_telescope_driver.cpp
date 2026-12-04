@@ -3119,6 +3119,12 @@ private:
             mount_firmware_version_ = firmware;
             hc_available_ = hc;
             mount_model_id_ = model_id;
+            if (ra_offset_model_id_ != model_id) {
+                ra_offset_model_id_ = model_id;
+                // The initial 27 arcsecond lead was measured on the CGX-L.
+                ra_slew_offset_hours_ = model_id == 24 ? 0.0005 : 0.0;
+                ra_offset_samples_ = 0;
+            }
             mount_model_name_ = model_name;
             has_autoguider_port_ = autoguider_port;
             has_ra_switch_ = ra_switch;
@@ -4804,8 +4810,9 @@ private:
     bool park_stopped_tracking_ = false;  // the park in flight sent its tracking stop (#3109)
     double park_ra_hours_ = 0.0;
     double park_dec_degrees_ = 0.0;
-    double ra_slew_offset_hours_ = 0.0005; // ~27" initial seed for CGX-L fw 7.18 goto tracking deficit
+    double ra_slew_offset_hours_ = 0.0;
     int ra_offset_samples_ = 0;
+    int ra_offset_model_id_ = -1;
     // The per-axis motion owner (#2263): under mutex_ every motion command claims the axes it moves (a slew, Park or
     // FindHome both, a moving MoveAxis or a PulseGuide its own) and every stop cancels its axes. A body or a waiting
     // initiator holds a util::MotionClaim and has lost the mount once lost_locked() says so.

@@ -28,7 +28,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: mutation-weekly-issue-3146-validation
+  group: mutation-weekly
   cancel-in-progress: false
 
 jobs:
@@ -53,55 +53,90 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - vendor: wandererastro
-            shard: -box-wire
-            scope: 'vendors/wandererastro/wandererastro_box_protocol_wrapper[.]cpp$'
-            option: WANDERERASTRO
+          - vendor: weewx
+            option: WEEWX
+            packages: ""
+            mutant_timeout_ms: 30000
+            minutes: 150
+          - vendor: astroasis
+            option: ASTROASIS
+            packages: libhidapi-dev
+            mutant_timeout_ms: 30000
+            minutes: 150
+          - vendor: gphoto
+            option: GPHOTO
+            packages: libraw-dev libltdl-dev libexif-dev libjpeg-dev
+            mutant_timeout_ms: 30000
+            minutes: 150
+          - vendor: svbony
+            option: SVBONY
+            packages: ""
+            mutant_timeout_ms: 190000
+            minutes: 330
+          - vendor: altair
+            option: ALTAIR
+            packages: ""
+            mutant_timeout_ms: 240000
+            minutes: 120
+          - vendor: touptek
+            option: TOUPTEK
+            packages: ""
+            mutant_timeout_ms: 205000
+            minutes: 360
+          - vendor: gemini
+            shard: -pdh-wire
+            scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
+            option: GEMINI
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
-          - vendor: wandererastro
-            shard: -box-driver
-            scope: 'vendors/wandererastro/wandererastro_box_switch_driver[.]cpp$'
-            option: WANDERERASTRO
+          - vendor: gemini
+            shard: -pdh-driver
+            scope: 'vendors/gemini/gemini_pdh_switch_driver[.]cpp$'
+            option: GEMINI
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
-          - vendor: wandererastro
-            shard: -cover
-            scope: 'vendors/wandererastro/wandererastro_(protocol_wrapper|covercalibrator_driver)[.]cpp$'
-            option: WANDERERASTRO
+          - vendor: gemini
+            shard: -flatpanel-wire
+            scope: 'vendors/gemini/gemini_flatpanel_protocol_wrapper[.]cpp$'
+            option: GEMINI
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
-          - vendor: wandererastro
-            shard: -wheel
-            scope: 'vendors/wandererastro/wandererastro_filterwheel_(protocol_wrapper|driver)[.]cpp$'
-            option: WANDERERASTRO
+          - vendor: gemini
+            shard: -flatpanel-driver
+            scope: 'vendors/gemini/gemini_flatpanel_driver[.]cpp$'
+            option: GEMINI
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
-          - vendor: wandererastro
-            shard: -rotator-wire
-            scope: 'vendors/wandererastro/wandererastro_rotator_protocol_wrapper[.]cpp$'
-            option: WANDERERASTRO
+          - vendor: gemini
+            shard: -focuser-wire
+            scope: 'vendors/gemini/gemini_protocol_wrapper[.]cpp$'
+            option: GEMINI
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
-          - vendor: wandererastro
-            shard: -rotator-driver
-            scope: 'vendors/wandererastro/wandererastro_rotator_driver[.]cpp$'
-            option: WANDERERASTRO
+          - vendor: gemini
+            shard: -focuser-driver
+            scope: 'vendors/gemini/gemini_focuser_driver[.]cpp$'
+            option: GEMINI
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
-          - vendor: wandererastro
+          - vendor: gemini
             shard: -catalog
-            scope: 'vendors/wandererastro/wandererastro_(catalog[.]cpp|fields[.]h|schema[.]cpp)$'
-            option: WANDERERASTRO
+            scope: 'vendors/gemini/gemini_(catalog[.]cpp|schema[.]cpp|fields[.]h)$'
+            option: GEMINI
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
+          - vendor: playerone
+            option: PLAYERONE
+            packages: ""
+            mutant_timeout_ms: 156600
+            minutes: 350
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.
@@ -151,8 +186,13 @@ jobs:
           scope="${SCOPE:-vendors/${VENDOR}/}"
           printf 'mutators: [cxx_all]\nincludePaths: ["%s"]\ntimeout: %s\n' "$scope" "$MUTANT_TIMEOUT_MS" > "${RUNNER_TEMP}/mull.yml"
           export MULL_CONFIG="${RUNNER_TEMP}/mull.yml"
+          # Altair links the ToupTek camera driver. Keep the mutation filter on Altair sources.
+          vendor_options=("-DALPACACORE_ENABLE_${OPTION}=ON")
+          if [ "$OPTION" = ALTAIR ]; then
+            vendor_options+=("-DALPACACORE_ENABLE_TOUPTEK=ON")
+          fi
           CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "-DALPACACORE_ENABLE_${OPTION}=ON" \
+            -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "${vendor_options[@]}" \
             -DALPACACORE_BUILD_TESTS=ON \
             "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
           ninja -C AlpacaCore/build-mull alpacacore_tests
