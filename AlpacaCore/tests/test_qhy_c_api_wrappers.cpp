@@ -222,7 +222,17 @@ TEST_CASE("QHY C API wrapper - enumeration lists each scanned camera with its mo
     auto& no_model = add_camera("QHY183C-b2", "");
     no_model.has_model = false;
     add_camera("QHY600M-c3", "QHY600M").listed = false;  // pulled: the scan no longer sees it
+    const Open open("QHY268M-a1");
+    bool reports_one_handle = false;
+    CaseLogSink sink(alpacacore::logging::LogLevel::Debug,
+                     [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                         if (level == alpacacore::logging::LogLevel::Debug &&
+                             message.ends_with(" ms; logical handle entries=1")) {
+                             reports_one_handle = true;
+                         }
+                     });
     const auto cameras = sdk().enumerate_cameras();
+    CHECK(reports_one_handle);
     REQUIRE(cameras.size() == 2);
     CHECK(cameras[0].camera_id == "QHY268M-a1");
     CHECK(cameras[0].model == "QHY268M");
@@ -235,7 +245,6 @@ TEST_CASE("QHY C API wrapper - enumeration lists each scanned camera with its mo
     CHECK_FALSE(sdk().get_camera_model("QHY183C-b2", model));
     CHECK_FALSE(sdk().get_camera_model("QHY600M-c3", model));
     CHECK(model == "unchanged");
-    fq::reset();
 }
 
 TEST_CASE("QHY C API wrapper - an open is shared by count, and only the last close closes the camera",
@@ -319,6 +328,11 @@ TEST_CASE("QHY C API wrapper - an open waits out a cooler OFF and an exposure do
     }
     CHECK_FALSE(camera.open);
     CHECK(fq::qhy().count("OpenQHYCCD") == 1);
+    sdk().register_exposure_worker("QHY533M-1", nullptr);
+    {
+        Open open("QHY533M-1");
+        CHECK(camera.open);
+    }
     fq::reset();
 }
 
