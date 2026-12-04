@@ -633,8 +633,7 @@ TEST_CASE("Gemini protocol wrapper - each listed baud rate sets the line, any ot
 }
 
 // Falsified by: passing a different tty descriptor to any connect-time input/output flush.
-TEST_CASE("Gemini protocol wrapper - connect leaves input queued on another tty",
-          "[gemini][focuser][unit][fake]") {
+TEST_CASE("Gemini protocol wrapper - connect leaves input queued on another tty", "[gemini][focuser][unit][fake]") {
     const int fd = GENERATE(0, 42);
     alpacacore::test::PtyPair unrelated("Gemini unrelated tty");
     termios mode{};
@@ -858,9 +857,12 @@ TEST_CASE("Gemini protocol wrapper - connected queries honor the configured seri
     REQUIRE(wrapper.connect(config) == 311);
     // The serial wrapper uses a steady-clock reply deadline, so delay the wire response itself.
     fake.hold_reply_to(":00#", 2s);
+    const auto started = std::chrono::steady_clock::now();
     const auto [code, what] = error_of([&] { (void)wrapper.get_position(); });
     CHECK(code == alpacacore::AlpacaError::DriverException);
     CHECK(what == "Read timeout");
+    // The command gives the MCU 50 ms to settle before starting its full reply budget.
+    CHECK(std::chrono::steady_clock::now() - started >= 1040ms);
     CHECK(wrapper.link_alive());
 }
 
