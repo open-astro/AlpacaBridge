@@ -13,6 +13,8 @@ A survivor is keyed by its file (relative to the repository), its Mull
 mutator and the text of its source line with the indentation stripped, not
 by line number, so a line that only moved keeps its key. Several mutants
 with one key are counted, so a second survivor on an accepted line is new.
+New baselines disambiguate shared keys by source-line occurrence and edit
+range/replacement. Older entries keep their text-only matching behavior.
 
 The script prints the score, then:
   * NEW survivors (not in the baseline): exit 1. Write a test that kills
@@ -52,17 +54,26 @@ def relative(path, root):
 
 
 def mutants(doc, root):
-    """[(file, line_number, mutator, line_text, status)] for every mutant in an Elements report."""
+    """Return each reported mutant with its source line and disambiguator."""
     if "files" not in doc:
         raise ValueError("not a Mutation Testing Elements report (no 'files')")
     out = []
     for path, entry in doc["files"].items():
-        lines = entry.get("source", "").split("\n")
+        lines = [line.strip() for line in entry.get("source", "").split("\n")]
+        occurrences = []
+        counts = collections.Counter()
+        for line in lines:
+            counts[line] += 1
+            occurrences.append(counts[line])
         for m in entry.get("mutants", []):
-            number = m["location"]["start"]["line"]
-            text = lines[number - 1].strip() if 0 < number <= len(lines) else ""
-            # Mull's "id" is "<mutator>:<path>:<range>"; "mutatorName" is the mutator alone.
-            out.append((relative(path, root), number, m["mutatorName"], text, m["status"]))
+            start = m["location"]["start"]
+            end = m["location"].get("end", start)
+            number = start["line"]
+            text = lines[number - 1] if 0 < number <= len(lines) else ""
+            occurrence = occurrences[number - 1] if 0 < number <= len(lines) else 0
+            identity = (occurrence, start.get("column", 0), end["line"] - number,
+                        end.get("column", 0), m.get("replacement", ""))
+            out.append((relative(path, root), number, m["mutatorName"], text, m["status"], identity))
     return out
 
 
@@ -70,31 +81,49 @@ def key(file, mutator, text):
     return (file, mutator, text)
 
 
+def entry_key(entry):
+    base = key(entry["file"], entry["mutator"], entry["line"])
+    if "identity" in entry:
+        return (*base, tuple(entry["identity"]))
+    return base
+
+
 def compare(found, baseline):
     """(new, gone): survivors not in the baseline, and baseline entries that no longer survive."""
-    accepted = collections.Counter(key(e["file"], e["mutator"], e["line"]) for e in baseline)
-    seen = collections.Counter()
+    accepted = collections.Counter(map(entry_key, baseline))
     new = []
-    for file, number, mutator, text, status in sorted(found):
+    for file, number, mutator, text, status, identity in sorted(found):
         if status not in SURVIVED:
             continue
-        k = key(file, mutator, text)
-        seen[k] += 1
-        if seen[k] > accepted[k]:
+        legacy = key(file, mutator, text)
+        exact = (*legacy, identity)
+        if accepted[exact]:
+            accepted[exact] -= 1
+        elif accepted[legacy]:
+            accepted[legacy] -= 1
+        else:
             new.append((file, number, mutator, text))
-    left = accepted - seen
     gone = []
-    for e in baseline:
-        k = key(e["file"], e["mutator"], e["line"])
-        if left[k]:
-            left[k] -= 1
-            gone.append(e)
+    for entry in baseline:
+        k = entry_key(entry)
+        if accepted[k]:
+            accepted[k] -= 1
+            gone.append(entry)
     return new, gone
 
 
 def new_baseline(found):
-    return [{"file": f, "at": n, "mutator": m, "line": t, "classification": "", "reason": ""}
-            for f, n, m, t, s in sorted(found) if s in SURVIVED]
+    counts = collections.Counter(key(f, m, t) for f, _, m, t, _, _ in found)
+    entries = []
+    for file, number, mutator, text, status, identity in sorted(found):
+        if status not in SURVIVED:
+            continue
+        entry = {"file": file, "at": number, "mutator": mutator, "line": text,
+                 "classification": "", "reason": ""}
+        if counts[key(file, mutator, text)] > 1:
+            entry["identity"] = list(identity)
+        entries.append(entry)
+    return entries
 
 
 def run(doc, baseline, baseline_label, root=ROOT, out=sys.stdout, scope=None):
@@ -191,6 +220,21 @@ def self_test():
     check("a second survivor with an accepted key is new", go(two, [entry("cxx_assign_const", "x = 1;")])[0] == 1)
     check("two entries accept two survivors with one key",
           go(two, [entry("cxx_assign_const", "x = 1;"), entry("cxx_assign_const", "x = 1;")])[0] == 0)
+
+    first_alive = report(("cxx_assign_const", 2, "Survived"), ("cxx_assign_const", 4, "Killed"))
+    second_alive = report(("cxx_assign_const", 2, "Killed"), ("cxx_assign_const", 4, "Survived"))
+    precise = [dict(e, classification="equivalent", reason="fixture")
+               for e in new_baseline(mutants(first_alive, root))]
+    check("an exact baseline accepts its own survivor", go(first_alive, precise)[0] == 0)
+    check("a different occurrence cannot hide behind an accepted survivor",
+          go(second_alive, precise)[0] == 1)
+    same_line = report(("cxx_assign_const", 2, "Survived"), ("cxx_assign_const", 2, "Killed"))
+    edits = same_line["files"]["/repo/A/d.cpp"]["mutants"]
+    edits[0]["replacement"], edits[1]["replacement"] = "= 0", "= 42"
+    precise = [dict(e, classification="equivalent", reason="fixture")
+               for e in new_baseline(mutants(same_line, root))]
+    edits[0]["status"], edits[1]["status"] = "Killed", "Survived"
+    check("a different replacement at the same source location is new", go(same_line, precise)[0] == 1)
 
     rc, text = go(report(("cxx_remove_void_call", 3, "Killed")), base)
     check("a killed baseline entry is reported and does not fail",
