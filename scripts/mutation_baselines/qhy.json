@@ -118,5 +118,65 @@
     "line": "uint32_t num = 0;",
     "classification": "equivalent",
     "reason": "On SDK error the function returns the constant 1. On success the SDK writes num before the fallback expression reads it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 45,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_if_refused(qhy_camera_refusal(config));",
+    "identity": [
+      1,
+      9,
+      0,
+      53,
+      "(void)(qhy_camera_refusal(config))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay evaluated qhy_camera_refusal but omitted throw_if_refused. The existing builtin catalog test failed because creating a camera without an ID or index returned instead of throwing InvalidValue."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 50,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(camera));",
+    "identity": [
+      1,
+      5,
+      0,
+      35,
+      "((void)(catalog), (void)(std::move(camera)))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay omitted registration of the camera factory. The existing builtin catalog test failed because the QHY camera factory was unavailable."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 81,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(wheel));",
+    "identity": [
+      1,
+      5,
+      0,
+      34,
+      "((void)(catalog), (void)(std::move(wheel)))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay omitted registration of the filter wheel factory. The existing builtin catalog test failed when checking the integrated wheel registration."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 101,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(focuser));",
+    "identity": [
+      1,
+      5,
+      0,
+      36,
+      "((void)(catalog), (void)(std::move(focuser)))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay omitted registration of the focuser factory. The existing builtin catalog test failed because the QHY focuser factory was unavailable."
   }
 ]
