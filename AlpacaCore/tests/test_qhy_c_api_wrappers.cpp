@@ -213,6 +213,24 @@ TEST_CASE("QHY C API wrapper - a failed InitQHYCCDResource refuses every camera 
     fq::reset();
 }
 
+TEST_CASE("QHY C API wrapper - process exit closes cameras before releasing the SDK", "[qhy][qhy-c-api]") {
+    if (!in_fresh_process()) {
+        REQUIRE(run_alone(Catch::getResultCapture().getCurrentTestName()) == 0);
+        return;
+    }
+    fq::reset();
+    auto& camera = add_camera("QHY600M-exit", "QHY600M");
+    // Register before first use of the singleton so the check runs after its destructor.
+    REQUIRE(std::atexit([] {
+                if (fq::resource().up || fq::resource().released_with_open_camera ||
+                    fq::qhy().count("CloseQHYCCD") != 1) {
+                    std::_Exit(EXIT_FAILURE);
+                }
+            }) == 0);
+    sdk().open_camera(camera.id);
+    CHECK(camera.open);
+}
+
 // ---- Enumeration and lifecycle ---------------------------------------------------------------------------------
 
 TEST_CASE("QHY C API wrapper - enumeration lists each scanned camera with its model, and a model lookup by id",
