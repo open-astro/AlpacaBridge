@@ -199,6 +199,12 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - Silent link reads Unknown and 
     using alpacacore::CoverState;
     alpacacore::test::FakeTaskClock clock;  // outlives the driver
     alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(300));
+    std::atomic<int> restorations{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.starts_with("WandererCover: serial link restored"))
+                                               ++restorations;
+                                       });
     auto driver =
         alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
     driver->set_connected(true);
@@ -237,13 +243,21 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - Silent link reads Unknown and 
     CHECK_FALSE(cover.received("1001"));
     CHECK(cover.commands().size() == sent_before);
 
+    CHECK(restorations.load() == 0);
     cover.set_muted(false);
     CHECK(wait_until_cover([&] { return driver->get_cover_state() == CoverState::Closed; },
                            std::chrono::milliseconds(3000)));
     CHECK(driver->get_calibrator_state() == CalibratorState::Ready);
     CHECK(driver->get_brightness() == 100);
     CHECK(driver->get_link_fault().empty());
+    CHECK(restorations.load() == 1);
+
+    cover.set_muted(true);
+    REQUIRE(drain_after_mute(cover, clock));
+    REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    REQUIRE_FALSE(driver->get_link_fault().empty());
     CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(driver->get_link_fault().empty());
 }
 
 // #508 item 1: a saved serial entry with an empty portPath is registered so it stays listed; its
