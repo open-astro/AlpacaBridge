@@ -702,7 +702,9 @@ TEST_CASE("WandererRotator - a handshake from another product is refused (#2204)
         return chunk.find("1500001") != std::string::npos ? "OtherDeviceA20250101A0A0A0A" : "";
     });
     auto driver = alpacacore::vendor::wandererastro::create_wandererastro_rotator(0, tty.slave_path());
-    CHECK_THROWS_AS(driver->set_connected(true), alpacacore::AlpacaException);
+    CHECK(alpacacore::test::alpaca_error_message([&] { driver->set_connected(true); },
+                                                 alpacacore::AlpacaError::NotConnected) ==
+          "No WandererRotator detected on " + tty.slave_path() + " (device reported 'OtherDevice')");
     CHECK_FALSE(driver->get_connected());
 }
 
@@ -1267,6 +1269,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a second connect is refused 
                          alpacacore::AlpacaError::InvalidOperation);
     CHECK(wrapper.is_connected());
     wrapper.disconnect();
+    CHECK_FALSE(wrapper.get_firmware_date().has_value());
     odd.store(true);
     wrapper.connect(rotator_config(tty.slave_path()));
     CHECK(wrapper.get_firmware_date() == "20251399");
@@ -1310,6 +1313,21 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - handshake retains boundary a
     CHECK(state.backlash == 1.5);
     CHECK(state.reverse);
     CHECK(resets == 0);
+}
+
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - retries an empty model before accepting boundary firmware",
+          "[wandererastro][rotator][serial][unit]") {
+    std::string model = "WandererRotatorMini";
+    model.resize(64, 'x');
+    std::atomic<int> handshakes{0};
+    alpacacore::test::PtyResponder tty([&](const std::string& chunk) -> std::string {
+        if (chunk.find("1500001") == std::string::npos) return "";
+        return ++handshakes == 1 ? "A20250101A0A0A0A" : model + "A20240226A0A0A0A";
+    });
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    CHECK(wrapper.connect(rotator_config(tty.slave_path())) == model);
+    CHECK(wrapper.get_firmware_date() == "2024-02-26");
+    CHECK(handshakes == 2);
 }
 
 TEST_CASE("WandererAstro Rotator Protocol Wrapper - reverse and backlash boundaries update the wire and snapshot",
