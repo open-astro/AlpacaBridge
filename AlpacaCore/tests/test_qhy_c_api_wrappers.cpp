@@ -602,6 +602,8 @@ TEST_CASE("QHY C API wrapper - a wheel order is one ASCII digit and its status r
     CHECK(sdk().get_cfw_position("QHYminiCam8M-1") == 0);
     camera.cfw_status = "N";  // still turning
     CHECK(sdk().get_cfw_position("QHYminiCam8M-1") == -1);
+    camera.cfw_status = "9";
+    CHECK(sdk().get_cfw_position("QHYminiCam8M-1") == 9);
     camera.cfw_status = ":";  // the character after '9'
     CHECK(sdk().get_cfw_position("QHYminiCam8M-1") == -1);
     camera.cfw_status = "5";
