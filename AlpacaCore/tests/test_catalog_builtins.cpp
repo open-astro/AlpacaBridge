@@ -3817,6 +3817,25 @@ TEST_CASE("Builtin catalog - WandererAstro auto factories keep the selected inde
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+TEST_CASE("Builtin catalog - WandererAstro publishes each device USB scan identity", "[catalog][wandererastro][unit]") {
+    namespace wanderer = alpacacore::vendor::wandererastro;
+    const auto catalog = builtin_catalog();
+    const auto& identities = catalog.usb_serial_identities();
+    const auto check_tokens = [&](const DeviceKey& key, const std::vector<std::string>& expected) {
+        CAPTURE(static_cast<int>(key.type));
+        const auto entry = std::find_if(identities.begin(), identities.end(),
+                                        [&](const UsbSerialIdentity& row) { return row.key == key; });
+        REQUIRE(entry != identities.end());
+        CHECK(entry->tokens == expected);
+    };
+    check_tokens(kWandererCoverKey, wanderer::wanderer_cover_usb_tokens());
+    check_tokens(kWandererWheelKey, wanderer::wanderer_filterwheel_usb_tokens());
+    check_tokens(kWandererRotatorKey, wanderer::wanderer_rotator_usb_tokens());
+    check_tokens(kWandererBoxKey, wanderer::wandererbox_usb_tokens());
+}
+#endif
+
 TEST_CASE("Builtin catalog - WandererAstro normalize refuses a missing port, a negative index or a bad switchType",
           "[catalog][wandererastro][unit]") {
     DeviceCatalog catalog;
@@ -3839,6 +3858,9 @@ TEST_CASE("Builtin catalog - WandererAstro normalize refuses a missing port, a n
         const auto no_port_saved = catalog.normalize(key, no_port, Source::Persisted);
         CHECK_FALSE(no_port_saved.rejection.has_value());
         REQUIRE(no_port_saved.warnings.size() == 1);
+
+        no_port.set("portPath", std::string{"/dev/ttyUSB-wanderer"});
+        CHECK_FALSE(catalog.normalize(key, no_port, Source::Api).rejection.has_value());
 
         DeviceConfig negative;
         negative.set(index_key, std::int64_t{-1});
