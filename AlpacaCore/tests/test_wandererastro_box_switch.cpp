@@ -488,13 +488,21 @@ TEST_CASE("WandererAstro Box Switch Driver - Connected capability and range memb
 // #2204: Falsified by: wandererastro_box_protocol_wrapper.cpp await_frame() matching only kBoxProV3ModelToken.
 TEST_CASE("WandererAstro Box Switch Driver - another Pro version connects under a generic name (#2204)",
           "[wandererastro][switch][unit][fake]") {
-    alpacacore::test::FakeSerialStreamer box(
-        "ZXWBProV4A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n",
-        std::chrono::milliseconds(50));
+    const bool unlisted = GENERATE(false, true);
+    CAPTURE(unlisted);
+    std::string frame = kBoxFrame;
+    if (unlisted) frame.replace(0, std::string_view("ZXWBProV3").size(), "ZXWBProV4");
+    alpacacore::test::FakeSerialStreamer box(frame, std::chrono::milliseconds(50));
+    std::atomic<unsigned> unlisted_warnings{0};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.starts_with("Box reports an unlisted model ")) unlisted_warnings.fetch_add(1);
+        });
     auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path());
     driver->set_connected(true);
     CHECK(driver->get_connected());
-    CHECK(driver->get_name() == "WandererAstro Switch");
+    CHECK(driver->get_name() == (unlisted ? "WandererAstro Switch" : "WandererAstro WandererBox Pro V3"));
+    CHECK(unlisted_warnings.load() == (unlisted ? 1u : 0u));
     driver->set_connected(false);
 }
 
