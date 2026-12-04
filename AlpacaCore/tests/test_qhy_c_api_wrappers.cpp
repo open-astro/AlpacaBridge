@@ -242,13 +242,12 @@ TEST_CASE("QHY C API wrapper - enumeration lists each scanned camera with its mo
     add_camera("QHY600M-c3", "QHY600M").listed = false;  // pulled: the scan no longer sees it
     const Open open("QHY268M-a1");
     bool reports_one_handle = false;
-    CaseLogSink sink(alpacacore::logging::LogLevel::Debug,
-                     [&](alpacacore::logging::LogLevel level, std::string_view message) {
-                         if (level == alpacacore::logging::LogLevel::Debug &&
-                             message.ends_with(" ms; logical handle entries=1")) {
-                             reports_one_handle = true;
-                         }
-                     });
+    CaseLogSink sink(
+        alpacacore::logging::LogLevel::Debug, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Debug && message.ends_with(" ms; logical handle entries=1")) {
+                reports_one_handle = true;
+            }
+        });
     const auto cameras = sdk().enumerate_cameras();
     CHECK(reports_one_handle);
     REQUIRE(cameras.size() == 2);
