@@ -713,12 +713,8 @@ private:
             regulation_view_[static_cast<std::size_t>(heater)] = view_of(regulation);
             return;
         }
-        const auto restored = restore_write(heater);
-        if (!restored) {
-            regulation.regulate = false;
-            publish_regulation_locked(heater);
-            return;
-        }
+        // Regulate on always has a restore: turning on sets it, and only a connect (reset_regulation) clears both.
+        const auto restored = restore_write(heater).value();
         auto session = protocol_.session_generation();
         try {
             fall_back_locked(heater, session);
@@ -726,7 +722,7 @@ private:
             rethrow_as_dew_heater(e);
         }
         regulation.regulate = false;
-        publish_then_view(restored->first, restored->second, session, heater);
+        publish_then_view(restored.first, restored.second, session, heater);
     }
 
     // Dew Margin is the regulator's target alone: stored, nothing sent.
