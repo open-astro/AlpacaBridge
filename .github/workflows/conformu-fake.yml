@@ -250,7 +250,7 @@ jobs:
                          "ifr": "iOptron", "celestron": "Celestron", "synscan": "SynScan", "qhy": "QHY",
                          "playerone": "Player One", "svbony": "SVBONY",
                          "iguider": "iOptron", "gphoto": "GPhoto", "gemini": "Gemini", "touptek": "ToupTek",
-                         "altair": "Altair", "remotealpaca": "Remote Alpaca",
+                         "altair": "Altair", "remotealpaca": "Remote Alpaca", "deepskydad": "DeepSkyDad",
                          "wandererastro": "WandererAstro", "weewx": "WeeWX", "bisque": "Bisque"}
           # Test files that serve one vendor's rows only, beside its fake_<vendor>_*.h headers, or a few vendors' (a
           # tuple). A fake_*.h that is not named for a vendor counts as the vendor of the run row that names it:

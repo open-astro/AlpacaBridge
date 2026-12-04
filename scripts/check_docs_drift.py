@@ -2094,6 +2094,7 @@ SUPPORTED_HEADING_TO_README_BRAND = {
     "Altair": "Altair",
     "Astroasis": "Astroasis",
     "Celestron": "Celestron",
+    "Deep Sky Dad": "Deep Sky Dad",
     "Gemini": "Gemini",
     "GPhoto": "Canon and Nikon DSLRs",  # no library name in user-facing text since 4.1.0 (issue #691)
     "iOptron": "iOptron",
