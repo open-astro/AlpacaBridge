@@ -857,8 +857,8 @@ int main() {
     }
 
     {
-        // case: a Secret field is kept in config/secrets.json (0600) and never returned (issue #3195, decision 0004
-        // rule 5): no management or config response, no log line and registered_devices.json holds it; an edit that
+        // case: a Secret field is kept in config/secrets.json (0600) and never returned
+        // Issue #3195, decision 0004 rule 5: no management or config response, no log line and registered_devices.json holds it; an edit that
         // sends it empty keeps it, a new value replaces it, a device moved to another number has none there, a restart
         // reads it back, a removal deletes it at once, and an edit that never adds the device again leaves it to the
         // next start.

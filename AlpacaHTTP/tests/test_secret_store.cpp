@@ -102,7 +102,7 @@ int main() {
         EXPECT(!fs::exists(store.file()));
     }
     {
-        // case: put writes the file 0600 under any umask, and a new store reads the key back by ID and type
+        // case: put writes the file 0600 under any umask, and a new store reads it back by ID, type and number
         // Falsified by: secret_store.cpp save_locked() calling write_file_atomic() without kSecretsMode (0644).
         TempDir dir;
         const mode_t saved = ::umask(0);
@@ -136,8 +136,7 @@ int main() {
         EXPECT(store.get(kOtherUid, "observingconditions", 1).value("apiKey", "") == "other");
     }
     {
-        // case: put keeps the device's other keys, moves the record to a new device number, and writes nothing when
-        // unchanged
+        // case: put keeps the other keys, moves the record to a new number, and writes nothing when unchanged
         // Falsified by: put() replacing the record's secrets object (the other key is gone).
         TempDir dir;
         SecretStore store(dir.path);
