@@ -687,6 +687,9 @@ TEST_CASE("WandererRotator - another rotator version refuses every move (#2204)"
         }
     }
     driver->set_connected(false);
+    require_alpaca_error([&] { driver->move(10.0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->move_absolute(10.0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->move_mechanical(10.0); }, AlpacaError::NotConnected);
 }
 
 // #2204: Falsified by: wandererastro_rotator_protocol_wrapper.cpp connect() dropping the family prefix check.
@@ -1282,6 +1285,78 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - backlash, zero and a sub-ste
     CHECK(rotator.count("1600015") == 1);
     CHECK(rotator.moves() == 0);
     wrapper.disconnect();
+}
+
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - handshake retains boundary angles and configuration",
+          "[wandererastro][rotator][serial][unit]") {
+    const std::string angle = GENERATE("-400000", "-400.00");
+    std::atomic<int> resets{0};
+    alpacacore::test::PtyResponder tty([&](const std::string& chunk) -> std::string {
+        if (chunk.find("1500002") != std::string::npos) ++resets;
+        return chunk.find("1500001") != std::string::npos ? "WandererRotatorMiniA20251231A" + angle + "A1.5A1A" : "";
+    });
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    CHECK(wrapper.connect(rotator_config(tty.slave_path())) == "WandererRotatorMini");
+    CHECK(wrapper.get_firmware_date() == "2025-12-31");
+    const auto state = wrapper.get_state();
+    CHECK(state.mechanical_angle == 400.0);
+    CHECK(state.backlash == 1.5);
+    CHECK(state.reverse);
+    CHECK(resets == 0);
+}
+
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - reverse and backlash boundaries update the wire and snapshot",
+          "[wandererastro][rotator][serial][unit]") {
+    alpacacore::test::FakeWandererRotator rotator;
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    for (const double degrees : {0.0, 3.0}) {
+        require_alpaca_error([&] { wrapper.set_backlash(degrees); }, alpacacore::AlpacaError::NotConnected);
+    }
+
+    wrapper.connect(rotator_config(rotator.slave_path()));
+    wrapper.set_reverse(true);
+    CHECK(wrapper.get_state().reverse);
+    REQUIRE(wait_until([&] { return rotator.count("1700001") == 1; }, std::chrono::seconds(5)));
+    wrapper.set_reverse(false);
+    CHECK_FALSE(wrapper.get_state().reverse);
+    REQUIRE(wait_until([&] { return rotator.count("1700000") == 1; }, std::chrono::seconds(5)));
+    wrapper.set_backlash(3.0);
+    CHECK(wrapper.get_state().backlash == 3.0);
+    REQUIRE(wait_until([&] { return rotator.count("1600030") == 1; }, std::chrono::seconds(5)));
+    wrapper.set_backlash(0.0);
+    CHECK(wrapper.get_state().backlash == 0.0);
+    REQUIRE(wait_until([&] { return rotator.count("1600000") == 1; }, std::chrono::seconds(5)));
+}
+
+TEST_CASE("WandererAstro Rotator Driver - commanded target and sync offset retain their own coordinates",
+          "[wandererastro][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    alpacacore::test::FakeWandererRotator rotator;
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    CHECK(driver->get_target_position() == 0.0);
+    driver->set_target_position(90.0);
+    CHECK(driver->get_target_position() == 90.0);
+
+    driver->move_mechanical(10.0);
+    REQUIRE(wait_until([&] { return !driver->get_is_moving(); }, std::chrono::seconds(5)));
+    REQUIRE(driver->get_mechanical_position() == 10.0);
+    driver->sync(30.0);
+    CHECK(driver->get_position() == 30.0);
+    CHECK(driver->get_target_position() == 30.0);
+    CHECK(driver->get_mechanical_position() == 10.0);
+
+    driver->move_absolute(90.0);
+    CHECK(driver->get_target_position() == 90.0);
+    REQUIRE(wait_until([&] { return !driver->get_is_moving(); }, std::chrono::seconds(5)));
+    driver->move(10.0);
+    CHECK(driver->get_target_position() == 100.0);
+    REQUIRE(wait_until([&] { return !driver->get_is_moving(); }, std::chrono::seconds(5)));
+    driver->move_mechanical(100.0);
+    CHECK(driver->get_target_position() == 120.0);
+    REQUIRE(wait_until([&] { return !driver->get_is_moving(); }, std::chrono::seconds(5)));
+    CHECK(driver->get_position() == 120.0);
+    CHECK(driver->get_mechanical_position() == 100.0);
 }
 
 // Falsified by: wandererastro_rotator_protocol_wrapper.cpp monitor_move breaking out on a non-numeric token instead of
