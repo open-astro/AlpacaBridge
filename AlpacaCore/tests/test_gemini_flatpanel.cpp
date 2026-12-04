@@ -2113,13 +2113,22 @@ TEST_CASE("Gemini Flat Panel Slots - disconnect drops a drain queued behind an a
     });
     FakeGeminiFlatPanel panel;
     auto driver = connect_slot_pro(panel);
-    panel.set_reply_delay(">O#", milliseconds(300));
+    panel.set_reply_delay(">B5#", milliseconds(300));
     panel.set_reply_delay(">B10#", milliseconds(300));
-    driver->open_cover();
-    driver->calibrator_on(10);
-    REQUIRE(first_worker.wait_entered());
-    REQUIRE(
-        slot_wait_until([&] { return driver->get_cover_state() == alpacacore::CoverState::Open; }, milliseconds(1000)));
+    {
+        alpacacore::test::ConnectHoldGate inline_gate;
+        std::atomic<int> inline_code{kNotConnected};
+        std::jthread inline_call(
+            [&] { inline_code.store(alpacacore::test::worker_code_of([&] { driver->calibrator_on(5); })); });
+        REQUIRE(inline_gate.wait_entered(milliseconds(1500)));
+        // Queue the first worker behind the held inline light command. Once
+        // queued, its own latch keeps it from taking the wire until B5 finishes.
+        driver->calibrator_on(10);
+        REQUIRE(first_worker.wait_entered());
+        inline_gate.release();
+        inline_call.join();
+        REQUIRE(inline_code.load() == 0);
+    }
     alpacacore::test::ConnectHoldGate gate;
     first_worker.release();
     REQUIRE(gate.wait_entered(milliseconds(1500)));
