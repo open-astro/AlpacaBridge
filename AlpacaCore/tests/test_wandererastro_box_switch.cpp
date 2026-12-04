@@ -1003,6 +1003,21 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - silence invalidates the cached f
     wrapper.disconnect();
 }
 
+// Falsified by: await_frame accepting status fields before it has seen a model token.
+TEST_CASE("WandererAstro Box Protocol Wrapper - headerless status never establishes a connection",
+          "[wandererastro][switch][unit][fake]") {
+    const std::string frame = kBoxFrame;
+    const auto separator = frame.find('A');
+    REQUIRE(separator != std::string::npos);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(frame.substr(separator + 1), std::chrono::milliseconds(20));
+    wanderer::WandererBoxProtocolWrapper wrapper(clock);
+    require_alpaca_error([&] { wrapper.connect(box_config(box.slave_path(), 1)); },
+                         alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK_FALSE(wrapper.get_state().valid);
+}
+
 // Falsified by: wandererastro_box_protocol_wrapper.cpp connect() not warning about firmware below
 // kBoxCalibratedPowerMinFirmware.
 TEST_CASE("WandererAstro Box Protocol Wrapper - firmware before calibrated power readings connects with a warning",
@@ -1059,6 +1074,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - formats firmware date boundaries
         {"20251215", "2025-12-15"},
         {"20250401", "2025-04-01"},
         {"20250731", "2025-07-31"},
+        {"20251231", "2025-12-31"},
     };
     for (const auto& [firmware, formatted] : dates) {
         CAPTURE(firmware);
