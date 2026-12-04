@@ -1204,6 +1204,49 @@ TEST_CASE("Gemini Flat Panel Driver - explicit factories keep the port baud and 
     CHECK_FALSE(alpacacore::util::DeviceLocationStore::load(key).has_value());
 }
 
+TEST_CASE("Gemini flat panel wrapper - a cover exchange restores the ordinary reply timeout",
+          "[gemini][flatpanel][unit][fake]") {
+    using gemini::FlatPanelModel;
+    const int outcome = GENERATE(0, 1, 2);
+    CAPTURE(outcome);
+    ShortCoverTimeout short_timeout;
+    alpacacore::test::FakeGeminiFlatPanel fake(alpacacore::test::GeminiPanelFirmware::Pro);
+    gemini::GeminiFlatPanelProtocolWrapper wrapper;
+    auto config = panel_config(fake.slave_path(), FlatPanelModel::Pro);
+    config.serial_timeout_s = 1;
+    REQUIRE(wrapper.connect(config) == "107");
+    if (outcome == 0) {
+        REQUIRE_NOTHROW(wrapper.open_cover());
+    } else if (outcome == 1) {
+        fake.set_silent(">O#");
+        REQUIRE_THROWS_AS(wrapper.open_cover(), gemini::FlatPanelReplyTimeout);
+    } else {
+        fake.set_reply_override(">O#", kOverflowReply);
+        const auto [code, message] = error_of([&] { wrapper.open_cover(); });
+        REQUIRE(code == alpacacore::AlpacaError::DriverException);
+        REQUIRE(message == "Response too long");
+    }
+
+    // Real wire delays straddle the configured deadline and the shorter cover seam.
+    fake.set_reply_override(">J#", "*J77#");
+    fake.set_reply_delay(">J#", milliseconds(250));
+    CHECK(wrapper.get_brightness() == 77);
+    fake.set_reply_delay(">J#", milliseconds(1300));
+    CHECK_THROWS_AS(wrapper.get_brightness(), gemini::FlatPanelReplyTimeout);
+}
+
+TEST_CASE("Gemini flat panel wrapper - the reply cap includes the terminator", "[gemini][flatpanel][unit][fake]") {
+    alpacacore::test::FakeGeminiFlatPanel fake(alpacacore::test::GeminiPanelFirmware::Lite);
+    gemini::GeminiFlatPanelProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(panel_config(fake.slave_path(), gemini::FlatPanelModel::Lite)) == "206");
+    fake.set_reply_override(">J#", "*J" + std::string(28, 'x') + "5#");
+    CHECK(wrapper.get_brightness() == 5);
+    fake.set_reply_override(">J#", "*J" + std::string(29, 'x') + "5#");
+    const auto [code, message] = error_of([&] { (void)wrapper.get_brightness(); });
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(message == "Response too long");
+}
+
 TEST_CASE("Gemini flat panel wrapper - a firmware query that fails still connects, with no firmware",
           "[gemini][flatpanel][unit][fake]") {
     alpacacore::test::FakeGeminiFlatPanel fake(alpacacore::test::GeminiPanelFirmware::Lite);
@@ -1318,6 +1361,25 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
     CHECK(other.count(">H#") == 0);
     CHECK(not_candidate.count(">H#") == 0);
     holder.disconnect();
+}
+
+TEST_CASE("Gemini flat panel scan - includes raw port zero and excludes port ten",
+          "[gemini][flatpanel][unit][fake][scan]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    alpacacore::test::FakeGeminiFlatPanel first;
+    alpacacore::test::FakeGeminiFlatPanel outside_range;
+    const auto path = tree.add_linked_port("ttyUSB0", first.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB10", outside_range.slave_path(), "1a86", "", "USB Serial");
+    gemini::GeminiFlatPanelScanHooks hooks;
+    hooks.roots = tree.roots();
+    gemini::set_gemini_flatpanel_scan_hooks_for_testing(std::move(hooks));
+    PanelScanReset reset;
+
+    const auto ports = gemini::enumerate_gemini_flatpanel_ports();
+    REQUIRE(ports.size() == 1);
+    CHECK(ports.front().port_path == path);
+    CHECK(first.count(">H#") == 1);
+    CHECK(outside_range.count(">H#") == 0);
 }
 
 TEST_CASE("Gemini Flat Panel Driver - auto-detect refuses an empty scan and an index past it",
