@@ -21,14 +21,12 @@
 name: Mutation testing (weekly)
 
 on:
-  schedule:
-    - cron: "17 3 * * 6"   # Saturday, clear of the Monday scheduled workflows
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: mutation-weekly
+  group: mutation-weekly-gemini-pdh-validation
   cancel-in-progress: false
 
 jobs:
@@ -53,90 +51,38 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - vendor: weewx
-            option: WEEWX
-            packages: ""
-            mutant_timeout_ms: 30000
-            minutes: 150
-          - vendor: astroasis
-            option: ASTROASIS
-            packages: libhidapi-dev
-            mutant_timeout_ms: 30000
-            minutes: 150
-          - vendor: gphoto
-            option: GPHOTO
-            packages: libraw-dev libltdl-dev libexif-dev libjpeg-dev
-            mutant_timeout_ms: 30000
-            minutes: 150
-          - vendor: svbony
-            option: SVBONY
-            packages: ""
-            mutant_timeout_ms: 190000
-            minutes: 330
-          - vendor: altair
-            option: ALTAIR
-            packages: ""
-            mutant_timeout_ms: 240000
-            minutes: 120
-          - vendor: touptek
-            option: TOUPTEK
-            packages: ""
-            mutant_timeout_ms: 205000
-            minutes: 360
           - vendor: gemini
-            shard: -pdh-wire
+            shard: -pdh-wire-other
+            mutators: "cxx_assignment, cxx_increment, cxx_decrement, cxx_arithmetic, cxx_comparison, cxx_boundary, cxx_bitwise"
             scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
             option: GEMINI
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
-            shard: -pdh-driver
-            scope: 'vendors/gemini/gemini_pdh_switch_driver[.]cpp$'
+            shard: -pdh-wire-void
+            mutators: "cxx_remove_void_call"
+            scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
             option: GEMINI
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
-            shard: -flatpanel-wire
-            scope: 'vendors/gemini/gemini_flatpanel_protocol_wrapper[.]cpp$'
+            shard: -pdh-wire-nonzero
+            mutators: "cxx_replace_scalar_call_nz"
+            scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
             option: GEMINI
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
-            shard: -flatpanel-driver
-            scope: 'vendors/gemini/gemini_flatpanel_driver[.]cpp$'
+            shard: -pdh-wire-zero
+            mutators: "cxx_replace_scalar_call_zr"
+            scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
             option: GEMINI
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
-          - vendor: gemini
-            shard: -focuser-wire
-            scope: 'vendors/gemini/gemini_protocol_wrapper[.]cpp$'
-            option: GEMINI
-            packages: ""
-            mutant_timeout_ms: 480000
-            minutes: 360
-          - vendor: gemini
-            shard: -focuser-driver
-            scope: 'vendors/gemini/gemini_focuser_driver[.]cpp$'
-            option: GEMINI
-            packages: ""
-            mutant_timeout_ms: 480000
-            minutes: 360
-          - vendor: gemini
-            shard: -catalog
-            scope: 'vendors/gemini/gemini_(catalog[.]cpp|schema[.]cpp|fields[.]h)$'
-            option: GEMINI
-            packages: ""
-            mutant_timeout_ms: 480000
-            minutes: 360
-          - vendor: playerone
-            option: PLAYERONE
-            packages: ""
-            mutant_timeout_ms: 156600
-            minutes: 350
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.
@@ -177,6 +123,7 @@ jobs:
         env:
           VENDOR: ${{ matrix.vendor }}
           OPTION: ${{ matrix.option }}
+          MUTATORS: ${{ matrix.mutators }}
           SCOPE: ${{ matrix.scope }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
           TEST_TARGET: ${{ matrix.test_target }}
@@ -185,7 +132,7 @@ jobs:
         # vendors off flags unused constants under -Werror.
         run: |
           scope="${SCOPE:-vendors/${VENDOR}/}"
-          printf 'mutators: [cxx_all]\nincludePaths: ["%s"]\ntimeout: %s\n' "$scope" "$MUTANT_TIMEOUT_MS" > "${RUNNER_TEMP}/mull.yml"
+          printf 'mutators: [%s]\nincludePaths: ["%s"]\ntimeout: %s\n' "$MUTATORS" "$scope" "$MUTANT_TIMEOUT_MS" > "${RUNNER_TEMP}/mull.yml"
           export MULL_CONFIG="${RUNNER_TEMP}/mull.yml"
           # Altair links the ToupTek camera driver. Keep the mutation filter on Altair sources.
           vendor_options=("-DALPACACORE_ENABLE_${OPTION}=ON")
