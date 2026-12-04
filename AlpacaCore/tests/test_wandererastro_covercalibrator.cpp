@@ -851,10 +851,10 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - guards, a second connect and t
 // Falsified by: wandererastro_protocol_wrapper.cpp parse_status_line requiring more than the five mandatory fields.
 TEST_CASE("WandererAstro Cover Protocol Wrapper - accepts optional status fields one at a time",
           "[wandererastro][covercalibrator][unit][fake]") {
-    const auto optional_fields = GENERATE(0, 1, 2, 3, 4);
-    const std::array<std::string_view, 4> fields{"12.5", "55", "100", "1"};
+    const auto optional_fields = GENERATE(0, 1, 2, 3, 4, 5);
+    const std::array<std::string_view, 4> fields{"12.5", "55", "100", optional_fields == 5 ? "0" : "1"};
     std::string line = "WandererCoverV4ProA20240331A10.0A270.0A20.0";
-    for (int i = 0; i < optional_fields; ++i) {
+    for (int i = 0; i < std::min(optional_fields, 4); ++i) {
         line += 'A';
         line += fields[i];
     }
@@ -871,7 +871,7 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - accepts optional status fields
         CHECK(status.voltage == (optional_fields >= 1 ? 12.5 : 0.0));
         CHECK(status.brightness == (optional_fields >= 2 ? 55 : 0));
         CHECK(status.dew_heater == (optional_fields >= 3 ? 100 : 0));
-        CHECK(status.asiair_control == (optional_fields >= 4));
+        CHECK(status.asiair_control == (optional_fields == 4));
         CHECK(wrapper.get_firmware_date() == "2024-03-31");
     }
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(cover.slave_path()));
