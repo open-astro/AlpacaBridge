@@ -884,9 +884,21 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
             pulled.unplug();
         }
     });
+    const auto found_before = alpacacore::test::fds_open_on(found_by_id.slave_path());
+    std::atomic<bool> old_firmware_queued{false};
+    std::jthread send_old_firmware([&] {
+        if (alpacacore::test::wait_until(
+                [&] { return alpacacore::test::fds_open_on(found_by_id.slave_path()).size() > found_before.size(); },
+                std::chrono::seconds(5))) {
+            found_by_id.push_unsolicited("F77#");
+            old_firmware_queued.store(true);
+        }
+    });
     const auto ports = gemini::enumerate_gemini_ports();
+    send_old_firmware.join();
     pull.join();
 
+    REQUIRE(old_firmware_queued.load());
     REQUIRE(ports.size() == 4);
     CHECK(ports[0].port_path == found_by_id.slave_path());
     CHECK(ports[0].device_id == "usb-1a86_USB_Serial_A-if00-port0");
@@ -959,20 +971,31 @@ TEST_CASE("Gemini Focuser Driver - destroying a connected focuser whose disconne
 
 TEST_CASE("Gemini Focuser Driver - a Disconnect recorded before the connect task runs keeps the focuser down",
           "[gemini][focuser][unit][fake]") {
+    const bool initially_connected = GENERATE(false, true);
     alpacacore::test::FakeGeminiFocuser fake;
-    auto driver = gemini::create_gemini_focuser(0, fake.slave_path());
-    // Hold the connect task at its entry log line, before it reaches set_connected(true), so the synchronous
-    // disconnect below runs while the task is in flight and finds the focuser down (no thread-start race).
     alpacacore::test::Latch held;
+    auto driver = gemini::create_gemini_focuser(0, fake.slave_path());
+    if (initially_connected) {
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+    }
+    const int handshakes = fake.count(":03#");
+    // Hold the new task at its entry, so the synchronous disconnect runs while it is in flight. It must tear
+    // down an already connected device immediately, or record the disconnect without opening an idle one.
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
                                            if (message == "run_connection_task: entry connect=true") held.block();
                                        });
     driver->connect();
-    REQUIRE(held.wait_entered());
-    driver->set_connected(false);  // recorded for the task in flight, nothing to tear down
+    const bool entered = held.wait_entered();
+    driver->set_connected(false);
+    const bool still_connected = driver->get_connected();
+    const bool port_held = alpacacore::util::is_serial_port_in_use(fake.slave_path());
     held.release();
+    REQUIRE(entered);
+    CHECK_FALSE(still_connected);
+    CHECK_FALSE(port_held);
     CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
     CHECK_FALSE(driver->get_connected());
-    CHECK(fake.commands().empty());  // the task consumed the disconnect and never opened the port
+    CHECK(fake.count(":03#") == handshakes);
 }

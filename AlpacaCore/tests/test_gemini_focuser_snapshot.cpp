@@ -551,6 +551,43 @@ TEST_CASE("Gemini Focuser Snapshot - a disconnect during the temperature read sk
     CHECK(fake.count(":24#") == temp_comp_reads);
 }
 
+TEST_CASE("Gemini Focuser Snapshot - a disconnect during the position read skips optional reads",
+          "[gemini][focuser][snapshot][unit][fake]") {
+    GeminiRig rig;
+    REQUIRE(rig.connect());
+    auto& fake = rig.fake();
+    fake.before_reply_to(":00#", [&] { fake.gate_next_reply(); });
+    const int temperature_reads = fake.count(":06#");
+    const int compensation_reads = fake.count(":24#");
+    rig.clock().advance(kTick);
+    const bool position_held = fake.wait_reply_held(kBound);
+
+    std::atomic<pid_t> disconnect_tid{0};
+    std::jthread disconnect([&] {
+        disconnect_tid.store(::gettid());
+        rig.driver().set_connected(false);
+    });
+    const bool joining = wait_asleep(disconnect_tid);
+    fake.release_reply();
+    disconnect.join();
+
+    REQUIRE(position_held);
+    REQUIRE(joining);
+    CHECK(fake.count(":06#") == temperature_reads);
+    CHECK(fake.count(":24#") == compensation_reads);
+}
+
+TEST_CASE("Gemini Focuser Snapshot - normal polls restore the full serial reply timeout",
+          "[gemini][focuser][snapshot][unit][fake]") {
+    GeminiRig rig;
+    REQUIRE(rig.connect());
+    rig.fake().set_position(1700);
+    // Delay a real wire reply beyond the one-second connect budget but within the normal five-second timeout.
+    rig.fake().hold_reply_to(":00#", 1500ms);
+    rig.tick();
+    CHECK(rig.driver().get_position() == 1700);
+}
+
 // Falsified by: gemini_focuser_driver.cpp: ~GeminiFocuserDriver() delete the poll_cancelled_ store before
 // state_.stop_and_join() (removing a connected focuser during a poll waits for the ":00#" and ":06#" exchanges too).
 TEST_CASE(
