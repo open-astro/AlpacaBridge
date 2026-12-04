@@ -40,13 +40,15 @@ namespace alpacahttp {
 //    DriverError (util::exception_to_error_code).
 class ManagementCall {
 public:
-    ManagementCall(const Request& request, std::uint32_t server_tx_id);
+    enum class TransactionIdPrecedence { Body, Query };
+    ManagementCall(const Request& request, std::uint32_t server_tx_id,
+                   TransactionIdPrecedence precedence = TransactionIdPrecedence::Body);
 
     std::uint32_t client_tx_id() const { return client_tx_id_; }
     std::uint32_t server_tx_id() const { return server_tx_id_; }
 
     // The JSON body, parsed at most once; nullptr when the body is empty or not
-    // JSON. A non-zero ClientTransactionID in it (any case) replaces the query one.
+    // JSON. A non-zero ClientTransactionID in it (any case) follows the selected precedence.
     const nlohmann::json* json_body() const;
     // The member of the JSON body named by the first of `spellings` it has,
     // matched exactly; nullptr when it has none or there is no JSON body.
@@ -64,6 +66,7 @@ public:
 private:
     const Request& request_;
     std::uint32_t server_tx_id_;
+    TransactionIdPrecedence precedence_;
     mutable std::uint32_t client_tx_id_ = 0;
     mutable std::optional<nlohmann::json> body_json_;
     mutable bool body_parsed_ = false;

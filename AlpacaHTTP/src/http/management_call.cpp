@@ -18,8 +18,8 @@
 
 namespace alpacahttp {
 
-ManagementCall::ManagementCall(const Request& request, std::uint32_t server_tx_id)
-    : request_(request), server_tx_id_(server_tx_id) {
+ManagementCall::ManagementCall(const Request& request, std::uint32_t server_tx_id, TransactionIdPrecedence precedence)
+    : request_(request), server_tx_id_(server_tx_id), precedence_(precedence) {
     if (request_.has_query_param("ClientTransactionID")) {
         client_tx_id_ = parse_client_transaction_id(request_.get_query_param("ClientTransactionID"));
     }
@@ -30,7 +30,7 @@ const nlohmann::json* ManagementCall::json_body() const {
         body_parsed_ = true;
         if (!request_.body().empty()) {
             body_json_ = parse_json(request_.body());
-            if (body_json_) {
+            if (body_json_ && (precedence_ == TransactionIdPrecedence::Body || client_tx_id_ == 0)) {
                 if (const auto body_tx_id = extract_client_transaction_id(*body_json_); body_tx_id != 0) {
                     client_tx_id_ = body_tx_id;
                 }
