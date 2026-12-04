@@ -50,12 +50,17 @@ namespace alpacacore::test {
 // act_as_cgx(true) turns the fake into a CGX mount's USB port: it answers only the motor controllers 0x10 and
 // 0x11 and stays silent at 0xBB and 0x17, so the identity check and the auto-detect probe have something to
 // reject.
+// set_thermal_model() puts the ring temperatures on a thermal model of the measured ring (step test 2026-12-03:
+// two parallel first-order lags above ambient), advanced only by step_thermal(); set_environment() sets the
+// ambient, dew point and humidity the controller reports.
 // KNOWN PARITY GAPS: power draw follows the level at once (the hardware settles 1 to 2 s later); the draw is
 // level / 255 x 17.6 W in manual and a flat 17.6 W in auto at any aggression (the hardware showed about 17.7 W
 // at aggression 0, and the captured 17.64 W stays until the port is first changed), and only for a port with a
-// heater attached (heater 1 by default, heater 2 none); the real auto loop's dependence on ambient, dew point
-// and the thermistor is not modelled; the 12 V port draws 0 W and its voltage follows the input only as on or
-// off; the input current, the thermistor temperature and the environment are fixed values; port layouts other
+// heater attached (heater 1 by default, heater 2 none); with a thermal model set it is 0.184 W per manual percent
+// and 18.4 W in auto, as measured; the real auto loop's dependence on ambient, dew point and the thermistor is not
+// modelled; the 12 V port draws 0 W and its voltage follows the input only as on or off; the input current is a
+// fixed value, and without a thermal model so is the thermistor temperature (47.730 C); the model's ring follows a
+// change of ambient at once and the dew point is never derived from ambient and humidity; port layouts other
 // than heater, heater, 12 V (the X4 variable port) report their type byte but have no behaviour; the
 // extended-current-limit, power-enable, self-heater and LED commands are read-only constants (0x01, 0x03, 0x13,
 // 0x15, 0x19, 0x20, 0x21 are silent); a CGX mount's own answers are a bare version only.
@@ -128,6 +133,65 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         ambient_absent_ = absent;
     }
+    // The ring temperature, the ambient sensor and the dew point the controller reports. Humidity 0 with ambient
+    // -50 C is the absent sensor's sentinel (set_ambient_absent() overrides all three).
+    void set_environment(double ambient_c, double dew_point_c, int humidity_pct) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ambient_c_ = ambient_c;
+        dew_point_c_ = dew_point_c;
+        humidity_pct_ = static_cast<std::uint8_t>(std::clamp(humidity_pct, 0, 100));
+    }
+
+    // The ring thermal model: rise above ambient = gain x watts x (fast_share x lag(fast_tau) + (1 - fast_share) x
+    // lag(slow_tau)), each lag a first-order relaxation advanced by step_thermal(). Setting a model puts every ring
+    // at ambient. The no-argument form is the measured EdgeHD ring on Heater 1 (step test 2026-12-03): 1.65 C/W,
+    // 44 % with tau 20 s (the ring) and 56 % with tau 325 s (the corrector and tube it is clamped to).
+    struct ThermalModel {
+        double gain_c_per_w;
+        double fast_share;
+        double fast_tau_s;
+        double slow_tau_s;
+    };
+    static constexpr ThermalModel kMeasuredThermalModel{
+        .gain_c_per_w = 1.65, .fast_share = 0.44, .fast_tau_s = 20.0, .slow_tau_s = 325.0};
+    void set_thermal_model() { set_thermal_model(kMeasuredThermalModel); }
+    // A single first-order lag.
+    void set_thermal_model(double gain_c_per_w, double tau_s) {
+        set_thermal_model(
+            ThermalModel{.gain_c_per_w = gain_c_per_w, .fast_share = 1.0, .fast_tau_s = tau_s, .slow_tau_s = tau_s});
+    }
+    void set_thermal_model(double gain_c_per_w, double fast_share, double fast_tau_s, double slow_tau_s) {
+        set_thermal_model(ThermalModel{.gain_c_per_w = gain_c_per_w,
+                                       .fast_share = fast_share,
+                                       .fast_tau_s = fast_tau_s,
+                                       .slow_tau_s = slow_tau_s});
+    }
+    void set_thermal_model(const ThermalModel& model) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        thermal_ = model;
+        for (auto& port : ports_) port.fast_c = port.slow_c = 0.0;
+    }
+    // A ring's temperature now, split between the lags as a steady state would be. Needs a thermal model.
+    void set_ring_temperature(int port, double ring_c) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!thermal_ || !valid_port(port)) return;
+        const double rise = ring_c - ambient_c_;
+        ports_[static_cast<std::size_t>(port)].fast_c = thermal_->fast_share * rise;
+        ports_[static_cast<std::size_t>(port)].slow_c = (1.0 - thermal_->fast_share) * rise;
+    }
+    // Advances every ring by `dt` at the draw each port has now. Needs a thermal model.
+    void step_thermal(std::chrono::duration<double> dt) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!thermal_) return;
+        const double fast = 1.0 - std::exp(-dt.count() / thermal_->fast_tau_s);
+        const double slow = 1.0 - std::exp(-dt.count() / thermal_->slow_tau_s);
+        for (auto& port : ports_) {
+            const double rise = thermal_->gain_c_per_w * heater_watts(port);
+            port.fast_c += (thermal_->fast_share * rise - port.fast_c) * fast;
+            port.slow_c += ((1.0 - thermal_->fast_share) * rise - port.slow_c) * slow;
+        }
+    }
+
     // While held, the poll answers (0x00, 0x11, 0x12, 0x18) repeat the reply each request had when the hold began
     // (taken at its first request), whatever a set command changes meanwhile.
     void hold_values(bool hold) {
@@ -185,10 +249,13 @@ private:
         bool attached = false;       // a heater is plugged in, so the port draws power
         bool captured_draw = false;  // still the captured 17.64 W, until the first set command on the port
         bool enabled = true;         // power port
+        double fast_c = 0.0;         // thermal model: the ring's rise above ambient, fast and slow lags
+        double slow_c = 0.0;
     };
 
     static constexpr double kFullWatts = 17.6;
     static constexpr double kCapturedWatts = 17.64;
+    static constexpr double kModelWattsPerPercent = 0.184;  // step test: 5.52 W at Manual 30 %
 
     bool valid_port(int port) const { return port >= 0 && static_cast<std::size_t>(port) < ports_.size(); }
     bool in_layout(std::size_t index) const { return index < layout_.size(); }
@@ -289,10 +356,19 @@ private:
         for (int shift = (bytes - 1) * 8; shift >= 0; shift -= 8)
             out.push_back(static_cast<std::uint8_t>(value >> shift));
     }
+    // A temperature as the controller's big-endian signed millidegrees.
+    static std::uint32_t milli(double celsius) {
+        return static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(celsius * 1000.0)));
+    }
     static std::uint32_t centi_watts(double watts) { return static_cast<std::uint32_t>(std::lround(watts * 100.0)); }
 
     double heater_watts(const Port& port) const {
         if (!port.attached || port.shorted) return 0.0;
+        if (thermal_) {
+            const int percent =
+                port.automatic ? 100 : alpacacore::vendor::celestron::dew::percent_from_level(port.level);
+            return kModelWattsPerPercent * percent;
+        }
         if (port.captured_draw) return kCapturedWatts;
         return port.automatic ? kFullWatts : port.level / 255.0 * kFullWatts;
     }
@@ -363,7 +439,7 @@ private:
                 out.push_back(port.level);
                 put_be(out, centi_watts(heater_watts(port)), 2);
                 out.push_back(port.aggression);
-                if (port.thermistor) put_be(out, 47730, 4);
+                if (port.thermistor) put_be(out, milli(thermal_ ? ambient_c_ + port.fast_c + port.slow_c : 47.730), 4);
                 return out;
             }
             case 0x14:
@@ -384,10 +460,9 @@ private:
                 return out;
             case 0x18: {
                 if (!p.empty()) return std::nullopt;
-                const std::int32_t ambient = ambient_absent_ ? -50000 : 23123;
-                put_be(out, static_cast<std::uint32_t>(ambient), 4);
-                put_be(out, 18581, 4);
-                out.push_back(ambient_absent_ ? 0 : 75);
+                put_be(out, milli(ambient_absent_ ? -50.0 : ambient_c_), 4);
+                put_be(out, milli(dew_point_c_), 4);
+                out.push_back(ambient_absent_ ? 0 : humidity_pct_);
                 return out;
             }
             default:
@@ -411,6 +486,10 @@ private:
     std::vector<std::uint8_t> layout_{0x01, 0x02, 0x11};
     std::uint8_t model_ = 1;
     bool ambient_absent_ = false;
+    double ambient_c_ = 23.123;
+    double dew_point_c_ = 18.581;
+    std::uint8_t humidity_pct_ = 75;
+    std::optional<ThermalModel> thermal_;
     bool held_ = false;
     std::map<std::pair<std::uint8_t, std::uint8_t>, std::vector<std::uint8_t>> frozen_;
     std::optional<std::uint8_t> drop_next_;

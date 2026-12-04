@@ -1,5 +1,5 @@
-# Runs Mull mutation testing on each driver that has a baseline, once a week
-# (issue #2959). Mull mutates one driver's sources, runs the whole test binary
+# Runs Mull mutation testing on each driver in the matrix, once a week (issue
+# #2959). Bisque and RemoteAlpaca have baselines but no row yet (#3166). Mull mutates one driver's sources, runs the whole test binary
 # against each mutant and writes which mutants no test killed.
 # scripts/mutation_survivors.py compares those survivors with the driver's
 # triaged baseline in scripts/mutation_baselines/ and fails the job only on a

@@ -18,7 +18,7 @@ Symbol: `transition_mutex_`
 | Bisque telescope |  | `AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp` | adopted | #1838 | rule 6: both slew forms re-check the link and park after the live `is_tracking()` read (#1883) |
 | Celestron CGX telescope |  | `AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp` | adopted | #1759 |  |
 | Celestron focuser |  | `AlpacaCore/src/vendors/celestron/celestron_focuser_driver.cpp` | adopted |  |  |
-| Celestron dew heater switch |  | `AlpacaCore/src/vendors/celestron/celestron_dew_heater_switch_driver.cpp` | adopted |  | served from `PolledState`; the writes serialize with the poll's exchanges under `command_mutex_` (never taken by a getter); a write racing a disconnect is caught by the session-generation check |
+| Celestron dew heater switch |  | `AlpacaCore/src/vendors/celestron/celestron_dew_heater_switch_driver.cpp` | adopted |  | served from `PolledState`; the writes serialize with the poll's exchanges under `command_mutex_` (never taken by a getter); a write racing a disconnect is caught by the session-generation check; Regulate, Dew Margin and a regulating heater's Power are served from `regulation_view_mutex_` (never held across I/O) |
 | Celestron telescope |  | `AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp` | adopted |  |  |
 | Gemini flat panel |  | `AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp` | adopted |  |  |
 | Gemini focuser |  | `AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp` | adopted | #1840 | served from `PolledState`; MaxStep read once at connect; `TempComp` is read by the poll and served from `PolledState` too (#2695), `set_temp_comp` writing through |

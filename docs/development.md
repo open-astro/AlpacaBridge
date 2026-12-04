@@ -341,6 +341,13 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   The run took 791 minutes on 6 shared x86_64 workers, which is above the 360 minutes a hosted job may
   run, so RemoteAlpaca has no weekly row until the run fits (#3166); check its baseline by hand.
   The baseline lists 168 `equivalent`, 147 `misreport` and 11 `skipped-gap` survivors.
+- Bisque has 888 mutants and needs no SDK (it talks TCP to TheSkyX, and the tests use a fake mount). Its
+  binary runs about 159 s, so the trial used `--timeout 475800` (3 times the 158.6 s warm-up). The second
+  run took 690 minutes on 6 shared x86_64 workers, more than the 360 minutes a hosted job may run, so
+  Bisque has no weekly row until the run fits (#3166); check its baseline by hand. There is no second
+  test binary. Mull's `cxx_remove_void_call` on a call that takes a by-value `std::function` or
+  `std::string` drops that temporary's destructor, so those mutants survive in Mull while the same edit by
+  hand fails a case; the baseline lists them as `misreport`.
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 

@@ -25,9 +25,10 @@ namespace alpacacore::vendor::celestron {
 /**
  * @brief Create a Celestron Smart DewHeater Controller 2x Switch driver on the controller's own USB port.
  *
- * The controller answers AUX frames as device 0xBB (identity) and 0x17 (its ports). It serves 16 fixed
- * switches: two dew heaters (power, aggression, mode, output, ring temperature), the 12 V output and the
- * controller's ambient and input sensors. The port is opened at connect, so construction never touches the
+ * The controller answers AUX frames as device 0xBB (identity) and 0x17 (its ports). It serves 20 fixed
+ * switches: two dew heaters (power, aggression, mode, output, ring temperature), the 12 V output, the
+ * controller's ambient and input sensors, and each heater's Regulate and Dew Margin (AlpacaBridge's opt-in
+ * dew-point regulation). The port is opened at connect, so construction never touches the
  * bus; Connect checks the model and the port layout and refuses any other device.
  *
  * @param device_number Alpaca device number

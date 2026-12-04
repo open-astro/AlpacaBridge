@@ -44,6 +44,11 @@ void dew_heater_operate(alpacacore::test::StressCallGuard& guard, AlpacaDriver& 
     guard([&] { sw.set_switch_value(0, 40); });
     guard([&] { sw.set_switch_value(1, 5); });
     guard([&] { sw.set_switch_value(10, 1); });
+    guard([&] { sw.set_switch_value(16, 1); });
+    guard([&] { sw.set_switch_value(17, 4.5); });
+    guard([&] { sw.set_switch_value(16, 0); });
+    guard([&] { static_cast<void>(sw.get_switch_value(16)); });
+    guard([&] { static_cast<void>(sw.get_switch_value(17)); });
     guard([&] { static_cast<void>(sw.get_device_state()); });
 }
 
