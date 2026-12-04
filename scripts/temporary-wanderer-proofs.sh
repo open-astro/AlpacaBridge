@@ -36,5 +36,6 @@ PY
  run_case "$name"
 }
 compile
-proof wandererastro_box_protocol_wrapper.cpp '~Impl() { disconnect(); }' '~Impl() {}' '*destruction joins the reader and releases the port'
-proof wandererastro_rotator_driver.cpp 'record_disconnect_if_connect_in_flight(connected_.load())' 'record_disconnect_if_connect_in_flight(false)' '*Rotator Driver - a Disconnect recorded before the connect task runs keeps it down'
+proof wandererastro_protocol_wrapper.cpp 'line.outcome == util::ReadOutcome::Timeout && line.err != 0' 'line.outcome == util::ReadOutcome::Timeout && line.err == 0' '*a transient read error does not end the probe'
+proof wandererastro_protocol_wrapper.cpp 'line.outcome == util::ReadOutcome::Timeout && line.err != 0' 'line.outcome != util::ReadOutcome::Timeout && line.err != 0' '*a transient read error does not end the probe'
+for ((repeat=1; repeat<=20; repeat++)); do run_case '*a transient read error does not end the probe'; done
