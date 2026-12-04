@@ -575,28 +575,6 @@ TEST_CASE("WandererAstro Box Switch Driver - a command on a pulled cable fails N
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
-// Falsified by: keeping the cached frame valid when check_link_silence latches a fault.
-TEST_CASE("WandererAstro Box Protocol Wrapper - silence invalidates the cached frame until the stream resumes",
-          "[wandererastro][switch][unit][fake]") {
-    alpacacore::test::FakeTaskClock clock;
-    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(100));
-    wanderer::WandererBoxProtocolWrapper wrapper(clock);
-    wrapper.connect(box_config(box.slave_path()));
-    REQUIRE(wrapper.get_state().valid);
-
-    box.set_muted(true);
-    REQUIRE(drain_after_mute(box, clock));
-    REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(10001)));
-    CHECK(wrapper.link_alive());
-    REQUIRE(wrapper.link_fault().has_value());
-    CHECK_FALSE(wrapper.get_state().valid);
-
-    box.set_muted(false);
-    REQUIRE(alpacacore::test::wait_until([&] { return wrapper.get_state().valid; }, std::chrono::seconds(2)));
-    CHECK_FALSE(wrapper.link_fault().has_value());
-    wrapper.disconnect();
-}
-
 // Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp check_link_silence never
 // asking link_.fault_stale(now), so the fault stands with Connected true.
 TEST_CASE("WandererAstro Box Switch Driver - a silence fault standing 30 s loses the link (#1988)",
@@ -994,6 +972,28 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - garbage and a malformed frame be
     CHECK(wrapper.get_state().valid);
     box.set_frame(kOtherBoxFrame);
     CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.0; }, std::chrono::seconds(5)));
+    wrapper.disconnect();
+}
+
+// Falsified by: keeping the cached frame valid when check_link_silence latches a fault.
+TEST_CASE("WandererAstro Box Protocol Wrapper - silence invalidates the cached frame until the stream resumes",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(100));
+    wanderer::WandererBoxProtocolWrapper wrapper(clock);
+    wrapper.connect(box_config(box.slave_path()));
+    REQUIRE(wrapper.get_state().valid);
+
+    box.set_muted(true);
+    REQUIRE(drain_after_mute(box, clock));
+    REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    CHECK(wrapper.link_alive());
+    REQUIRE(wrapper.link_fault().has_value());
+    CHECK_FALSE(wrapper.get_state().valid);
+
+    box.set_muted(false);
+    REQUIRE(alpacacore::test::wait_until([&] { return wrapper.get_state().valid; }, std::chrono::seconds(2)));
+    CHECK_FALSE(wrapper.link_fault().has_value());
     wrapper.disconnect();
 }
 
