@@ -710,6 +710,7 @@ TEST_CASE("FakeSerialStreamer - the fixed frame ignores a move command by defaul
 // ---------------------------------------------------------------------------
 
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -751,7 +752,9 @@ TEST_CASE("WandererAstro FilterWheel scan - lists wheels by-id and by raw node a
     alpacacore::test::FakeUsbSerialTree tree;
     const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
                                                             tree);
-    alpacacore::test::FakeSerialStreamer by_id(kSfwFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer by_id(kSfw50Frame, std::chrono::milliseconds(20));
+    REQUIRE(alpacacore::test::wanderer::stage_stale_frame(by_id, kSfwFrame));
+    alpacacore::test::FakeSerialStreamer no_descriptor(kSfwFrame, std::chrono::milliseconds(20));
     // LF is the only delimiter between this stale token and the next model.
     alpacacore::test::FakeSerialStreamer raw(std::string("junk\n") + kSfw50Frame, std::chrono::milliseconds(20));
     alpacacore::test::FakeSerialStreamer unnamed(kSfwFrame, std::chrono::milliseconds(20));
@@ -772,6 +775,7 @@ TEST_CASE("WandererAstro FilterWheel scan - lists wheels by-id and by raw node a
     tree.add_linked_port("ttyUSB4", cover.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB5", other_held.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB6", sibling.slave_path(), "1a86", "", "USB Serial");
+    std::filesystem::create_symlink(no_descriptor.slave_path(), tree.dev() / "ttyUSB7");
     auto claim = util::SerialPortClaim::acquire(other_held.slave_path(), util::SerialClaimKind::Link, "Other device");
     REQUIRE(claim);
     alpacacore::test::FakeTaskClock clock;
@@ -802,6 +806,36 @@ TEST_CASE("WandererAstro FilterWheel scan - lists wheels by-id and by raw node a
     CHECK_FALSE(util::is_serial_port_in_use(not_a_tty));
     CHECK(connected->get_connected());
     connected->set_connected(false);
+}
+
+// Falsified by: treating a non-hangup read error as the probe's final timeout.
+TEST_CASE("WandererAstro FilterWheel scan - a transient read error does not end the probe",
+          "[wandererastro][filterwheel][autodetect]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
+                                                            tree);
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    tree.add_linked_port("ttyUSB0", wheel.slave_path(), "1a86", "", "USB Serial");
+
+    static std::atomic<int> reads{0};
+    reads.store(0);
+    struct RestoreRead {
+        util::TtyReadFn previous;
+        ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
+    } restore{util::tty_read_syscall_for_testing().exchange([](int fd, void* buffer, std::size_t size) -> ssize_t {
+        if (reads.fetch_add(1) < 2) {
+            errno = EINVAL;
+            return -1;
+        }
+        return ::read(fd, buffer, size);
+    })};
+
+    const auto found = wanderer::enumerate_wanderer_filterwheel_ports();
+    REQUIRE(found.size() == 1);
+    CHECK(reads.load() > 2);
+    CHECK(found[0].port_path == wheel.slave_path());
+    CHECK(found[0].model == "WSFW368");
 }
 
 // Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp probe_port() breaking out on a LinkDead read instead of
@@ -959,6 +993,23 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - keeps a full token but d
     CHECK(status.letters == (token_size == 64 ? letters : ""));
     CHECK(status.device_id == (token_size == 64 ? 7 : 0));
     wrapper.disconnect();
+}
+
+// Falsified by: the reader treating its no-data timeout as a byte and prefixing the model token with NUL.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a read timeout leaves the next model token intact",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::PtyPair pty("Wanderer filter wheel after timeout");
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    auto connecting =
+        std::async(std::launch::async, [&] { return wrapper.connect(wheel_config(pty.slave_path(), 3)); });
+    // The first clock read resets link health; the second is the empty reader pass. Send exactly one complete frame.
+    REQUIRE(clock.wait_for_now_calls(2, std::chrono::seconds(5)));
+    const std::string frame(kSfwFrame);
+    const std::atomic<bool> stop{false};
+    REQUIRE(alpacacore::test::pty_write_bounded(pty.master_fd(), frame, stop) == frame.size());
+    CHECK(connecting.get() == "WSFW368");
+    CHECK(wrapper.get_status().position == 3);
 }
 
 // Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp open_serial_locked leaving old status bytes queued.
@@ -1119,6 +1170,7 @@ TEST_CASE(
     CHECK_FALSE(wrapper.link_alive());
     CHECK(wrapper.link_fault() == "Serial link lost (errno 9)");
     wrapper.disconnect();
+    CHECK_FALSE(wrapper.link_fault().has_value());
 }
 
 // Falsified by: wandererastro_filterwheel_driver.cpp accepting a move before Connected is published.
