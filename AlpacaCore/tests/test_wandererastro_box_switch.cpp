@@ -1071,6 +1071,34 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - headerless status never establis
     CHECK_FALSE(wrapper.get_state().valid);
 }
 
+// Falsified by: starting the reader inside a frame or leaving it inside one after publication.
+TEST_CASE("WandererAstro Box Protocol Wrapper - connected telemetry requires a new identity for each frame",
+          "[wandererastro][switch][unit][fake]") {
+    const std::string valid = kBoxFrame;
+    const auto identity_end = valid.find('A');
+    REQUIRE(identity_end != std::string::npos);
+    std::string headerless = valid.substr(identity_end + 1);
+    const auto volts = headerless.find("A13.10A");
+    REQUIRE(volts != std::string::npos);
+    headerless.replace(volts + 1, 5, "9.90");
+
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(valid + headerless, std::chrono::milliseconds(20));
+    std::atomic<unsigned> frames{0};
+    std::atomic<bool> invalid_published{false};
+    wanderer::WandererBoxProtocolWrapper wrapper(clock);
+    wrapper.set_frame_hook_for_testing([&] {
+        // The hook runs before publication, so it sees the preceding cached frame.
+        if (wrapper.get_state().input_voltage != 13.1) invalid_published.store(true);
+        frames.fetch_add(1);
+    });
+    REQUIRE(wrapper.connect(box_config(box.slave_path())) == "ZXWBProV3");
+    REQUIRE(wait_until([&] { return frames.load() >= 5; }, std::chrono::seconds(5)));
+    CHECK_FALSE(invalid_published.load());
+    CHECK(wrapper.get_state().input_voltage == 13.1);
+    wrapper.disconnect();
+}
+
 // Falsified by: wandererastro_box_protocol_wrapper.cpp connect() not warning about firmware below
 // kBoxCalibratedPowerMinFirmware.
 TEST_CASE("WandererAstro Box Protocol Wrapper - firmware before calibrated power readings connects with a warning",
