@@ -14,8 +14,10 @@
 #include <alpacacore/vendor/wandererastro/wandererastro_covercalibrator_driver.h>
 #include <alpacacore/version.h>
 
+#include <array>
 #include <functional>
 #include <optional>
+#include <string_view>
 #include <variant>
 
 #include "catch2_compat.h"
@@ -202,6 +204,8 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - Silent link reads Unknown and 
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     CHECK(driver->get_cover_state() == CoverState::Closed);
+    CHECK(driver->get_calibrator_state() == CalibratorState::Off);
+    CHECK(driver->get_brightness() == 0);
     CHECK(driver->get_max_brightness() == 255);
     driver->calibrator_on(100);
     CHECK(driver->get_calibrator_state() == CalibratorState::Ready);
@@ -218,7 +222,7 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - Silent link reads Unknown and 
     const auto sent_before = cover.commands().size();
     CHECK(driver->get_cover_state() == CoverState::Unknown);
     CHECK(driver->get_connected());
-    CHECK(driver->get_link_fault().find("no status frame") != std::string::npos);  // surfaced to the management listing
+    CHECK(driver->get_link_fault() == "no status frame for 10 s");
     CHECK_FALSE(driver->get_cover_moving());
     // The panel is unreachable: its commanded state is no longer known to hold.
     CHECK(driver->get_calibrator_state() == CalibratorState::Unknown);
@@ -813,6 +817,74 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - guards, a second connect and t
     wrapper.disconnect();
 }
 
+// Falsified by: wandererastro_protocol_wrapper.cpp parse_status_line requiring more than the five mandatory fields.
+TEST_CASE("WandererAstro Cover Protocol Wrapper - accepts optional status fields one at a time",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    const auto optional_fields = GENERATE(0, 1, 2, 3, 4);
+    const std::array<std::string_view, 4> fields{"12.5", "55", "100", "1"};
+    std::string line = "WandererCoverV4ProA20240331A10.0A270.0A20.0";
+    for (int i = 0; i < optional_fields; ++i) {
+        line += 'A';
+        line += fields[i];
+    }
+    line += '\n';
+
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(line, std::chrono::milliseconds(20));
+    {
+        wanderer::WandererProtocolWrapper wrapper(clock);
+        REQUIRE(wrapper.connect(cover_config(cover.slave_path(), 1)) == "WandererCoverV4Pro");
+        const auto status = wrapper.get_status();
+        REQUIRE(status.valid);
+        CHECK(status.current_position == 20.0);
+        CHECK(status.voltage == (optional_fields >= 1 ? 12.5 : 0.0));
+        CHECK(status.brightness == (optional_fields >= 2 ? 55 : 0));
+        CHECK(status.dew_heater == (optional_fields >= 3 ? 100 : 0));
+        CHECK(status.asiair_control == (optional_fields >= 4));
+        CHECK(wrapper.get_firmware_date() == "2024-03-31");
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(cover.slave_path()));
+}
+
+// Falsified by: wandererastro_protocol_wrapper.cpp reader_loop clearing an exactly 256-byte status line.
+TEST_CASE("WandererAstro Cover Protocol Wrapper - accepts the maximum line and resynchronizes after overflow",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    const bool overflow = GENERATE(false, true);
+    std::string line = "WandererCoverV4ProA20241201A10.0A270.0A20.0A12.5A55A100A1";
+    if (overflow) {
+        line = std::string(257, 'X') + line;
+    } else {
+        line.resize(256, 'A');
+    }
+    line += '\n';
+
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(line, std::chrono::milliseconds(20));
+    wanderer::WandererProtocolWrapper wrapper(clock);
+    REQUIRE(wrapper.connect(cover_config(cover.slave_path(), 1)) == "WandererCoverV4Pro");
+    CHECK(wrapper.get_status().brightness == 55);
+    CHECK(wrapper.get_status().dew_heater == 100);
+    CHECK(wrapper.get_firmware_date() == "2024-12-01");
+
+    cover.set_frame(kCoverFrame);
+    REQUIRE(wait_until([&] { return wrapper.get_status().firmware_version == 20240301; }, std::chrono::seconds(5)));
+    CHECK(wrapper.get_firmware_date() == "2024-12-01");
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_protocol_wrapper.cpp open_serial_locked leaving an older cover status queued.
+TEST_CASE("WandererAstro Cover Protocol Wrapper - Connect flushes the previous cover status",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    REQUIRE(alpacacore::test::wanderer::stage_stale_frame(cover, kLitCoverFrame));
+    wanderer::WandererProtocolWrapper wrapper(clock);
+    REQUIRE(wrapper.connect(cover_config(cover.slave_path())) == "WandererCoverV4Pro");
+    CHECK(wrapper.get_firmware_date() == "2025-05-04");
+    CHECK(wrapper.get_status().brightness == 120);
+    wrapper.disconnect();
+}
+
 // Falsified by: wandererastro_protocol_wrapper.cpp parse_status_line reading the firmware with std::atoi, so a
 // malformed numeric field passes as a frame.
 TEST_CASE("WandererAstro Cover Protocol Wrapper - a frame with a malformed number is no status",
@@ -980,6 +1052,25 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a panel already lit connects R
     CHECK(driver->get_brightness() == 75);
     CHECK_FALSE(driver->get_calibrator_changing());
     CHECK(driver->get_device_firmware() == "2025-05-04");
+    driver->calibrator_off();
+    CHECK(driver->get_calibrator_state() == alpacacore::CalibratorState::Off);
+    CHECK(driver->get_brightness() == 0);
+    driver->set_connected(false);
+}
+
+// Falsified by: wandererastro_covercalibrator_driver.cpp cover_state_locked excluding exactly ten degrees.
+TEST_CASE("WandererAstro CoverCalibrator Driver - the ten degree end tolerance is inclusive",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    const bool near_open = GENERATE(false, true);
+    const auto expected = near_open ? alpacacore::CoverState::Open : alpacacore::CoverState::Closed;
+    const std::string line =
+        std::string("WandererCoverV4ProA20240301A10.0A270.0A") + (near_open ? "260.0" : "20.0") + "A12.5A0A0A0\n";
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(line, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_cover_state() == expected);
+    CHECK_FALSE(driver->get_cover_moving());
     driver->set_connected(false);
 }
 

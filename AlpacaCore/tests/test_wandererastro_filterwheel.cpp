@@ -95,6 +95,7 @@ TEST_CASE("WandererAstro FilterWheel Driver - Value range validation", "[wandere
     // is validated BEFORE the connection check — an out-of-range position is
     // unconditionally invalid and testable without hardware.
     require_alpaca_error([&]() { driver->set_position(-1); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_position(0); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->set_position(8); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->set_position(100); }, alpacacore::AlpacaError::InvalidValue);
 
@@ -168,6 +169,7 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - Disconnected behavior", 
     require_alpaca_error([&]() { wrapper.select_filter(0); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { wrapper.select_filter(9); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { wrapper.select_filter(1); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { wrapper.select_filter(8); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { wrapper.calibrate(); }, alpacacore::AlpacaError::NotConnected);
 
     // Connecting to a missing port must fail with NotConnected and leave the
@@ -241,7 +243,7 @@ TEST_CASE("WandererAstro FilterWheel Driver - Silent link refuses Position and m
     const auto sent_before = wheel.commands().size();
     CHECK(position_throws());
     CHECK(driver->get_connected());
-    CHECK_FALSE(driver->get_link_fault().empty());  // surfaced to the management listing
+    CHECK(driver->get_link_fault() == "no status frame for 10 s");
     require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { driver->set_position(5); }, alpacacore::AlpacaError::DriverException);
     // No move went on the wire while faulted: a move to Alpaca 5 is wire slot 6, sent as 2000 + slot.
@@ -294,6 +296,8 @@ TEST_CASE("WandererAstro FilterWheel Driver - known model tokens select the whee
             alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, device.slave_path(), 19200, clock);
         driver->set_connected(true);
         CHECK(driver->get_name() == "WandererAstro SFW36S");
+        driver->set_connected(false);
+        CHECK(driver->get_name() == "WandererAstro Filter Wheel");
     }
     SECTION("SFW50") {
         alpacacore::test::FakeSerialStreamer device("WSFW508A20260124A3ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n", 20ms);
@@ -861,6 +865,7 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - firmware below the floor
           "WandererEmpire application");
     CHECK_FALSE(wrapper.is_connected());
     CHECK_FALSE(wrapper.get_status().valid);  // the frame it read is dropped with the session
+    CHECK_FALSE(wrapper.get_firmware_date().has_value());
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(wheel.slave_path()));
 }
 
@@ -870,9 +875,10 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a second connect is refu
           "[wandererastro][filterwheel][unit][fake]") {
     alpacacore::test::FakeTaskClock clock;
     wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
-    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368A20261231A3ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n",
+                                               std::chrono::milliseconds(20));
     wrapper.connect(wheel_config(wheel.slave_path()));
-    CHECK(wrapper.get_firmware_date() == "2026-01-24");
+    CHECK(wrapper.get_firmware_date() == "2026-12-31");
     require_alpaca_error([&] { wrapper.connect(wheel_config(wheel.slave_path())); },
                          alpacacore::AlpacaError::InvalidOperation);
     CHECK(wrapper.is_connected());
@@ -882,6 +888,62 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a second connect is refu
                                              std::chrono::milliseconds(20));
     wrapper.connect(wheel_config(odd.slave_path()));
     CHECK(wrapper.get_firmware_date() == "20261399");
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp merge_optional_fields dropping letters from partial
+// frames.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - moving frames retain trailing fields",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368\r\n20260201A1ABCDEFGHIA0A0A0A0A0A0A0A0A7A\n",
+                                               std::chrono::milliseconds(20));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    REQUIRE(wrapper.connect(wheel_config(wheel.slave_path())) == "WSFW368");
+    REQUIRE(wait_until([&] { return wrapper.get_status().device_id == 7; }, std::chrono::seconds(5)));
+    CHECK(wrapper.get_status().position == 1);
+    CHECK(wrapper.get_status().letters == "BCDEFGHI");
+    CHECK(wrapper.get_firmware_date() == "2026-02-01");
+
+    wheel.set_frame("WSFW368A20261231A8A\n");
+    REQUIRE(wait_until([&] { return wrapper.get_status().position == 8; }, std::chrono::seconds(5)));
+    const auto status = wrapper.get_status();
+    CHECK(status.letters == "BCDEFGHI");
+    CHECK(status.device_id == 7);
+    CHECK(status.firmware_version == 20261231);
+    CHECK(wrapper.get_firmware_date() == "2026-02-01");
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp TokenStreamParser allowing a 65th token byte.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - keeps a full token but discards overflow",
+          "[wandererastro][filterwheel][unit][fake]") {
+    const auto token_size = GENERATE(64, 65);
+    const std::string letters(token_size, 'B');
+    alpacacore::test::FakeTaskClock clock;
+    const std::string frame = "WSFW368A20260124A3A" + letters + "A0A0A0A0A0A0A0A0A7A\n";
+    // A distinct trailing frame proves the reader processed the earlier overflow or complete token.
+    alpacacore::test::FakeSerialStreamer wheel(frame + "WSFW368A20260124A4A\n", std::chrono::milliseconds(20));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    REQUIRE(wrapper.connect(wheel_config(wheel.slave_path())) == "WSFW368");
+    REQUIRE(wait_until([&] { return wrapper.get_status().position == 4; }, std::chrono::seconds(5)));
+    const auto status = wrapper.get_status();
+    CHECK(status.letters == (token_size == 64 ? letters : ""));
+    CHECK(status.device_id == (token_size == 64 ? 7 : 0));
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp open_serial_locked leaving old status bytes queued.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - Connect identifies the current wheel",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel("WSFW508A20260301A5ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n",
+                                               std::chrono::milliseconds(20));
+    REQUIRE(alpacacore::test::wanderer::stage_stale_frame(wheel, kSfwFrame));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    CHECK(wrapper.connect(wheel_config(wheel.slave_path())) == "WSFW368");
+    CHECK(wrapper.get_firmware_date() == "2026-01-24");
+    CHECK(wrapper.get_status().position == 3);
     wrapper.disconnect();
 }
 
@@ -953,6 +1015,7 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a slot read across a wri
     CHECK(alpaca_error_message([&] { wrapper.select_filter(4); }, alpacacore::AlpacaError::NotConnected) ==
           "Wanderer filter wheel link lost; Connect again once the wheel is back");
     wrapper.disconnect();
+    CHECK(wrapper.link_alive());
 }
 
 // Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp end_link_from_reader not returning when a write
