@@ -1,0 +1,437 @@
+// AlpacaCore
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaCore.
+//
+// AlpacaCore is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+
+// The PrimaLuceLab focuser (ESATTO, SESTO SENSO 3), and the serial session it shares with an ARCO, over
+// FakePrimaLuceLab (fake_primalucelab.h). Cases 3 and 4 and the disconnected out-of-range probe of case 6 come
+// from the contract sweep entry (contract_sweep.h, primalucelab_focuser).
+
+#include <alpacacore/focuser_driver.h>
+#include <alpacacore/rotator_driver.h>
+#include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
+#include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
+#include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
+#include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
+#include <alpacacore/version.h>
+
+#include <chrono>
+#include <memory>
+#include <string>
+
+#include "catch2_compat.h"
+#include "driver_rig.h"
+#include "fake_primalucelab.h"
+#include "fake_task_clock.h"
+
+namespace {
+
+namespace AlpacaError = alpacacore::AlpacaError;
+using alpacacore::test::FakePrimaLuceLab;
+using alpacacore::test::FakeTaskClock;
+using alpacacore::test::require_alpaca_error;
+namespace pll = alpacacore::vendor::primalucelab;
+
+// Past the 150 ms status cache, inside the 2 s move hold.
+constexpr auto kPastTtl = std::chrono::milliseconds(200);
+
+std::unique_ptr<alpacacore::FocuserDriver> connected_focuser(FakePrimaLuceLab& fake, FakeTaskClock& clock) {
+    auto driver = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    return driver;
+}
+
+void next_poll(FakeTaskClock& clock) { clock.advance(kPastTtl); }
+
+// The refusal text of a connect, which must be NotConnected.
+std::string refusal(alpacacore::AlpacaDriver& driver) {
+    try {
+        driver.set_connected(true);
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == AlpacaError::NotConnected);
+        CHECK_FALSE(driver.get_connected());
+        return e.what();
+    }
+    FAIL("Expected the connect to be refused");
+    return {};
+}
+
+bool contains(const std::string& s, const std::string& needle) { return s.find(needle) != std::string::npos; }
+
+}  // namespace
+
+TEST_CASE("PrimaLuceLab Focuser Driver - Defaults", "[primalucelab][focuser][unit]") {
+    auto driver = pll::create_primalucelab_focuser(0, "/dev/ttyUSB0");
+
+    REQUIRE(driver->get_device_type() == alpacacore::DeviceType::Focuser);
+    REQUIRE(driver->get_device_number() == 0);
+    REQUIRE(driver->get_connected() == false);
+    CHECK(driver->get_name() == "PrimaLuceLab Focuser");  // brand and device type until the unit names its model
+    CHECK(driver->get_absolute() == true);
+}
+
+TEST_CASE("PrimaLuceLab Focuser Driver - Device metadata", "[primalucelab][focuser][unit]") {
+    auto driver = pll::create_primalucelab_focuser(3, "/dev/ttyUSB0");
+
+    CHECK(driver->get_device_number() == 3);
+    CHECK(driver->get_description() == "PrimaLuceLab focuser over USB serial");
+    CHECK(driver->get_driver_info() == "AlpacaCore PrimaLuceLab Focuser Driver");
+    CHECK(driver->get_driver_version() == alpacacore::kVersion);
+    CHECK(driver->get_interface_version() == 4);
+    CHECK(driver->get_unique_id() == "PRIMALUCELAB_FOCUSER_3");
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+}
+
+TEST_CASE("PrimaLuceLab Focuser Driver - Device specifics once connected", "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = connected_focuser(fake, clock);
+
+    CHECK(driver->get_name() == "PrimaLuceLab ESATTO2");
+    CHECK(driver->get_max_step() == 60000);  // CAL_MAXPOS, the vendor driver's MaxStep
+    CHECK(driver->get_max_increment() == 60000);
+    CHECK(driver->get_step_size() == Catch::Approx(0.03417));  // the vendor driver's table
+    CHECK(driver->get_temperature() == Catch::Approx(18.25));  // EXT_T "NC": the motor's NTC_T
+    CHECK(driver->get_temp_comp_available() == false);
+    CHECK(driver->get_temp_comp() == false);
+    CHECK(driver->get_position() == 1000);
+    CHECK(driver->get_device_firmware() == std::optional<std::string>("3.05.28"));
+    CHECK(contains(driver->get_description(), fake.slave_path()));
+    CHECK(contains(driver->get_description(), "SN ESA01234"));
+
+    const auto state = driver->get_device_state();
+    bool has_position = false;
+    for (const auto& s : state) has_position = has_position || s.name == "Position";
+    CHECK(has_position);
+
+    // The name stays the model after a disconnect, so the device list does not flip back (the iEAF lesson).
+    driver->set_connected(false);
+    CHECK(driver->get_name() == "PrimaLuceLab ESATTO2");
+}
+
+TEST_CASE("PrimaLuceLab Focuser Driver - Temperature prefers the external probe", "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_external_temperature("-3.50");
+    auto driver = connected_focuser(fake, clock);
+    CHECK(driver->get_temperature() == Catch::Approx(-3.5));
+
+    // Below -120 is no probe (the vendor driver's rule): the motor sensor answers again.
+    fake.set_external_temperature("-127.00");
+    clock.advance(std::chrono::seconds(3));
+    CHECK(driver->get_temperature() == Catch::Approx(18.25));
+}
+
+TEST_CASE("PrimaLuceLab Focuser Driver - StepSize only where the vendor publishes one", "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    SECTION("the ESATTO 3.5\" LP") {
+        fake.set_modname("ESATTO35LP");
+        auto driver = connected_focuser(fake, clock);
+        CHECK(driver->get_step_size() == Catch::Approx(0.010547));
+    }
+    SECTION("the 2\" LP is not in the vendor's table") {
+        fake.set_modname("ESATTO2LP");
+        auto driver = connected_focuser(fake, clock);
+        require_alpaca_error([&] { (void)driver->get_step_size(); }, AlpacaError::PropertyNotImplemented);
+    }
+    SECTION("the SESTO SENSO 3 connects, with no step size") {
+        fake.set_modname("SESTOSENSO3");
+        fake.set_firmware("1.02.04");
+        auto driver = connected_focuser(fake, clock);
+        CHECK(driver->get_name() == "PrimaLuceLab SESTOSENSO3");
+        require_alpaca_error([&] { (void)driver->get_step_size(); }, AlpacaError::PropertyNotImplemented);
+    }
+}
+
+// ConformU moves below 0 and above MaxStep and expects the focuser at that limit (issue #2028).
+TEST_CASE("PrimaLuceLab Focuser Driver - A move outside 0..MaxStep goes to that limit",
+          "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_focuser_polls(0);
+    auto driver = connected_focuser(fake, clock);
+
+    driver->move(-1);
+    CHECK(fake.count("{\"req\":{\"cmd\":{\"MOT1\":{\"GOTO\":0}}}}") == 1);  // the limit, not the request
+    driver->move(60001);
+    CHECK(fake.count("{\"req\":{\"cmd\":{\"MOT1\":{\"GOTO\":60000}}}}") == 1);
+    CHECK(fake.count("\"GOTO\"") == 2);
+
+    auto offline = pll::create_primalucelab_focuser(0, "/dev/ttyUSB0");
+    require_alpaca_error([&] { offline->move(60001); }, AlpacaError::NotConnected);
+}
+
+TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_focuser_polls(2);
+    auto driver = connected_focuser(fake, clock);
+    CHECK(driver->get_is_moving() == false);  // idle after connect
+
+    driver->move(3000);
+    CHECK(driver->get_is_moving() == true);
+    next_poll(clock);
+    CHECK(driver->get_is_moving() == false);
+    CHECK(driver->get_position() == 3000);
+
+    SECTION("a motor still braking (BUSY 0, MST dec) is moving") {
+        fake.set_braking_polls(2);
+        driver->move(5000);
+        CHECK(driver->get_is_moving() == true);
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == true);  // BUSY 0, MST "dec"
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == true);
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == false);
+    }
+
+    SECTION("the hold keeps IsMoving true until the motor starts") {
+        fake.set_start_delay_polls(2);
+        driver->move(4000);
+        CHECK(driver->get_is_moving() == true);
+        CHECK(driver->get_position() == 3000);  // stopped at the old place: the hold answers
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == true);
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == true);
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == 4000);
+    }
+
+    SECTION("the hold ends at its deadline when nothing ever moves") {
+        fake.set_start_delay_polls(1 << 20);
+        driver->move(4000);
+        CHECK(driver->get_is_moving() == true);
+        clock.advance(std::chrono::milliseconds(2100));
+        CHECK(driver->get_is_moving() == false);
+    }
+
+    SECTION("Halt ends the hold and stops the motor") {
+        fake.set_start_delay_polls(1 << 20);
+        driver->move(4000);
+        driver->halt();
+        CHECK(fake.count("{\"req\":{\"cmd\":{\"MOT1\":{\"MOT_STOP\":\"\"}}}}") == 1);
+        CHECK(driver->get_is_moving() == false);
+    }
+}
+
+TEST_CASE("PrimaLuceLab Focuser Driver - Unsupported members", "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = connected_focuser(fake, clock);
+
+    require_alpaca_error([&] { driver->set_temp_comp(true); }, AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { driver->set_temp_comp(false); }, AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { driver->action("Calibrate", ""); }, AlpacaError::ActionNotImplemented);
+    require_alpaca_error([&] { driver->command_blind("{}", true); }, AlpacaError::MethodNotImplemented);
+    CHECK(fake.count("CAL_STATUS") == 0);  // calibration is never started from here
+}
+
+TEST_CASE("PrimaLuceLab Focuser Driver - the vendor driver's connect checks", "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
+
+    SECTION("firmware below 3.05.21 is refused, and the message names the minimum") {
+        fake.set_firmware("3.05.20");
+        const std::string why = refusal(*driver);
+        CHECK(contains(why, "3.05.20"));
+        CHECK(contains(why, "3.05.21"));
+    }
+    SECTION("a prototype firmware (10901..10998) is accepted") {
+        fake.set_firmware("1.09.05");
+        driver->set_connected(true);
+        CHECK(driver->get_connected());
+    }
+    SECTION("a SESTO SENSO 3 below 1.00.00 is refused") {
+        fake.set_modname("SESTOSENSO3");
+        fake.set_firmware("0.99.00");
+        CHECK(contains(refusal(*driver), "1.00.00"));
+    }
+    SECTION("a focuser that needs calibration is refused") {
+        fake.set_led_status("calrestart_1");
+        CHECK(contains(refusal(*driver), "needs calibration"));
+    }
+    SECTION("a focuser with no calibrated travel is refused") {
+        fake.set_max_position(0);
+        CHECK(contains(refusal(*driver), "CAL_MAXPOS 0"));
+    }
+    SECTION("another PrimaLuceLab product is refused") {
+        fake.set_modname("GIOTTO");
+        CHECK(contains(refusal(*driver), "GIOTTO"));
+    }
+}
+
+TEST_CASE("PrimaLuceLab Focuser Driver - the vendor's reply markers and firmware warnings",
+          "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_markers(true);
+    fake.set_err_lines(true);
+    fake.set_focuser_polls(0);
+    auto driver = connected_focuser(fake, clock);
+    CHECK(driver->get_position() == 1000);
+    driver->move(2500);
+    next_poll(clock);
+    CHECK(driver->get_position() == 2500);
+    // Every request is one CRLF-terminated JSON line rooted at "req".
+    for (const auto& r : fake.requests()) CHECK(r.rfind("{\"req\":{", 0) == 0);
+}
+
+TEST_CASE("PrimaLuceLab - the focuser and the ARCO share one session", "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto focuser = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
+    auto rotator = pll::create_primalucelab_rotator(0, fake.slave_path(), clock);
+
+    focuser->set_connected(true);
+    rotator->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    REQUIRE(rotator->get_connected());
+    CHECK(fake.handshakes() == 1);  // the rotator joined the open session
+
+    focuser->set_connected(false);
+    CHECK(rotator->get_connected());
+    CHECK(rotator->get_mechanical_position() == Catch::Approx(10.0));
+
+    rotator->set_connected(false);
+    focuser->set_connected(true);
+    CHECK(fake.handshakes() == 2);
+    focuser->set_connected(false);
+}
+
+TEST_CASE("PrimaLuceLab - a disabled ARCO port refuses the rotator, not the focuser", "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_arco_enabled(false);
+    auto focuser = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
+    auto rotator = pll::create_primalucelab_rotator(0, fake.slave_path(), clock);
+
+    focuser->set_connected(true);
+    CHECK(focuser->get_connected());
+    CHECK(contains(refusal(*rotator), "ARCO port disabled"));
+    CHECK(fake.count("\"set\"") == 0);  // nothing written to the unit
+    CHECK(focuser->get_connected());     // the rotator's refusal leaves the shared session open
+    CHECK(focuser->get_position() == 1000);
+    focuser->set_connected(false);
+}
+
+TEST_CASE("PrimaLuceLab - a pulled cable loses the link for both devices", "[primalucelab][focuser][link-lost]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto focuser = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
+    auto rotator = pll::create_primalucelab_rotator(0, fake.slave_path(), clock);
+    focuser->set_connected(true);
+    rotator->set_connected(true);
+
+    fake.unplug();
+    require_alpaca_error([&] { focuser->move(2000); }, AlpacaError::NotConnected);
+    CHECK(focuser->get_connected() == false);
+    CHECK(rotator->get_connected() == false);
+    CHECK_FALSE(focuser->get_link_fault().empty());
+    CHECK(focuser->get_link_fault() == rotator->get_link_fault());
+    require_alpaca_error([&] { (void)rotator->get_position(); }, AlpacaError::NotConnected);
+    CHECK(focuser->get_device_state().empty());
+    CHECK_FALSE(focuser->get_device_firmware().has_value());
+
+    focuser->set_connected(false);
+    CHECK(focuser->get_link_fault().empty());  // decision 0009 rule 5
+}
+
+TEST_CASE("PrimaLuceLab - a unit that stops answering faults, then loses the link for both devices",
+          "[primalucelab][focuser][link-lost]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto focuser = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
+    auto rotator = pll::create_primalucelab_rotator(0, fake.slave_path(), clock);
+    focuser->set_connected(true);
+    rotator->set_connected(true);
+
+    fake.set_silent(true);
+    for (int i = 0; i < 3; ++i) {
+        next_poll(clock);
+        require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::DriverException);
+    }
+    CHECK(focuser->get_connected());
+    CHECK(rotator->get_connected());
+    CHECK_FALSE(focuser->get_link_fault().empty());
+    require_alpaca_error([&] { focuser->move(2000); }, AlpacaError::DriverException);
+
+    clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
+    require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(focuser->get_connected());
+    CHECK_FALSE(rotator->get_connected());
+    CHECK(focuser->get_link_fault() == rotator->get_link_fault());
+
+    fake.set_silent(false);
+    focuser->set_connected(true);
+    CHECK(focuser->get_connected());
+    CHECK(focuser->get_link_fault().empty());
+    CHECK(fake.handshakes() == 2);
+    focuser->set_connected(false);
+    rotator->set_connected(false);
+}
+
+TEST_CASE("PrimaLuceLab - firmware versions pack as the vendor driver packs them", "[primalucelab][unit]") {
+    CHECK(pll::primalucelab_pack_firmware("3.05.21") == std::optional<std::int32_t>(30521));
+    CHECK(pll::primalucelab_pack_firmware("1.9.5") == std::optional<std::int32_t>(10905));
+    CHECK_FALSE(pll::primalucelab_pack_firmware("3.05").has_value());
+    CHECK_FALSE(pll::primalucelab_pack_firmware("3.05.21b").has_value());
+    const auto esatto = pll::primalucelab_model_for("ESATTO3");
+    REQUIRE(esatto.has_value());
+    CHECK(pll::primalucelab_firmware_accepted(*esatto, 30521));
+    CHECK_FALSE(pll::primalucelab_firmware_accepted(*esatto, 30520));
+    CHECK(pll::primalucelab_firmware_accepted(*esatto, 10998));  // a prototype
+    CHECK_FALSE(pll::primalucelab_model_for("SESTOSENSO2").has_value());
+}
+
+// The vendor driver moves with GOTO; INDI moves the ESATTO with MOVE_ABS. A unit that refuses GOTO is moved with
+// MOVE_ABS, and keeps getting it. Falsified by: primalucelab_protocol_wrapper.cpp focuser_goto() returning the
+// refused GOTO without trying MOVE_ABS.
+TEST_CASE("PrimaLuceLab Focuser Driver - a unit that refuses GOTO is moved with MOVE_ABS",
+          "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_goto_refused(true);
+    fake.set_focuser_polls(0);
+    auto driver = connected_focuser(fake, clock);
+
+    driver->move(2000);
+    next_poll(clock);
+    CHECK(driver->get_position() == 2000);
+    CHECK(fake.count("{\"req\":{\"cmd\":{\"MOT1\":{\"MOVE_ABS\":{\"STEP\":2000}}}}}") == 1);
+    driver->move(3000);
+    next_poll(clock);
+    CHECK(driver->get_position() == 3000);
+    CHECK(fake.count("\"GOTO\"") == 1);  // tried once, never again this session
+}
+
+// Falsified by: primalucelab_focuser_driver.cpp set_connected() naming the focuser by MODNAME alone.
+TEST_CASE("PrimaLuceLab Focuser Driver - a SESTO SENSO 3 is named by its submodel", "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_modname("SESTOSENSO3");
+    fake.set_firmware("1.02.04");
+    fake.set_submodel("SESTOSENSO3SC");
+    auto driver = connected_focuser(fake, clock);
+    CHECK(driver->get_name() == "PrimaLuceLab SESTOSENSO3SC");
+    CHECK(fake.count("GET_MODEL_SUBMODEL") == 1);
+
+    // An ESATTO is never asked.
+    FakePrimaLuceLab esatto;
+    auto other = connected_focuser(esatto, clock);
+    CHECK(esatto.count("GET_MODEL_SUBMODEL") == 0);
+}

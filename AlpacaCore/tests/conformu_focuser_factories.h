@@ -51,6 +51,11 @@
 #include "fake_ioptron_ieaf.h"
 #include "fake_ioptron_ifr.h"
 #endif
+#ifdef FAKE_CONFORMU_PRIMALUCELAB
+#include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
+
+#include "fake_primalucelab.h"
+#endif
 #ifdef FAKE_CONFORMU_ASTROASIS
 #include <alpacacore/vendor/astroasis/astroasis_focuser_driver.h>
 
@@ -152,6 +157,17 @@ inline FakeIoptronIfr& ioptron_ifr() {
 }
 inline std::unique_ptr<FocuserDriver> make_ifr_focuser(int device_number) {
     return vendor::ioptron::create_ifr_focuser(device_number, ioptron_ifr().slave_path());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_PRIMALUCELAB
+// One simulated ESATTO with an ARCO serves both rows, as the unit does.
+inline FakePrimaLuceLab& primalucelab_unit() {
+    static FakePrimaLuceLab fake;
+    return fake;
+}
+inline std::unique_ptr<FocuserDriver> make_primalucelab_focuser(int device_number) {
+    return vendor::primalucelab::create_primalucelab_focuser(device_number, primalucelab_unit().slave_path());
 }
 #endif
 

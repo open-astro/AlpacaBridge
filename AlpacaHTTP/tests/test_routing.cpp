@@ -3960,6 +3960,41 @@ int main() {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+    {
+        // case: primalucelab focuser and rotator configs round-trip
+        // The PrimaLuceLab focuser and the ARCO on it share one set of fields: every field of both survives the
+        // sanitizer (serial with portPath for the focuser, auto with primaluceIndex for the rotator).
+        const auto focuser = roundtrip_config(router,
+                                              {{"vendor", "primalucelab"},
+                                               {"deviceType", "focuser"},
+                                               {"deviceNumber", 9871},
+                                               {"connectionType", "serial"},
+                                               {"portPath", "/dev/serial/by-id/usb-Silicon_Labs_CP2102-if00-port0"},
+                                               {"primaluceIndex", 1}},
+                                              "Focuser", 9871);
+        EXPECT(focuser.is_object() && !focuser.empty());
+        EXPECT(focuser.value("vendor", "") == "primalucelab");
+        EXPECT(focuser.value("connectionType", "") == "serial");
+        EXPECT(focuser.value("portPath", "") == "/dev/serial/by-id/usb-Silicon_Labs_CP2102-if00-port0");
+        EXPECT(focuser.value("primaluceIndex", -1) == 1);
+        remove_device(router, "primalucelab", "focuser", 9871);
+
+        const auto rotator = roundtrip_config(router,
+                                              {{"vendor", "primalucelab"},
+                                               {"deviceType", "rotator"},
+                                               {"deviceNumber", 9872},
+                                               {"connectionType", "auto"},
+                                               {"primaluceIndex", 2}},
+                                              "Rotator", 9872);
+        EXPECT(rotator.is_object() && !rotator.empty());
+        EXPECT(rotator.value("vendor", "") == "primalucelab");
+        EXPECT(rotator.value("connectionType", "") == "auto");
+        EXPECT(rotator.value("primaluceIndex", -1) == 2);
+        remove_device(router, "primalucelab", "rotator", 9872);
+    }
+#endif
+
 #ifdef ALPACACORE_ENABLE_QHY
     {
         // qhy / camera — cameraId is a STRING for QHY (char[32] ids).
@@ -9874,7 +9909,7 @@ int main() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 59);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 61);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build

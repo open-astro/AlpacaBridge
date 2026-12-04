@@ -394,6 +394,30 @@
     ]
   },
   {
+    "vendor": "primalucelab",
+    "deviceType": "focuser",
+    "displayName": "PrimaLuceLab Focuser (ESATTO, SESTO SENSO 3)",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_PRIMALUCELAB",
+    "fields": [
+      {"key": "connectionType", "type": "string", "default": "auto", "required": false, "secret": false, "role": "Discriminator"},
+      {"key": "portPath", "type": "string", "default": "", "required": false, "secret": false, "role": "PortPath", "appliesWhen": {"key": "connectionType", "value": "serial"}},
+      {"key": "primaluceIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"}
+    ]
+  },
+  {
+    "vendor": "primalucelab",
+    "deviceType": "rotator",
+    "displayName": "PrimaLuceLab ARCO Rotator",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_PRIMALUCELAB",
+    "fields": [
+      {"key": "connectionType", "type": "string", "default": "auto", "required": false, "secret": false, "role": "Discriminator"},
+      {"key": "portPath", "type": "string", "default": "", "required": false, "secret": false, "role": "PortPath", "appliesWhen": {"key": "connectionType", "value": "serial"}},
+      {"key": "primaluceIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"}
+    ]
+  },
+  {
     "vendor": "qhy",
     "deviceType": "camera",
     "displayName": "QHY Camera",
