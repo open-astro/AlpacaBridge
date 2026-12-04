@@ -1,10 +1,10 @@
-name: Native ARM64 Gemini queued-drain proof
+name: Native ARM64 flat-panel and corrected WandererAstro proofs
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  gemini:
+  wanderer:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -15,8 +15,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config catch2 libusb-1.0-0-dev libudev-dev libsystemd-dev libgpiod-dev nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
-      - name: Build and test mutations
+      - name: Build and test follow-up
         run: |
-          cmake -S AlpacaCore -B AlpacaCore/build-proof -G Ninja -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_GEMINI=ON -DALPACACORE_BUILD_TESTS=ON
+          cmake -S AlpacaCore -B AlpacaCore/build-proof -G Ninja -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_WANDERERASTRO=ON -DALPACACORE_BUILD_TESTS=ON
           cmake --build AlpacaCore/build-proof -j4 --target alpacacore_tests
-          bash scripts/temporary-flat-drain-proof.sh
+          bash scripts/temporary-wanderer-proofs.sh

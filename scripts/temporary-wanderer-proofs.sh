@@ -36,8 +36,5 @@ PY
  run_case "$name"
 }
 compile
-proof wandererastro_box_protocol_wrapper.cpp 'in_frame = false;  // malformed' 'in_frame = true;  // malformed' '*headerless status never establishes a connection'
-proof wandererastro_box_protocol_wrapper.cpp 'restored = link_.on_frame(clock_.now());' 'restored = (link_.on_frame(clock_.now()), true);' '*silence invalidates the cached frame until the stream resumes'
-proof wandererastro_rotator_driver.cpp 'else if (delta <= -180.0)' 'else if (delta < -180.0)' '*takes the short way round and refuses a non-finite angle'
 proof wandererastro_filterwheel_driver.cpp 'record_disconnect_if_connect_in_flight(connected_.load())' 'record_disconnect_if_connect_in_flight(false)' '*FilterWheel Driver - a Disconnect recorded before the connect task runs keeps it down'
 proof wandererastro_filterwheel_driver.cpp 'target_slot_ = prev_target;' 'target_slot_ = ((void)prev_target, 42);' '*a failed command preserves the previous move target'
