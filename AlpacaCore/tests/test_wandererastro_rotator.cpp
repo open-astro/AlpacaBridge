@@ -13,6 +13,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/unique_id.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_rotator_driver.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_rotator_protocol_wrapper.h>
@@ -1612,6 +1613,62 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a Halt that meets a loss mid
     CHECK(alpaca_error_message([&] { wrapper.set_zero(); }, alpacacore::AlpacaError::NotConnected) ==
           "WandererRotator link lost; Connect again once the rotator is back");
     wrapper.disconnect();
+}
+
+namespace {
+
+std::atomic<int> rotator_fault_read_fd{-1};
+ssize_t rotator_hangup_after_hold(int fd, void* buffer, std::size_t size) {
+    if (rotator_fault_read_fd.load() == fd) {
+        alpacacore::test::connect_hold(std::chrono::seconds(1));
+        errno = EIO;
+        return -1;
+    }
+    return ::read(fd, buffer, size);
+}
+
+}  // namespace
+
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - Monitor loss keeps the first serial errno",
+          "[wandererastro][rotator][serial][unit][link-lost]") {
+    const bool write_first = GENERATE(false, true);
+    SilentMotorRotator rotator;
+    const auto port = rotator.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    alpacacore::test::ConnectHoldGate read_gate;
+    auto& read_syscall = alpacacore::util::tty_read_syscall_for_testing();
+    struct RestoreRead {
+        std::atomic<alpacacore::util::TtyReadFn>& syscall;
+        alpacacore::util::TtyReadFn previous;
+        ~RestoreRead() {
+            syscall.store(previous);
+            rotator_fault_read_fd.store(-1);
+        }
+    } restore{read_syscall, read_syscall.load()};
+
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(port));
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
+    REQUIRE(fd >= 0);
+    // The move must be sent before making its writer's descriptor read-only.
+    wrapper.move_relative(30.0);
+    if (write_first) {
+        REQUIRE(alpacacore::test::replace_fd_on_tty(fd, port, O_RDONLY));
+    }
+    rotator_fault_read_fd.store(fd);
+    read_syscall.store(rotator_hangup_after_hold);
+    rotator.send("x");
+    REQUIRE(read_gate.wait_entered(std::chrono::seconds(3)));
+
+    if (write_first) {
+        REQUIRE(alpaca_error_message([&] { wrapper.halt(); }, alpacacore::AlpacaError::NotConnected) ==
+                "WandererRotator Serial link lost (errno 9)");
+    }
+    read_gate.release();
+    REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(3)));
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK(wrapper.link_fault() == (write_first ? "Serial link lost (errno 9)" : "Serial link lost (errno 5)"));
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
 }
 
 TEST_CASE("WandererAstro Rotator Protocol Wrapper - A loss after arrival closes the port and disconnect clears it",
