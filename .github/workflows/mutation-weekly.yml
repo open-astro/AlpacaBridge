@@ -28,7 +28,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: mutation-weekly-issue-3148-validation
+  group: mutation-weekly-issue-3148-sdk-validation
   cancel-in-progress: false
 
 jobs:
@@ -53,55 +53,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - vendor: qhy
-            shard: -catalog
-            scope: 'vendors/qhy/qhy_(catalog[.]cpp|schema[.]cpp|fields[.]h)$'
-            option: QHY
-            packages: ""
-            mutant_timeout_ms: 600000
-            minutes: 360
-          - vendor: qhy
-            shard: -camera
-            scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
-            option: QHY
-            packages: ""
-            mutant_timeout_ms: 600000
-            minutes: 360
-          - vendor: qhy
-            shard: -cfw3-driver
-            scope: 'vendors/qhy/qhy_cfw3_filterwheel_driver[.]cpp$'
-            option: QHY
-            packages: ""
-            mutant_timeout_ms: 600000
-            minutes: 360
-          - vendor: qhy
-            shard: -cfw3-wire
-            scope: 'vendors/qhy/qhy_cfw3_protocol_wrapper[.]cpp$'
-            option: QHY
-            packages: ""
-            mutant_timeout_ms: 600000
-            minutes: 360
-          - vendor: qhy
-            shard: -filterwheel
-            scope: 'vendors/qhy/qhy_filterwheel_driver[.]cpp$'
-            option: QHY
-            packages: ""
-            mutant_timeout_ms: 600000
-            minutes: 360
-          - vendor: qhy
-            shard: -focuser-driver
-            scope: 'vendors/qhy/qhy_focuser_driver[.]cpp$'
-            option: QHY
-            packages: ""
-            mutant_timeout_ms: 600000
-            minutes: 360
-          - vendor: qhy
-            shard: -focuser-wire
-            scope: 'vendors/qhy/qhy_qfocuser_protocol_wrapper[.]cpp$'
-            option: QHY
-            packages: ""
-            mutant_timeout_ms: 600000
-            minutes: 360
           - vendor: qhy
             shard: -sdk
             scope: 'vendors/qhy/qhy_sdk_wrapper[.]cpp$'
@@ -174,17 +125,23 @@ jobs:
       - name: Run Mull
         env:
           VENDOR: ${{ matrix.vendor }}
+          SCOPE: ${{ matrix.scope }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
+          TEST_TARGET: ${{ matrix.test_target }}
         # The whole binary, not the vendor's tag: catalog and stress cases kill
         # its mutants too. --allow-surviving: the compare step decides.
         # --timeout: the build step's MULL_CONFIG export does not reach this
         # step, so the bound is passed again here.
         working-directory: AlpacaCore/build-mull/tests
         run: |
+          test_args=()
+          if [ -n "$SCOPE" ]; then
+            test_args+=(-- --abort)
+          fi
           mull-runner-18 --workers "$(nproc)" --timeout "${MUTANT_TIMEOUT_MS}" --allow-surviving \
             --reporters IDE --reporters Elements \
             --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${VENDOR}" \
-            ./alpacacore_tests
+            "./${TEST_TARGET:-alpacacore_tests}" "${test_args[@]}"
 
       - name: Upload the Mull report
         if: ${{ !cancelled() }}

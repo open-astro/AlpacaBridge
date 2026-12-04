@@ -2769,6 +2769,20 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the QHY devices av
 #endif
     }
 #ifdef ALPACACORE_ENABLE_QHY
+    const auto& identities = catalog.usb_serial_identities();
+    const auto focuser_identity =
+        std::find_if(identities.begin(), identities.end(), [](const auto& row) { return row.key == kQhyFocuserKey; });
+    REQUIRE(focuser_identity != identities.end());
+    CHECK_FALSE(focuser_identity->tokens.empty());
+    CHECK(focuser_identity->config.empty());
+
+    const auto wheel_identity =
+        std::find_if(identities.begin(), identities.end(), [](const auto& row) { return row.key == kQhyWheelKey; });
+    REQUIRE(wheel_identity != identities.end());
+    CHECK_FALSE(wheel_identity->tokens.empty());
+    const std::vector<std::pair<std::string, std::string>> cfw3_config{{"wheelType", "cfw3-usb"}};
+    CHECK(wheel_identity->config == cfw3_config);
+
     // Nothing here touches the SDK or a port: the CFW3 and Q-Focuser auto
     // paths resolve at connect (#659), the camera and integrated wheel open at connect.
     DeviceConfig camera;
@@ -2777,6 +2791,12 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the QHY devices av
     REQUIRE(camera_driver != nullptr);
     CHECK(camera_driver->get_device_type() == DeviceType::Camera);
     CHECK(camera_driver->get_device_number() == 3);
+    CHECK(camera_driver->get_unique_id() == "QHY_3");
+
+    DeviceConfig explicit_camera;
+    explicit_camera.set("cameraId", std::string{"QHY-TEST-1"});
+    CHECK(catalog.create(kQhyCameraKey, explicit_camera, 4)->get_unique_id() == "QHY_QHY-TEST-1");
+    CHECK(catalog.create(kQhyWheelKey, camera, 5)->get_unique_id() == "QHY_CFW_5");
 
     DeviceConfig integrated;
     integrated.set("cameraId", std::string{"QHY-TEST-1"});
@@ -2784,6 +2804,7 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the QHY devices av
     auto integrated_driver = catalog.create(kQhyWheelKey, integrated, 4);
     REQUIRE(integrated_driver != nullptr);
     CHECK(integrated_driver->get_device_type() == DeviceType::FilterWheel);
+    CHECK(integrated_driver->get_unique_id() == "QHY_CFW_QHY-TEST-1");
     {
         // The factory's pass-through: filterNames reaches the driver.
         const auto names = dynamic_cast<FilterWheelDriver&>(*integrated_driver).get_names();
