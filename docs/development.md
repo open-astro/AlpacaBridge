@@ -205,6 +205,12 @@ The build and test gates are reported `[SKIP]` in that run, because CI runs them
 
 ### Mutation testing with Mull
 
+QHY separates the SDK wrapper from the driver and catalog shards. The SDK shard runs
+`alpacacore_qhy_c_api_tests`, which links the fake vendor C API and observes wrapper
+behavior at the SDK boundary. The other QHY shards run the whole `alpacacore_tests`
+binary. The shards share `scripts/mutation_baselines/qhy.json` and each compares
+only the entries in its source scope.
+
 Line coverage says a line ran; a mutation run says whether a test fails when the line is wrong.
 [Mull](https://github.com/mull-project/mull) mutates one driver's sources, runs the whole test binary
 against each mutant and reports the mutants that no test killed (the survivors). Issue #2959 tried it on

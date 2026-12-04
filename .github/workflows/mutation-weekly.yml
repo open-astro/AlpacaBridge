@@ -73,6 +73,63 @@ jobs:
             packages: ""
             mutant_timeout_ms: 190000
             minutes: 330
+          - vendor: qhy
+            shard: -catalog
+            scope: 'vendors/qhy/qhy_(catalog[.]cpp|schema[.]cpp|fields[.]h)$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: -camera
+            scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: -cfw3-driver
+            scope: 'vendors/qhy/qhy_cfw3_filterwheel_driver[.]cpp$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: -cfw3-wire
+            scope: 'vendors/qhy/qhy_cfw3_protocol_wrapper[.]cpp$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: -filterwheel
+            scope: 'vendors/qhy/qhy_filterwheel_driver[.]cpp$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: -focuser-driver
+            scope: 'vendors/qhy/qhy_focuser_driver[.]cpp$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: -focuser-wire
+            scope: 'vendors/qhy/qhy_qfocuser_protocol_wrapper[.]cpp$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: -sdk
+            scope: 'vendors/qhy/qhy_sdk_wrapper[.]cpp$'
+            option: QHY
+            packages: ""
+            test_target: alpacacore_qhy_c_api_tests
+            mutant_timeout_ms: 120000
+            minutes: 90
           - vendor: altair
             option: ALTAIR
             packages: ""
@@ -129,6 +186,7 @@ jobs:
           VENDOR: ${{ matrix.vendor }}
           OPTION: ${{ matrix.option }}
           SCOPE: ${{ matrix.scope }}
+          TEST_TARGET: ${{ matrix.test_target }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
         # MULL_CONFIG is read at build time: the plugin mutates only the
         # driver's sources. The -Wno-error flags: clang 18 with the other
@@ -146,7 +204,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "${vendor_options[@]}" \
             -DALPACACORE_BUILD_TESTS=ON \
             "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
-          ninja -C AlpacaCore/build-mull alpacacore_tests
+          ninja -C AlpacaCore/build-mull "${TEST_TARGET:-alpacacore_tests}"
 
       - name: Run Mull
         env:
