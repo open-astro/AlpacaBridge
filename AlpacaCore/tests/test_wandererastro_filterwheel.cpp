@@ -1055,6 +1055,30 @@ TEST_CASE(
     wrapper.disconnect();
 }
 
+// Falsified by: wandererastro_filterwheel_driver.cpp accepting a move before Connected is published.
+TEST_CASE("WandererAstro FilterWheel Driver - moves wait for a published connection",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    alpacacore::test::Latch established;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.starts_with("Connected to WSFW368 filter wheel"))
+                                               established.block();
+                                       });
+    auto driver = wanderer::create_wandererastro_filterwheel(0, wheel.slave_path());
+    driver->connect();
+    REQUIRE(established.wait_entered());
+
+    CHECK_FALSE(driver->get_connected());
+    require_alpaca_error([&] { driver->set_position(4); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE(wheel.wait_for_quiet(std::chrono::seconds(5)));
+    CHECK(wheel.commands().empty());
+
+    established.release();
+    CHECK(wait_until([&] { return driver->get_connected(); }, std::chrono::seconds(5)));
+    driver->set_connected(false);
+}
+
 // Falsified by: wandererastro_filterwheel_driver.cpp set_connected not checking protocol_.link_alive() after the
 // wrapper connect, so the calibrate fails it with the wrapper's own words instead.
 TEST_CASE("WandererAstro FilterWheel Driver - a link lost between the wrapper connect and the publish fails it",
