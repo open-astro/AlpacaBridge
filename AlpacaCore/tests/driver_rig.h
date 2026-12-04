@@ -30,6 +30,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -38,7 +39,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -232,16 +232,14 @@ bool wait_until(Pred&& pred, std::chrono::milliseconds bound = std::chrono::seco
 // Finish a call already in flight. Ignore waiters that predate it (for example, a paused status poll).
 // Keep stepping on a timeout so the caller can unwind before its thread is joined and the case fails.
 inline void join_stepping(FakeTaskClock& clock, std::thread& caller, const std::atomic<bool>& done,
-                          const std::set<std::thread::id>& parked_before, std::chrono::nanoseconds step) {
+                          std::uint64_t wait_snapshot, std::chrono::nanoseconds step) {
     using std::chrono::milliseconds;
     const auto caller_id = caller.get_id();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     while (!done.load() && std::chrono::steady_clock::now() < deadline) {
         bool parked = clock.wait_for_waiter_thread(caller_id, milliseconds(20));
         if (!parked) {
-            const auto waiting = clock.waiter_threads();
-            parked = std::any_of(waiting.begin(), waiting.end(),
-                                 [&](std::thread::id id) { return parked_before.count(id) == 0; });
+            parked = clock.has_new_waiter_since(wait_snapshot);
         }
         if (parked && !done.load()) {
             clock.advance(step);
@@ -258,19 +256,16 @@ inline void join_stepping(FakeTaskClock& clock, std::thread& caller, const std::
 }
 
 // Runs `fn`, a call that waits on `clock` (a verified AbortSlew, #2412), on its own thread and steps the clock by
-// `step` until it returns, then rethrows what it threw. A step is taken only once what the previous step woke has
-// settled and a thread is parked on the clock that was not parked before `fn` started: the call's own thread, or a
-// thread it started and waits on (a connect worker, an op body). A thread already parked at the start (a paused status
-// poll) does not count, so virtual time follows the call's real progress, not the runner's speed: a call held in real
-// time (a slow wire reply) never moves the clock, so it cannot age a paused poll's frame past
-// util::kLinkStalenessBound (#2685). The loop polls `done` every 20 ms, so a call that returns without parking ends
-// it. Fails the case when it has not returned after 60 s of real time (the thread is released first, so it can be
-// joined).
+// `step` until it returns, then rethrows what it threw. Each step waits for the caller to park or for a parked
+// worker whose first wait was registered after the snapshot. A known worker between waits cannot drive the clock
+// when it parks again (#3046), so a slow reply cannot age a paused poll's frame past util::kLinkStalenessBound
+// (#2685). The loop polls `done` every 20 ms. If the call is still running after 60 s, the helper releases and
+// joins it before failing the case.
 template <typename Fn>
 void call_stepping(FakeTaskClock& clock, Fn&& fn, std::chrono::nanoseconds step = std::chrono::milliseconds(50)) {
     std::exception_ptr error;
     std::atomic<bool> done{false};
-    const auto parked_before = clock.waiter_threads();
+    const auto wait_snapshot = clock.waiter_snapshot();
     std::thread caller([&] {
         try {
             fn();
@@ -279,7 +274,7 @@ void call_stepping(FakeTaskClock& clock, Fn&& fn, std::chrono::nanoseconds step 
         }
         done.store(true);
     });
-    join_stepping(clock, caller, done, parked_before, step);
+    join_stepping(clock, caller, done, wait_snapshot, step);
     if (error) std::rethrow_exception(error);
 }
 
