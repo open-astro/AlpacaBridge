@@ -1368,3 +1368,40 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - A read timeout does not insert
     cover.push(frame.substr(split));
     CHECK(wait_until([&] { return wrapper.get_status().firmware_version == 20250504; }, std::chrono::seconds(3)));
 }
+
+TEST_CASE("WandererAstro Cover Protocol Wrapper - A normal disconnect retains the serial claim until cache reset",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    const auto port = cover.slave_path();
+    class DisconnectClock final : public alpacacore::util::TaskClock {
+    public:
+        clock::time_point now() const override {
+            if (std::this_thread::get_id() == caller_ && during_disconnect) {
+                during_disconnect();
+            }
+            return real_.now();
+        }
+        bool wait_for(std::unique_lock<std::mutex>& lock, std::condition_variable& cv, std::chrono::nanoseconds timeout,
+                      const std::function<bool()>& pred) override {
+            return real_.wait_for(lock, cv, timeout, pred);
+        }
+        void sleep_for(std::chrono::nanoseconds duration) override { real_.sleep_for(duration); }
+
+        std::function<void()> during_disconnect;
+
+    private:
+        const std::thread::id caller_ = std::this_thread::get_id();
+        alpacacore::util::RealTaskClock real_;
+    } clock;
+    wanderer::WandererProtocolWrapper wrapper(clock);
+    wrapper.connect(cover_config(port));
+    REQUIRE(alpacacore::util::is_serial_port_in_use(port));
+
+    std::optional<bool> claimed_at_reset;
+    clock.during_disconnect = [&] { claimed_at_reset = alpacacore::util::is_serial_port_in_use(port); };
+    wrapper.disconnect();
+    clock.during_disconnect = {};
+    REQUIRE(claimed_at_reset.has_value());
+    CHECK(*claimed_at_reset);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
