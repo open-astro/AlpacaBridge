@@ -1003,14 +1003,24 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - silence invalidates the cached f
     wrapper.disconnect();
 }
 
-// Falsified by: await_frame accepting status fields before it has seen a model token.
+// Falsified by: await_frame accepting status fields before it has seen a model token,
+// or staying in-frame after rejecting malformed fields.
 TEST_CASE("WandererAstro Box Protocol Wrapper - headerless status never establishes a connection",
           "[wandererastro][switch][unit][fake]") {
     const std::string frame = kBoxFrame;
     const auto separator = frame.find('A');
     REQUIRE(separator != std::string::npos);
+    const std::string fields = frame.substr(separator + 1);
+    std::string stream = fields;
+    SECTION("after a malformed frame") {
+        const auto firmware_end = frame.find('A', separator + 1);
+        REQUIRE(firmware_end != std::string::npos);
+        stream = frame.substr(0, separator + 1) + "x" + frame.substr(firmware_end) + fields;
+    }
+    SECTION("before any identity token") {}
+
     alpacacore::test::FakeTaskClock clock;
-    alpacacore::test::FakeSerialStreamer box(frame.substr(separator + 1), std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer box(stream, std::chrono::milliseconds(20));
     wanderer::WandererBoxProtocolWrapper wrapper(clock);
     require_alpaca_error([&] { wrapper.connect(box_config(box.slave_path(), 1)); },
                          alpacacore::AlpacaError::NotConnected);
