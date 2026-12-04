@@ -4,6 +4,13 @@
     "at": 47,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add(std::move(focuser));",
+    "identity": [
+      1,
+      5,
+      0,
+      36,
+      "((void)(catalog), (void)(std::move(focuser)))"
+    ],
     "classification": "misreport",
     "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
   },
@@ -12,6 +19,13 @@
     "at": 69,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add(std::move(panel));",
+    "identity": [
+      1,
+      5,
+      0,
+      34,
+      "((void)(catalog), (void)(std::move(panel)))"
+    ],
     "classification": "misreport",
     "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
   },
@@ -20,6 +34,13 @@
     "at": 86,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add(std::move(hub));",
+    "identity": [
+      1,
+      5,
+      0,
+      32,
+      "((void)(catalog), (void)(std::move(hub)))"
+    ],
     "classification": "misreport",
     "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
   },
@@ -28,51 +49,373 @@
     "at": 90,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add_usb_serial_identity(",
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes.",
     "identity": [
       1,
       5,
       1,
       101,
       "((void)(catalog), (void)(DeviceKey{\"gemini\", DeviceType::Focuser}), (void)(vendor::gemini::gemini_focuser_usb_tokens()))"
-    ]
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes."
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
     "at": 92,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add_usb_serial_identity(",
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes.",
     "identity": [
       2,
       5,
       1,
       111,
       "((void)(catalog), (void)(DeviceKey{\"gemini\", DeviceType::CoverCalibrator}), (void)(vendor::gemini::gemini_flatpanel_usb_tokens()))"
-    ]
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes."
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
     "at": 94,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add_usb_serial_identity(",
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes.",
     "identity": [
       3,
       5,
       1,
       96,
       "((void)(catalog), (void)(DeviceKey{\"gemini\", DeviceType::Switch}), (void)(vendor::gemini::gemini_pdh_usb_tokens()))"
-    ]
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 412,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      1,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 423,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      2,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1267,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      3,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1276,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      4,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1285,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      5,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1294,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      6,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1303,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      7,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1313,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      8,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 171,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return reply.size() >= 2 && reply[0] == '*' && reply[1] == 'H';",
+    "identity": [
+      1,
+      12,
+      0,
+      24,
+      "((void)(reply), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "Replacing size() with 42 leaves results unchanged for replies of length two or more. In an empty reply index zero is the string terminator. In a one-character reply either the first check fails or index one is the string terminator. Neither accepts an incomplete handshake."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 637,
+    "mutator": "cxx_init_const",
+    "line": "speed_t baud = B9600;",
+    "identity": [
+      1,
+      24,
+      0,
+      29,
+      "12"
+    ],
+    "classification": "equivalent",
+    "reason": "Every baud-rate switch branch, including default, assigns baud before the serial-open lambda captures it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 372,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0;",
+    "identity": [
+      1,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The next sscanf has one assigned conversion. A nonpositive return throws before the local is read. A positive return has overwritten the local with the parsed value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 384,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      1,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The next sscanf has one assigned conversion. A nonpositive return throws before the local is read. A positive return has overwritten the local with the parsed value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 396,
+    "mutator": "cxx_init_const",
+    "line": "int ver = 0;",
+    "identity": [
+      1,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The next sscanf has one assigned conversion. A nonpositive return throws before the local is read. A positive return has overwritten the local with the parsed value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 408,
+    "mutator": "cxx_init_const",
+    "line": "double temp = 0.0;",
+    "identity": [
+      1,
+      23,
+      0,
+      26,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The next sscanf has one assigned conversion. A nonpositive return throws before the local is read. A positive return has overwritten the local with the parsed value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 420,
+    "mutator": "cxx_init_const",
+    "line": "int maxpos = 0;",
+    "identity": [
+      1,
+      22,
+      0,
+      23,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The next sscanf has one assigned conversion. A nonpositive return throws before the local is read. A positive return has overwritten the local with the parsed value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 432,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      2,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The next sscanf has one assigned conversion. A nonpositive return throws before the local is read. A positive return has overwritten the local with the parsed value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 444,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      3,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The next sscanf has one assigned conversion. A nonpositive return throws before the local is read. A positive return has overwritten the local with the parsed value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 456,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      4,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The next sscanf has one assigned conversion. A nonpositive return throws before the local is read. A positive return has overwritten the local with the parsed value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 468,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      5,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The next sscanf has one assigned conversion. A nonpositive return throws before the local is read. A positive return has overwritten the local with the parsed value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 480,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      6,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The next sscanf has one assigned conversion. A nonpositive return throws before the local is read. A positive return has overwritten the local with the parsed value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 492,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      7,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The next sscanf has one assigned conversion. A nonpositive return throws before the local is read. A positive return has overwritten the local with the parsed value."
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
     "at": 43,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add(std::move(schema));",
+    "identity": [
+      1,
+      5,
+      0,
+      35,
+      "((void)(catalog), (void)(std::move(schema)))"
+    ],
     "classification": "misreport",
     "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
   },
@@ -81,6 +424,13 @@
     "at": 49,
     "mutator": "cxx_remove_void_call",
     "line": "add_schema(catalog, DeviceType::Focuser, \"Gemini Focuser\", gemini_focuser_fields());",
+    "identity": [
+      1,
+      5,
+      0,
+      88,
+      "((void)(catalog), (void)(DeviceType::Focuser), (void)(\"Gemini Focuser\"), (void)(gemini_focuser_fields()))"
+    ],
     "classification": "misreport",
     "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
   },
@@ -89,6 +439,13 @@
     "at": 50,
     "mutator": "cxx_remove_void_call",
     "line": "add_schema(catalog, DeviceType::CoverCalibrator, \"Gemini Flat Panel\", gemini_flatpanel_fields());",
+    "identity": [
+      1,
+      5,
+      0,
+      101,
+      "((void)(catalog), (void)(DeviceType::CoverCalibrator), (void)(\"Gemini Flat Panel\"), (void)(gemini_flatpanel_fields()))"
+    ],
     "classification": "misreport",
     "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
   },
@@ -97,6 +454,13 @@
     "at": 51,
     "mutator": "cxx_remove_void_call",
     "line": "add_schema(catalog, DeviceType::Switch, \"Gemini Power & Data Hub\", gemini_switch_fields(), normalize_gemini_switch);",
+    "identity": [
+      1,
+      5,
+      0,
+      120,
+      "((void)(catalog), (void)(DeviceType::Switch), (void)(\"Gemini Power & Data Hub\"), (void)(gemini_switch_fields()), (void)(normalize_gemini_switch))"
+    ],
     "classification": "misreport",
     "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
   }
