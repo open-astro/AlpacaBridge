@@ -221,10 +221,16 @@ TEST_CASE("QHY Camera Driver - State Machine Contracts", "[qhy][camera][unit]") 
 TEST_CASE("QHY Camera Driver - Connects over the SDK seam", "[qhy][camera][unit]") {
     auto fake = make_fake();
     LockedQHYSDK sdk(fake);
-    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    int polling_starts = 0;
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, [&](QHYWorker worker) {
+        if (worker == QHYWorker::Telemetry || worker == QHYWorker::TempControl) {
+            ++polling_starts;
+        }
+    });
 
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    CHECK(polling_starts == 0);  // this fake camera has no cooler
 
     // The connect sequence the wrapper documents: open, init, then chip info
     // and the readout-mode enumeration.
