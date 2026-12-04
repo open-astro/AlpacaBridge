@@ -1021,6 +1021,30 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - a second connect is refused and 
     wrapper.disconnect();
 }
 
+// Falsified by: wandererastro_box_protocol_wrapper.cpp rejecting month 1 as a formatted date.
+TEST_CASE("WandererAstro Box Protocol Wrapper - formats firmware date boundaries",
+          "[wandererastro][switch][unit][fake]") {
+    const std::pair<std::string_view, std::string_view> dates[] = {
+        {"20250115", "2025-01-15"},
+        {"20251215", "2025-12-15"},
+        {"20250401", "2025-04-01"},
+        {"20250731", "2025-07-31"},
+    };
+    for (const auto& [firmware, formatted] : dates) {
+        CAPTURE(firmware);
+        std::string frame = kBoxFrame;
+        const auto version_position = frame.find("20250410");
+        REQUIRE(version_position != std::string::npos);
+        frame.replace(version_position, firmware.size(), firmware);
+
+        alpacacore::test::FakeTaskClock clock;
+        alpacacore::test::FakeSerialStreamer box(frame, std::chrono::milliseconds(20));
+        wanderer::WandererBoxProtocolWrapper wrapper(clock);
+        REQUIRE(wrapper.connect(box_config(box.slave_path())) == "ZXWBProV3");
+        CHECK(wrapper.get_firmware_date() == formatted);
+    }
+}
+
 // Falsified by: wandererastro_box_protocol_wrapper.cpp parse_frame_fields substituting a nonzero current for NaN.
 TEST_CASE("WandererAstro Box Protocol Wrapper - absent sensor readings stay finite",
           "[wandererastro][switch][unit][fake]") {
@@ -1168,10 +1192,12 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - a frame read across a write's lo
     REQUIRE(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
     CHECK_FALSE(wrapper.link_alive());
     CHECK_FALSE(wrapper.get_state().valid);
+    CHECK_FALSE(wrapper.get_firmware_date().has_value());
     CHECK(wrapper.link_fault() == "Serial link lost (errno 9)");
     CHECK(alpaca_error_message([&] { wrapper.set_dc3_4(true); }, alpacacore::AlpacaError::NotConnected) ==
           "WandererBox link lost; Connect again once the box is back");
     wrapper.disconnect();
+    CHECK(wrapper.link_alive());
 }
 
 // Falsified by: wandererastro_box_switch_driver.cpp set_connected not checking protocol_.link_alive() after the

@@ -3770,17 +3770,24 @@ TEST_CASE("Builtin catalog - WandererAstro auto factories keep the selected inde
         tree.add_linked_port("ttyUSB0", first.slave_path(), "1a86", "", "USB Serial", "usb-CH340-first");
         tree.add_linked_port("ttyUSB1", second.slave_path(), "1a86", "", "USB Serial", "usb-CH340-second");
 
+        const auto check_selected = [&](const DeviceConfig& config, const std::string& selected,
+                                        const std::string& unused) {
+            auto driver = catalog.create(key, config, 0);
+            REQUIRE(driver);
+            driver->set_connected(true);
+            CHECK(driver->get_connected());
+            CHECK(alpacacore::util::is_serial_port_in_use(selected));
+            CHECK_FALSE(alpacacore::util::is_serial_port_in_use(unused));
+            driver->set_connected(false);
+        };
+
+        check_selected(DeviceConfig{}, first.slave_path(), second.slave_path());
+
         DeviceConfig config;
         config.set(std::string(field), std::int64_t{-1});
         require_alpaca_error([&] { (void)catalog.create(key, config, 0); }, AlpacaError::InvalidValue);
         config.set(std::string(field), std::int64_t{1});
-        auto driver = catalog.create(key, config, 0);
-        REQUIRE(driver);
-        driver->set_connected(true);
-        CHECK(driver->get_connected());
-        CHECK_FALSE(alpacacore::util::is_serial_port_in_use(first.slave_path()));
-        CHECK(alpacacore::util::is_serial_port_in_use(second.slave_path()));
-        driver->set_connected(false);
+        check_selected(config, second.slave_path(), first.slave_path());
     };
 
     SECTION("cover") {
