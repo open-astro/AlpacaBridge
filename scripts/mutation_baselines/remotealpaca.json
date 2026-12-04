@@ -1237,7 +1237,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "remote->set_command_waiting_hook(std::move(hook));",
     "classification": "misreport",
-    "reason": "Removing remote->set_command_waiting_hook(...) from set_command_waiting_hook_for_testing (:282) installs no waiting hook. Applied by hand (the statement dropped), 'Remote Alpaca FilterWheel Driver - two Position writes reach the upstream in caller order' (test_remotealpaca_filterwheel.cpp:280) fails CHECK(second_waits.wait_entered()) at :294. Mull 0.39.1 kept the mutant alive in four reruns of the line (two with -a, two without). It is the same by-value std::function invoke artifact as the camera :918, dome :489 and focuser :319 entries."
+    "reason": "Removing remote->set_command_waiting_hook(...) from set_command_waiting_hook_for_testing (:282) installs no waiting hook. Applied by hand (the statement dropped), 'Remote Alpaca FilterWheel Driver - two Position writes reach the upstream in caller order' (test_remotealpaca_filterwheel.cpp:279) fails CHECK(second_waits.wait_entered()) at :294. Mull 0.39.1 kept the mutant alive in four reruns of the line (two with -a, two without). It is the same by-value std::function invoke artifact as the camera :918, dome :489 and focuser :319 entries."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
