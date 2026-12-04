@@ -859,11 +859,13 @@ int main() {
     {
         // case: a Secret field is kept in config/secrets.json (0600) and never returned (issue #3195, decision 0004
         // rule 5): no management or config response, no log line and registered_devices.json holds it; an edit that
-        // sends it empty keeps it, a new value replaces it, a restart reads it back, and a removed device's is pruned
-        // at the next start.
+        // sends it empty keeps it, a new value replaces it, a device moved to another number has none there, a restart
+        // reads it back, a removal deletes it at once, and an edit that never adds the device again leaves it to the
+        // next start.
         // Falsified by: router.cpp handle_configured_devices() returning the registered config instead of the persisted
         // entry (the key appears in configureddevices); also fill_stored_secrets() not keeping a stored value for an
-        // empty field (the edit registers with no key).
+        // empty field (the edit registers with no key); also handle_remove_device() not deleting the key without
+        // keepSecrets (the removed device's key stays in config/secrets.json).
         static const catalog::Field<std::string> kToken{
             .key = "token", .default_value = "", .required = true, .role = catalog::Role::Secret};
         static const std::vector<catalog::FieldRef> fields{kCount.ref(), kToken.ref()};
@@ -922,37 +924,59 @@ int main() {
             unique_id = row["Config"].value("uniqueId", "");
             EXPECT(!unique_id.empty());
 
-            // The web UI's edit: remove, then add again with the same ID and the key box left empty.
-            EXPECT(error_number(route(router, "POST", "/management/v1/removedevice",
-                                      R"({"deviceType":"focuser","deviceNumber":9730})")) == 0);
+            // The web UI's edit: remove with keepSecrets, then add again with the same ID and the key box left empty.
+            const std::string edit_remove = R"({"deviceType":"focuser","deviceNumber":9730,"keepSecrets":true})";
+            EXPECT(error_number(route(router, "POST", "/management/v1/removedevice", edit_remove)) == 0);
             EXPECT(error_number(route(router, "POST", "/management/v1/configuredevice",
                                       R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9730,"count":2,)"
                                       R"("token":"","uniqueId":")" +
                                           unique_id + R"("})")) == 0);
             EXPECT(seen->back() == kSecret);
-            // A new key replaces it (an edit again: remove, then add).
-            EXPECT(error_number(route(router, "POST", "/management/v1/removedevice",
-                                      R"({"deviceType":"focuser","deviceNumber":9730})")) == 0);
+            // A new key replaces it (an edit again).
+            EXPECT(error_number(route(router, "POST", "/management/v1/removedevice", edit_remove)) == 0);
             EXPECT(error_number(route(router, "POST", "/management/v1/configuredevice",
                                       R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9730,"token":")" +
                                           kNewSecret + R"(","uniqueId":")" + unique_id + R"("})")) == 0);
             EXPECT(seen->back() == kNewSecret);
             EXPECT(read_text("config/secrets.json").find(kSecret) == std::string::npos);
             leaks_nowhere(router, kNewSecret);
-            unregister(DeviceType::Focuser, 9730);
+            // Moved to another number in an edit, the device has no key there: the empty box is named as missing,
+            // and the key entered for the new number is found there.
+            EXPECT(error_number(route(router, "POST", "/management/v1/removedevice", edit_remove)) == 0);
+            EXPECT(error_number(route(router, "POST", "/management/v1/configuredevice",
+                                      R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9731,"token":"",)"
+                                      R"("uniqueId":")" +
+                                          unique_id + R"("})")) == 0x401);
+            EXPECT(error_number(route(router, "POST", "/management/v1/configuredevice",
+                                      R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9731,"token":")" +
+                                          kNewSecret + R"(","uniqueId":")" + unique_id + R"("})")) == 0);
+            EXPECT(seen->back() == kNewSecret);
+            // keepSecrets must be a boolean.
+            EXPECT(error_message(route(router, "POST", "/management/v1/removedevice",
+                                       R"({"deviceType":"focuser","deviceNumber":9731,"keepSecrets":"yes"})")) ==
+                   "Field 'keepSecrets' must be a boolean (got string)");
+            unregister(DeviceType::Focuser, 9731);
         }
         {
             // A restart reads the key back for the stored device.
             alpacahttp::Router router(extend);
             EXPECT(seen->back() == kNewSecret);
             leaks_nowhere(router, kNewSecret);
+            // A removal that is no edit deletes the key at once.
             EXPECT(error_number(route(router, "POST", "/management/v1/removedevice",
-                                      R"({"deviceType":"focuser","deviceNumber":9730})")) == 0);
-            EXPECT(read_text("config/secrets.json").find(kNewSecret) != std::string::npos);  // pruned at the next start
+                                      R"({"deviceType":"focuser","deviceNumber":9731})")) == 0);
+            EXPECT(read_text("config/secrets.json").find(kNewSecret) == std::string::npos);
+            // An edit that removes and never adds the device again leaves its key to the next start.
+            EXPECT(error_number(route(router, "POST", "/management/v1/configuredevice",
+                                      R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9732,"token":")" +
+                                          kSecret + R"("})")) == 0);
+            EXPECT(error_number(route(router, "POST", "/management/v1/removedevice",
+                                      R"({"deviceType":"focuser","deviceNumber":9732,"keepSecrets":true})")) == 0);
+            EXPECT(read_text("config/secrets.json").find(kSecret) != std::string::npos);
         }
         {
             alpacahttp::Router router(extend);
-            EXPECT(read_text("config/secrets.json").find(kNewSecret) == std::string::npos);
+            EXPECT(read_text("config/secrets.json").find(kSecret) == std::string::npos);
             EXPECT(sink.level_of("Removed the secrets of 1 device(s) no longer configured") == LogLevel::Info);
         }
     }

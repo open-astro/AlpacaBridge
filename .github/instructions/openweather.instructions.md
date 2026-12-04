@@ -13,8 +13,9 @@ and rain rate come from the reply; DewPoint is computed from temperature and hum
 #### The API key (issue #3195)
 
 - `apiKey` is a `Role::Secret` field ([decision 0004](../../docs/decisions/0004-device-catalog.md) rule 5): AlpacaHTTP
-  keeps it in `config/secrets.json` (mode 0600), never in `registered_devices.json`, and no response returns it. The web
-  form shows it as set or not set, and an empty box keeps the stored key.
+  keeps it in `config/secrets.json` (mode 0600, by device type, number and unique ID), never in
+  `registered_devices.json`, and no response returns it. The web form shows it as set or not set, and an empty box
+  keeps the stored key. Removing the device deletes the key; the web UI's edit keeps it (`removedevice` `keepSecrets`).
 - The address is a constant (`kOpenWeatherCurrentUrl`), not a config field: a client-settable host would let any host
   on the LAN receive the key ([decision 0007](../../docs/decisions/0007-lan-surface-threat-model.md) rule 5).
 - No text names the request URL, which carries the key in its `appid=` query: not a log line, not an exception, not

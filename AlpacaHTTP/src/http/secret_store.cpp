@@ -89,11 +89,11 @@ void SecretStore::load() {
     }
 }
 
-nlohmann::json SecretStore::get(const std::string& unique_id, const std::string& device_type) const {
+nlohmann::json SecretStore::get(const std::string& unique_id, const std::string& device_type, int device_number) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const std::string type = lowercase(device_type);
     for (const Record& r : records_) {
-        if (r.unique_id == unique_id && r.device_type == type) return r.secrets;
+        if (r.unique_id == unique_id && r.device_type == type && r.device_number == device_number) return r.secrets;
     }
     return nlohmann::json::object();
 }
@@ -117,6 +117,17 @@ bool SecretStore::put(const std::string& unique_id, const std::string& device_ty
         }
     }
     return !changed || save_locked();
+}
+
+bool SecretStore::remove(const std::string& unique_id, const std::string& device_type) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::string type = lowercase(device_type);
+    const auto it = std::find_if(records_.begin(), records_.end(),
+                                 [&](const Record& r) { return r.unique_id == unique_id && r.device_type == type; });
+    if (it == records_.end()) return false;
+    records_.erase(it);
+    save_locked();
+    return true;
 }
 
 std::size_t SecretStore::prune(const std::set<std::string>& live) {

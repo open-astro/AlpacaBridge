@@ -13,9 +13,10 @@
 
 // Internal seam (under src/, not include/): the Secret fields of configured devices, kept in config/secrets.json
 // (issue #3195, decision 0004 rule 5). registered_devices.json never holds them, because people attach that file to
-// bug reports, and no response returns them. A record is found by the device's unique ID (decision 0018) and its
-// type, so the web UI's edit, which removes a device and adds it again with the same ID, finds the key it saved; the
-// records of devices no longer configured are pruned at the next start, as the rotator sync offsets are.
+// bug reports, and no response returns them. A record is found by the device's type, number and unique ID (decision
+// 0018), so a device moved to another number has no key until one is entered for it. A removal deletes the record,
+// except the web UI's edit, which removes a device and adds it again and says so (removedevice's keepSecrets); the
+// start-up prune drops the record of an edit that never added the device again.
 //
 // The file is written with mode 0600 (util::write_file_atomic's mode overload), so only the service account reads it.
 // Nothing here logs or throws a secret's value.
@@ -44,14 +45,18 @@ public:
     // {uniqueId, deviceType, deviceNumber, secrets of strings} is dropped with a WARNING.
     void load();
 
-    // The secrets stored for the device with this unique ID and type (compared lowercase): an object of strings,
-    // empty when there are none.
-    nlohmann::json get(const std::string& unique_id, const std::string& device_type) const;
+    // The secrets stored for the device with this unique ID, type (compared lowercase) and number: an object of
+    // strings, empty when there are none.
+    nlohmann::json get(const std::string& unique_id, const std::string& device_type, int device_number) const;
 
-    // Sets each key of `secrets` (strings) for this device, keeping its other keys, and saves. True when the file was
-    // written, or nothing changed; false is already logged at ERROR.
+    // Sets each key of `secrets` (strings) for this device, keeping its other keys, and saves. A record of the same
+    // unique ID and type at another number moves to this one (the key was entered again for the new number). True
+    // when the file was written, or nothing changed; false is already logged at ERROR.
     bool put(const std::string& unique_id, const std::string& device_type, int device_number,
              const nlohmann::json& secrets);
+
+    // Deletes the record of the device with this unique ID and type, and saves. True when there was one.
+    bool remove(const std::string& unique_id, const std::string& device_type);
 
     // Drops the records whose unique ID is not in `live`, and saves when it dropped one. Returns how many it dropped.
     std::size_t prune(const std::set<std::string>& live);

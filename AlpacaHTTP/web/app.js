@@ -5446,10 +5446,12 @@ document.getElementById('device-form').addEventListener('submit', async function
                     headers: {
                         'Content-Type': 'application/json',
                     },
+                    // Issue #3195: the device is added again below, so its stored secrets are kept for it.
                     body: JSON.stringify({
                         deviceType: originalDeviceType,
                         deviceNumber: originalDeviceNumber,
-                        vendor: originalVendor
+                        vendor: originalVendor,
+                        keepSecrets: true
                     })
                 });
 

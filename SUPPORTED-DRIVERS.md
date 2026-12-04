@@ -596,7 +596,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingCondi
 
 - **Source**: OpenWeather's Current Weather API (`api.openweathermap.org/data/2.5/weather`) for a configured site: temperature, humidity, ground-level pressure (`main.grnd_level`, not the sea-level value), wind speed, direction and gust, the model's cloud cover and the last hour's rain. DewPoint is computed from temperature and humidity.
 - **Configuration**: `apiKey` (required; a free key from openweathermap.org), `latitude`, `longitude`, optional `pollIntervalSeconds` (120-3600 s, default 600; the free plan allows 1000 calls a day) and `timeoutMs` (1-60000 ms).
-- **The API key** is kept in `config/secrets.json` (mode 0600), never in `registered_devices.json`, and no response returns it. The web form shows it as set or not set; leave the box empty to keep it. Any host on the LAN can still replace it, since Alpaca has no login (decision 0007).
+- **The API key** is kept in `config/secrets.json` (mode 0600), never in `registered_devices.json`, and no response returns it. The web form shows it as set or not set; leave the box empty to keep it. Removing the device deletes the key; moving it to another number needs the key entered again. Any host on the LAN can still replace it, since Alpaca has no login (decision 0007).
 - **Not served**: SkyBrightness, SkyQuality, SkyTemperature and StarFWHM. A value OpenWeather leaves out (a gust on a calm day) reads `ValueNotSet`; a sensor is supported from its first value.
 - **Fake ConformU run**: a fake report over a scripted reply (`AlpacaCore/conformu/OpenWeather/Fake/`) is fake evidence only; the table row rests on the report against the live service.
 

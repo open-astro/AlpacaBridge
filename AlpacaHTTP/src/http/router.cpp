@@ -2213,7 +2213,8 @@ Response Router::handle_configured_devices(const Request& request, std::uint32_t
                 // Issue #3195: which Secret fields have a stored value, so the web form can say "set"; never a value.
                 if (const auto keys = secret_field_keys(*config); !keys.empty()) {
                     const nlohmann::json stored =
-                        secret_store_->get(stored_unique_id(*config), catalog_json::get_string(*config, "deviceType"));
+                        secret_store_->get(stored_unique_id(*config), catalog_json::get_string(*config, "deviceType"),
+                                           catalog_json::get_int(*config, "deviceNumber", -1));
                     nlohmann::json set = nlohmann::json::array();
                     for (const auto& key : keys) {
                         if (stored.contains(key)) set.push_back(key);
@@ -3866,6 +3867,17 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
         std::string device_type_str = catalog_json::get_string(config, "deviceType");
         int device_number = catalog_json::get_int(config, "deviceNumber", -1);
 
+        // Issue #3195: the web UI's edit removes a device and adds it again, and sends keepSecrets so the device's
+        // Secret fields are kept for the add; any other removal deletes them. A non-boolean is named, as
+        // learnSiteFromClient is on configuredevice.
+        if (catalog_json::has_value(config, "keepSecrets") && !config["keepSecrets"].is_boolean()) {
+            response.set_body(make_error_response(
+                client_tx_id, server_tx_id, util::ErrorCode::INVALID_VALUE,
+                std::string("Field 'keepSecrets' must be a boolean (got ") + config["keepSecrets"].type_name() + ")"));
+            return response;
+        }
+        const bool keep_secrets = catalog_json::has_value(config, "keepSecrets") && config["keepSecrets"].get<bool>();
+
         if (device_type_str.empty() || device_number < 0) {
             AlpacaResponse alpaca_response = make_error_response(
                 client_tx_id, server_tx_id,
@@ -3920,7 +3932,17 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
             was_registered = registry.unregister_device(device_type, device_number);
         }
 
+        // The removed entry's unique ID names its secrets (decision 0004 rule 5), so it is read before the removal.
+        std::string removed_unique_id;
+        for (const auto& entry : persisted_store_->snapshot()) {
+            if (PersistedConfigStore::matches(entry, device_type_str, device_number)) {
+                removed_unique_id = stored_unique_id(entry);
+            }
+        }
         bool was_persisted = persisted_store_->remove(device_type_str, device_number);
+        if (!keep_secrets && !removed_unique_id.empty()) {
+            secret_store_->remove(removed_unique_id, device_type_str);
+        }
         set_registration_warning(device_type, device_number, {});
 
         if (was_registered || was_persisted) {
@@ -5071,7 +5093,8 @@ void Router::fill_stored_secrets(nlohmann::json& config) const {
     const std::vector<std::string> keys = secret_field_keys(config);
     if (keys.empty()) return;
     const nlohmann::json stored =
-        secret_store_->get(stored_unique_id(config), catalog_json::get_string(config, "deviceType"));
+        secret_store_->get(stored_unique_id(config), catalog_json::get_string(config, "deviceType"),
+                           catalog_json::get_int(config, "deviceNumber", -1));
     for (const std::string& key : keys) {
         const auto sent = config.find(key);
         if (sent != config.end() && sent->is_string() && !sent->get<std::string>().empty()) continue;
@@ -5180,7 +5203,8 @@ void Router::load_persisted_devices() {
         pruned > 0) {
         util::log_info("Removed " + std::to_string(pruned) + " sync offset(s) of rotators no longer configured");
     }
-    // Issue #3195: as the sync offsets, the secrets of a removed device go at the next start, not at removal.
+    // Issue #3195: a removal deletes a device's secrets, but an edit's removal (keepSecrets) keeps them for the add;
+    // an edit that never added the device again leaves them here.
     if (const std::size_t pruned = secret_store_->prune(live_unique_ids); pruned > 0) {
         util::log_info("Removed the secrets of " + std::to_string(pruned) + " device(s) no longer configured");
     }

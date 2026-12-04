@@ -98,7 +98,7 @@ int main() {
         SecretStore store(dir.path);
         EXPECT(store.file() == dir.path / "secrets.json");
         store.load();
-        EXPECT(store.get(kUid, "observingconditions").empty());
+        EXPECT(store.get(kUid, "observingconditions", 0).empty());
         EXPECT(!fs::exists(store.file()));
     }
     {
@@ -113,20 +113,38 @@ int main() {
         EXPECT(mode_of(store.file()) == (fs::perms::owner_read | fs::perms::owner_write));
         SecretStore again(dir.path);
         again.load();
-        EXPECT(again.get(kUid, "observingconditions") == (nlohmann::json{{"apiKey", kKey}}));
-        EXPECT(again.get(kUid, "OBSERVINGCONDITIONS").value("apiKey", "") == kKey);
-        EXPECT(again.get(kUid, "focuser").empty());
-        EXPECT(again.get(kOtherUid, "observingconditions").empty());
+        EXPECT(again.get(kUid, "observingconditions", 0) == (nlohmann::json{{"apiKey", kKey}}));
+        EXPECT(again.get(kUid, "OBSERVINGCONDITIONS", 0).value("apiKey", "") == kKey);
+        EXPECT(again.get(kUid, "focuser", 0).empty());
+        EXPECT(again.get(kOtherUid, "observingconditions", 0).empty());
+        // Found by type, number and unique ID: the same device at another number has no key.
+        // Falsified by: get() not comparing the device number (the key is found at number 1).
+        EXPECT(again.get(kUid, "observingconditions", 1).empty());
     }
     {
-        // case: put keeps the device's other keys, follows a new device number, and writes nothing when unchanged
+        // case: remove deletes the device's record and saves; another device's record stays
+        // Falsified by: remove() not saving (the deleted key stays in the file).
+        TempDir dir;
+        SecretStore store(dir.path);
+        store.load();
+        EXPECT(store.put(kUid, "observingconditions", 0, nlohmann::json{{"apiKey", kKey}}));
+        EXPECT(store.put(kOtherUid, "observingconditions", 1, nlohmann::json{{"apiKey", "other"}}));
+        EXPECT(store.remove(kUid, "ObservingConditions"));
+        EXPECT(!store.remove(kUid, "observingconditions"));
+        EXPECT(store.get(kUid, "observingconditions", 0).empty());
+        EXPECT(read_text(store.file()).find(kKey) == std::string::npos);
+        EXPECT(store.get(kOtherUid, "observingconditions", 1).value("apiKey", "") == "other");
+    }
+    {
+        // case: put keeps the device's other keys, moves the record to a new device number, and writes nothing when
+        // unchanged
         // Falsified by: put() replacing the record's secrets object (the other key is gone).
         TempDir dir;
         SecretStore store(dir.path);
         store.load();
         EXPECT(store.put(kUid, "observingconditions", 0, nlohmann::json{{"apiKey", kKey}, {"token", "t1"}}));
         EXPECT(store.put(kUid, "observingconditions", 2, nlohmann::json{{"apiKey", "new"}}));
-        EXPECT(store.get(kUid, "observingconditions") == (nlohmann::json{{"apiKey", "new"}, {"token", "t1"}}));
+        EXPECT(store.get(kUid, "observingconditions", 2) == (nlohmann::json{{"apiKey", "new"}, {"token", "t1"}}));
         const auto on_disk = nlohmann::json::parse(read_text(store.file()));
         EXPECT(on_disk["devices"].size() == 1);
         EXPECT(on_disk["devices"][0]["deviceNumber"] == 2);
@@ -144,7 +162,7 @@ int main() {
         EXPECT(store.put(kOtherUid, "observingconditions", 1, nlohmann::json{{"apiKey", "other"}}));
         EXPECT(store.prune({kUid, kOtherUid}) == 0);
         EXPECT(store.prune({kOtherUid}) == 1);
-        EXPECT(store.get(kUid, "observingconditions").empty());
+        EXPECT(store.get(kUid, "observingconditions", 0).empty());
         EXPECT(read_text(store.file()).find(kKey) == std::string::npos);
         EXPECT(read_text(store.file()).find("other") != std::string::npos);
     }
@@ -159,7 +177,7 @@ int main() {
             Lines log;
             SecretStore store(dir.path);
             store.load();
-            EXPECT(store.get(kUid, "observingconditions").empty());
+            EXPECT(store.get(kUid, "observingconditions", 0).empty());
             EXPECT(!fs::exists(store.file()));
             bool aside = false;
             for (const auto& item : fs::directory_iterator(dir.path)) {
@@ -195,8 +213,8 @@ int main() {
         Lines log;
         SecretStore store(dir.path);
         store.load();
-        EXPECT(store.get(kUid, "observingconditions").value("apiKey", "") == kKey);
-        EXPECT(store.get(kOtherUid, "observingconditions").empty());
+        EXPECT(store.get(kUid, "observingconditions", 0).value("apiKey", "") == kKey);
+        EXPECT(store.get(kOtherUid, "observingconditions", 1).empty());
         EXPECT(log.any_contains("Ignored 6 malformed record(s)"));
         EXPECT(!log.any_contains("12345"));
     }
