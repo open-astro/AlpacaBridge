@@ -1,0 +1,122 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 180,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (it == handles.end() || !it->second.handle) {",
+    "classification": "equivalent",
+    "reason": "A stored handle is created only from a non-null SDK open result. The map is locked during lookup and removes entries at last close; forcing its handle-present test true after a successful lookup changes no result."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 203,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t year = 0, month = 0, day = 0, subday = 0;",
+    "classification": "equivalent",
+    "reason": "The four version fields are read only on SDK success, which writes all four outputs before the version string is built."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 203,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t year = 0, month = 0, day = 0, subday = 0;",
+    "classification": "equivalent",
+    "reason": "The four version fields are read only on SDK success, which writes all four outputs before the version string is built."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 203,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t year = 0, month = 0, day = 0, subday = 0;",
+    "classification": "equivalent",
+    "reason": "The four version fields are read only on SDK success, which writes all four outputs before the version string is built."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 203,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t year = 0, month = 0, day = 0, subday = 0;",
+    "classification": "equivalent",
+    "reason": "The four version fields are read only on SDK success, which writes all four outputs before the version string is built."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 290,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (it != pimpl_->handles.end() && it->second.open_count > 0) {",
+    "classification": "equivalent",
+    "reason": "The count starts at one, and close decrements only values above one. The last owner erases the entry under the same lock, so an entry with count zero cannot reach the comparison."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 393,
+    "mutator": "cxx_init_const",
+    "line": "double chipw = 0.0, chiph = 0.0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 393,
+    "mutator": "cxx_init_const",
+    "line": "double chipw = 0.0, chiph = 0.0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 394,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t imagew = 0, imageh = 0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 394,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t imagew = 0, imageh = 0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 395,
+    "mutator": "cxx_init_const",
+    "line": "double pixelw = 0.0, pixelh = 0.0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 395,
+    "mutator": "cxx_init_const",
+    "line": "double pixelw = 0.0, pixelh = 0.0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 396,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t bpp = 0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 582,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (it == pimpl_->handles.end() || !it->second.handle) {",
+    "classification": "equivalent",
+    "reason": "After a successful lookup under the map lock the stored SDK handle is always non-null. The missing-entry branch still returns before touching the handle."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 690,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t num = 0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the function returns the constant 1. On success the SDK writes num before the fallback expression reads it."
+  }
+]
