@@ -565,6 +565,25 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a bad explicit port names the de
     CHECK_FALSE(driver->get_connected());
 }
 
+// Falsified by: celestron_dew_heater_switch_driver.cpp:208 deleting the text.replace() in dew_heater_message(), so a
+// transport error that does not start with the prefix ("Celestron CGX USB is not connected") still names the mount.
+// The racing-disconnect stress case reaches that line only by chance.
+TEST_CASE("Celestron Dew Heater message - the transport name is replaced wherever it stands",
+          "[celestron][dewheater][switch][unit]") {
+    using alpacacore::vendor::celestron::detail::dew_heater_message;
+    CHECK(dew_heater_message("Celestron CGX USB is not connected") == "Celestron dew heater is not connected");
+    CHECK(dew_heater_message("Celestron CGX TCP is not connected") == "Celestron dew heater is not connected");
+    CHECK(dew_heater_message("Celestron CGX AUX timeout must be between 1 and 5000 ms") ==
+          "Celestron dew heater AUX timeout must be between 1 and 5000 ms");
+    CHECK(dew_heater_message("lost Celestron CGX TCP mid-reply") == "lost Celestron dew heater mid-reply");
+    CHECK(dew_heater_message("Celestron CGX USB and Celestron CGX TCP") ==
+          "Celestron dew heater and Celestron dew heater");
+    CHECK(dew_heater_message("no transport name here") == "no transport name here");
+    // The prefix path, unchanged.
+    CHECK(dew_heater_message("Celestron CGX USB: x") == "Celestron dew heater: x");
+    CHECK(dew_heater_message("Celestron CGX TCP: x") == "Celestron dew heater: x");
+}
+
 // Falsified by: note_shorted() covering only the two heaters, or logging the 12 V short on every poll.
 TEST_CASE("Celestron Dew Heater Switch Driver - a shorted 12V port is logged once per transition",
           "[celestron][dewheater][switch][fake]") {
