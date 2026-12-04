@@ -47,6 +47,15 @@ std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_numb
                                                                  util::TaskClock& clock,
                                                                  std::function<void()> before_write_publish);
 
+namespace detail {
+
+/// Internal, exposed for tests only: a CGX transport error as the dew heater's operator reads it. The transport's
+/// "Celestron CGX USB: " / "Celestron CGX TCP: " prefix becomes the driver's name; the name anywhere else in the text
+/// is replaced in place.
+std::string dew_heater_message(const std::string& message);
+
+}  // namespace detail
+
 /// How the configuration picks the controller's port.
 enum class CelestronDewHeaterConnection : std::uint8_t {
     AutoDetect,  ///< an empty or "auto" port auto-detects at connect; any other is used as given
