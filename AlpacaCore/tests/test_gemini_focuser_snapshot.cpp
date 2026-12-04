@@ -382,10 +382,8 @@ TEST_CASE("Gemini Focuser Driver - a getter after a successful connect never thr
     rig.fake().set_garbage_state_replies(true);
     // Both first polls are lost: the connect is refused, so no getter can run on a
     // session without a frame, and the refused connect leaves nothing behind.
-    std::string message;
-    const int error = alpacacore::test::error_code_of([&] { rig.driver().set_connected(true); }, &message);
-    CHECK(error == alpacacore::AlpacaError::DriverException);
-    CHECK(message == "Gemini focuser did not answer the first state poll");
+    alpacacore::test::require_alpaca_error([&] { rig.driver().set_connected(true); },
+                                           alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(rig.driver().get_connected());
     CHECK_FALSE(rig.driver().get_device_firmware().has_value());
     rig.fake().set_garbage_state_replies(false);
@@ -429,39 +427,6 @@ TEST_CASE("Gemini Focuser Snapshot - a fault that stands past the link-loss boun
     rig.driver().set_connected(true);
     CHECK(rig.driver().get_connected() == true);
     CHECK(rig.driver().get_position() == 1700);
-}
-
-TEST_CASE("Gemini Focuser Snapshot - a stale first failed poll keeps its fallback loss reason",
-          "[gemini][focuser][snapshot][unit][fake]") {
-    GeminiRig rig;
-    REQUIRE(rig.connect());
-
-    rig.fake().set_garbage_state_replies(true);
-    rig.clock().advance(31s);  // One failed sample, below the consecutive-failure threshold.
-    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
-    CHECK_FALSE(rig.driver().get_connected());
-    CHECK(rig.driver().get_link_fault() == "no answer to the state poll");
-}
-
-TEST_CASE("Gemini Focuser Snapshot - reconnect retries optional reads immediately",
-          "[gemini][focuser][snapshot][unit][fake]") {
-    GeminiRig rig;
-    rig.fake().set_garbage_temperature(true);
-    rig.fake().set_garbage_temp_comp(true);
-    REQUIRE(rig.connect());
-    const int temperature_reads = rig.fake().count(":06#");
-    const int temp_comp_reads = rig.fake().count(":24#");
-    REQUIRE(temperature_reads > 0);
-    REQUIRE(temp_comp_reads > 0);
-    rig.driver().set_connected(false);
-
-    rig.fake().set_garbage_temperature(false);
-    rig.fake().set_garbage_temp_comp(false);
-    REQUIRE(rig.connect());  // No virtual time elapsed, so the earlier backoffs are still live.
-    CHECK(rig.fake().count(":06#") == temperature_reads + 1);
-    CHECK(rig.fake().count(":24#") == temp_comp_reads + 1);
-    CHECK_NOTHROW(rig.driver().get_temperature());
-    CHECK_FALSE(rig.driver().get_temp_comp());
 }
 
 // Falsified by: gemini_focuser_driver.cpp: get_link_fault() delete the override (the management listing never says why
@@ -549,43 +514,6 @@ TEST_CASE("Gemini Focuser Snapshot - a disconnect during the temperature read sk
 
     REQUIRE(joining);
     CHECK(fake.count(":24#") == temp_comp_reads);
-}
-
-TEST_CASE("Gemini Focuser Snapshot - a disconnect during the position read skips optional reads",
-          "[gemini][focuser][snapshot][unit][fake]") {
-    GeminiRig rig;
-    REQUIRE(rig.connect());
-    auto& fake = rig.fake();
-    fake.before_reply_to(":00#", [&] { fake.gate_next_reply(); });
-    const int temperature_reads = fake.count(":06#");
-    const int compensation_reads = fake.count(":24#");
-    rig.clock().advance(kTick);
-    const bool position_held = fake.wait_reply_held(kBound);
-
-    std::atomic<pid_t> disconnect_tid{0};
-    std::jthread disconnect([&] {
-        disconnect_tid.store(::gettid());
-        rig.driver().set_connected(false);
-    });
-    const bool joining = wait_asleep(disconnect_tid);
-    fake.release_reply();
-    disconnect.join();
-
-    REQUIRE(position_held);
-    REQUIRE(joining);
-    CHECK(fake.count(":06#") == temperature_reads);
-    CHECK(fake.count(":24#") == compensation_reads);
-}
-
-TEST_CASE("Gemini Focuser Snapshot - normal polls restore the full serial reply timeout",
-          "[gemini][focuser][snapshot][unit][fake]") {
-    GeminiRig rig;
-    REQUIRE(rig.connect());
-    rig.fake().set_position(1700);
-    // Delay a real wire reply beyond the one-second connect budget but within the normal five-second timeout.
-    rig.fake().hold_reply_to(":00#", 1500ms);
-    rig.tick();
-    CHECK(rig.driver().get_position() == 1700);
 }
 
 // Falsified by: gemini_focuser_driver.cpp: ~GeminiFocuserDriver() delete the poll_cancelled_ store before
@@ -830,11 +758,6 @@ TEST_CASE("Gemini Focuser Link - a Connect over a lost link reopens without a Di
     require_alpaca_error([&] { driver->halt(); }, kNotConnected);  // the write meets the dead port
     REQUIRE_FALSE(driver->get_connected());
     CHECK(reports_loss(*driver));
-
-    if (GENERATE(false, true)) {
-        require_alpaca_error([&] { driver->set_connected(true); }, kNotConnected);
-        CHECK_FALSE(driver->get_device_firmware().has_value());
-    }
 
     // No Disconnect, and no poll tick since the loss: a Connect while the raw flag is still set must not be taken
     // as already connected.

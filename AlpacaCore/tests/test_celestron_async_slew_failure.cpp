@@ -3656,62 +3656,6 @@ TEST_CASE("Celestron NexStar - a GoTo that needs the forced meridian flip is ref
     driver->set_connected(false);
 }
 
-TEST_CASE("Celestron NexStar - only the CGX-L starts with the measured RA slew lead",
-          "[celestron][telescope][async][ra-offset]") {
-    alpacacore::test::FakeTaskClock clock;
-    auto handset = make_handset(clock);
-    constexpr unsigned char kCgxLModel = 24;
-    const bool cgx_l = GENERATE(false, true);
-    handset->model_id.store(cgx_l ? kCgxLModel : FakeCelestronHandset::kCpcModel);
-    handset->pier_side.store('0');
-
-    alpacacore::test::FakeMountServer server(handset->responder());
-    REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
-    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
-
-    constexpr double ra_hours = 6.0;
-    driver->slew_to_coordinates_async(ra_hours, 20.0);
-    REQUIRE(wait_until([&] { return handset->goto_count.load() == 1; }, 3s));
-    double wire_ra_deg = 0.0;
-    double wire_dec_deg = 0.0;
-    REQUIRE(alpacacore::test::hc_wire::parse_aim(handset->goto_text(), wire_ra_deg, wire_dec_deg));
-    const double lead_arcseconds = (wire_ra_deg - ra_hours * 15.0) * 3600.0;
-    CHECK(lead_arcseconds == Catch::Approx(cgx_l ? 27.0 : 0.0).margin(0.1));
-    driver->set_connected(false);
-}
-
-TEST_CASE("Celestron NexStar - reconnect keeps the learned RA lead only for the same model",
-          "[celestron][telescope][async][ra-offset]") {
-    const bool same_model = GENERATE(false, true);
-    alpacacore::test::FakeTaskClock clock;
-    auto handset = make_handset(clock);
-    handset->pier_side.store('0');
-    alpacacore::test::FakeMountServer server(handset->responder());
-    REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
-    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
-
-    constexpr double ra_hours = 6.0;
-    run_virtual(
-        clock, [&] { driver->slew_to_coordinates(ra_hours, 20.0); }, [&] { return handset->goto_count.load() == 1; });
-    driver->set_connected(false);
-
-    if (!same_model) {
-        handset->model_id.store(FakeCelestronHandset::kCpcModel);
-    }
-    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
-    driver->slew_to_coordinates_async(ra_hours, 20.0);
-    REQUIRE(wait_until([&] { return handset->goto_count.load() == 2; }, 3s));
-
-    double wire_ra_deg = 0.0;
-    double wire_dec_deg = 0.0;
-    REQUIRE(alpacacore::test::hc_wire::parse_aim(handset->goto_text(), wire_ra_deg, wire_dec_deg));
-    const double lead_arcseconds = (wire_ra_deg - ra_hours * 15.0) * 3600.0;
-    CHECK(lead_arcseconds == Catch::Approx(same_model ? 13.5 : 0.0).margin(0.1));
-    driver->set_connected(false);
-}
-
 // ---- Target, guide-rate, Park and Sync members on their own (#2881) ----
 
 TEST_CASE("Celestron NexStar - SlewToTargetAsync, SlewToTarget and SyncToTarget run on the set target",

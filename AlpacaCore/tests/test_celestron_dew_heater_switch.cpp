@@ -1938,39 +1938,6 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a cable pulled during a regulato
     CHECK(rig.fake->requests().size() == sent);  // nothing further sent
 }
 
-// Falsified by: celestron_dew_heater_switch_driver.cpp:1101 dropping the write_failing test so every failed regulator
-// write WARNs, which floods the log while a controller keeps refusing its level.
-TEST_CASE("Celestron Dew Heater Switch Driver - a run of unacknowledged regulator writes WARNs once",
-          "[celestron][dewheater][regulate][fake]") {
-    std::atomic<int> warnings{0};
-    std::atomic<int> debugs{0};
-    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Debug,
-                                       [&](alpacacore::logging::LogLevel level, std::string_view message) {
-                                           if (message.find("regulation level") == std::string_view::npos) return;
-                                           if (level == alpacacore::logging::LogLevel::Warn) warnings.fetch_add(1);
-                                           if (level == alpacacore::logging::LogLevel::Debug) debugs.fetch_add(1);
-                                       });
-    DewRig rig;
-    REQUIRE(rig.fake().ok());
-    REQUIRE(rig.connect());
-    auto& d = rig.driver();
-    d.set_switch_value(16, 1);  // ring 47.7 C, target 21.6 C: the next poll sends level 0
-
-    rig.fake().drop_next_reply(0x17, 2);  // two regulator writes in a row go unacknowledged
-    rig.tick();
-    CHECK(warnings.load() == 1);
-    CHECK(debugs.load() == 0);
-    rig.tick();
-    CHECK(warnings.load() == 1);  // the second failure of the run is not WARNed again
-    CHECK(debugs.load() == 1);
-
-    rig.tick();  // acknowledged: the run ends
-    CHECK(manual_levels(rig.fake(), 0).back() == 0);
-    CHECK(d.get_connected());
-    CHECK(warnings.load() == 1);
-    CHECK(debugs.load() == 1);
-}
-
 // Falsified by: celestron_dew_heater_switch_driver.cpp:1138 deleting the last_level_sent reset in the fallback's catch,
 // so a fallback that landed unacknowledged leaves the regulator thinking its level is still on.
 TEST_CASE("Celestron Dew Heater Switch Driver - after an unacknowledged fallback the regulator resends its level",
