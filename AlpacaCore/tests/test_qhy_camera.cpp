@@ -131,8 +131,8 @@ TEST_CASE("QHY Camera Driver - Defaults", "[qhy][camera][unit]") {
     REQUIRE(driver->get_device_type() == alpacacore::DeviceType::Camera);
     REQUIRE(driver->get_device_number() == 0);
     REQUIRE(driver->get_connected() == false);
-    // Name is "QHY Camera" when no camera is plugged in, or the SDK name when detected
-    CHECK(driver->get_name().find("QHY") != std::string::npos);
+    // Construction does not query the SDK, so the model is still unknown.
+    CHECK(driver->get_name() == "QHY Camera");
 }
 
 TEST_CASE("QHY Camera Driver - Device metadata", "[qhy][camera][unit]") {
@@ -234,6 +234,10 @@ TEST_CASE("QHY Camera Driver - Connects over the SDK seam", "[qhy][camera][unit]
     CHECK(fake.call_count("get_num_readout_modes") == 1);
     CHECK(driver->get_camera_x_size() == 64);
     CHECK(driver->get_camera_y_size() == 48);
+    CHECK(driver->get_name() == "QHY FakeQHY600");
+    CHECK(driver->get_sensor_name() == "FakeQHY600");
+    CHECK(driver->get_num_x() == 64);
+    CHECK(driver->get_num_y() == 48);
     CHECK(driver->get_readout_modes().size() == 2);
 
     driver->set_connected(false);
