@@ -209,9 +209,9 @@ jobs:
       - name: Run Mull
         env:
           VENDOR: ${{ matrix.vendor }}
+          SCOPE: ${{ matrix.scope }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
           TEST_TARGET: ${{ matrix.test_target }}
-          SCOPE: ${{ matrix.scope }}
         # The whole binary, not the vendor's tag: catalog and stress cases kill
         # its mutants too. --allow-surviving: the compare step decides.
         # --timeout: the build step's MULL_CONFIG export does not reach this
