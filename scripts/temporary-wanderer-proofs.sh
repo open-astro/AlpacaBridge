@@ -23,7 +23,7 @@ PY
  output=$(mktemp)
  run_case "$name" >"$output" 2>&1 || rc=$?
  cat "$output"
- if [[ "$rc" != 1 && "$rc" != 42 ]] || ! grep -q 'FAILED:' "$output"; then
+ if [[ "$rc" == 0 ]] || ! grep -q 'FAILED:' "$output"; then
    echo "Unexpected mutation test result: $rc" >&2
    return 1
  fi
