@@ -828,6 +828,45 @@ TEST_CASE("Gemini protocol wrapper - a malformed handshake is retried and refuse
     CHECK_FALSE(wrapper.is_connected());
 }
 
+TEST_CASE("Gemini protocol wrapper - a connection lost during the handshake keeps no session fault",
+          "[gemini][focuser][unit][fake][link-lost]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeGeminiFocuser fake;
+    gemini::GeminiProtocolWrapper wrapper;
+    gemini::ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    fake.set_handshake_delay(100ms);
+    std::jthread pull([&] {
+        if (alpacacore::test::wait_until([&] { return fake.count(":03#") != 0; }, 5s)) {
+            fake.unplug();
+        }
+    });
+    const auto [code, what] = error_of([&] { (void)wrapper.connect(config); });
+    pull.join();
+
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what == "Gemini focuser handshake failed after 3 attempts");
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK(wrapper.link_alive());
+    CHECK(wrapper.link_fault().empty());
+}
+
+TEST_CASE("Gemini protocol wrapper - the handshake times out before a normal serial reply deadline",
+          "[gemini][focuser][unit][fake]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeGeminiFocuser fake;
+    gemini::GeminiProtocolWrapper wrapper;
+    gemini::ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    fake.set_handshake_delay(2400ms);
+    const auto [code, what] = error_of([&] { (void)wrapper.connect(config); });
+
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(what == "Gemini focuser handshake failed after 3 attempts");
+    CHECK(fake.count(":03#") == 3);
+    CHECK_FALSE(wrapper.is_connected());
+}
+
 TEST_CASE("Gemini focuser deferred factory - an empty resolver is refused", "[gemini][focuser][unit]") {
     require_alpaca_error([] { (void)gemini::create_gemini_focuser_deferred(0, {}); },
                          alpacacore::AlpacaError::InvalidValue);
@@ -890,6 +929,8 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
         if (alpacacore::test::wait_until(
                 [&] { return alpacacore::test::fds_open_on(found_by_id.slave_path()).size() > found_before.size(); },
                 std::chrono::seconds(5))) {
+            // The first flush immediately follows the real tty open; queue the frame during the two-second MCU wait.
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
             found_by_id.push_unsolicited("F77#");
             old_firmware_queued.store(true);
         }
