@@ -1109,11 +1109,8 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - a second connect is refused and 
 TEST_CASE("WandererAstro Box Protocol Wrapper - formats firmware date boundaries",
           "[wandererastro][switch][unit][fake]") {
     const std::pair<std::string_view, std::string_view> dates[] = {
-        {"20250115", "2025-01-15"},
-        {"20251215", "2025-12-15"},
-        {"20250401", "2025-04-01"},
-        {"20250731", "2025-07-31"},
-        {"20251231", "2025-12-31"},
+        {"20250115", "2025-01-15"}, {"20251215", "2025-12-15"}, {"20250401", "2025-04-01"},
+        {"20250731", "2025-07-31"}, {"20251231", "2025-12-31"},
     };
     for (const auto& [firmware, formatted] : dates) {
         CAPTURE(firmware);
