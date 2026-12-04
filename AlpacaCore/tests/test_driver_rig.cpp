@@ -418,3 +418,18 @@ TEST_CASE("driver_rig - PolledRig hands the factory its own fake and clock", "[d
     CHECK(seen_fake == &rig.fake());
     CHECK(seen_clock == &rig.clock());
 }
+
+// #3045: call_stepping() moves the task clock only while the call, or a thread it started, is parked on it. A call
+// busy in real time (a wire turn) must see no virtual time pass, or a verified stop's round can end before its
+// first read and resend the stop.
+TEST_CASE("driver_rig - call_stepping holds the clock while the call is busy in real time", "[driver_rig]") {
+    FakeTaskClock clock;
+    std::chrono::nanoseconds moved{-1};
+    call_stepping(clock, [&] {
+        const auto start = clock.now();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        moved = clock.now() - start;
+        clock.sleep_for(std::chrono::milliseconds(250));
+    });
+    CHECK(moved == std::chrono::nanoseconds(0));
+}
