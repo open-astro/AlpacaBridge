@@ -233,10 +233,11 @@ has triaged and accepted, each with a `classification` and a one-line `reason`:
 - `skipped-gap`: a real gap that was left on purpose, with the reason (a seam that does not exist yet,
   a build mode CI does not use).
 
-The script keys a survivor by its file, its Mull mutator and the text of its source line, not by line
-number, so a line that only moved keeps its key. Two survivors with one key need two entries. The script
-prints the score, fails on each **new** survivor, and lists the baseline entries that no longer survive
-without failing.
+The script keys a survivor by its file, its Mull mutator and the text of its source line, so shifting
+a line without changing its text keeps its key. When several mutations share a key in a report,
+`--new-baseline` records their source-line occurrence, edit range and replacement to distinguish them.
+Older entries without that information are still counted by their shared key. The script prints the
+score, fails on each **new** survivor, and lists baseline entries that no longer survive.
 
 #### When the job fails
 
