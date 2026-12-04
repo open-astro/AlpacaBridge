@@ -1026,6 +1026,20 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - Connect identifies the c
     wrapper.disconnect();
 }
 
+// Falsified by: the protocol wrapper destructor omitting the disconnect that joins its reader.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - destroying a connected wrapper releases the port",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    const auto port = wheel.slave_path();
+    {
+        wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+        REQUIRE(wrapper.connect(wheel_config(port)) == "WSFW368");
+        CHECK(alpacacore::util::is_serial_port_in_use(port));
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
 // Falsified by: wandererastro_filterwheel_driver.cpp set_position's catch not restoring moving_, so Position reports a
 // move that never started.
 TEST_CASE("WandererAstro FilterWheel Driver - a write or read that fails on a live port changes nothing it reports",
