@@ -1566,7 +1566,8 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a move that cannot be writte
     wrapper.disconnect();
 }
 
-// Falsified by: wandererastro_rotator_driver.cpp shortest_delta not wrapping a sweep over 180 degrees.
+// Falsified by: wandererastro_rotator_driver.cpp shortest_delta not wrapping a sweep over 180 degrees
+// or choosing the negative direction for an exact half-turn.
 TEST_CASE("WandererAstro Rotator Driver - a mechanical move takes the short way round and refuses a non-finite angle",
           "[wandererastro][rotator][unit]") {
     alpacacore::test::TempSyncOffsetDir dir;
@@ -1586,10 +1587,12 @@ TEST_CASE("WandererAstro Rotator Driver - a mechanical move takes the short way 
     alpacacore::test::FakeWandererRotator other;
     auto second = wanderer::create_wandererastro_rotator(1, other.slave_path());
     second->set_connected(true);
-    for (const double target : {180.0, 350.0, 10.0}) {
+    for (const double target : {180.0, 0.0, 180.0, 350.0, 10.0}) {
         second->move_mechanical(target);
         REQUIRE(wait_until([&] { return !second->get_is_moving(); }, std::chrono::seconds(10)));
     }
+    // Every exact half-turn uses +180, including the return from 180 to 0.
+    CHECK(other.count(std::to_string(1000000 + 180 * wanderer::kRotatorMiniStepsPerDegree)) == 3);
     CHECK(other.count(std::to_string(1000000 + 20 * wanderer::kRotatorMiniStepsPerDegree)) == 1);
     second->set_connected(false);
 }
