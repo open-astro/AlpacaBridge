@@ -135,7 +135,7 @@ TEST_CASE("driver_rig - wait_until returns false after the bound when the predic
     CHECK(spent < std::chrono::seconds(5));
 }
 
-// Falsified by: parse_timestamp() dropping the milliseconds or reading the month as zero-based.
+// Falsified by: snapshotting only parked threads lets a worker between waits step the clock.
 TEST_CASE("driver_rig - a previously seen thread cannot step a caller held in real time", "[driver_rig]") {
     using namespace std::chrono_literals;
     FakeTaskClock clock;
@@ -174,6 +174,7 @@ TEST_CASE("driver_rig - a previously seen thread cannot step a caller held in re
     CHECK_FALSE(stepped);
 }
 
+// Falsified by: parse_timestamp() dropping the milliseconds or reading the month as zero-based.
 TEST_CASE("driver_rig - parse_timestamp reads the DeviceState TimeStamp format", "[driver_rig]") {
     const auto stamp = parse_timestamp("2026-10-10T21:46:30.626Z");
     const auto base = parse_timestamp("2026-10-10T21:46:30.000Z");
