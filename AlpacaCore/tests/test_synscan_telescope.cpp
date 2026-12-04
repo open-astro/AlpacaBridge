@@ -850,6 +850,11 @@ TEST_CASE("SynScan Telescope Driver - AbortSlew reports a stop it could not send
             log->clear();
         }
         REQUIRE_NOTHROW(driver->abort_slew());
+        // The stop is verified on the slew slot after AbortSlew returns (#3202): Slewing clears once it is.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (driver->get_slewing() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
         CHECK_FALSE(driver->get_slewing());
         std::lock_guard<std::mutex> lock(*log_mutex);
         CHECK(std::count(log->begin(), log->end(), std::string("M")) == 1);

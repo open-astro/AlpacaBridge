@@ -863,7 +863,7 @@ TEST_CASE("SynScan async - Unpark during a park cancels it", "[synscan][telescop
     }
     REQUIRE(driver->get_slewing());  // the park is still in flight
     // ...but AbortSlew may cancel it (its stop verified on the task clock, #2412)
-    alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    alpacacore::test::abort_slew_stepping(clock, *driver);
     REQUIRE_FALSE(driver->get_at_park());
     REQUIRE(wait_until([&] { return !driver->get_slewing(); }, 5000));
 

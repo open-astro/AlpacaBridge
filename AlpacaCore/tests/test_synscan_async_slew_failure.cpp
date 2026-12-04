@@ -490,6 +490,11 @@ TEST_CASE("SynScan AbortSlew - a failed tracking restore still clears Slewing (#
     st->reject_tracking.store(true);
     CHECK_THROWS_AS(driver->abort_slew(), alpacacore::AlpacaException);
     st->reject_tracking.store(false);
+    // The stop is verified on the slew slot after AbortSlew returns (#3202): Slewing clears once it is.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (driver->get_slewing() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
     CHECK(driver->get_slewing() == false);
     driver->set_connected(false);
 }
@@ -1724,8 +1729,8 @@ TEST_CASE("SynScan - site, time and Sync writes are refused while the mount move
                          alpacacore::AlpacaError::InvalidOperation);
     CHECK(rig.st->requests.load() == requests);
 
-    // AbortSlew verifies its stop on the task clock (#2412).
-    REQUIRE_NOTHROW(alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->abort_slew(); }));
+    // AbortSlew verifies its stop on the task clock (#2412), after it returns (#3202).
+    REQUIRE_NOTHROW(alpacacore::test::abort_slew_stepping(rig.clock, *rig.driver));
     CHECK_NOTHROW(rig.driver->set_site_latitude(10.0));
     CHECK_NOTHROW(rig.driver->set_utc_date(std::chrono::system_clock::now()));
     // Where the mount points: a Sync is bounded to 5 deg from it (#2412).
@@ -1881,16 +1886,9 @@ TEST_CASE("SynScan AbortSlew - a stop the mount ignores is resent and fails afte
     auto driver = start_hanging_goto(st, server, clock);
     st->ignore_cancels.store(100);
 
-    std::string thrown;
-    int thrown_code = 0;
-    try {
-        run_virtual(clock, [&] { driver->abort_slew(); });
-    } catch (const alpacacore::AlpacaException& ex) {
-        thrown = ex.what();
-        thrown_code = ex.error_code();
-    }
-    CHECK(thrown_code == alpacacore::AlpacaError::DriverException);
-    CHECK(thrown == kStopNotVerified);
+    // AbortSlew returns once the stops are sent (#3202); the slew slot verifies them and keeps the failure.
+    REQUIRE_NOTHROW(driver->abort_slew());
+    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
     CHECK(st->cancel_count.load() == 3);  // the stop and two resends, then no more
     CHECK(st->goto_in_progress());
     // Slewing raises it: the mount may still be moving.
@@ -1909,10 +1907,48 @@ TEST_CASE("SynScan AbortSlew - a stop lost on the wire is resent and verifies", 
     auto driver = start_hanging_goto(st, server, clock);
     st->ignore_cancels.store(1);
 
-    run_virtual(clock, [&] { driver->abort_slew(); });
+    REQUIRE_NOTHROW(driver->abort_slew());
+    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
     CHECK(st->cancel_count.load() == 2);  // the first stop did not take; the resend did
     CHECK_FALSE(st->goto_in_progress());
     CHECK(read_slewing(*driver) == SlewingRead::False);
+    driver->set_connected(false);
+}
+
+// ConformU's STANDARD target for AbortSlew is 1 s; the verified stop polls for seconds on a handset (#3202). So
+// AbortSlew returns with the clock standing still, and Slewing reads true until the slot has verified the stop.
+TEST_CASE("SynScan AbortSlew - returns before the stop is verified and Slewing waits for it (#3202)",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeSynScanState>();
+    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(st, server, clock);
+    st->ignore_cancels.store(1);  // the GOTO keeps running until the resend
+
+    std::atomic<bool> returned{false};
+    std::thread caller([&] {
+        try {
+            driver->abort_slew();
+        } catch (...) {  // NOLINT(bugprone-empty-catch) the CHECKs below decide
+        }
+        returned.store(true);
+    });
+    const bool returned_without_clock = wait_until([&] { return returned.load(); }, 3000);
+    while (!returned.load()) {
+        clock.advance(std::chrono::seconds(1));  // release an inline verification so the thread can join
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    caller.join();
+    CHECK(returned_without_clock);
+    if (returned_without_clock) {
+        CHECK(st->cancel_count.load() == 1);
+        CHECK(read_slewing(*driver) == SlewingRead::True);  // not verified yet: the GOTO is still running
+    }
+    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    CHECK(st->cancel_count.load() == 2);
+    CHECK_FALSE(st->goto_in_progress());
     driver->set_connected(false);
 }
 
