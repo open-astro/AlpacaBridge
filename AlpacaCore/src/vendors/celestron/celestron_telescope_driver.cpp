@@ -550,6 +550,9 @@ public:
     bool get_is_pulse_guiding() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected();
+        if (!has_autoguider_port_) {
+            throw AlpacaException("Pulse guiding not supported", AlpacaError::PropertyNotImplemented);
+        }
         throw_if_link_faulted();
         const auto now = clock_.now();
         return pulse_hold_[0].active(now) || pulse_hold_[1].active(now);

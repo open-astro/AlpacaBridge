@@ -4411,6 +4411,25 @@ TEST_CASE("Celestron NexStar telescope - the handset firmware and gps_status are
     CHECK(std::find(actions.begin(), actions.end(), "gps_status") != actions.end());
 }
 
+TEST_CASE("Celestron NexStar exposes IsPulseGuiding only when it can pulse guide",
+          "[celestron][telescope][unit][fake][nexstar-pulse-capability]") {
+    const bool has_autoguider = GENERATE(false, true);
+    HandsetRig rig([has_autoguider](const std::string& chunk) {
+        return !has_autoguider && chunk.size() == 8 && chunk[0] == 'P' &&
+               static_cast<unsigned char>(chunk[2]) == 0x32 && static_cast<unsigned char>(chunk[3]) == 0xFE;
+    });
+    require_alpaca_error([&] { (void)rig.driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
+    rig.connect();
+    REQUIRE(rig.driver->get_can_pulse_guide() == has_autoguider);
+
+    if (has_autoguider) {
+        CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    } else {
+        require_alpaca_error([&] { (void)rig.driver->get_is_pulse_guiding(); },
+                             alpacacore::AlpacaError::PropertyNotImplemented);
+    }
+}
+
 TEST_CASE("Celestron NexStar telescope - a bus with no autoguider port refuses guide rates",
           "[celestron][telescope][unit][fake]") {
     // The DEC autoguider port (0x32) does not answer the connect's bus probe.
