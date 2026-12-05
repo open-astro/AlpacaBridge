@@ -183,6 +183,55 @@ jobs:
             ranges: "bisque_telescope_driver.cpp:2001-999999"
             mutant_timeout_ms: 475000
             minutes: 360
+          - vendor: wandererastro
+            shard: box-wire
+            scope: 'vendors/wandererastro/wandererastro_box_protocol_wrapper[.]cpp$'
+            option: WANDERERASTRO
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: wandererastro
+            shard: box-driver
+            scope: 'vendors/wandererastro/wandererastro_box_switch_driver[.]cpp$'
+            option: WANDERERASTRO
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: wandererastro
+            shard: cover
+            scope: 'vendors/wandererastro/wandererastro_(protocol_wrapper|covercalibrator_driver)[.]cpp$'
+            option: WANDERERASTRO
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: wandererastro
+            shard: wheel
+            scope: 'vendors/wandererastro/wandererastro_filterwheel_(protocol_wrapper|driver)[.]cpp$'
+            option: WANDERERASTRO
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: wandererastro
+            shard: rotator-wire
+            scope: 'vendors/wandererastro/wandererastro_rotator_protocol_wrapper[.]cpp$'
+            option: WANDERERASTRO
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: wandererastro
+            shard: rotator-driver
+            scope: 'vendors/wandererastro/wandererastro_rotator_driver[.]cpp$'
+            option: WANDERERASTRO
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: wandererastro
+            shard: catalog
+            scope: 'vendors/wandererastro/wandererastro_(catalog[.]cpp|fields[.]h|schema[.]cpp|serial_scan[.]h)$'
+            option: WANDERERASTRO
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
           # RemoteAlpaca: 2626 mutants, 1020 minutes in the same trial (about 0.14
           # minutes per source line). Four shards would estimate at 255 to 383
           # minutes, past the limit at the top of the range, so five shards of about
