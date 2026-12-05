@@ -2208,6 +2208,8 @@ public:
                 // Only a stop of motion is verified (#2412), and on the slew slot (#3202): the check takes seconds
                 // on a handset, and AbortSlew must return within its response time. Slewing reads true while the
                 // body runs and raises the failure it keeps.
+                // A retried AbortSlew clears the earlier failure (#575); the verify stores its own.
+                last_slew_error_.clear();
                 abort_verify_generation_ = owner_generation;  // Slewing holds true until the verify ends
                 lock.unlock();
                 start_slew_body(

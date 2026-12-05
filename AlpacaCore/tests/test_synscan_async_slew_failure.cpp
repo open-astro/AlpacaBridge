@@ -2269,6 +2269,27 @@ TEST_CASE("SynScan async - a refused start whose stop the mount ignores leaves S
     driver->set_connected(false);
 }
 
+// A retried AbortSlew clears the failure the first one stored (#575), so Slewing reads true during the new verify
+// and not the old error.
+TEST_CASE("SynScan AbortSlew - a retried AbortSlew does not leave the old failure raised during its verify (#3202)",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeSynScanState>();
+    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(st, server, clock);
+    st->ignore_cancels.store(100);
+    REQUIRE_NOTHROW(driver->abort_slew());
+    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) == SlewingRead::Threw; }));  // not verified
+
+    st->ignore_cancels.store(0);
+    REQUIRE_NOTHROW(driver->abort_slew());
+    CHECK(read_slewing(*driver) == SlewingRead::True);  // the new verify is running; the old error is cleared
+    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    driver->set_connected(false);
+}
+
 // The stop check cannot start (no thread): the stops went out, AbortSlew throws, and Slewing raises why (#3202).
 TEST_CASE("SynScan AbortSlew - a refused stop check throws after the stops and leaves Slewing raising it (#3202)",
           "[synscan][telescope][async][goto-safety]") {
