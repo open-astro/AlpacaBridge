@@ -4570,14 +4570,33 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
     } catch (const AlpacaException& e) {
         CHECK(std::string(e.what()).find("gpioChip") != std::string::npos);
     }
+    DeviceConfig pass_through;
+    pass_through.set("name", std::string{"Always on"});
+    pass_through.set("pwm", true);
+    DeviceConfig mount;
+    mount.set("name", std::string{"Mount"});
+    mount.set("pwm", true);
+    DeviceConfig camera_port;
+    camera_port.set("name", std::string{"Camera"});
+    camera_port.set("pwm", false);
+
     DeviceConfig ports_cfg;
-    DeviceConfig port;
-    port.set("name", std::string{"Mount"});
-    port.set("pwm", true);
-    ports_cfg.set("ports", std::vector<DeviceConfig>{DeviceConfig{}, port});
+    ports_cfg.set("ports", std::vector<DeviceConfig>{pass_through, mount, camera_port});
     auto hub = catalog.create(kIoptronSwitchKey, ports_cfg, 10);
-    REQUIRE(hub != nullptr);
-    CHECK(hub->get_device_type() == DeviceType::Switch);
+    auto* switches = dynamic_cast<SwitchDriver*>(hub.get());
+    REQUIRE(switches != nullptr);
+    CHECK_FALSE(switches->get_connected());
+    CHECK(switches->get_max_switch() == 3);
+    CHECK(switches->get_switch_name(0) == "Always on");
+    CHECK(switches->get_switch_name(1) == "Mount");
+    CHECK(switches->get_switch_name(2) == "Camera");
+    CHECK(switches->get_max_switch_value(0) == 1.0);
+    CHECK(switches->get_max_switch_value(1) == 100.0);
+    CHECK(switches->get_max_switch_value(2) == 1.0);
+    CHECK_FALSE(switches->get_can_write(0));
+
+    ports_cfg.set("pwmFrequencyHz", std::int64_t{0});
+    require_alpaca_error([&] { (void)catalog.create(kIoptronSwitchKey, ports_cfg, 10); }, AlpacaError::InvalidValue);
 #else
     try {
         (void)catalog.create(kIoptronSwitchKey, sw, 9);
