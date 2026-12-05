@@ -414,18 +414,22 @@ TEST_CASE("QHY Filter Wheel Driver - Connecting by index resolves the id and con
 // pending_target_ when move_cfw throws.
 TEST_CASE("QHY Filter Wheel Driver - A failed move leaves Position on live reads", "[qhy][filterwheel][unit]") {
     auto fake = make_fake();
+    fake.cfw_position_script = {2};
     LockedQHYSDK sdk(fake);
     auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
     driver->set_connected(true);
-    const int before = driver->get_position();
+    REQUIRE(driver->get_position() == 2);
 
     fake.throw_from.insert("move_cfw");
     require_alpaca_error([&] { driver->set_position(3); }, alpacacore::AlpacaError::DriverException);
     fake.throw_from.clear();
 
+    fake.cfw_position_script = {1};
+    const int reads = fake.call_count("get_cfw_position");
     for (int i = 0; i < 5; ++i) {
-        CHECK(driver->get_position() == before);
+        CHECK(driver->get_position() == 1);
     }
+    CHECK(fake.call_count("get_cfw_position") == reads + 1);
     driver->set_connected(false);
 }
 
