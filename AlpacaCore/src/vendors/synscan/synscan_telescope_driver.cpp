@@ -4771,12 +4771,16 @@ private:
             const double dec_error_degrees = dec - decode_angle(hunt.raw.second, 24);
             const double ra_error_arcsec = std::abs(ra_error_hours) * kHoursToDegrees * 3600.0;
             const double dec_error_arcsec = std::abs(dec_error_degrees) * 3600.0;
-            if (ra_error_arcsec <= kLandingToleranceArcsec && dec_error_arcsec <= kLandingToleranceArcsec) {
+            // The limits judge the RA miss on the sky, times cos(Dec) of the target (#3203): near the pole a large
+            // RA axis difference is a short distance. The moves and the #1105 repeat shape keep the axis value.
+            const double ra_sky_arcsec = ra_error_arcsec * std::cos(dec * std::numbers::pi / 180.0);
+            if (ra_sky_arcsec <= kLandingToleranceArcsec && dec_error_arcsec <= kLandingToleranceArcsec) {
                 return true;
             }
-            if (ra_error_arcsec > kLandingRefineLimitArcsec || dec_error_arcsec > kLandingRefineLimitArcsec) {
-                const std::string miss = "GOTO ended " + std::to_string(ra_error_arcsec) + " arcsec (RA) and " +
-                                         std::to_string(dec_error_arcsec) + " arcsec (Dec) from the target";
+            if (ra_sky_arcsec > kLandingRefineLimitArcsec || dec_error_arcsec > kLandingRefineLimitArcsec) {
+                const std::string miss = "GOTO ended " + std::to_string(ra_sky_arcsec) +
+                                         " arcsec (RA, on the sky) and " + std::to_string(dec_error_arcsec) +
+                                         " arcsec (Dec) from the target";
                 if (far_miss_repeated) {
                     throw AlpacaException(miss + " after a repeat GOTO", AlpacaError::DriverException);
                 }
@@ -4812,8 +4816,8 @@ private:
                 continue;
             }
             if (round >= kMaxLandingRounds) {
-                ALPACA_LOG_WARN("SynScan", "SynScan GOTO landed " + std::to_string(ra_error_arcsec) +
-                                               " arcsec (RA) and " + std::to_string(dec_error_arcsec) +
+                ALPACA_LOG_WARN("SynScan", "SynScan GOTO landed " + std::to_string(ra_sky_arcsec) +
+                                               " arcsec (RA, on the sky) and " + std::to_string(dec_error_arcsec) +
                                                " arcsec (Dec) off target after " + std::to_string(kMaxLandingRounds) +
                                                " refinement passes");
                 return true;
@@ -4821,13 +4825,14 @@ private:
             drop_poll_in_flight_locked();
             guide_position_valid_ = false;
             if (!timed_finish ||
-                (!regoto_done && (ra_error_arcsec > nudge_reach_arcsec || dec_error_arcsec > nudge_reach_arcsec))) {
+                (!regoto_done && ((ra_sky_arcsec > kLandingToleranceArcsec && ra_error_arcsec > nudge_reach_arcsec) ||
+                                  dec_error_arcsec > nudge_reach_arcsec))) {
                 // Too far for a timed move: one re-GOTO, aimed by the residual, brings it within reach. Without the
                 // timed finish (not known equatorial) every round is a re-GOTO.
                 regoto_done = true;
                 // RA inside the tolerance keeps its aim, so a Dec-driven round does not chase the handset's
                 // one-second RA readback steps (open-astro#1030).
-                if (ra_error_arcsec > kLandingToleranceArcsec) {
+                if (ra_sky_arcsec > kLandingToleranceArcsec) {
                     aim_ra = std::fmod(aim_ra + ra_error_hours + 24.0, 24.0);
                 }
                 aim_dec = std::clamp(aim_dec + dec_error_degrees, -90.0, 90.0);
@@ -4845,7 +4850,7 @@ private:
                 }
                 continue;
             }
-            if (ra_error_arcsec > kLandingToleranceArcsec &&
+            if (ra_sky_arcsec > kLandingToleranceArcsec &&
                 !nudge_axis_locked(lock, 0, ra_error_hours * kHoursToDegrees * 3600.0, owner_generation, ctx)) {
                 return false;
             }
