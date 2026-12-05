@@ -214,6 +214,21 @@ TEST_CASE("QHYCFW3 filter wheel auto-detect - an index past the wheels found is 
     CHECK(message == "Filter wheel index 1 out of range (detected 1)");
 }
 
+TEST_CASE("QHYCFW3 filter wheel auto-detect - index zero preserves the selected port and timeouts",
+          "[qhy][filterwheel][cfw3][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    Fake wheel;
+    const auto port = add_cfw3_port(tree, "ttyUSB0", wheel);
+    const auto settings = scan_settings();
+
+    const auto selected = alpacacore::vendor::qhy::resolve_qhy_cfw3_filterwheel_by_index(0, settings, tree.roots());
+
+    CHECK(canonical(selected.serial_port) == canonical(port));
+    CHECK(selected.boot_timeout_ms == settings.boot_timeout_ms);
+    CHECK(selected.reply_timeout_ms == settings.reply_timeout_ms);
+    CHECK(selected.move_timeout_ms == settings.move_timeout_ms);
+}
+
 TEST_CASE("QHYCFW3 filter wheel auto-detect - the by-index factory connects the wheel at its index",
           "[qhy][filterwheel][unit]") {
     alpacacore::test::FakeUsbSerialTree tree;

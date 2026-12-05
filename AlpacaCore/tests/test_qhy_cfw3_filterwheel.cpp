@@ -244,6 +244,14 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - Connects, reads slot count, firmware a
     CHECK(driver->get_position() == 2);
     CHECK(fake.count("NOW") == 1);
 
+    // A repeated Connect on a healthy wheel keeps its session and cached position.
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_position() == 2);
+    CHECK(fake.count("VRS") == 1);
+    CHECK(fake.count("MXP") == 1);
+    CHECK(fake.count("NOW") == 1);
+
     driver->set_connected(false);
     CHECK_FALSE(driver->get_connected());
     CHECK_FALSE(driver->get_device_firmware().has_value());
