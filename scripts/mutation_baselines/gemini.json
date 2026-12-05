@@ -31,21 +31,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
-    "at": 86,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(hub));",
-    "identity": [
-      1,
-      5,
-      0,
-      32,
-      "((void)(catalog), (void)(std::move(hub)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
     "at": 90,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add_usb_serial_identity(",
