@@ -2274,3 +2274,135 @@ TEST_CASE("Celestron Sync - a binary chr(0) alignment reply leaves the first Syn
 }
 
 #endif  // _WIN32
+
+TEST_CASE("Celestron NexStar CGX and CGX-L use the handset GoTo and verify its landing pier side",
+          "[celestron][telescope][goto-safety][nexstar-handset-flip]") {
+    const bool asynchronous = GENERATE(false, true);
+    const char reported_pier = GENERATE('E', 'W', '?');
+    const unsigned char model = GENERATE(23, 24);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeCelestronState>();
+    st->clock = &clock;
+    st->model_id = model;
+    const auto respond = celestron_responder(st);
+    std::atomic<int> motor_gotos{0};
+    alpacacore::test::FakeMountServer server([&](const std::string& command) {
+        if (command == "p" && st->goto_count.load() > 0) return std::string{reported_pier, '#'};
+        if (command.size() == 8 && command[0] == 'P' && command[3] == '\x02') ++motor_gotos;
+        return respond(command);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_site_latitude(40.0);
+    const double ra = std::fmod(no_flip_ra_hours() + 4.0, 24.0);
+    REQUIRE(driver->get_destination_side_of_pier(ra, 85.0) == 1);
+    alpacacore::test::require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, -85.0); },
+                                           alpacacore::AlpacaError::InvalidValue);
+    CHECK(st->goto_count.load() == 0);
+
+    std::string failure;
+    if (asynchronous) {
+        REQUIRE_NOTHROW(driver->slew_to_coordinates_async(ra, 85.0));
+        REQUIRE(wait_until([&] { return st->goto_count.load() == 1; }, 3000));
+        REQUIRE(advance_until(clock, [&] { return read_slewing(*driver, &failure) != SlewingRead::True; }));
+    } else {
+        run_virtual(
+            clock,
+            [&] {
+                try {
+                    driver->slew_to_coordinates(ra, 85.0);
+                } catch (const alpacacore::AlpacaException& e) {
+                    failure = e.what();
+                }
+            },
+            [&] { return st->goto_count.load() == 1; });
+    }
+    CHECK(st->goto_count.load() == 1);
+    CHECK(motor_gotos.load() == 0);
+    if (reported_pier != '?') {
+        CHECK(failure.empty());
+        CHECK(driver->get_side_of_pier() == (reported_pier == 'E' ? 1 : 0));
+        CHECK_FALSE(driver->get_slewing());
+    } else {
+        CHECK(failure.find("without a verified landing pier side") != std::string::npos);
+        CHECK(read_slewing(*driver) == SlewingRead::Threw);
+    }
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar CGX and CGX-L refuse cross-pier GoTos at southern and equatorial sites",
+          "[celestron][telescope][goto-safety][nexstar-handset-flip]") {
+    const unsigned char model = GENERATE(23, 24);
+    const double latitude = GENERATE(-30.0, 0.0);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeCelestronState>();
+    st->clock = &clock;
+    st->model_id = model;
+    alpacacore::test::FakeMountServer server(celestron_responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_site_latitude(latitude);
+    REQUIRE(driver->get_site_latitude() == latitude);
+    const double ra = std::fmod(no_flip_ra_hours() + 4.0, 24.0);
+    REQUIRE(driver->get_destination_side_of_pier(ra, -20.0) == 1);
+    alpacacore::test::require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, -20.0); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(st->goto_count.load() == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar starts CGX and CGX-L with their measured RA slew leads",
+          "[celestron][telescope][async][ra-offset]") {
+    const auto [model, expected_lead] =
+        GENERATE(std::make_pair(23, 25.0), std::make_pair(24, 27.0), std::make_pair(9, 0.0));
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeCelestronState>();
+    st->clock = &clock;
+    st->model_id = static_cast<unsigned char>(model);
+    alpacacore::test::FakeMountServer server(celestron_responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const double ra = no_flip_ra_hours();
+    driver->slew_to_coordinates_async(ra, 25.0);
+    REQUIRE(wait_until([&] { return st->goto_count.load() == 1; }, 3000));
+    const auto raw_ra = std::stoul(st->position().substr(0, 6), nullptr, 16);
+    const double wire_ra = static_cast<double>(raw_ra) * 24.0 / 16777216.0;
+    CHECK(std::remainder(wire_ra - ra, 24.0) * 54000.0 == Catch::Approx(expected_lead).margin(0.1));
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar CGX and CGX-L refuse cross-pier Park before starting its worker",
+          "[celestron][telescope][park][goto-safety]") {
+    const unsigned char model = GENERATE(23, 24);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeCelestronState>();
+    st->clock = &clock;
+    st->model_id = model;
+    const double target_ra = std::fmod(no_flip_ra_hours() + 4.0, 24.0);
+    constexpr double kWireTurn = 16777216.0;
+    std::array<char, 32> target_position{};
+    std::snprintf(target_position.data(), target_position.size(), "%06X00,%06X00#",
+                  static_cast<unsigned>(target_ra * kWireTurn / 24.0), static_cast<unsigned>(85.0 * kWireTurn / 360.0));
+    const auto respond = celestron_responder(st);
+    alpacacore::test::FakeMountServer server([&](const std::string& command) {
+        if (command == "e") return std::string(target_position.data());
+        return respond(command);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_site_latitude(40.0);
+    driver->set_park();
+    REQUIRE(driver->get_destination_side_of_pier(target_ra, 85.0) == 1);
+    alpacacore::test::require_alpaca_error([&] { driver->park(); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK_FALSE(driver->get_at_park());
+    CHECK(st->goto_count.load() == 0);
+    driver->set_connected(false);
+}

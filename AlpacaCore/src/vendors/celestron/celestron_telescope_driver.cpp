@@ -536,6 +536,9 @@ public:
     bool get_is_pulse_guiding() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected();
+        if (!has_autoguider_port_) {
+            throw AlpacaException("Pulse guiding not supported", AlpacaError::PropertyNotImplemented);
+        }
         throw_if_link_faulted();
         const auto now = clock_.now();
         bool active = false;
@@ -1170,9 +1173,9 @@ private:
     // Under mutex_: a motion the driver commanded is under way or on its way to the wire (a GOTO, Park, FindHome,
     // MoveAxis, pulse guide, stop or meridian flip), or the last poll saw the hand controller slewing.
     bool driver_motion_active_locked() const {
-        if (parking_ || homing_ || flip_in_progress_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] ||
-            slewing_cached_ || motion_sends_in_flight_ > 0 || pulse_sends_in_flight_ > 0 || slew_.running() ||
-            pulse_ops_[0].running() || pulse_ops_[1].running()) {
+        if (parking_ || homing_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] || slewing_cached_ ||
+            motion_sends_in_flight_ > 0 || pulse_sends_in_flight_ > 0 || slew_.running() || pulse_ops_[0].running() ||
+            pulse_ops_[1].running()) {
             return true;
         }
         const auto now = clock_.now();
@@ -1414,6 +1417,7 @@ public:
             // still throws from Park (as the blocking implementation did)
             // rather than silently never reaching AtPark.
             check_slew_safety(lock, "Park");
+            check_goto_pier_side(lock, park_ra, park_dec, "Park", /*allow_handset_flip=*/false);
             // Every check that can refuse Park has run: claim the slot, then snapshot what the block below
             // overwrites (for a refused start) and publish.
             superseded = motion_generation_;
@@ -1497,7 +1501,6 @@ public:
                     publish_measurement_locked(landed);
                     set_slewing_locked(false);
                     slew_force_until_ = util::TaskClock::clock::time_point::min();
-                    flip_in_progress_ = false;
                     parked_ = true;
                     parking_ = false;
                 };
@@ -1737,7 +1740,6 @@ public:
         }
         slew_force_until_ = util::TaskClock::clock::time_point::min();
         position_override_until_ = util::TaskClock::clock::time_point::min();
-        flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
     }
 
@@ -1763,15 +1765,14 @@ public:
         slew_force_until_ = util::TaskClock::clock::time_point::min();
         position_override_until_ = util::TaskClock::clock::time_point::min();
         drop_poll_in_flight_locked();
-        flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
     }
 
     // A blocking SlewToCoordinates that failed after its dispatch published Slewing (the pier read or the GOTO threw)
     // or whose wait timed out: as fail_slew() for the async body, the failure is kept for Slewing, the mount is stopped
-    // and an answered stop clears Slewing, the force window and the flip flag. Left set, the stale slewing_cached_
-    // (or flip_in_progress_) held every later host clock re-sync for its whole bound (#2419). A newer initiator that
-    // took the mount (`owner_generation` moved on) or a disconnect owns the state instead, and nothing is done.
+    // and an answered stop clears Slewing, the force window. A stale slewing_cached_ held every later host clock
+    // re-sync for its whole bound (#2419). A newer initiator that took the mount (`owner_generation` moved on) or a
+    // disconnect owns the state instead, and nothing is done.
     void fail_blocking_slew_locked(std::unique_lock<std::mutex>& lock, const std::string& message,
                                    std::uint64_t owner_generation) const {
         if (!lock.owns_lock()) lock.lock();
@@ -1796,7 +1797,6 @@ public:
         slew_force_until_ = util::TaskClock::clock::time_point::min();
         position_override_until_ = util::TaskClock::clock::time_point::min();
         drop_poll_in_flight_locked();
-        flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
     }
 
@@ -1820,7 +1820,6 @@ public:
         slew_force_until_ = util::TaskClock::clock::time_point::min();
         position_override_until_ = util::TaskClock::clock::time_point::min();
         drop_poll_in_flight_locked();
-        flip_in_progress_ = false;
         ALPACA_LOG_WARN("Celestron", message);
     }
 
@@ -2071,6 +2070,7 @@ public:
         check_connected();
         clear_pulse_guiding_locked();
         check_not_parked_locked("SlewToCoordinates");
+        const bool verify_pier = check_goto_pier_side(lock, ra, dec, "SlewToCoordinates", /*allow_handset_flip=*/true);
         claim_slew_slot_locked();  // supersedes a slew or park body in flight; it is not joined
         const uint64_t owner_generation = motion_generation_;
         const auto still_mine = [this, owner_generation] { return motion_generation_ == owner_generation; };
@@ -2096,7 +2096,7 @@ public:
             throw AlpacaException("Slew superseded by a concurrent motion command", AlpacaError::InvalidOperation);
         }
         ilock.unlock();
-        if (!wait_for_slew_complete(lock, owner_generation, ra, dec)) {
+        if (!wait_for_slew_complete(lock, owner_generation, ra, dec, verify_pier)) {
             // Another client's AbortSlew / Park / MoveAxis / FindHome / slew took the
             // mount: skip the completion tail so it cannot write T2 over their motion.
             throw AlpacaException("Slew superseded by a concurrent motion command", AlpacaError::InvalidOperation);
@@ -2120,8 +2120,7 @@ public:
         uint32_t dec_raw = 0;
         bool precise = false;
         bool use_passthrough = false;
-        bool do_flip = false;
-        uint32_t flip_ra = 0, flip_dec = 0;
+        bool verify_pier = false;
         // A pulse body is joined first (no mutex_ held: it ends its axis late). A slew or park body in flight is
         // superseded by the claim below, before the new slew's state is published; it is not joined.
         join_pulse_bodies();
@@ -2148,18 +2147,16 @@ public:
             precise = use_precise_commands_;
 
             // The last read that can refuse the slew: nothing is claimed yet, so a throw leaves the mount as it was.
-            do_flip = compute_flip(lock, ra, dec, ra_biased, flip_ra, flip_dec);
+            verify_pier = check_goto_pier_side(lock, ra, dec, "SlewToCoordinatesAsync", /*allow_handset_flip=*/true);
 
             {
                 char buf[256];
                 std::snprintf(buf, sizeof(buf),
                               "slew_to_coordinates_async request ra_h=%.6f dec_deg=%.6f "
                               "ra_biased=%.6f offset=%.1f\" "
-                              "ra_raw=0x%06X dec_raw=0x%06X bits=%d path=%s flip=%d",
-                              ra, dec, ra_biased, ra_slew_offset_hours_ * 54000.0,
-                              ra_raw, dec_raw, bits,
-                              use_passthrough ? "MC_PASSTHROUGH" : "HC",
-                              do_flip ? 1 : 0);
+                              "ra_raw=0x%06X dec_raw=0x%06X bits=%d path=%s verify_pier=%d",
+                              ra, dec, ra_biased, ra_slew_offset_hours_ * 54000.0, ra_raw, dec_raw, bits,
+                              use_passthrough ? "MC_PASSTHROUGH" : "HC", verify_pier ? 1 : 0);
                 ALPACA_LOG_WARN("Celestron", std::string(buf));
             }
 
@@ -2179,7 +2176,6 @@ public:
             clear_motion_errors_locked();
             slew_force_until_ = clock_.now() + std::chrono::seconds(8);
             position_override_until_ = util::TaskClock::clock::time_point::min();
-            flip_in_progress_ = do_flip;
             target_ra_hours_ = ra;
             target_dec_degrees_ = dec;
             target_ra_set_ = true;
@@ -2193,8 +2189,8 @@ public:
         double slew_target_ra = ra;
         double slew_target_dec = dec;
         start_slew_body(
-            [this, ra_raw, dec_raw, precise, use_passthrough, do_flip, flip_ra, flip_dec, slew_target_ra,
-             slew_target_dec](util::OperationContext& ctx) {
+            [this, ra_raw, dec_raw, precise, use_passthrough, slew_target_ra, slew_target_dec,
+             verify_pier](util::OperationContext& ctx) {
                 {
                     // The goto goes out through the send gate with mutex_ free. An initiator that supersedes this body
                     // does not join it: a goto already committed to the wire lands before the newer initiator's own
@@ -2208,10 +2204,7 @@ public:
                             lock, [&] { return body_owns_locked(ctx); },
                             [&] {
                                 auto& protocol = CelestronProtocolWrapper::instance();
-                                if (do_flip) {
-                                    protocol.mc_goto_fast(0, flip_ra);
-                                    protocol.mc_goto_fast(1, flip_dec);
-                                } else if (use_passthrough) {
+                                if (use_passthrough) {
                                     protocol.mc_goto_fast(0, ra_raw);
                                     protocol.mc_goto_fast(1, dec_raw);
                                 } else {
@@ -2246,7 +2239,6 @@ public:
                 auto start_grace = std::chrono::seconds(2);
                 bool saw_slewing = false;
                 int completion_poll_failures = 0;
-                bool use_axis_poll = do_flip || use_passthrough;
                 auto& protocol = CelestronProtocolWrapper::instance();
                 while (true) {
                     if (!ctx.wait_for(std::chrono::milliseconds(250))) {
@@ -2256,7 +2248,7 @@ public:
                     }
                     bool still_slewing = false;
                     try {
-                        if (hc_available_ && !use_axis_poll) {
+                        if (!use_passthrough) {
                             still_slewing = protocol.is_goto_in_progress();
                         } else {
                             still_slewing = !protocol.is_slew_done(0) || !protocol.is_slew_done(1);
@@ -2357,14 +2349,17 @@ public:
                         return;
                     }
                     const Measurement landed = measure_full(lock);
-                    if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
+                    if (!owns()) {
+                        return;
+                    }
+                    if (verify_pier && !has_landing_pier(landed)) {
+                        fail_slew(lock, kPierLandingNotVerified, ctx);
                         return;
                     }
                     // Slewing, the flags and the position the mount stopped at flip in one locked step.
                     publish_measurement_locked(landed);
                     set_slewing_locked(false);
                     slew_force_until_ = util::TaskClock::clock::time_point::min();
-                    flip_in_progress_ = false;
                 } catch (const std::exception& ex) {
                     std::unique_lock<std::mutex> lock(mutex_);
                     if (connected_ && ctx.stop_reason() == util::StopReason::None) {
@@ -2385,7 +2380,6 @@ public:
                 manual_axis_slewing_[1] = prev_manual[1];
                 position_override_until_ = prev_override;
                 slew_force_until_ = util::TaskClock::clock::time_point::min();
-                flip_in_progress_ = false;
                 keep_pending_stop_locked(superseded);  // the goto never went out
             });
     }
@@ -2534,7 +2528,6 @@ public:
                 }
                 slew_force_until_ = util::TaskClock::clock::time_point::min();
                 position_override_until_ = util::TaskClock::clock::time_point::min();
-                flip_in_progress_ = false;
             }
             if (stop_error.empty()) {
                 // A deferred failure stop stays pending: only a stop or a motion on the wire, or a disconnect, drops
@@ -2612,7 +2605,6 @@ public:
         set_slewing_locked(false);
         slew_force_until_ = util::TaskClock::clock::time_point::min();
         position_override_until_ = util::TaskClock::clock::time_point::min();
-        flip_in_progress_ = false;
         manual_axis_slewing_[axis] = moving;
         move_axis_deadline_[axis] =
             moving ? clock_.now() + kMaxMoveAxisDuration : util::TaskClock::clock::time_point::max();
@@ -2693,7 +2685,6 @@ public:
         pulse_guide_end_time_.fill(util::TaskClock::clock::time_point::min());
         homing_ = false;
         slew_aborted_ = true;
-        flip_in_progress_ = false;
         slew_force_until_ = util::TaskClock::clock::time_point::min();
         position_override_until_ = util::TaskClock::clock::time_point::min();
         manual_axis_slewing_[0] = false;
@@ -2863,7 +2854,6 @@ private:
         move_axis_stop_failure_logged_[1] = false;
         sync_completed_this_session_ = false;
         skip_next_ra_learn_ = false;
-        flip_in_progress_ = false;
         clear_motion_errors_locked();
         position_link_health_.reset();
         publish_link_fault_locked();
@@ -3053,6 +3043,20 @@ private:
             mount_firmware_version_ = firmware;
             hc_available_ = hc;
             mount_model_id_ = model_id;
+            if (model_id != ra_offset_model_id_) {
+                ra_offset_model_id_ = model_id;
+                switch (model_id) {
+                    case 23:  // CGX
+                        ra_slew_offset_hours_ = 25.0 / 54000.0;
+                        break;
+                    case 24:  // CGX-L
+                        ra_slew_offset_hours_ = 27.0 / 54000.0;
+                        break;
+                    default:
+                        ra_slew_offset_hours_ = 0.0;
+                }
+                ra_offset_samples_ = 0;
+            }
             mount_model_name_ = model_name;
             has_autoguider_port_ = autoguider_port;
             has_ra_switch_ = ra_switch;
@@ -3224,7 +3228,6 @@ private:
         parking_ = false;
         slew_aborted_ = true;
         ++motion_generation_;
-        flip_in_progress_ = false;
         slew_force_until_ = util::TaskClock::clock::time_point::min();
         position_override_until_ = util::TaskClock::clock::time_point::min();
         manual_axis_slewing_[0] = false;
@@ -3325,7 +3328,15 @@ private:
             try {
                 const int bits = plan.precise ? 24 : 16;
                 const auto raw = protocol.get_alt_az_raw(plan.precise);
-                sample.altaz = {util::wrap_degrees(decode_angle(raw.first, bits)), decode_angle(raw.second, bits)};
+                double azimuth = decode_angle(raw.first, bits);
+                double altitude = decode_angle(raw.second, bits);
+                // The handset encodes a full turn. Reflect over the zenith or nadir and rotate azimuth
+                // half a turn to preserve the direction within the ASCOM altitude range (#3228).
+                if (std::abs(altitude) > 90.0) {
+                    altitude = std::copysign(180.0 - std::abs(altitude), altitude);
+                    azimuth += 180.0;
+                }
+                sample.altaz = {util::wrap_degrees(azimuth), altitude};
             } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): keeps the last value
                 slow_ok = false;
             }
@@ -3376,7 +3387,7 @@ private:
         SamplePlan plan;
         plan.hc = hc_available_;
         plan.precise = use_precise_commands_;
-        plan.hc_slewing = hc_available_ && !flip_in_progress_;
+        plan.hc_slewing = hc_available_;
         plan.full = full;
         return plan;
     }
@@ -3491,6 +3502,13 @@ private:
         std::string error;  // what the read threw, when `sample` is empty
     };
 
+    static constexpr const char* kPierLandingNotVerified =
+        "NexStar handset GoTo ended without a verified landing pier side";
+
+    static bool has_landing_pier(const Measurement& landed) {
+        return landed.sample && (landed.sample->pier == 0 || landed.sample->pier == 1);
+    }
+
     // No driver state touched: `plan` is read under mutex_ by the caller.
     Measurement take_measurement(SamplePlan plan) const {
         plan.read_slewing = false;
@@ -3538,13 +3556,13 @@ private:
     // The seed's failures do not feed position_link_health_: the status poll that follows judges the link.
     PolledFrame seed_frame(SamplePlan plan) const {
         PolledFrame frame;
-        for (int attempt = 0; attempt < 2; ++attempt) {
+        for (const bool read_slewing : {true, true, false}) {
+            plan.read_slewing = read_slewing;
             try {
                 frame = decode_sample(sample_raw(plan), frame);
                 break;
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): retried without the slewing query
+            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): retries the seed within a fixed budget
             }
-            plan.read_slewing = false;
         }
         return frame;
     }
@@ -3936,7 +3954,7 @@ private:
             return true;  // still homing = still slewing
         }
         bool was_slewing = slewing_cached_;
-        const bool hc_slewing = hc_available_ && !flip_in_progress_;
+        const bool hc_slewing = hc_available_;
         std::optional<Measurement> landed;
         bool hardware_slewing = false;
         // The read runs with mutex_ free: a newer motion command (AbortSlew, MoveAxis, Park, a new slew) may take the
@@ -3999,7 +4017,6 @@ private:
             throw AlpacaException(last_slew_error_.empty() ? message : last_slew_error_, AlpacaError::DriverException);
         }
         if (was_slewing && !slewing_cached_) {
-            flip_in_progress_ = false;
             if (landed) {
                 publish_measurement_locked(*landed);
             }
@@ -4296,45 +4313,42 @@ private:
         ALPACA_LOG_WARN("Celestron", std::string(buf));
     }
 
-    // Determines whether the mount needs a forced meridian flip to reach
-    // the target.  Returns true if mc_goto_fast should be used with flipped
-    // encoder coordinates; fills ra_raw/dec_raw accordingly (24-bit).
-    bool compute_flip(std::unique_lock<std::mutex>& lock, double ra, double dec, double ra_biased, uint32_t& ra_raw_out,
-                      uint32_t& dec_raw_out) const {
+    // Returns true when the handset may choose a different pier side and the landing must confirm its actual side.
+    bool check_goto_pier_side(std::unique_lock<std::mutex>& lock, double ra, double dec, const char* member,
+                              bool allow_handset_flip) {
         if (!hc_available_) return false;
         if (!site_info_valid_) {
             ensure_site_info_cached(lock);
-            // ensure_site_info_cached() sets site_info_valid_ on success;
-            // this re-check detects a failed cache populate, not a dead condition.
+            check_connected();
             // cppcheck-suppress identicalInnerCondition
             if (!site_info_valid_) return false;
         }
-        char hw_side = without_lock(lock, [] { return CelestronProtocolWrapper::instance().get_pier_side(); });
-        int curr = (hw_side == 'W') ? 0 : (hw_side == 'E') ? 1 : -1;
-        if (curr < 0) return false;
+        const char hw_side = without_lock(lock, [] { return CelestronProtocolWrapper::instance().get_pier_side(); });
+        check_connected();
+        const int current = hw_side == 'W' ? 0 : (hw_side == 'E' ? 1 : -1);
+        if (current < 0) return false;
 
-        double lst = util::local_sidereal_hours(std::chrono::system_clock::now(), site_longitude_cached_);
-        double ha = util::shortest_ra_delta_hours(lst, ra);
-        int dest = util::pier_side_for_hour_angle(ha);  // 0=pierEast, 1=pierWest
-        if (dest == curr) return false;
-
-        if (dest == 0) {
-            // Flip to pierEast: RA encoder = RA+12h, DEC encoder = 180°-DEC
-            double ra_flip = std::fmod(ra_biased + 12.0, 24.0);
-            ra_raw_out = encode_ra_raw(ra_flip, 24);
-            dec_raw_out = encode_angle(180.0 - dec, 24);
-        } else {
-            // Flip to pierWest: normal encoder coords
-            ra_raw_out = encode_ra_raw(ra_biased, 24);
-            dec_raw_out = encode_angle(dec, 24);
+        const double lst = util::local_sidereal_hours(std::chrono::system_clock::now(), site_longitude_cached_);
+        const double hour_angle = util::shortest_ra_delta_hours(lst, ra);
+        const int destination = util::pier_side_for_hour_angle(hour_angle);
+        if (destination == current) return false;
+        // The CGX handset handled both directions on the northern rig (#3231). CGX and CGX-L use the handset's
+        // normal GoTo and limits. Park and other models retain the guard against a forced motor flip.
+        const bool cgx_family = mount_model_id_ == 23 || mount_model_id_ == 24;
+        if (!allow_handset_flip || !cgx_family || site_latitude_cached_ <= 0.0) {
+            throw AlpacaException(
+                std::string(member) + ": NexStar forced meridian flip through motor pass-through is not allowed",
+                AlpacaError::InvalidOperation);
         }
-        {
-            char buf[256];
-            std::snprintf(buf, sizeof(buf),
-                          "forced meridian flip: curr=%c dest=%d ha=%.2fh "
-                          "ra_raw=0x%06X dec_raw=0x%06X",
-                          hw_side, dest, ha, ra_raw_out, dec_raw_out);
-            ALPACA_LOG_WARN("Celestron", std::string(buf));
+        constexpr double kDegreesToRadians = std::numbers::pi / 180.0;
+        const double latitude = site_latitude_cached_ * kDegreesToRadians;
+        const double declination = dec * kDegreesToRadians;
+        const double ha = hour_angle * util::kPointingHoursToDegrees * kDegreesToRadians;
+        const double sin_altitude =
+            std::sin(latitude) * std::sin(declination) + std::cos(latitude) * std::cos(declination) * std::cos(ha);
+        if (sin_altitude < 0.0) {
+            throw AlpacaException("NexStar handset GoTo refused: cross-pier target is below the horizon",
+                                  AlpacaError::InvalidValue);
         }
         return true;
     }
@@ -4390,22 +4404,19 @@ private:
         slew_force_until_ = clock_.now() + std::chrono::seconds(8);
         position_override_until_ = util::TaskClock::clock::time_point::min();
 
-        uint32_t flip_ra = 0, flip_dec = 0;
-        bool flip = compute_flip(lock, ra, dec, ra_biased, flip_ra, flip_dec);
-        if (!still_mine()) {
-            return false;
+        if (body_ctx != nullptr) {
+            check_goto_pier_side(lock, ra, dec, "Park", /*allow_handset_flip=*/false);
+            if (!still_mine()) {
+                return false;
+            }
         }
 
-        flip_in_progress_ = flip;
         const bool hc = hc_available_;
         const bool precise = use_precise_commands_;
         run_slew_dispatch_hook(lock);  // test seam: an initiator lands between the flip decision and the GOTO
         const bool sent = send_motion_locked(lock, still_mine, [&] {
             auto& protocol = CelestronProtocolWrapper::instance();
-            if (flip) {
-                protocol.mc_goto_fast(0, flip_ra);
-                protocol.mc_goto_fast(1, flip_dec);
-            } else if (hc) {
+            if (hc) {
                 protocol.goto_ra_dec_raw(ra_raw_target, dec_raw_target, precise);
             } else {
                 protocol.mc_goto_fast(0, ra_raw_target);
@@ -4475,7 +4486,7 @@ private:
     // Returns false when a concurrent motion command bumped motion_generation_
     // past `owner_generation` while the lock was released (the slew was superseded).
     bool wait_for_slew_complete(std::unique_lock<std::mutex>& lock, uint64_t owner_generation, double target_ra,
-                                double target_dec) const {
+                                double target_dec, bool verify_pier) const {
         const auto timeout = std::chrono::seconds(120);
         auto start = clock_.now();
         const auto start_grace = std::chrono::seconds(2);
@@ -4535,6 +4546,10 @@ private:
         const Measurement landed = measure_full(lock);
         if (motion_generation_ != owner_generation) {
             return false;
+        }
+        if (verify_pier && !has_landing_pier(landed)) {
+            fail_blocking_slew_locked(lock, kPierLandingNotVerified, owner_generation);
+            throw AlpacaException(kPierLandingNotVerified, AlpacaError::DriverException);
         }
         publish_measurement_locked(landed);
         set_slewing_locked(false);
@@ -4675,7 +4690,8 @@ private:
     mutable bool parking_ = false;  // park task in flight (Slewing true, AtPark false)
     double park_ra_hours_ = 0.0;
     double park_dec_degrees_ = 0.0;
-    double ra_slew_offset_hours_ = 0.0005; // ~27" initial seed for CGX-L fw 7.18 goto tracking deficit
+    double ra_slew_offset_hours_ = 0.0;
+    int ra_offset_model_id_ = -1;
     int ra_offset_samples_ = 0;
     bool slew_aborted_ = false;
     // Bumped under mutex_ by every motion initiator; a sync slew waiting with the lock
@@ -4687,7 +4703,6 @@ private:
     mutable std::condition_variable send_cv_;
     mutable std::optional<PendingStop> pending_stop_;  // a failure stop that found an initiator busy; mutex_
     bool skip_next_ra_learn_ = false;
-    mutable bool flip_in_progress_ = false;
 
     // Serializes motion handoffs: sync/async slews, park, FindHome, PulseGuide,
     // MoveAxis, AbortSlew, Unpark, and disconnect. Never taken under mutex_; a
