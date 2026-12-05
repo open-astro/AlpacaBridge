@@ -178,12 +178,15 @@ author must do. Read the docstring before changing a gate.
   files, relative links offline and then `http(s)` links, Mondays and on dispatch only; a host it
   cannot check goes in `.lycheeignore` with a reason line. `scheduled-failure.yml` watches it by
   workflow name, so its failure shows as one tracked issue.
-- **Weekly mutation testing** (`.github/workflows/mutation-weekly.yml`, issue #2959): Mull on each driver
-  in its matrix, one row per driver, or several shard rows (`shard`, `ranges`) for a driver that does not fit
-  one 360-minute job (Bisque and RemoteAlpaca, #3166); a final `compare` job fails when any row failed and
-  otherwise merges each driver's shard reports (`scripts/mutation_survivors.py`, repeatable `--report`), which
-  fails only on a survivor the baseline does not accept. A shard's ranges must cover each source file once.
-  A new driver row needs its triaged baseline in the same PR (docs/development.md, "Mutation testing with Mull"). `scheduled-failure.yml` watches it by workflow name.
+- **Weekly mutation testing** (`.github/workflows/mutation-weekly.yml`, issue #2959): each driver
+  has one matrix row or several rows with distinct `shard` values. A shard selects mutations by
+  line `ranges` or a compiler source-path `scope`. The rows must cover the driver's intended
+  source files and lines without overlap. A row runs `alpacacore_tests` by default and can set
+  `test_target` to use a different executable. The final `compare` job fails if any row failed.
+  Otherwise it compares the combined shard reports against the driver's baseline by passing
+  one `--report` per shard to `scripts/mutation_survivors.py`. A new driver row needs its triaged
+  baseline in the same PR (docs/development.md, "Mutation testing with Mull").
+  `scheduled-failure.yml` watches the workflow by name.
 - **Daily APT install check** (`.github/workflows/apt-install-check.yml`, issue #1360): in a
   `debian:trixie` container it runs the install commands cut out of README.md's Installation
   section (never copied into the workflow), compares the installed version with the newest stable

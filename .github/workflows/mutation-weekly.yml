@@ -211,7 +211,7 @@ jobs:
             minutes: 360
           - vendor: wandererastro
             shard: catalog
-            scope: 'vendors/wandererastro/wandererastro_(catalog[.]cpp|fields[.]h|schema[.]cpp)$'
+            scope: 'vendors/wandererastro/wandererastro_(catalog[.]cpp|fields[.]h|schema[.]cpp|serial_scan[.]h)$'
             option: WANDERERASTRO
             packages: ""
             mutant_timeout_ms: 480000
