@@ -1,21 +1,27 @@
 # Runs Mull mutation testing on each driver in the matrix, once a week (issue
-# #2959). Bisque and RemoteAlpaca have baselines but no row yet (#3166). Mull mutates one driver's sources, runs the whole test binary
+# #2959). Mull mutates one driver's sources, runs the whole test binary
 # against each mutant and writes which mutants no test killed.
-# scripts/mutation_survivors.py compares those survivors with the driver's
-# triaged baseline in scripts/mutation_baselines/ and fails the job only on a
-# new survivor; scheduled-failure.yml then opens one tracked issue and closes
-# it on the next green run. docs/development.md ("Mutation testing with Mull")
+# The `compare` job downloads every row's report, merges the shards of one
+# driver, and scripts/mutation_survivors.py compares the survivors with the
+# driver's triaged baseline in scripts/mutation_baselines/. It fails only on a
+# new survivor, or when any Mull row failed; scheduled-failure.yml then opens
+# one tracked issue and closes it on the next green run. docs/development.md ("Mutation testing with Mull")
 # says how to read a failure, add a driver and prune a baseline.
 #
 # Not a pull_request check: one driver takes about half an hour on the arm64
 # runner, and an equivalent mutant needs a person to triage it.
 #
-# A matrix row is one driver: `vendor` is the source directory under
-# AlpacaCore/src/vendors/ and the baseline's file name, `option` the CMake
-# ALPACACORE_ENABLE_ suffix, `packages` its extra build libraries,
+# A matrix row is one driver, or one shard of it: `vendor` is the source
+# directory under AlpacaCore/src/vendors/ and the baseline's file name, `option`
+# the CMake ALPACACORE_ENABLE_ suffix, `packages` its extra build libraries,
 # `mutant_timeout_ms` Mull's bound for one mutant's run of the whole binary
 # (above the binary's own run time, or every mutant reads as a timeout) and
-# `minutes` the job bound.
+# `minutes` the job bound. A driver whose run does not fit one 360-minute job
+# (#3166) has several rows with the same `vendor`, each with a `shard` number and
+# `ranges`: space-separated `<file>:<first>-<last>` (or a bare `<file>`) under
+# vendors/<vendor>/, written to a Mull `mutationRanges` file. The ranges of a
+# driver's rows must cover each of its source lines once; the last range of a
+# file ends at a line number past its end, so added lines stay covered.
 
 name: Mutation testing (weekly)
 
@@ -32,7 +38,7 @@ concurrency:
 
 jobs:
   mull:
-    name: Mull on ${{ matrix.vendor }}
+    name: Mull on ${{ matrix.vendor }} ${{ matrix.shard }}
     if: github.repository == 'open-astro/AlpacaBridge'
     runs-on: ubuntu-24.04-arm
     # Estimated at about 40 minutes for WeeWX on the runner's 4 cores (16
@@ -87,6 +93,78 @@ jobs:
             packages: ""
             mutant_timeout_ms: 156600
             minutes: 350
+          # Bisque: 888 mutants, 598 minutes on a loaded 12-core x86_64 host (2-shard
+          # trial, #3166), so an estimated 150 to 200 minutes per shard on x86_64
+          # and up to x1.5 of that on the arm64 runner. Its hung mutants hold a worker for ten times the
+          # warm-up, and the protocol wrapper had 13% timeouts, so the wrapper and the
+          # small files share a shard and the 3036-line driver splits into thirds.
+          - vendor: bisque
+            shard: 1
+            option: BISQUE
+            packages: ""
+            ranges: "bisque_catalog.cpp bisque_schema.cpp bisque_protocol_wrapper.cpp bisque_fields.h"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: bisque
+            shard: 2
+            option: BISQUE
+            packages: ""
+            ranges: "bisque_telescope_driver.cpp:1-1000"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: bisque
+            shard: 3
+            option: BISQUE
+            packages: ""
+            ranges: "bisque_telescope_driver.cpp:1001-2000"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: bisque
+            shard: 4
+            option: BISQUE
+            packages: ""
+            ranges: "bisque_telescope_driver.cpp:2001-999999"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          # RemoteAlpaca: 2626 mutants, 1020 minutes in the same trial (about 0.14
+          # minutes per source line). Four shards would estimate at 255 to 383
+          # minutes, past the limit at the top of the range, so five shards of about
+          # 1450 lines each. The warm-up was not measured; the timeout is a guess.
+          - vendor: remotealpaca
+            shard: 1
+            option: REMOTEALPACA
+            packages: ""
+            ranges: "remotealpaca_telescope_driver.cpp"
+            mutant_timeout_ms: 240000
+            minutes: 360
+          - vendor: remotealpaca
+            shard: 2
+            option: REMOTEALPACA
+            packages: ""
+            ranges: "remotealpaca_camera_driver.cpp remotealpaca_covercalibrator_driver.cpp"
+            mutant_timeout_ms: 240000
+            minutes: 360
+          - vendor: remotealpaca
+            shard: 3
+            option: REMOTEALPACA
+            packages: ""
+            ranges: "remote_alpaca_client.cpp remotealpaca_switch_driver.cpp remotealpaca_schema.cpp"
+            mutant_timeout_ms: 240000
+            minutes: 360
+          - vendor: remotealpaca
+            shard: 4
+            option: REMOTEALPACA
+            packages: ""
+            ranges: "upstream_proxy.h self_loop.cpp remotealpaca_dome_driver.cpp remotealpaca_filterwheel_driver.cpp"
+            mutant_timeout_ms: 240000
+            minutes: 360
+          - vendor: remotealpaca
+            shard: 5
+            option: REMOTEALPACA
+            packages: ""
+            ranges: "remotealpaca_observingconditions_driver.cpp remotealpaca_rotator_driver.cpp remotealpaca_focuser_driver.cpp remotealpaca_safetymonitor_driver.cpp remotealpaca_catalog.cpp remotealpaca_fields.h"
+            mutant_timeout_ms: 240000
+            minutes: 360
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.
@@ -128,11 +206,21 @@ jobs:
           VENDOR: ${{ matrix.vendor }}
           OPTION: ${{ matrix.option }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
+          RANGES: ${{ matrix.ranges }}
         # MULL_CONFIG is read at build time: the plugin mutates only the
-        # driver's sources. The -Wno-error flags: clang 18 with the other
-        # vendors off flags unused constants under -Werror.
+        # driver's sources, and only the shard's ranges when it has some.
+        # The -Wno-error flags: clang 18 with the other vendors off flags unused constants under -Werror.
         run: |
           printf 'mutators: [cxx_all]\nincludePaths: ["vendors/%s/"]\ntimeout: %s\n' "${VENDOR}" "${MUTANT_TIMEOUT_MS}" > "${RUNNER_TEMP}/mull.yml"
+          if [ -n "${RANGES}" ]; then
+            : > "${RUNNER_TEMP}/mull.ranges"
+            for range in ${RANGES}; do
+              case "${range}" in *:*) ;; *) range="${range}:1-999999" ;; esac
+              echo "${GITHUB_WORKSPACE}/AlpacaCore/src/vendors/${VENDOR}/${range}" >> "${RUNNER_TEMP}/mull.ranges"
+            done
+            echo "mutationRanges: ${RUNNER_TEMP}/mull.ranges" >> "${RUNNER_TEMP}/mull.yml"
+            cat "${RUNNER_TEMP}/mull.ranges"
+          fi
           export MULL_CONFIG="${RUNNER_TEMP}/mull.yml"
           # Altair links the ToupTek camera driver. Keep the mutation filter on Altair sources.
           vendor_options=("-DALPACACORE_ENABLE_${OPTION}=ON")
@@ -147,7 +235,7 @@ jobs:
 
       - name: Run Mull
         env:
-          VENDOR: ${{ matrix.vendor }}
+          REPORT_NAME: ${{ matrix.vendor }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
         # The whole binary, not the vendor's tag: catalog and stress cases kill
         # its mutants too. --allow-surviving: the compare step decides.
@@ -157,23 +245,73 @@ jobs:
         run: |
           mull-runner-18 --workers "$(nproc)" --timeout "${MUTANT_TIMEOUT_MS}" --allow-surviving \
             --reporters IDE --reporters Elements \
-            --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${VENDOR}" \
+            --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${REPORT_NAME}" \
             ./alpacacore_tests
+          # A shard whose ranges matched nothing may write no report; fail here, not as a missing shard in `compare`.
+          test -s "${GITHUB_WORKSPACE}/mull-report/${REPORT_NAME}.json"
 
       - name: Upload the Mull report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: mull-report-${{ matrix.vendor }}
+          name: mull-report-${{ matrix.vendor }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
           path: mull-report/
           if-no-files-found: warn
           retention-days: 7  # weekly run; stored artifacts are billed
 
-      - name: Compare the survivors with the baseline
+
+  compare:
+    name: Compare the survivors with the baselines
+    needs: mull
+    # always(): a failed row must still reach the check that reports it.
+    if: ${{ always() && github.repository == 'open-astro/AlpacaBridge' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fail when a Mull row did not succeed
         env:
-          VENDOR: ${{ matrix.vendor }}
-        # pipefail: the default `bash -e` would let tee hide the script's exit code.
+          MULL_RESULT: ${{ needs.mull.result }}
+        # A failed or cancelled row leaves a driver's shards incomplete, and a
+        # compare of part of a driver would read its other shards' baseline
+        # entries as killed.
+        run: |
+          if [ "${MULL_RESULT}" != success ]; then
+            echo "::error::The Mull rows ended ${MULL_RESULT}; read the failed row's log"
+            exit 1
+          fi
+
+      - name: Download the Mull reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: mull-report-*
+          path: mull-reports
+
+      - name: Compare the survivors with the baselines
+        # One compare per driver: its report files are the artifacts
+        # mull-report-<vendor> or mull-report-<vendor>-<shard>. pipefail: the
+        # default `bash -e` would let tee hide the script's exit code.
         run: |
           set -o pipefail
-          python3 -I scripts/mutation_survivors.py --report "mull-report/${VENDOR}.json" \
-            --baseline "scripts/mutation_baselines/${VENDOR}.json" | tee -a "${GITHUB_STEP_SUMMARY}"
+          status=0
+          for baseline in scripts/mutation_baselines/*.json; do
+            vendor=$(basename "${baseline}" .json)
+            args=()
+            for report in mull-reports/mull-report-"${vendor}"/"${vendor}".json mull-reports/mull-report-"${vendor}"-*/"${vendor}"-*.json; do
+              [ -f "${report}" ] && args+=(--report "${report}")
+            done
+            if [ "${#args[@]}" -eq 0 ]; then
+              echo "::notice::No row ran ${vendor}; its baseline was not compared"
+              continue
+            fi
+            echo "### ${vendor}" | tee -a "${GITHUB_STEP_SUMMARY}"
+            python3 -I scripts/mutation_survivors.py "${args[@]}" --baseline "${baseline}" \
+              | tee -a "${GITHUB_STEP_SUMMARY}" || status=1
+          done
+          exit "${status}"

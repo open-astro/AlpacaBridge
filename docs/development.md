@@ -211,7 +211,7 @@ Line coverage says a line ran; a mutation run says whether a test fails when the
 [Mull](https://github.com/mull-project/mull) mutates one driver's sources, runs the whole test binary
 against each mutant and reports the mutants that no test killed (the survivors). Issue #2959 tried it on
 WeeWX and Astroasis and made it a weekly job; gphoto, SVBONY, ToupTek and Player One followed. It is not a pull request check.
-Bisque and RemoteAlpaca have baselines but no weekly row yet (#3166).
+Bisque and RemoteAlpaca run in shards, because one job cannot hold them (#3166).
 
 #### The weekly job
 
@@ -219,8 +219,29 @@ Bisque and RemoteAlpaca have baselines but no weekly row yet (#3166).
 and on demand from the Actions tab (`workflow_dispatch`). It has one matrix row per driver, on the arm64
 runner. Each row installs clang 18 and Mull 0.39.1 (`mull-18`) from the Mull project's Cloudsmith
 repository, builds `alpacacore_tests` with only that driver on and the Mull plugin in the compiler, runs
-`mull-runner-18` over the whole binary, uploads the report as the `mull-report-<vendor>` artifact (kept
-30 days) and runs `scripts/mutation_survivors.py`.
+`mull-runner-18` over the whole binary and uploads the report as the `mull-report-<vendor>` artifact (kept
+30 days; a shard's is `mull-report-<vendor>-<shard>`). A final `compare` job fails when any row did not
+succeed, and otherwise downloads the reports and runs `scripts/mutation_survivors.py` once per driver,
+with one `--report` per shard of that driver.
+
+#### Sharding a driver
+
+A hosted job may run 360 minutes, and a driver of about 900 mutants on four cores takes longer. Such a
+driver has several matrix rows with the same `vendor`, each with a `shard` number and `ranges`: the
+files, and for a large file the line spans (`<file>:<first>-<last>`), whose mutants that row runs. The
+row writes them to a Mull `mutationRanges` file, so the build mutates only those lines. Every row builds
+the whole driver and runs the whole binary; only the mutants differ.
+
+- Together the ranges of a driver's rows must cover each source file once. The last range of a file ends
+  past its last line (`2001-999999`), so lines added later stay covered. A line in no row's range is never
+  mutated, and the compare cannot tell.
+- A shard whose ranges match no source file writes no mutants; the row fails, and so does the compare.
+- Split by where the slow mutants are, not by mutant count: a mutant that hangs holds a worker for Mull's
+  timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so it
+  shares a row only with the small files. Measure a shard's wall time on the first weekly run and move a boundary if
+  it nears 360 minutes.
+- Bisque has four rows and RemoteAlpaca five: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
+  on a loaded x86_64 host, which divide by four and five to fit even at 1.5 times slower on the arm64 runner.
 
 Each driver has a baseline, `scripts/mutation_baselines/<vendor>.json`. It lists every survivor a person
 has triaged and accepted, each with a `classification` and a one-line `reason`:
@@ -268,12 +289,14 @@ survivor on the same line.
    `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --new-baseline > scripts/mutation_baselines/<vendor>.json`.
    It writes every survivor with an empty `classification` and `reason`. Fill in both for each entry;
    the script refuses an entry without them.
-4. Add a matrix row to `mutation-weekly.yml`: `vendor` (the directory under `AlpacaCore/src/vendors/`
+4. Add a matrix row (or, past one job's 360 minutes, several rows; see "Sharding a driver") to
+   `mutation-weekly.yml`: `vendor` (the directory under `AlpacaCore/src/vendors/`
    and the baseline name), `option` (the `ALPACACORE_ENABLE_` suffix), `packages` (its extra `-dev`
    libraries from the Ubuntu archive), `mutant_timeout_ms` (Mull's bound for one mutant; above the
    binary's own run time, which Mull prints as its warm-up run) and `minutes` (the job bound).
 5. Check that the compare passes:
-   `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --baseline scripts/mutation_baselines/<vendor>.json`.
+   `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --baseline scripts/mutation_baselines/<vendor>.json`
+   (repeat `--report` for each shard's report).
 
 #### Running it locally
 
