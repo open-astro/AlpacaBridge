@@ -54,11 +54,8 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// The fake mount reports pier W at longitude 0, and the driver takes a forced
-// meridian flip (two passthrough GOTOs, never the plain one) whenever the target's
-// hour angle is negative. A fixed RA made that depend on the wall clock, so the
-// cases failed for about half of every UTC day. One hour west of the local
-// sidereal time (HA = +1 h, the driver's own GMST formula) never flips.
+// The fake mount reports pier W at longitude 0. Choose an hour angle of +1 h
+// so the target stays on that pier side regardless of the wall clock.
 double no_flip_ra_hours() {
     const double days =
         std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count() / 86400.0;
@@ -90,6 +87,7 @@ struct FakeCelestronState {
     std::atomic<bool> tracking_on{true};  // what the 't' query answers: EQ-North when on, Off when not
     std::atomic<int> requests{0};
     std::atomic<int> muted_ra_stops{0};  // rate-0 variable-rate moves on the RA motor (0x10) that arrived while muted
+    std::atomic<char> pier_side{'W'};
     std::atomic<unsigned char> model_id{24};  // CGX-L
     std::atomic<unsigned char> firmware_major{5};
     std::atomic<unsigned char> firmware_minor{35};
@@ -227,7 +225,7 @@ alpacacore::test::FakeMountServer::Responder celestron_responder(const std::shar
                 return st->aligned.load() ? "1#" : "0#";
             }
             case 'p':  // pier side used by the DEC guide command
-                return "W#";
+                return std::string{st->pier_side.load(), '#'};
             case 't':  // tracking mode query
                 return st->tracking_on.load() ? std::string("\x02#") : std::string("\x00#", 2);
             case 'T':
@@ -340,6 +338,12 @@ void run_virtual(alpacacore::test::FakeTaskClock& clock, Fn&& fn, const std::fun
 // Threw only for the driver-specific DriverException (0x500) the #575 contract
 // requires; any other code is ThrewOther, so a changed code fails the tests.
 enum class SlewingRead : std::uint8_t { True, False, Threw, ThrewOther };
+
+void keep_current_park_on_same_pier(FakeCelestronState& st, alpacacore::TelescopeDriver& driver) {
+    const int side = driver.get_destination_side_of_pier(driver.get_right_ascension(), driver.get_declination());
+    REQUIRE((side == 0 || side == 1));
+    st.pier_side = side == 0 ? 'W' : 'E';
+}
 
 SlewingRead read_slewing(alpacacore::TelescopeDriver& driver, std::string* message = nullptr) {
     try {
@@ -894,10 +898,13 @@ TEST_CASE("Celestron AbortSlew - a stop failure still reaps the cancelled slew t
 
 namespace {
 
-void refuse_slot_threads(alpacacore::TelescopeDriver& driver) {
-    alpacacore::vendor::celestron::set_slew_spawn_for_testing(driver, [](std::function<void()>) -> std::thread {
+std::shared_ptr<std::atomic<int>> refuse_slot_threads(alpacacore::TelescopeDriver& driver) {
+    auto attempts = std::make_shared<std::atomic<int>>(0);
+    alpacacore::vendor::celestron::set_slew_spawn_for_testing(driver, [attempts](std::function<void()>) -> std::thread {
+        ++*attempts;
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
+    return attempts;
 }
 
 // Starts a goto and lets it dispatch, then issues `second` while the slot's
@@ -920,8 +927,9 @@ void refused_slot_start_stops_mount(const std::function<void(alpacacore::Telesco
     REQUIRE(driver->get_slewing());
     const int cancels_before = st->command_count('M');
 
-    refuse_slot_threads(*driver);
+    const auto attempts = refuse_slot_threads(*driver);
     CHECK_THROWS_AS(second(*driver), alpacacore::AlpacaException);
+    CHECK(attempts->load() == 1);
 
     CHECK(st->command_count('M') == cancels_before + 1);  // the GOTO was cancelled
     CHECK(read_slewing(*driver) == SlewingRead::False);
@@ -933,7 +941,8 @@ void refused_slot_start_stops_mount(const std::function<void(alpacacore::Telesco
 // A refused start that replaced nothing in the slot must put back every field
 // the initiator's locked block wrote, not only Slewing: a MoveAxis in motion
 // stays reported as Slewing (no stop is sent, so the axis is still driven).
-void refused_start_keeps_move_axis(const std::function<void(alpacacore::TelescopeDriver&)>& second) {
+void refused_start_keeps_move_axis(
+    const std::function<void(FakeCelestronState&, alpacacore::TelescopeDriver&)>& second) {
     alpacacore::test::FakeTaskClock clock;
     auto st = std::make_shared<FakeCelestronState>();
     st->clock = &clock;
@@ -948,8 +957,9 @@ void refused_start_keeps_move_axis(const std::function<void(alpacacore::Telescop
     const int cancels_before = st->command_count('M');
     const int passthrough_before = st->command_count('P');
 
-    refuse_slot_threads(*driver);
-    CHECK_THROWS_AS(second(*driver), alpacacore::AlpacaException);
+    const auto attempts = refuse_slot_threads(*driver);
+    CHECK_THROWS_AS(second(*st, *driver), alpacacore::AlpacaException);
+    CHECK(attempts->load() == 1);
 
     CHECK(st->command_count('M') == cancels_before);  // nothing in the slot: nothing to cancel
     CHECK(st->command_count('P') == passthrough_before);
@@ -961,12 +971,17 @@ void refused_start_keeps_move_axis(const std::function<void(alpacacore::Telescop
 
 TEST_CASE("Celestron slot - a refused goto start keeps a MoveAxis in motion reported",
           "[celestron][telescope][async][slot]") {
-    refused_start_keeps_move_axis([](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(6.5, 25.0); });
+    refused_start_keeps_move_axis([](FakeCelestronState&, alpacacore::TelescopeDriver& d) {
+        d.slew_to_coordinates_async(no_flip_ra_hours(), 25.0);
+    });
 }
 
 TEST_CASE("Celestron slot - a refused park start keeps a MoveAxis in motion reported",
           "[celestron][telescope][async][slot]") {
-    refused_start_keeps_move_axis([](alpacacore::TelescopeDriver& d) { d.park(); });
+    refused_start_keeps_move_axis([](FakeCelestronState& st, alpacacore::TelescopeDriver& d) {
+        keep_current_park_on_same_pier(st, d);
+        d.park();
+    });
 }
 
 TEST_CASE("Celestron slot - a refused park start keeps AtHome after FindHome", "[celestron][telescope][async][slot]") {
@@ -986,8 +1001,10 @@ TEST_CASE("Celestron slot - a refused park start keeps AtHome after FindHome", "
     REQUIRE(read_slewing(*driver) == SlewingRead::False);
     REQUIRE(driver->get_at_home());
 
-    refuse_slot_threads(*driver);
+    keep_current_park_on_same_pier(*st, *driver);
+    const auto attempts = refuse_slot_threads(*driver);
     CHECK_THROWS_AS(driver->park(), alpacacore::AlpacaException);
+    CHECK(attempts->load() == 1);
 
     CHECK(driver->get_at_home());
     CHECK_FALSE(driver->get_at_park());
@@ -996,11 +1013,13 @@ TEST_CASE("Celestron slot - a refused park start keeps AtHome after FindHome", "
 
 TEST_CASE("Celestron slot - a refused goto start stops the mount when it replaced a goto",
           "[celestron][telescope][async][slot]") {
-    refused_slot_start_stops_mount([](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(6.5, 25.0); });
+    refused_slot_start_stops_mount(
+        [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(no_flip_ra_hours(), 25.0); });
 }
 
 TEST_CASE("Celestron slot - a refused park start stops the mount when it replaced a goto",
           "[celestron][telescope][async][slot]") {
+    // The fake publishes the in-flight GoTo target on pier W immediately, and Park reads it from the handset.
     refused_slot_start_stops_mount([](alpacacore::TelescopeDriver& d) { d.park(); });
 }
 
@@ -1017,9 +1036,12 @@ TEST_CASE("Celestron slot - a refused goto start on an idle mount cancels nothin
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const int cancels_before = st->command_count('M');
 
-    refuse_slot_threads(*driver);
+    const auto attempts = refuse_slot_threads(*driver);
     CHECK_THROWS_AS(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0), alpacacore::AlpacaException);
+    CHECK(attempts->load() == 1);
+    keep_current_park_on_same_pier(*st, *driver);
     CHECK_THROWS_AS(driver->park(), alpacacore::AlpacaException);
+    CHECK(attempts->load() == 2);
 
     CHECK(st->command_count('M') == cancels_before);  // nothing was in flight: nothing to stop
     CHECK(st->goto_count.load() == 0);
@@ -1071,18 +1093,11 @@ TEST_CASE("Celestron sync - a blocking slew reaps a prior async slew task",
     const int before = st->goto_count.load();
     driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0);
     REQUIRE(wait_until([&] { return st->goto_count.load() > before; }, 3000));
-    std::atomic<bool> sync_done{false};
-    std::thread syncer([&] {
-        driver->slew_to_coordinates(6.0, 22.0);
-        sync_done.store(true);
-    });
-    // #2518: the blocking slew's own GOTO reaching the fake proves it claimed the slot. Before that, virtual time
-    // could let the async body land and restore tracking first, a legal order that writes a second T.
-    const bool claimed = wait_until([&] { return st->goto_count.load() > before + 1; }, 3000);
-    const bool finished = advance_until(clock, [&] { return sync_done.load(); });
-    syncer.join();
-    REQUIRE(claimed);
-    REQUIRE(finished);
+    // #2518: wait for the blocking slew's own GOTO before stepping time, so the displaced body cannot land
+    // and restore tracking first. run_virtual also reports a dispatch exception on the test thread.
+    run_virtual(
+        clock, [&] { driver->slew_to_coordinates(no_flip_ra_hours(), 22.0); },
+        [&] { return st->goto_count.load() > before + 1; });
     const int tracking_writes_after_sync = st->command_count('T');
     // Virtual time past any stray tail of the reaped task.
     clock.advance(std::chrono::milliseconds(200));
@@ -1507,6 +1522,7 @@ TEST_CASE("Celestron PulseGuide - an operation that reaps the pulse clears IsPul
                 driver->find_home();
                 break;
             case Op::Park:
+                keep_current_park_on_same_pier(*st, *driver);
                 driver->park();
                 break;
         }
@@ -1918,6 +1934,7 @@ TEST_CASE("Celestron site - site and time writes are refused during a Park and a
     };
 
     SECTION("a Park") {
+        keep_current_park_on_same_pier(*st, *driver);
         st->hold_slew.store(true);
         REQUIRE_NOTHROW(driver->park());
         REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5000));
@@ -1941,6 +1958,7 @@ void stop_sibling_after_held_goto(alpacacore::test::FakeTaskClock& clock, FakeCe
                                   alpacacore::TelescopeDriver& driver, bool park, int ignored) {
     st.hold_slew.store(true);
     if (park) {
+        keep_current_park_on_same_pier(st, driver);
         REQUIRE_NOTHROW(driver.park());
     } else {
         REQUIRE_NOTHROW(driver.slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
@@ -2073,12 +2091,13 @@ TEST_CASE("Celestron Unpark - after a refused park GOTO, an Unpark during its fa
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    keep_current_park_on_same_pier(*st, *driver);
     CHECK(after_failed_goto_then([](auto& d) { d.park(); }, [](auto& d) { d.unpark(); }, *st, *driver) ==
           SlewingRead::False);
     driver->set_connected(false);
 }
 
-// #2409: the pass-through motor GOTO (MC_GOTO_FAST, used with no hand controller and for a forced flip) is acknowledged
+// #2409: the pass-through motor GOTO (MC_GOTO_FAST, used with no usable handset) is acknowledged
 // with '#' alone too; any other reply is not a confirmed GOTO.
 TEST_CASE("Celestron GOTO - a motor-controller GOTO reply other than # is not a confirmed GOTO",
           "[celestron][telescope][async][goto-safety]") {
@@ -2274,3 +2293,162 @@ TEST_CASE("Celestron Sync - a binary chr(0) alignment reply leaves the first Syn
 }
 
 #endif  // _WIN32
+
+TEST_CASE("Celestron NexStar CGX and CGX-L use the handset GoTo and verify its landing pier side",
+          "[celestron][telescope][goto-safety][nexstar-handset-flip]") {
+    const bool asynchronous = GENERATE(false, true);
+    const char reported_pier = GENERATE('E', 'W', '?');
+    const unsigned char model = GENERATE(23, 24);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeCelestronState>();
+    st->clock = &clock;
+    st->model_id = model;
+    const auto respond = celestron_responder(st);
+    std::atomic<int> motor_gotos{0};
+    alpacacore::test::FakeMountServer server([&](const std::string& command) {
+        if (command == "p" && st->goto_count.load() > 0) return std::string{reported_pier, '#'};
+        if (command.size() == 8 && command[0] == 'P' && command[3] == '\x02') ++motor_gotos;
+        return respond(command);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_site_latitude(40.0);
+    const double ra = std::fmod(no_flip_ra_hours() + 4.0, 24.0);
+    REQUIRE(driver->get_destination_side_of_pier(ra, 85.0) == 1);
+    alpacacore::test::require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, -85.0); },
+                                           alpacacore::AlpacaError::InvalidValue);
+    CHECK(st->goto_count.load() == 0);
+
+    std::string failure;
+    if (asynchronous) {
+        REQUIRE_NOTHROW(driver->slew_to_coordinates_async(ra, 85.0));
+        REQUIRE(wait_until([&] { return st->goto_count.load() == 1; }, 3000));
+        REQUIRE(advance_until(clock, [&] { return read_slewing(*driver, &failure) != SlewingRead::True; }));
+    } else {
+        run_virtual(
+            clock,
+            [&] {
+                try {
+                    driver->slew_to_coordinates(ra, 85.0);
+                } catch (const alpacacore::AlpacaException& e) {
+                    failure = e.what();
+                }
+            },
+            [&] { return st->goto_count.load() == 1; });
+    }
+    CHECK(st->goto_count.load() == 1);
+    CHECK(motor_gotos.load() == 0);
+    if (reported_pier != '?') {
+        CHECK(failure.empty());
+        CHECK(driver->get_side_of_pier() == (reported_pier == 'E' ? 1 : 0));
+        CHECK_FALSE(driver->get_slewing());
+    } else {
+        CHECK(failure.find("without a verified landing pier side") != std::string::npos);
+        CHECK(read_slewing(*driver) == SlewingRead::Threw);
+    }
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar CGX and CGX-L refuse cross-pier GoTos at southern and equatorial sites",
+          "[celestron][telescope][goto-safety][nexstar-handset-flip]") {
+    const unsigned char model = GENERATE(23, 24);
+    const double latitude = GENERATE(-30.0, 0.0);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeCelestronState>();
+    st->clock = &clock;
+    st->model_id = model;
+    alpacacore::test::FakeMountServer server(celestron_responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_site_latitude(latitude);
+    REQUIRE(driver->get_site_latitude() == latitude);
+    const double ra = std::fmod(no_flip_ra_hours() + 4.0, 24.0);
+    REQUIRE(driver->get_destination_side_of_pier(ra, -20.0) == 1);
+    alpacacore::test::require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, -20.0); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(st->goto_count.load() == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar refuses a cross-pier GoTo on an Advanced VX",
+          "[celestron][telescope][goto-safety][nexstar-handset-flip]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeCelestronState>();
+    st->clock = &clock;
+    st->model_id = 20;  // Advanced VX
+    alpacacore::test::FakeMountServer server(celestron_responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE(driver->get_name() == "Celestron Advanced VX");
+    driver->set_site_latitude(40.0);
+    REQUIRE(driver->get_site_latitude() == 40.0);
+    const double ra = std::fmod(no_flip_ra_hours() + 4.0, 24.0);
+    REQUIRE(driver->get_side_of_pier() == 0);
+    REQUIRE(driver->get_destination_side_of_pier(ra, 20.0) == 1);
+
+    const int passthrough_before = st->command_count('P');
+    alpacacore::test::require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, 20.0); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(st->goto_count.load() == 0);
+    CHECK(st->command_count('P') == passthrough_before);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar starts CGX and CGX-L with their measured RA slew leads",
+          "[celestron][telescope][async][ra-offset]") {
+    const auto [model, expected_lead] =
+        GENERATE(std::make_pair(23, 25.0), std::make_pair(24, 27.0), std::make_pair(9, 0.0));
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeCelestronState>();
+    st->clock = &clock;
+    st->model_id = static_cast<unsigned char>(model);
+    alpacacore::test::FakeMountServer server(celestron_responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const double ra = no_flip_ra_hours();
+    driver->slew_to_coordinates_async(ra, 25.0);
+    REQUIRE(wait_until([&] { return st->goto_count.load() == 1; }, 3000));
+    const auto raw_ra = std::stoul(st->position().substr(0, 6), nullptr, 16);
+    const double wire_ra = static_cast<double>(raw_ra) * 24.0 / 16777216.0;
+    CHECK(std::remainder(wire_ra - ra, 24.0) * 54000.0 == Catch::Approx(expected_lead).margin(0.1));
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar CGX and CGX-L refuse cross-pier Park before starting its worker",
+          "[celestron][telescope][park][goto-safety]") {
+    const unsigned char model = GENERATE(23, 24);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeCelestronState>();
+    st->clock = &clock;
+    st->model_id = model;
+    const double target_ra = std::fmod(no_flip_ra_hours() + 4.0, 24.0);
+    constexpr double kWireTurn = 16777216.0;
+    std::array<char, 32> target_position{};
+    std::snprintf(target_position.data(), target_position.size(), "%06X00,%06X00#",
+                  static_cast<unsigned>(target_ra * kWireTurn / 24.0), static_cast<unsigned>(85.0 * kWireTurn / 360.0));
+    const auto respond = celestron_responder(st);
+    alpacacore::test::FakeMountServer server([&](const std::string& command) {
+        if (command == "e") return std::string(target_position.data());
+        return respond(command);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_site_latitude(40.0);
+    driver->set_park();
+    REQUIRE(driver->get_destination_side_of_pier(target_ra, 85.0) == 1);
+    alpacacore::test::require_alpaca_error([&] { driver->park(); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK_FALSE(driver->get_at_park());
+    CHECK(st->goto_count.load() == 0);
+    driver->set_connected(false);
+}

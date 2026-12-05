@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <exception>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -96,6 +97,7 @@ struct FakeCelestronState {
     // pier_hold_ms > 0. l_count and slew_done_count tell the HC status query from the per-axis one.
     std::atomic<char> pier_side{0};
     std::atomic<int> pier_hold_ms{0};
+    std::atomic<int> pier_hold_skip{0};
     std::atomic<Clock::rep> pier_hold_entered{0};
     std::atomic<int> l_count{0};
     std::atomic<int> slew_done_count{0};
@@ -126,6 +128,10 @@ struct FakeCelestronState {
         return last_goto_text;
     }
     void hold_pier() {
+        if (pier_hold_skip.load() > 0) {
+            --pier_hold_skip;
+            return;
+        }
         const int hold = pier_hold_ms.exchange(0);
         if (hold <= 0) return;
         pier_hold_entered.store(Clock::now().time_since_epoch().count());
@@ -372,6 +378,12 @@ TEST_CASE("Celestron async - Park returns immediately, AtPark flips when the sle
     REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
     REQUIRE_FALSE(driver->get_slewing());
     REQUIRE_FALSE(driver->get_tracking());  // park stops tracking
+    const int tracking_writes = st->t_count.load();
+    alpacacore::test::require_alpaca_error([&] { driver->set_tracking(true); },
+                                           alpacacore::AlpacaError::InvalidWhileParked);
+    CHECK(st->t_count.load() == tracking_writes);
+    REQUIRE_NOTHROW(driver->set_tracking(false));
+    CHECK(st->t_count.load() == tracking_writes + 1);
 
     driver->park();  // second Park on a parked mount is harmless
     REQUIRE(driver->get_at_park());
@@ -1141,6 +1153,61 @@ void park_dispatch_held_then(const std::function<void(alpacacore::TelescopeDrive
 
 }  // namespace
 
+TEST_CASE("Celestron NexStar refuses Tracking after Park stops tracking and before AtPark",
+          "[celestron][telescope][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeCelestronState>();
+    st->clock = &clock;
+    st->tracking_on = true;
+    auto held = std::make_shared<HeldBody>();
+    std::atomic<bool> reading_landing{false};
+    alpacacore::test::FakeMountServer server([&, respond = celestron_responder(st)](const std::string& request) {
+        if (request == "m") return std::string("\x17#", 2);  // CGX
+        if (request.size() == 2 && request[0] == 'T') {
+            st->tracking_on.store(request[1] != '\0');
+        }
+        if (!request.empty() && (request[0] == 'e' || request[0] == 'E') && st->t_count.load() == 1 &&
+            !reading_landing.exchange(true)) {
+            std::unique_lock<std::mutex> lock(held->m);
+            held->entered = true;
+            held->cv.notify_all();
+            held->cv.wait(lock, [&] { return held->released; });
+        }
+        return respond(request);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, 5000);
+    ReleaseOnExit release_on_exit{held};
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE(driver->get_name() == "Celestron CGX");
+    REQUIRE(driver->get_tracking());
+    driver->set_park();
+    driver->park();
+
+    REQUIRE(advance_until(clock, [&] { return reading_landing.load(); }, 2));
+    REQUIRE(held->wait_entered(1000));
+    REQUIRE(st->t_count.load() == 1);
+    REQUIRE_FALSE(driver->get_at_park());
+    REQUIRE_FALSE(driver->get_tracking());
+
+    auto enable = std::async(std::launch::async, [&] {
+        try {
+            driver->set_tracking(true);
+            return 0;
+        } catch (const alpacacore::AlpacaException& e) {
+            return e.error_code();
+        }
+    });
+    const bool refused_during_landing = enable.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    held->release();  // unblock the wire even when the tracking request reached it
+    CHECK(refused_during_landing);
+    CHECK(enable.get() == alpacacore::AlpacaError::InvalidWhileParked);
+    REQUIRE(wait_until([&] { return driver->get_at_park(); }, 5000));
+    CHECK(st->t_count.load() == 1);
+    CHECK_FALSE(driver->get_tracking());
+}
+
 TEST_CASE("Celestron initiator supersede - AbortSlew over a Park body in its dispatch keeps its state",
           "[celestron][telescope][initiator-supersede]") {
     park_dispatch_held_then([](auto& d) { d.abort_slew(); });
@@ -1281,31 +1348,24 @@ TEST_CASE("Celestron initiator supersede - Unpark over a Park body in its J read
 
 // ---- The claim protocol around the send gate (decision 0006 "Claim", Celestron adoption) ----
 
-// The pier read is the Park body's second read in do_slew_to_coordinates(); it sets flip_in_progress_ right after,
-// which switches the status poll from the HC "L" query to the per-axis slew-done query. An AbortSlew that lands during
-// the read must leave that flag alone. The poll is the public view of it: after the body returns, a tick must still use
-// "L". One of the two pier sides needs a flip whatever the time of day, so both are run.
-TEST_CASE("Celestron initiator supersede - AbortSlew over a Park body in its pier read leaves no flip state",
+// Park checks the pier both at acceptance and in its worker. Hold the worker's read while AbortSlew takes over.
+TEST_CASE("Celestron initiator supersede - AbortSlew during the Park worker pier read prevents dispatch",
           "[celestron][telescope][initiator-supersede]") {
-    for (const char side : {'W', 'E'}) {
-        SupersedeRig rig(1200);
-        rig.keep_first_body_thread_alive(0);
-        rig.st->pier_side.store(side);
-        rig.st->pier_hold_ms.store(kHoldMs);
-        rig.driver->park();
-        REQUIRE(wait_until([&] { return rig.st->pier_hold_entered.load() != 0; }, 5000));
-        REQUIRE_NOTHROW(rig.driver->abort_slew());
-        REQUIRE(wait_until([&] { return rig.bodies_done.load() >= 1; }, 5000));
-        CHECK(rig.st->goto_count.load() == 0);
-        REQUIRE(abort_verified(rig.clock, *rig.driver));  // the verified stop's reads end before the counts below
-        cel::set_status_poll_paused_for_testing(*rig.driver, false);
-        const int slew_done_before = rig.st->slew_done_count.load();
-        const int l_before = rig.st->l_count.load();
-        CHECK(cel::poll_status_now_for_testing(*rig.driver));
-        CHECK(rig.st->slew_done_count.load() == slew_done_before);  // a stale flip would poll the axes
-        CHECK(rig.st->l_count.load() > l_before);
-        CHECK_FALSE(rig.driver->get_slewing());
-    }
+    SupersedeRig rig(1200);
+    rig.keep_first_body_thread_alive(0);
+    const int side =
+        rig.driver->get_destination_side_of_pier(rig.driver->get_right_ascension(), rig.driver->get_declination());
+    REQUIRE((side == 0 || side == 1));
+    rig.st->pier_side = side == 0 ? 'W' : 'E';
+    rig.st->pier_hold_skip = 1;
+    rig.st->pier_hold_ms = kHoldMs;
+    rig.driver->park();
+    REQUIRE(wait_until([&] { return rig.st->pier_hold_entered.load() != 0; }, 5000));
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    REQUIRE(wait_until([&] { return rig.bodies_done.load() >= 1; }, 5000));
+    CHECK(rig.st->goto_count.load() == 0);
+    REQUIRE(abort_verified(rig.clock, *rig.driver));
+    CHECK_FALSE(rig.driver->get_slewing());
 }
 
 // The send gate keeps a queued GOTO from passing a later stop: whichever way the race between the body and the

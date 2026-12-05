@@ -66,7 +66,7 @@ struct ClockMount {
     std::atomic<int> site_writes{0};        // "W"
     std::atomic<int> transactions{0};       // every command
     std::atomic<bool> h_mute{false};        // the time write goes unanswered
-    std::atomic<bool> p_mute{false};        // the pier-side read goes unanswered
+    std::atomic<bool> goto_mute{false};     // the handset GOTO goes unanswered
     std::atomic<bool> w_hold{false};        // the location read blocks on w_latch (the connect's last read)
     std::atomic<bool> goto_held{false};     // a GOTO stays in progress until this clears
     std::atomic<bool> aligned{false};       // "J": the hand controller holds a star alignment
@@ -100,6 +100,7 @@ std::string clock_reply(ClockMount& st, const std::string& chunk) {
         case 'R':
         case 'b':
         case 'B':                    // GOTO
+            if (st.goto_mute.load()) return "";
             st.landing.land(chunk);  // #2409: the reported position moves to the GOTO's target
             return "#";
         case 'L':  // GOTO in progress
@@ -110,8 +111,7 @@ std::string clock_reply(ClockMount& st, const std::string& chunk) {
             if (st.j_garbled.load()) return "?#";
             return st.aligned.load() ? "1#" : "0#";
         case 'p':
-            if (st.p_mute.load()) return "";
-            return "W#";
+            return "?#";  // this fixture tests the clock, not pier geometry
         case 't':
             return std::string("\x02#");
         case 'h': {  // the mount's own clock, kMountBehind behind the host, zone 0
@@ -976,9 +976,8 @@ TEST_CASE("Celestron host clock - a failed re-sync write is logged and leaves Co
     rig.driver->set_connected(false);
 }
 
-// A blocking SlewToCoordinates publishes Slewing before its pier read and its GOTO. When either throws, the slew is
-// stopped and its flags cleared, as an async body's failure does: a stale slewing_cached_ or slew_force_until_ held
-// every later re-sync for its whole bound and then gave up.
+// A blocking SlewToCoordinates publishes Slewing before its GOTO. When that GOTO throws, the slew is stopped and
+// its flags cleared. A stale slewing_cached_ or slew_force_until_ would hold every later re-sync.
 TEST_CASE("Celestron host clock - a blocking SlewToCoordinates whose dispatch throws holds no later re-sync",
           "[celestron][clock][telescope][unit]") {
     alpacacore::test::HostClockTrustGuard trusted(true);
@@ -987,9 +986,9 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates whose dispatch th
     rig.connect();
     REQUIRE(rig.st->time_writes.load() == 1);  // the trusted connect's own write
     rig.st->aligned = true;                    // the slew-safety gate
-    rig.st->p_mute = true;                     // the dispatch's pier read times out, after Slewing was published
+    rig.st->goto_mute = true;                  // the GOTO times out after Slewing was published
     CHECK_THROWS(rig.driver->slew_to_coordinates(west_of_meridian_ra_hours(), -40.0));
-    rig.st->p_mute = false;
+    rig.st->goto_mute = false;
     rig.st->aligned = false;  // the re-sync leaves an aligned hand controller alone
     // The failure is kept for Slewing, as the async body's is, until the next motion command.
     CHECK_THROWS(rig.driver->get_slewing());
