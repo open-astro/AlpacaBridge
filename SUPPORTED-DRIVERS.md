@@ -353,7 +353,8 @@ This document lists all hardware vendors and device types that are verified to w
 - **SDK**: Player One FilterWheel SDK v1.2.3 (`libPlayerOnePW`, separate library from the camera SDK)
 - **Connection**: USB
 - **Tested model**: Phoenix Wheel PW8 (8-position) on Linux arm64
-- **ConformU**: 4.3.0 — 0 errors, 0 issues, 0 timing issues
+- **ConformU**: validated with ConformU 4.3.0 (0 errors, 0 issues, 0 timing issues). The committed report is from ConformU 4.6.0-rc.1 (build 56430) on the ToupTek StellaVita (Raspberry Pi CM4) over localhost against the `v6.0.0-beta.8` release `.deb`, 2026-12-05: 0 errors, 0 issues, 0 timing issues.
+- **6.0 rig check (#2139)**: `Position` stays fast while the wheel moves (#1072): over four moves of 2 to 4.6 s, 3,485 `Position` reads answered in at most 64 ms (median 4 ms), each -1 or the target slot.
 - **Filter names / focus offsets**: per-slot aliases and focus offsets stored on the wheel (set via Player One's own software) are read as defaults at connect; `filterNames` from the AlpacaBridge config overrides them and nothing is written back to the wheel.
 - **Position** reports −1 while the wheel is rotating, per the ASCOM IFilterWheelV3 contract.
 
