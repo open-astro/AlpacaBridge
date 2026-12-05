@@ -29,6 +29,11 @@ Usage:
     mutation_survivors.py --report REPORT.json --new-baseline > BASELINE.json
     mutation_survivors.py --self-test
 
+--report may repeat for a sharded driver (issue #3166). The script combines all
+reports before comparison. It exits 2 if any shard report contains no mutants.
+--scope checks the source regex for a single-shard comparison and restricts
+baseline pruning to files within that scope.
+
 --new-baseline prints every survivor of the report as a baseline entry
 with an empty classification and reason, for a new driver's first triage.
 """
