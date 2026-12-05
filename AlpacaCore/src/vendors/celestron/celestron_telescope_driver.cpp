@@ -3678,18 +3678,18 @@ private:
     }
 
     // The first frame, read at the end of a connect with mutex_ free and published as the module's first probe, so the
-    // getters have an answer the moment Connect returns. Best effort: a mount that does not answer the slewing query
-    // still gives its position, and one that answers nothing leaves a frame with nothing known; the poll fills it in.
+    // getters have an answer the moment Connect returns. Retry the full sample once so a transient missed Slewing
+    // reply does not leave it unknown after Connect (#3230). If the retry fails, still try to seed position.
     // The seed's failures feed no fault latch: the status poll that follows judges the link.
     PolledFrame seed_frame(SamplePlan plan) const {
         PolledFrame frame;
-        for (int attempt = 0; attempt < 2; ++attempt) {
+        for (const bool read_slewing : {true, true, false}) {
+            plan.read_slewing = read_slewing;
             try {
                 frame = decode_sample(sample_raw(plan), frame);
                 break;
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): retried without the slewing query
+            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): retries the seed within a fixed budget
             }
-            plan.read_slewing = false;
         }
         return frame;
     }

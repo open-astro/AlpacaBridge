@@ -1403,6 +1403,27 @@ TEST_CASE("Celestron snapshot - a site written during the poll's location read i
     driver->set_connected(false);
 }
 
+TEST_CASE("Celestron NexStar retries the initial Slewing query before publishing Connected",
+          "[celestron][telescope][snapshot][nexstar-slewing-seed]") {
+    const bool moving = GENERATE(false, true);
+    FakeTaskClock clock;
+    SnapshotMount mount;
+    mount.slewing = moving;
+    std::atomic<int> checks{0};
+    alpacacore::test::FakeMountServer server([&](const std::string& command) {
+        if (command == "L" && checks.fetch_add(1) == 0) return std::string("#");
+        return snapshot_reply(mount, command);
+    });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+    REQUIRE(driver->get_connected());
+    const int at_connect = checks.load();
+    CHECK(driver->get_slewing() == moving);
+    CHECK(at_connect == 2);
+    CHECK(checks.load() == at_connect);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron snapshot - Slewing is unknown, not false, until a query has answered",
           "[celestron][telescope][snapshot]") {
     FakeTaskClock clock;
