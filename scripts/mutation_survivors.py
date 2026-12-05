@@ -23,9 +23,13 @@ A report with no mutants exits 2: the build did not run the Mull plugin, and
 a run that mutated nothing must not read as green.
 
 Usage:
-    mutation_survivors.py --report REPORT.json --baseline BASELINE.json
+    mutation_survivors.py --report REPORT.json [--report SHARD.json ...] --baseline BASELINE.json
     mutation_survivors.py --report REPORT.json --new-baseline > BASELINE.json
     mutation_survivors.py --self-test
+
+--report may repeat: a driver run in shards (issue #3166) gives one report per shard, and the
+script merges them before the compare. A shard report with no mutants exits 2, because a shard whose
+range matched nothing would otherwise leave its mutants out without a failure.
 
 --new-baseline prints every survivor of the report as a baseline entry
 with an empty classification and reason, for a new driver's first triage.
@@ -63,6 +67,28 @@ def mutants(doc, root):
             # Mull's "id" is "<mutator>:<path>:<range>"; "mutatorName" is the mutator alone.
             out.append((relative(path, root), number, m["mutatorName"], text, m["status"]))
     return out
+
+
+def merge_reports(docs):
+    """One report from several shards of a driver (#3166): a file's mutants are concatenated."""
+    files = {}
+    for doc in docs:
+        if "files" not in doc:
+            raise ValueError("not a Mutation Testing Elements report (no 'files')")
+        for path, entry in doc["files"].items():
+            into = files.setdefault(path, dict(entry, mutants=[]))
+            into["mutants"] = into["mutants"] + entry.get("mutants", [])
+    return {"files": files}
+
+
+def check_reports(labeled, root, out):
+    """2 if any shard report has no mutants: its range matched nothing, and the merge would hide the gap."""
+    for label, doc in labeled:
+        if not mutants(doc, root):
+            out.write("ERROR: %s has no mutants; the shard's ranges matched nothing or the build did not run the Mull plugin\n"
+                      % label)
+            return 2
+    return 0
 
 
 def key(file, mutator, text):
@@ -187,6 +213,30 @@ def self_test():
     bad = [dict(base[0], reason="")]
     check("an entry without a reason exits 2", go(report(("cxx_remove_void_call", 3, "Survived")), bad)[0] == 2)
 
+    # Shards (#3166): one vendor's report arrives as several files.
+    shard_a = report(("cxx_remove_void_call", 3, "Survived"))
+    shard_b = {"files": {"/repo/A/e.cpp": {"source": src, "mutants": [
+        {"id": "x", "mutatorName": "cxx_assign_const", "location": {"start": {"line": 2}}, "status": "Survived"}]}}}
+    shard_c = report(("cxx_assign_const", 2, "Killed"))
+    merged = merge_reports([shard_a, shard_b, shard_c])
+    check("merged shards keep every file", sorted(merged["files"]) == ["/repo/A/d.cpp", "/repo/A/e.cpp"])
+    check("shards that share a file concatenate its mutants", len(merged["files"]["/repo/A/d.cpp"]["mutants"]) == 2)
+    check("merging leaves its inputs alone", len(shard_a["files"]["/repo/A/d.cpp"]["mutants"]) == 1)
+    both = [entry("cxx_remove_void_call", "f();", 3), dict(entry("cxx_assign_const", "x = 1;"), file="A/e.cpp")]
+    rc, text = go(merged, both)
+    check("survivors of every shard are compared with one baseline", rc == 0 and "1 killed of 3" in text)
+    rc, text = go(merged, both[:1])
+    check("a survivor in the second shard's file is new without its entry", rc == 1 and "A/e.cpp:2" in text)
+    out = io.StringIO()
+    check("a shard with no mutants exits 2, naming it", check_reports([("s1", shard_a), ("s2", {"files": {}})], root, out) == 2
+          and "s2" in out.getvalue())
+    check("shards that all have mutants pass the check", check_reports([("s1", shard_a), ("s2", shard_b)], root, io.StringIO()) == 0)
+    try:
+        merge_reports([{"nope": 1}])
+        check("a shard that is not a report is refused", False)
+    except ValueError:
+        pass
+
     nb = new_baseline(mutants(report(("cxx_remove_void_call", 3, "Survived"), ("cxx_assign_const", 2, "Killed")), root))
     check("--new-baseline lists survivors only, relative to the root",
           nb == [{"file": "A/d.cpp", "at": 3, "mutator": "cxx_remove_void_call", "line": "f();",
@@ -207,7 +257,7 @@ def self_test():
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--self-test", action="store_true")
-    p.add_argument("--report", help="Mull's Mutation Testing Elements JSON report")
+    p.add_argument("--report", action="append", help="Mull's Mutation Testing Elements JSON report; repeat for shards")
     p.add_argument("--baseline", help="the driver's accepted survivors (scripts/mutation_baselines/<vendor>.json)")
     p.add_argument("--new-baseline", action="store_true", help="print the report's survivors as untriaged entries")
     p.add_argument("--root", default=ROOT, help="the repository root the report's paths are made relative to")
@@ -216,9 +266,14 @@ def main(argv):
         return self_test()
     if not args.report or bool(args.baseline) == args.new_baseline:
         p.error("give --report and exactly one of --baseline or --new-baseline")
-    with open(args.report) as fh:
-        doc = json.load(fh)
+    docs = []
+    for path in args.report:
+        with open(path) as fh:
+            docs.append((path, json.load(fh)))
     root = os.path.abspath(args.root)
+    if check_reports(docs, root, sys.stdout):
+        return 2
+    doc = merge_reports([d for _, d in docs])
     if args.new_baseline:
         json.dump(new_baseline(mutants(doc, root)), sys.stdout, indent=2)
         sys.stdout.write("\n")
