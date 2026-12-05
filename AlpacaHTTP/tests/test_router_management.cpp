@@ -979,6 +979,29 @@ int main() {
             EXPECT(read_text("config/secrets.json").find(kSecret) == std::string::npos);
             EXPECT(sink.level_of("Removed the secrets of 1 device(s) no longer configured") == LogLevel::Info);
         }
+        {
+            // An unknown device type declares no Secret field: the registration refuses the type and stores no key.
+            alpacahttp::Router router(extend);
+            EXPECT(error_number(route(router, "POST", "/management/v1/configuredevice",
+                                      R"({"vendor":"uuu","deviceType":"bogus","deviceNumber":9733,"token":")" +
+                                          kSecret + R"("})")) != 0);
+            EXPECT(read_text("config/secrets.json").find(kSecret) == std::string::npos);
+            // A key that cannot be saved is used for the session, and the reply says it was not saved.
+            std::error_code ec;
+            fs::remove("config/secrets.json", ec);
+            fs::create_directory("config/secrets.json");  // the save's rename cannot replace a directory
+            const auto unsaved =
+                route(router, "POST", "/management/v1/configuredevice",
+                      R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9734,"token":")" + kSecret + R"("})");
+            EXPECT(error_number(unsaved) == 0);
+            EXPECT(json_of(unsaved).value("Value", "") ==
+                   "Device registered successfully. Warning: its secret settings are in use for this session but could "
+                   "NOT be saved");
+            EXPECT(seen->back() == kSecret);
+            EXPECT(!sink.any_contains(kSecret));
+            unregister(DeviceType::Focuser, 9734);
+            fs::remove_all("config/secrets.json", ec);
+        }
     }
 
     {
