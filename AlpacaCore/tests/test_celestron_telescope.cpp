@@ -836,7 +836,8 @@ struct SnapshotMount {
     std::atomic<bool> mute{false};
     std::atomic<bool> slewing{false};
     std::atomic<bool> tracking{true};
-    std::atomic<char> pier{'W'};
+    // Keep the generic snapshot fixture independent of the real sidereal time.
+    std::atomic<char> pier{'?'};
     std::atomic<bool> shifted{false};
     std::atomic<bool> w_fail{false};  // the location query goes unanswered
     std::atomic<int> w_delay_ms{0};   // the location query answers after this long
