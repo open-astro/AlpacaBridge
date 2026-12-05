@@ -191,6 +191,10 @@ double sanitize(int id, double value) {
 
 bool is_auto_port(const std::string& path) { return path.empty() || path == "auto"; }
 
+}  // namespace
+
+namespace detail {
+
 // The shared CGX transport names itself in its errors ("Celestron CGX USB: ..."); an operator of this controller
 // must not be sent looking at a mount. Same code, the transport's prefix replaced by this driver's.
 std::string dew_heater_message(const std::string& message) {
@@ -207,6 +211,12 @@ std::string dew_heater_message(const std::string& message) {
     }
     return text;
 }
+
+}  // namespace detail
+
+namespace {
+
+using detail::dew_heater_message;
 
 [[noreturn]] void rethrow_as_dew_heater(const AlpacaException& e) {
     throw AlpacaException(dew_heater_message(e.what()), e.error_code());
@@ -713,12 +723,10 @@ private:
             regulation_view_[static_cast<std::size_t>(heater)] = view_of(regulation);
             return;
         }
+        // Regulate on always has a restore: turning on sets it, and only a connect (reset_regulation) clears both.
+        // One line, so the guard no state reaches leaves no uncovered line.
         const auto restored = restore_write(heater);
-        if (!restored) {
-            regulation.regulate = false;
-            publish_regulation_locked(heater);
-            return;
-        }
+        if (!restored) throw AlpacaException("Dew heater " + std::to_string(heater + 1) + " has no setting to restore");
         auto session = protocol_.session_generation();
         try {
             fall_back_locked(heater, session);

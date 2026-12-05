@@ -40,13 +40,16 @@ const nlohmann::json* ManagementCall::json_body() const {
     return body_json_ ? &*body_json_ : nullptr;
 }
 
-const nlohmann::json* ManagementCall::json_field(std::initializer_list<const char*> spellings) const {
+const nlohmann::json* ManagementCall::json_field(std::initializer_list<const char*> spellings,
+                                                 const char** matched_spelling) const {
+    if (matched_spelling != nullptr) *matched_spelling = nullptr;
     const auto* body = json_body();
     if (body == nullptr) {
         return nullptr;
     }
     for (const char* spelling : spellings) {
         if (const auto* value = find_json_value(*body, spelling)) {
+            if (matched_spelling != nullptr) *matched_spelling = spelling;
             return value;
         }
     }

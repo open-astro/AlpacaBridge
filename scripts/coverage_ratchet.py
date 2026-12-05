@@ -18,15 +18,13 @@ that still has its `coverage` artifact: many commits have none
 script names the commit it used. Older stable branches publish per-file counts
 without per-line hashes, so their existing files have counts-only findings.
 
---mode report (CI's setting today) writes the findings to the job summary and
-as ::warning:: annotations and exits 0, because line coverage is not yet
-deterministic: the same source gives 128+ lines that run in one run and not
-in the next (#2906). --mode fail exits 1 on any finding. A missing base is a
-warning in report mode and an error in fail mode.
+--mode fail (CI's setting) exits 1 if a file loses coverage or a partial head
+cannot be compared because the base is unavailable. --mode report writes findings as warnings and exits 0.
 
 Usage:
     coverage_ratchet.py --pr PR.json --base BASE.json [--only REGEX] [--mode report|fail]
     coverage_ratchet.py --pr PR.json --find-base SHA --repo OWNER/NAME [--mode report|fail]
+    coverage_ratchet.py --pr PR.json --require-full
     coverage_ratchet.py --self-test
 """
 import argparse
@@ -156,8 +154,7 @@ def summary(findings, base_label, mode):
             f["file"], before, f["after"][0], f["after"][1],
             numbers(f["lost"]) or "-", numbers(f["new_uncovered"]) or "-"))
     if mode == "report":
-        out.append("\nReport only: coverage is not deterministic yet, so a drop here can be a line that "
-                   "a timing-dependent test reaches only some of the time (#2906).")
+        out.append("\nReport mode records findings without failing the comparison.")
     return "\n".join(out) + "\n"
 
 
@@ -238,6 +235,16 @@ def fetch_base(repo, sha):
 def run(pr_doc, base_doc, base_label, mode, only=None, out=sys.stdout, summary_path=None):
     """Print the report and return the exit status."""
     if base_doc is None:
+        # Stable pushes do not retain combined reports and even main artifacts expire. A nonempty, fully
+        # covered head has zero missed lines in every file, so a missed-line increase is impossible.
+        measured = load(pr_doc)
+        if any(measured.values()) and all(missed(lines) == 0 for lines in measured.values()):
+            text = "Every measured head line is covered. No file can have gained a missed line. Base: %s" % base_label
+            print(text, file=out)
+            if summary_path:
+                with open(summary_path, "a") as fh:
+                    print(text, file=fh)
+            return 0
         level = "error" if mode == "fail" else "warning"
         print("::%s title=Coverage ratchet::no base coverage to compare with: %s" % (level, base_label), file=out)
         return 1 if mode == "fail" else 0
@@ -256,6 +263,28 @@ def run(pr_doc, base_doc, base_label, mode, only=None, out=sys.stdout, summary_p
         with open(summary_path, "a") as fh:
             fh.write(text)
     return 1 if findings and mode == "fail" else 0
+
+
+def require_full(doc, out=sys.stdout, summary_path=None):
+    """Enforce the final per-file threshold using exact line counts."""
+    files = load(doc)
+    if not any(files.values()):
+        print("::error title=Coverage threshold::coverage report contains no measured lines", file=out)
+        return 1
+    findings = []
+    for path, lines in sorted(files.items()):
+        uncovered = sorted(n for n, (_, count) in lines.items() if count == 0)
+        if uncovered:
+            detail = f"{path}: {len(lines) - len(uncovered)}/{len(lines)} lines covered, missed {numbers(uncovered)}"
+            print(f"::error file={path},line={uncovered[0]},title=Coverage threshold::{detail}", file=out)
+            findings.append(detail)
+    text = "## Full line coverage\n\n" + ("\n".join("- " + row for row in findings)
+                                          if findings else "Every measured file has 100% line coverage.") + "\n"
+    print(text, file=out)
+    if summary_path:
+        with open(summary_path, "a") as fh:
+            fh.write(text)
+    return int(bool(findings))
 
 
 def report(files):
@@ -280,6 +309,12 @@ def self_test():
 
     def findings(pr, only=None):
         return compare(load(base), load(pr), only)
+
+    out = io.StringIO()
+    check("full threshold reports an existing uncovered line", require_full(base, out) == 1
+          and "a.cpp: 3/4 lines covered, missed 3" in out.getvalue())
+    check("full threshold passes complete files", require_full(report({"a.cpp": [(1, "x", 1)]}), io.StringIO()) == 0)
+    check("empty measurement fails full threshold", require_full(report({"a.cpp": []}), io.StringIO()) == 1)
 
     # A test case removed: line 2 of a.cpp no longer runs.
     dropped = report({"a.cpp": [(1, "x", 3), (2, "y", 0), (3, "z", 0), (4, "w", 2)],
@@ -396,6 +431,14 @@ def self_test():
           and "::warning" in out.getvalue())
     check("no base fails in fail mode", run(dropped, None, "none", "fail", out=io.StringIO()) == 1)
 
+    all_covered = report({"a.cpp": [(1, "a", 1), (2, "b", 3)]})
+    check("zero misses in every measured file proves no drop despite an expired base",
+          run(all_covered, None, "expired", "fail", out=io.StringIO()) == 0)
+    check("an empty report cannot pass an unavailable base",
+          run(report({}), None, "expired", "fail", out=io.StringIO()) == 1)
+    check("a filter cannot hide an incomplete head from the no-base proof",
+          run(dropped, None, "expired", "fail", only="b.cpp", out=io.StringIO()) == 1)
+
     try:
         load({"nope": []})
         check("a document without files is refused", False)
@@ -410,6 +453,7 @@ def self_test():
 
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--require-full", action="store_true", help="require every measured line to run, without a base")
     p.add_argument("--self-test", action="store_true")
     p.add_argument("--pr", help="the PR's gcovr JSON (coverage/combined-raw.json)")
     p.add_argument("--base", help="the base's gcovr JSON")
@@ -420,10 +464,14 @@ def main(argv):
     args = p.parse_args(argv)
     if args.self_test:
         return self_test()
-    if not args.pr or bool(args.base) == bool(args.find_base):
-        p.error("give --pr and exactly one of --base or --find-base")
+    if not args.pr or sum(map(bool, (args.base, args.find_base, args.require_full))) != 1:
+        p.error("give --pr and exactly one of --base, --find-base or --require-full")
+    if args.require_full and (args.only or args.mode == "report"):
+        p.error("--require-full always enforces the threshold across all files")
     with open(args.pr) as fh:
         pr_doc = json.load(fh)
+    if args.require_full:
+        return require_full(pr_doc, summary_path=os.environ.get("GITHUB_STEP_SUMMARY"))
     if args.base:
         with open(args.base) as fh:
             base_doc = json.load(fh)

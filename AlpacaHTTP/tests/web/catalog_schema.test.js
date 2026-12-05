@@ -98,11 +98,11 @@ test('catalogLoader surfaces a failed load and fetches again on the next call', 
 // with the Gemini switch kept (see the next case).
 const OFFERED = {
     camera: ['altair', 'gphoto', 'iguider', 'ioptron', 'playerone', 'qhy', 'remotealpaca', 'svbony', 'touptek', 'zwo'],
-    covercalibrator: ['gemini', 'remotealpaca', 'wandererastro'],
+    covercalibrator: ['deepskydad', 'gemini', 'remotealpaca', 'wandererastro'],
     dome: ['remotealpaca'],
     filterwheel: ['ioptron', 'playerone', 'qhy', 'remotealpaca', 'touptek', 'wandererastro', 'zwo'],
     focuser: ['astroasis', 'celestron', 'gemini', 'ifr', 'ioptron', 'onstep', 'qhy', 'remotealpaca', 'touptek', 'zwo'],
-    observingconditions: ['remotealpaca', 'weewx'],
+    observingconditions: ['openweather', 'remotealpaca', 'weewx'],
     rotator: ['ifr', 'onstep', 'remotealpaca', 'wandererastro', 'zwo'],
     safetymonitor: ['remotealpaca'],
     switch: ['celestron', 'gemini', 'ioptron', 'onstep', 'playerone', 'remotealpaca', 'touptek', 'wandererastro', 'zwo'],
@@ -226,6 +226,7 @@ const INDEX_FIELDS_AT_BASE = [
     { fieldId: 'gemini-flatpanel-v2-index', vendor: 'gemini', deviceType: 'covercalibrator', configKey: 'panelIndex' },
     { fieldId: 'gemini-flatpanel-pro-index', vendor: 'gemini', deviceType: 'covercalibrator', configKey: 'panelIndex' },
     { fieldId: 'gemini-pdh-index', vendor: 'gemini', deviceType: 'switch', configKey: 'hubIndex' },
+    { fieldId: 'deepskydad-panel-index', vendor: 'deepskydad', deviceType: 'covercalibrator', configKey: 'panelIndex' },
     { fieldId: 'wandererastro-cover-index', vendor: 'wandererastro', deviceType: 'covercalibrator', configKey: 'coverIndex' },
     { fieldId: 'wandererastro-rotator-index', vendor: 'wandererastro', deviceType: 'rotator', configKey: 'rotatorIndex' },
     { fieldId: 'wandererastro-filterwheel-index', vendor: 'wandererastro', deviceType: 'filterwheel', configKey: 'wandererFilterwheelIndex' },
@@ -524,4 +525,40 @@ test('app.js applies offeredDeviceTypes where the catalog loads and before an ed
     assert.match(app, /function updateDeviceTypeOptions\(\)[\s\S]*offeredDeviceTypes\(catalogData/);
     assert.match(app, /updateDeviceTypeOptions\(\);\s*updateVendorOptions\(\);\s*return catalogData;/);
     assert.match(app, /keepType = deviceType;\s*updateDeviceTypeOptions\(\);\s*setFormValue\('device-type'/);
+});
+
+// Issue #3195: a Secret field's form element says whether the server holds a value, from the device's SecretsSet;
+// a field that is not secret, another vendor's element and a missing list are left out or read as not set.
+test('secretStates marks each Secret field set or not set from SecretsSet', () => {
+    const { secretStates } = schema();
+    const descriptor = {
+        vendor: 'openweather', deviceType: 'observingconditions',
+        fields: [{ key: 'apiKey', type: 'string', role: 'Secret' }, { key: 'latitude', type: 'double', role: 'Plain' }]
+    };
+    const fields = [
+        { id: 'openweather-api-key', vendor: 'openweather', deviceType: 'observingconditions', configKey: 'apiKey' },
+        { id: 'openweather-latitude', vendor: 'openweather', deviceType: 'observingconditions', configKey: 'latitude' },
+        { id: 'other-api-key', vendor: 'weewx', deviceType: 'observingconditions', configKey: 'apiKey' }
+    ];
+    assert.deepEqual(secretStates(descriptor, fields, ['apiKey']),
+        [{ id: 'openweather-api-key', key: 'apiKey', set: true }]);
+    assert.deepEqual(secretStates(descriptor, fields, []), [{ id: 'openweather-api-key', key: 'apiKey', set: false }]);
+    assert.deepEqual(secretStates(descriptor, fields, undefined),
+        [{ id: 'openweather-api-key', key: 'apiKey', set: false }]);
+    assert.deepEqual(secretStates(undefined, fields, ['apiKey']), []);
+});
+
+// Issue #3195: the edit form never fills a Secret field from a config, even one that holds it.
+test('editAssignments leaves a Secret field out', () => {
+    const { editAssignments } = schema();
+    const descriptor = {
+        vendor: 'openweather', deviceType: 'observingconditions',
+        fields: [{ key: 'apiKey', type: 'string', role: 'Secret' }, { key: 'latitude', type: 'double', role: 'Plain' }]
+    };
+    const fields = [
+        { id: 'openweather-api-key', vendor: 'openweather', deviceType: 'observingconditions', configKey: 'apiKey' },
+        { id: 'openweather-latitude', vendor: 'openweather', deviceType: 'observingconditions', configKey: 'latitude' }
+    ];
+    assert.deepEqual(editAssignments(descriptor, { apiKey: 'leaked', latitude: 48.07 }, fields).map(a => a.id),
+        ['openweather-latitude']);
 });

@@ -6,7 +6,7 @@ zwo	camera	fake_zwo_sdk.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-camera-fake_zw
 zwo	filterwheel	fake_zwo_efw_sdk.h	run	4	AlpacaCore/conformu/ZWO/Fake/Fake-filterwheel-fake_zwo_efw_sdk-Linux-arm64.txt	-
 zwo	focuser	fake_zwo_eaf_sdk.h	run	3	AlpacaCore/conformu/ZWO/Fake/Fake-focuser-fake_zwo_eaf_sdk-Linux-arm64.txt	-
 zwo	rotator	fake_zwo_caa_sdk.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-rotator-fake_zwo_caa_sdk-Linux-arm64.txt	-
-celestron	telescope	fake_mount_server.h	pending	6	-	Full arm64 ConformU 4.6.0-rc.1 on main 405a40e77 with the test hosts stopped in CheckMethods. After the four -9 h pulse-guide offsets passed, SlewToCoordinatesAsync required the forced motor pass-through meridian flip, disabled pending hardware validation (#2767). One issue and zero timing violations in 78 measurements. The handset fake also lacks Alt-Az GOTO (b/B).
+celestron	telescope	fake_mount_server.h	run	6	AlpacaCore/conformu/Celestron/Fake/Fake-telescope-fake_mount_server-Linux-arm64.txt	-
 celestron	telescope	fake_celestron_cgx_mount.h	run	6	AlpacaCore/conformu/Celestron/Fake/Fake-telescope-fake_celestron_cgx_mount-Linux-arm64.txt	-
 celestron	telescope	fake_celestron_aux_tcp_adapter.h	run	6	AlpacaCore/conformu/Celestron/Fake/Fake-telescope-fake_celestron_aux_tcp_adapter-Linux-arm64.txt	-
 celestron	focuser	fake_celestron_focuser.h	run	6	AlpacaCore/conformu/Celestron/Fake/Fake-focuser-fake_celestron_focuser-Linux-arm64.txt	-
@@ -43,6 +43,7 @@ wandererastro	switch	fake_serial_streamer.h	run	6	AlpacaCore/conformu/WandererAs
 wandererastro	rotator	fake_wandererastro_rotator.h	run	6	AlpacaCore/conformu/WandererAstro/Fake/Fake-rotator-fake_wandererastro_rotator-Linux-arm64.txt	-
 bisque	telescope	fake_bisque_mount.h	run	6	AlpacaCore/conformu/Bisque/Fake/Fake-telescope-fake_bisque_mount-Linux-arm64.txt	-
 weewx	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/WeeWX/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
+openweather	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/OpenWeather/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
 remotealpaca	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
 remotealpaca	safetymonitor	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-safetymonitor-fake_http_client-Linux-arm64.txt	-
 remotealpaca	rotator	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-rotator-fake_http_client-Linux-arm64.txt	-
@@ -64,3 +65,4 @@ ioptron	camera	fake_playerone_sdk.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-
 playerone	switch	fake_playerone_sdk.h	run	6	AlpacaCore/conformu/Player One/Fake/Fake-switch-fake_playerone_sdk-Linux-arm64.txt	-
 gemini	covercalibrator	fake_gemini_flatpanel_rev2.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel_rev2-Linux-arm64.txt	-
 gemini	covercalibrator	fake_gemini_flatpanel_lite.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel_lite-Linux-arm64.txt	-
+deepskydad	covercalibrator	fake_deepskydad_flatpanel.h	run	6	AlpacaCore/conformu/DeepSkyDad/Fake/Fake-covercalibrator-fake_deepskydad_flatpanel-Linux-arm64.txt	-

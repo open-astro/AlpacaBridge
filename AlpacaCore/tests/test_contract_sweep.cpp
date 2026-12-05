@@ -139,6 +139,11 @@
 #include "fake_gemini_focuser.h"
 #include "fake_gemini_pdh.h"
 #endif
+#ifdef ALPACACORE_ENABLE_DEEPSKYDAD
+#include <alpacacore/vendor/deepskydad/deepskydad_covercalibrator_driver.h>
+
+#include "fake_deepskydad_flatpanel.h"
+#endif
 #ifdef ALPACACORE_ENABLE_ASTROASIS
 #include <alpacacore/vendor/astroasis/astroasis_focuser_driver.h>
 
@@ -162,6 +167,11 @@
 #endif
 #ifdef ALPACACORE_ENABLE_WEEWX
 #include <alpacacore/vendor/weewx/weewx_observingconditions_driver.h>
+
+#include "fake_http_client.h"
+#endif
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+#include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
 
 #include "fake_http_client.h"
 #endif
@@ -3081,6 +3091,37 @@ Tier2Host tier2_host_iguider_camera() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_DEEPSKYDAD
+Tier2Host tier2_host_deepskydad_covercalibrator() {
+    Tier2Host h{"deepskydad_covercalibrator",
+                "deepskydad",
+                "covercalibrator",
+                "fake_deepskydad_flatpanel.h",
+                DeviceType::CoverCalibrator,
+                "deepskydad_covercalibrator",
+                {},
+                false,
+                {},
+                ""};
+    h.connecting_unobservable =
+        "FakeDeepSkyDadFlatPanel answers [GFRM] at once and has no reply-delay knob (fake_deepskydad_flatpanel.h "
+        "handle(), deepskydad_flatpanel_protocol_wrapper.cpp Impl::connect())";
+    h.connectable = [](bool) {
+        auto panel = std::make_shared<alpacacore::test::FakeDeepSkyDadFlatPanel>();
+        return host_over(
+            panel, [](const alpacacore::test::FakeDeepSkyDadFlatPanel& f) -> std::unique_ptr<AlpacaDriver> {
+                return alpacacore::vendor::deepskydad::create_deepskydad_covercalibrator(0, f.slave_path());
+            });
+    };
+    h.failing = []() {
+        Hosted hosted;
+        hosted.driver = alpacacore::vendor::deepskydad::create_deepskydad_covercalibrator(0, kAbsentPort);
+        return hosted;
+    };
+    return h;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_ASTROASIS
 // FakeHidTransport behind the Locked decorator, over the by-path factory's driver. The fake answers every
 // exchange at once, so the handshake cannot be held open.
@@ -3475,6 +3516,41 @@ Tier2Host tier2_host_weewx_observingconditions() {
         config.url = "http://127.0.0.1:11111/weewx.json";
         Hosted hosted;
         hosted.driver = alpacacore::vendor::weewx::create_weewx_observingconditions(0, config, http->client());
+        hosted.fake = http;
+        return hosted;
+    };
+    h.connectable = [make](bool hold) { return make(hold, false); };
+    h.failing = [make]() { return make(false, true); };
+    return h;
+}
+#endif
+
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+// The OpenWeather reply over FakeHttpClient (recipe of test_openweather_observingconditions.cpp), as WeeWX: Connect
+// makes one fetch, whose delay is the hold; the failing leg refuses every connection.
+Tier2Host tier2_host_openweather_observingconditions() {
+    Tier2Host h{"openweather_observingconditions",
+                "openweather",
+                "observingconditions",
+                "fake_http_client.h",
+                DeviceType::ObservingConditions,
+                "openweather_observingconditions",
+                {},
+                true,
+                {},
+                ""};
+    auto make = [](bool hold, bool refuse) {
+        auto http = std::make_shared<alpacacore::test::FakeHttpClient>([] {
+            const long long now = static_cast<long long>(std::time(nullptr));
+            return R"({"main":{"temp":10.0,"humidity":50,"grnd_level":962},"dt":)" + std::to_string(now) + "}";
+        });
+        if (hold) http->set_delay(kHold);
+        if (refuse) http->refuse_next(1000000);
+        alpacacore::vendor::openweather::OpenWeatherConfig config;
+        config.api_key = "0123456789abcdef0123456789abcdef";
+        Hosted hosted;
+        hosted.driver =
+            alpacacore::vendor::openweather::create_openweather_observingconditions(0, config, http->client());
         hosted.fake = http;
         return hosted;
     };
@@ -4310,6 +4386,16 @@ Tier2Host tier2_host_wandererastro_rotator() {
 #else
 #define CS2_WEEWX(X)
 #endif
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+#define CS2_OPENWEATHER(X) X(openweather_observingconditions, PRB)
+#else
+#define CS2_OPENWEATHER(X)
+#endif
+#ifdef ALPACACORE_ENABLE_DEEPSKYDAD
+#define CS2_DEEPSKYDAD(X) X(deepskydad_covercalibrator, PRB)
+#else
+#define CS2_DEEPSKYDAD(X)
+#endif
 #ifdef ALPACACORE_ENABLE_QHY
 #define CS2_QHY(X) X(qhy_camera, CAM) X(qhy_filterwheel, PRB) X(qhy_filterwheel_sdk, PRB) X(qhy_focuser, NPR)
 #else
@@ -4361,6 +4447,8 @@ Tier2Host tier2_host_wandererastro_rotator() {
     CS2_ASTROASIS(X) \
     CS2_REMOTEALPACA(X) \
     CS2_WEEWX(X) \
+    CS2_OPENWEATHER(X) \
+    CS2_DEEPSKYDAD(X) \
     CS2_GEMINI(X) \
     CS2_QHY(X) \
     CS2_TOUPTEK(X) \
@@ -5845,6 +5933,7 @@ const std::vector<std::string>& name_brands_of(const std::string& vendor) {
         {"astroasis", {"Astroasis"}},
         {"bisque", {"Bisque"}},
         {"celestron", {"Celestron"}},
+        {"deepskydad", {"Deep Sky Dad"}},
         {"gemini", {"Gemini"}},
         {"gphoto",
          {"GPhoto", "Canon", "Nikon", "Sony", "Fuji", "Panasonic", "Olympus", "OM", "Pentax", "Leica", "Kodak", "Sigma",
@@ -5853,6 +5942,7 @@ const std::vector<std::string>& name_brands_of(const std::string& vendor) {
         {"iguider", {"iOptron"}},
         {"ioptron", {"iOptron", "Player One"}},  // the ioptron/camera (iCAM) entry is the Player One camera driver
         {"onstep", {"OnStep", "On-Step"}},
+        {"openweather", {"OpenWeather"}},
         {"playerone", {"Player One"}},
         {"qhy", {"QHY"}},
         // Disconnected, "Remote Alpaca ObservingConditions" or "Remote Alpaca SafetyMonitor"; connected, "Remote
@@ -6164,6 +6254,12 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
 #ifdef ALPACACORE_ENABLE_WEEWX
     CS2_ENABLED("weewx")
 #endif
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+    CS2_ENABLED("openweather")
+#endif
+#ifdef ALPACACORE_ENABLE_DEEPSKYDAD
+    CS2_ENABLED("deepskydad")
+#endif
 #ifdef ALPACACORE_ENABLE_GEMINI
     CS2_ENABLED("gemini")
 #endif
@@ -6440,6 +6536,9 @@ TEST_CASE("Contract sweep - registry is not vacuous", "[contract][contract-sweep
 #endif
 #ifdef ALPACACORE_ENABLE_WEEWX
     CS_EXPECT_VENDOR("WEEWX", "weewx");
+#endif
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+    CS_EXPECT_VENDOR("OPENWEATHER", "openweather");
 #endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
     CS_EXPECT_VENDOR("REMOTEALPACA", "remotealpaca");
@@ -7082,6 +7181,21 @@ std::unique_ptr<SnapshotRig> snapshot_rig_qhy_focuser() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_DEEPSKYDAD
+// Recipe of test_deepskydad_covercalibrator.cpp: a muted panel holds the frame (each poll waits out its reply timeout).
+std::unique_ptr<SnapshotRig> snapshot_rig_deepskydad_covercalibrator() {
+    auto rig_owner = std::make_unique<SnapshotRig>();
+    SnapshotRig& rig = *rig_owner;
+    auto fake = std::make_shared<alpacacore::test::FakeDeepSkyDadFlatPanel>();
+    rig.fake = fake;
+    rig.driver = alpacacore::vendor::deepskydad::create_deepskydad_covercalibrator(0, fake->slave_path(), *rig.clock);
+    rig.driver->set_connected(true);
+    rig.await_poll();
+    rig.hold_frame = [fake] { fake->set_muted(true); };
+    return rig_owner;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_ASTROASIS
 // Recipe of test_astroasis_focuser.cpp: the HID fake with its reads timing out ("dead") holds the frame.
 std::unique_ptr<SnapshotRig> snapshot_rig_astroasis_focuser() {
@@ -7469,9 +7583,14 @@ std::unique_ptr<SnapshotRig> snapshot_rig_zwo_telescope() {
 #else
 #define CS3_REMOTEALPACA(X)
 #endif
+#ifdef ALPACACORE_ENABLE_DEEPSKYDAD
+#define CS3_DEEPSKYDAD(X) X(deepskydad_covercalibrator, snapshot_covercalibrator_getters())
+#else
+#define CS3_DEEPSKYDAD(X)
+#endif
 #define CONTRACT_SWEEP_SNAPSHOT_ADOPTERS(X) \
     CS3_ZWO(X) CS3_SKYWATCHER(X) CS3_CELESTRON(X) CS3_BISQUE(X) CS3_SYNSCAN(X) CS3_IOPTRON(X) CS3_ONSTEP(X) CS3_GEMINI(X) CS3_QHY(X) \
-        CS3_ASTROASIS(X) CS3_REMOTEALPACA(X)
+        CS3_ASTROASIS(X) CS3_REMOTEALPACA(X) CS3_DEEPSKYDAD(X)
 // clang-format on
 
 // Every getter must answer on the live link first: a getter that throws here is a setup defect of the hook,

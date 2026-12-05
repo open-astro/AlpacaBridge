@@ -19,8 +19,10 @@ namespace alpacacore::catalog {
 void register_builtin_schemas(DeviceCatalog& catalog) {
     register_altair_schema(catalog);
     register_astroasis_schema(catalog);
+    register_deepskydad_schema(catalog);
     register_skywatcher_schema(catalog);
     register_weewx_schema(catalog);
+    register_openweather_schema(catalog);
     register_remotealpaca_schema(catalog);
     register_svbony_schema(catalog);
     register_gphoto_schema(catalog);
@@ -44,11 +46,17 @@ void register_builtin_factories([[maybe_unused]] DeviceCatalog& catalog) {
 #ifdef ALPACACORE_ENABLE_ASTROASIS
     register_astroasis_factory(catalog);
 #endif
+#ifdef ALPACACORE_ENABLE_DEEPSKYDAD
+    register_deepskydad_factory(catalog);
+#endif
 #ifdef ALPACACORE_ENABLE_SKYWATCHER
     register_skywatcher_factory(catalog);
 #endif
 #ifdef ALPACACORE_ENABLE_WEEWX
     register_weewx_factory(catalog);
+#endif
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+    register_openweather_factory(catalog);
 #endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
     register_remotealpaca_factory(catalog);

@@ -61,6 +61,7 @@ namespace alpacahttp {
 
 class DeviceCall;  // src/http/device_call.h: one Device API call, built per request
 class PersistedConfigStore;  // src/http/persisted_config_store.h: config/registered_devices.json
+class SecretStore;           // src/http/secret_store.h: config/secrets.json (issue #3195)
 class ClientConnectionLedger;  // src/http/client_connection_ledger.h: per-client Connected bookkeeping
 class Router;
 struct ManagementRoute;
@@ -559,6 +560,16 @@ private:
 
     // config/registered_devices.json (issue #2481); src/http/persisted_config_store.h.
     std::unique_ptr<PersistedConfigStore> persisted_store_;
+    // config/secrets.json (issue #3195, decision 0004 rule 5): the Secret fields persisted_store_ never holds.
+    std::unique_ptr<SecretStore> secret_store_;
+    // The keys of the Secret fields the catalog declares for `config`'s vendor and type; empty when it declares none
+    // or does not know the pair.
+    std::vector<std::string> secret_field_keys(const nlohmann::json& config) const;
+    // Fills each Secret field `config` leaves out or sends empty with the value stored for its unique ID, and drops
+    // an empty one with nothing stored: an edit that does not retype a key keeps it.
+    void fill_stored_secrets(nlohmann::json& config) const;
+    // Stores the non-empty Secret fields of a device that registered. False when the file could not be written.
+    bool store_secrets(const nlohmann::json& config);
     // A driver can outlive this Router in the device registry, so its connect-time store goes through this.
     struct LearnedConfigSink {
         std::mutex mutex;

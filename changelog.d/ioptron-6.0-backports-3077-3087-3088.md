@@ -1,0 +1,5 @@
+### Fixed
+
+- **iOptron releases the mount port when the lost-link log sink throws** (AlpacaCore iOptron driver, issue #3088): the protocol wrapper records the fault, marks the link lost and closes the port before it logs the loss, so a throwing log sink can no longer leave the port open with Connected reporting true. Port of the fix in #3092 (main).
+- **iOptron clock synchronization keeps SiteElevation as configured or written** (AlpacaCore iOptron driver, issue #3077): the clock-sync worker no longer copies the configured elevation into an integer and publishes it, so 42.75 m no longer reads back as 42.0 m and a later client write survives the next clock sync. Port of the fix in #3092 (main).
+- **iOptron refuses an out-of-range site at Connect** (AlpacaCore iOptron driver, issue #3087): a latitude or longitude the mount reports out of range at Connect is no longer cached as a known site, and the gps_status action refuses it, so the site getters report DriverException until the mount reports a valid site. Port of the fix in #3092 (main).
