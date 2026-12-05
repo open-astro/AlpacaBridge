@@ -2269,6 +2269,26 @@ TEST_CASE("SynScan async - a refused start whose stop the mount ignores leaves S
     driver->set_connected(false);
 }
 
+// The stop check cannot start (no thread): the stops went out, AbortSlew throws, and Slewing raises why (#3202).
+TEST_CASE("SynScan AbortSlew - a refused stop check throws after the stops and leaves Slewing raising it (#3202)",
+          "[synscan][telescope][async][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeSynScanState>();
+    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(st, server, clock);
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+
+    CHECK_THROWS(driver->abort_slew());
+    CHECK(st->cancel_count.load() == 1);  // the stops went out before the refusal
+    std::string message;
+    CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("the stop check did not start") != std::string::npos);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan MoveAxis - a 60 s bound stop the mount ignores fails after 3 stops",
           "[synscan][telescope][goto-safety]") {
     MoveAxisBoundRig rig;

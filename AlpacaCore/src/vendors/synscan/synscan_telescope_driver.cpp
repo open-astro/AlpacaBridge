@@ -2249,7 +2249,8 @@ public:
     // disconnect ends it with nothing written.
     void verify_abort_stop(util::OperationContext& ctx, uint64_t owner_generation) {
         std::unique_lock<std::mutex> lock(mutex_);
-        // However the verify ends, Slewing stops being held true by it (a published stop bumps the generation too).
+        // However the verify ends, Slewing stops being held true by it (a published stop bumps the generation too). A
+        // superseded body only clears its own stale marker, which readers already ignore (the generation moved on).
         struct EndVerify {
             uint64_t& marker;
             const uint64_t generation;
@@ -2287,7 +2288,7 @@ public:
         } catch (const AlpacaException& ex) {
             if (ex.error_code() == AlpacaError::DriverException && owns()) {
                 last_slew_error_ = ex.what();
-                ALPACA_LOG_INFO("SynScan", std::string("AbortSlew: the stop was not verified: ") + ex.what());
+                ALPACA_LOG_WARN("SynScan", std::string("AbortSlew: the stop was not verified: ") + ex.what());
             }
             return;
         }
