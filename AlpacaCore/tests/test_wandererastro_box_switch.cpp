@@ -1041,6 +1041,21 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - silence invalidates the cached f
     CHECK(recovery_messages.load() == 1);
 }
 
+TEST_CASE("WandererAstro Box Switch Driver - destruction joins a completed Connect and releases the port",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    const auto port = box.slave_path();
+    {
+        auto driver = wanderer::create_wandererastro_box_switch(0, port);
+        driver->connect();
+        REQUIRE(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(10)));
+        REQUIRE(driver->get_connected());
+        REQUIRE(alpacacore::util::is_serial_port_in_use(port));
+        // The completed Connect still owns a joinable thread until the driver drains it.
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
 // Falsified by: removing the destructor's disconnect, leaving the reader thread joinable.
 TEST_CASE("WandererAstro Box Protocol Wrapper - destruction joins the reader and releases the port",
           "[wandererastro][switch][unit][fake]") {

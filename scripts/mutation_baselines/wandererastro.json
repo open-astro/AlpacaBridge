@@ -1780,5 +1780,65 @@
     "line": "ensure_link_up();",
     "classification": "equivalent",
     "reason": "SetSwitchValue checks the same connection and link state before reading a value or sending a command. Removing the outer call preserves the disconnected and faulted results. The isolated removal passed the existing ARM64 disconnected, faulted and read-only cases."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp",
+    "at": 132,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      1,
+      13,
+      0,
+      30,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "The protocol destructor already disconnects, and the forced extra disconnect on an already disconnected box has no reader, port or connected session to tear down."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp",
+    "at": 132,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      1,
+      13,
+      0,
+      30,
+      "((void)(connected_), false)"
+    ],
+    "classification": "equivalent",
+    "reason": "The protocol destructor still stops and joins its own reader and releases the serial port. The connection task has already joined in the driver destructor."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp",
+    "at": 207,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      2,
+      17,
+      0,
+      34,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "A false raw connection flag means the box has never connected or already completed teardown under the transition lock. Forcing teardown repeats the empty-state reset and port close, and a successful connect initializes the wrapper state again."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp",
+    "at": 123,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "identity": [
+      1,
+      66,
+      0,
+      83,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "The transition mutex keeps the raw flag stable through both checks. If it is true the helper receives its original argument. If it is false and a Connect is in flight, both calls record and cancel the pending Connect; the forced true merely falls through to the raw-disconnected return. With no Connect in flight both return through the same path. Only the internal trace text can differ."
   }
 ]
