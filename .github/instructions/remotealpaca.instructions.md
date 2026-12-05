@@ -32,6 +32,8 @@ proxied type that has `Connect` is the driver's (`UpstreamProxy::Setup::platform
   it is a lost link (`NotConnected`) or one failed call. A refused connection (`util::HttpConnectRefused` from the
   seam, `ECONNREFUSED` on the connect) is the subclass `RemoteConnectRefused`; an unreachable host, a timeout and a
   dropped connection are not.
+- `get_utc_time()` reads the ASCOM `CCYY-MM-DDThh:mm:ss[.fff][Z]` form and refuses a year outside 1678 to 2261
+  (the span of the int64 nanosecond `system_clock`, #3215) as any malformed date: a `RemoteTransportError`.
 - The reply's JSON is read by the wrapper's own reader in `remote_alpaca_client.cpp`; no JSON type leaves the wrapper
   (decision 0013 section 4). The per-call timeout is `kRemoteCallTimeout` (5 s), not a config field.
 - `get_image_array()` (the Camera, #2703) is the one call that does not hold the client's mutex across its request (rule
@@ -220,7 +222,8 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
 - **Snapshot.** The frame is the twelve ITelescopeV4 `DeviceState` members, twelve GETs per poll: `RightAscension`,
   `Declination`, `Altitude`, `Azimuth`, `SiderealTime`, `UTCDate`, `Slewing`, `Tracking`, `AtPark`, `AtHome`,
   `SideOfPier`, `IsPulseGuiding`. `UTCDate` is a `util::UtcOffset` anchored where the poll read it, or where this
-  server wrote it (decision 0014); `SiderealTime` is served advanced by the frame's age. A stale frame
+  server wrote it (decision 0014). An upstream `UTCDate` outside the years 1678 to 2261 (the span of the int64
+  nanosecond `system_clock`, #3215) is refused with `DriverException`, as any malformed date; `SiderealTime` is served advanced by the frame's age. A stale frame
   is served; a latched fault refuses it; `DeviceState` is the telescope base's, its `TimeStamp` the frame's age.
 - **Rate offsets (#2923).** The frame is up to a poll period old, so ConformU's extended `RightAscensionRate` and
   `DeclinationRate` tests (two reads 10 s apart) measured the rate short by the frame's age at the second read (12 to
