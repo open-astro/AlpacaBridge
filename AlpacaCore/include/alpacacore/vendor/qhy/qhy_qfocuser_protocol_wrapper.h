@@ -58,7 +58,7 @@ struct QFocuserTelemetry {
     double external_temperature_c = 0.0;  // o_t / 1000
     double chip_temperature_c = 0.0;      // c_t / 1000
     double voltage_v = 0.0;               // c_r / 10
-    // False when o_t is the no-probe sentinel (-93 to -111 C, floating, with nothing in the probe socket, #2032).
+    // False when o_t is the no-probe sentinel (-87 to -111 C, floating, with nothing in the probe socket, #2032).
     bool external_probe_present = true;
 };
 

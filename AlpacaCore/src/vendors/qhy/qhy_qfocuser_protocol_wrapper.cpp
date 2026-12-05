@@ -88,7 +88,7 @@ constexpr int kProbeTimeoutMs = 1500;
 // A command is one USB packet, so a healthy unit drains in well under a millisecond.
 constexpr int kDrainTimeoutMs = 500;
 // o_t at or below this is the firmware's no-probe sentinel (#2032). With the probe socket empty the
-// reading floats: the rig saw -92604 to -111311 and INT_MIN on 2026-12-05, so a -100 C floor let
+// reading floats: the rig saw -86957 to -111311 on 2026-12-05, so a -100 C floor let
 // -98024 through as a reading (ConformU: "Temperature < -50.0"). No observing site reads -60 C.
 constexpr std::int32_t kNoProbeFloorMilliC = -60000;
 

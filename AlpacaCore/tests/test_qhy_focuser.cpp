@@ -17,10 +17,8 @@
 #include <unistd.h>
 
 #include <chrono>
-#include <cstdint>
 #include <filesystem>
 #include <functional>
-#include <limits>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -288,7 +286,7 @@ TEST_CASE("QHY Q-Focuser Driver - Hold settings skipped on USB power", "[qhy][fo
     driver->set_connected(false);
 }
 
-// #2032: with nothing in the probe socket the firmware reports about -93 to -111 C, a sentinel, not a reading.
+// #2032: with nothing in the probe socket the firmware reports about -87 to -111 C, a sentinel, not a reading.
 TEST_CASE(
     "QHY Q-Focuser Driver - No external probe: Temperature is PropertyNotImplemented and the board sensor still "
     "answers",
@@ -316,13 +314,12 @@ TEST_CASE(
     chip->set_connected(false);
 }
 
-// #2032 rig check, 2026-12-05: with the socket empty the firmware's o_t floats from -92604 to -111311 (and INT_MIN),
+// #2032 rig check, 2026-12-05: with the socket empty the firmware's o_t floats from -86957 to -111311,
 // so a -100 C floor read -98024 as a probe and ConformU flagged "Temperature < -50.0". Every value seen is a sentinel;
 // a cold real reading above the -60 C floor still answers.
 TEST_CASE("QHY Q-Focuser Driver - Every no-probe sentinel seen on the rig is not a temperature",
           "[qhy][focuser][unit]") {
-    const int sentinel = GENERATE(-92604, -94962, -96378, -98024, -99996, -102473, -105846, -111311,
-                                  std::numeric_limits<std::int32_t>::min(), -60000);
+    const int sentinel = GENERATE(-86957, -92604, -94962, -96378, -98024, -99996, -102473, -105846, -111311, -60000);
     CAPTURE(sentinel);
     alpacacore::test::FakeQhyQFocuser fake;
     fake.set_external_temperature_milli(sentinel);

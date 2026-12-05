@@ -296,7 +296,7 @@ public:
         const StateFrame frame = served_frame();
         const bool external = settings_.temperature_source != "chip";
         if (frame.telemetry_valid && external && !frame.telemetry.external_probe_present) {
-            // The firmware reports a floating -93 to -111 C with nothing in the probe socket (#2032). Checked
+            // The firmware reports a floating -87 to -111 C with nothing in the probe socket (#2032). Checked
             // before the age of the reading, so a client that asks once whether the property is implemented gets
             // one answer.
             throw AlpacaException(
