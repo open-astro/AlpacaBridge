@@ -222,6 +222,63 @@ jobs:
             ranges: "remotealpaca_observingconditions_driver.cpp remotealpaca_rotator_driver.cpp remotealpaca_focuser_driver.cpp remotealpaca_safetymonitor_driver.cpp remotealpaca_catalog.cpp remotealpaca_fields.h"
             mutant_timeout_ms: 240000
             minutes: 360
+          - vendor: qhy
+            shard: catalog
+            scope: 'vendors/qhy/qhy_(catalog[.]cpp|schema[.]cpp|fields[.]h)$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: camera
+            scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: cfw3-driver
+            scope: 'vendors/qhy/qhy_cfw3_filterwheel_driver[.]cpp$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: cfw3-wire
+            scope: 'vendors/qhy/qhy_cfw3_protocol_wrapper[.]cpp$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: filterwheel
+            scope: 'vendors/qhy/qhy_filterwheel_driver[.]cpp$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: focuser-driver
+            scope: 'vendors/qhy/qhy_focuser_driver[.]cpp$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: focuser-wire
+            scope: 'vendors/qhy/qhy_qfocuser_protocol_wrapper[.]cpp$'
+            option: QHY
+            packages: ""
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: sdk
+            scope: 'vendors/qhy/qhy_sdk_wrapper[.]cpp$'
+            option: QHY
+            packages: ""
+            test_target: alpacacore_qhy_c_api_tests
+            mutant_timeout_ms: 120000
+            minutes: 90
           # OnStep, Celestron, Sky-Watcher and ZWO (#3166): no run of their own was timed
           # (the all-vendor baseline run on the home VM never finished them), so every row
           # holds at most 1250 source lines (1100 with a protocol wrapper), about 0.14

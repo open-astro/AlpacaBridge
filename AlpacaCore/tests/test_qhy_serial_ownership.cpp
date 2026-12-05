@@ -206,6 +206,11 @@ TEST_CASE("QHY Q-Focuser catalog - the configured maxStep reaches the connected 
     config.set("connectionType", std::string{"serial"});
     config.set("portPath", fake.slave_path());
     config.set("maxStep", std::int64_t{30000});
+    config.set("reverse", false);
+    config.set("speed", std::int64_t{5});
+    config.set("holdForce", false);
+    config.set("holdIhold", std::int64_t{3});
+    config.set("holdIrun", std::int64_t{9});
     auto driver = catalog.create(alpacacore::catalog::DeviceKey{"qhy", alpacacore::DeviceType::Focuser}, config, 0);
     REQUIRE(driver != nullptr);
     auto& focuser = dynamic_cast<alpacacore::FocuserDriver&>(*driver);
@@ -214,6 +219,10 @@ TEST_CASE("QHY Q-Focuser catalog - the configured maxStep reaches the connected 
     REQUIRE(driver->get_connected());
     CHECK(focuser.get_max_step() == 30000);
     CHECK(focuser.get_max_increment() == 30000);
+    CHECK(fake.count("\"cmd_id\":7,\"rev\":0}") == 1);
+    CHECK(fake.count("\"cmd_id\":13,\"speed\":5}") == 1);
+    CHECK(fake.count("\"cmd_id\":16,\"ihold\":3,\"irun\":9}") == 1);
+    CHECK(fake.count("\"cmd_id\":12,\"force\":0}") == 1);
     // A Move beyond the configured maxStep goes to that limit (the focuser clamp, issue #2028).
     focuser.move(30001);
     CHECK(fake.count("\"cmd_id\":6,\"tar\":30000}") == 1);

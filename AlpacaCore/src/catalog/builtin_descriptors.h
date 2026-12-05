@@ -23,6 +23,7 @@
 // WandererAstro, ZWO, Altair, iOptron and remotealpaca follow the same split, e.g. WeeWX in weewx_schema.cpp and
 // weewx_catalog.cpp. All are called only from builtin_catalog.cpp (the alpacacore_builtins library, open-astro#710).
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/catalog/device_catalog.h>
 
 namespace alpacacore::vendor::zwo {
@@ -66,7 +67,7 @@ void register_celestron_factory(DeviceCatalog& catalog);
 void register_synscan_schema(DeviceCatalog& catalog);
 void register_synscan_factory(DeviceCatalog& catalog);
 void register_qhy_schema(DeviceCatalog& catalog);
-void register_qhy_factory(DeviceCatalog& catalog);
+void register_qhy_factory(DeviceCatalog& catalog, const AttachedDeviceRoots& roots = {});
 void register_touptek_schema(DeviceCatalog& catalog);
 void register_touptek_factory(DeviceCatalog& catalog);
 void register_gemini_schema(DeviceCatalog& catalog);

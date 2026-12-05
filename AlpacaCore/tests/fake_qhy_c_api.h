@@ -115,6 +115,7 @@ struct Camera {
 /// The SDK resource the wrapper brings up once per process. reset() does not touch it.
 struct Resource {
     bool up = false;
+    bool released_with_open_camera = false;
     std::vector<std::string> calls;  // EnableQHYCCDMessage(false), ..., InitQHYCCDResource, GetQHYCCDSDKVersion
     std::uint32_t version[4] = {26, 7, 28, 10};
 };

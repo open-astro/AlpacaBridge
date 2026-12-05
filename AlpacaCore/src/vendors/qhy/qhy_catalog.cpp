@@ -38,7 +38,7 @@ void throw_if_refused(const std::optional<std::string>& refusal) {
 
 }  // namespace
 
-void register_qhy_factory(DeviceCatalog& catalog) {
+void register_qhy_factory(DeviceCatalog& catalog, const AttachedDeviceRoots& roots) {
     Factory camera;
     camera.key = DeviceKey{"qhy", DeviceType::Camera};
     camera.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
@@ -82,7 +82,7 @@ void register_qhy_factory(DeviceCatalog& catalog) {
 
     Factory focuser;
     focuser.key = DeviceKey{"qhy", DeviceType::Focuser};
-    focuser.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
+    focuser.create = [roots](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
         vendor::qhy::QFocuserSettings settings;
         settings.max_step = static_cast<int>(config.get(kQhyMaxStep));
         settings.reverse = config.get(kQhyReverse);
@@ -96,7 +96,7 @@ void register_qhy_factory(DeviceCatalog& catalog) {
         if (!port_path.empty()) return vendor::qhy::create_qhy_focuser(device_number, port_path, settings);
         // "auto", or serial mode with no port given: auto-detect at connect.
         return vendor::qhy::create_qhy_focuser_by_index(device_number, static_cast<int>(config.get(kQhyFocuserIndex)),
-                                                        settings);
+                                                        settings, roots);
     };
     catalog.add(std::move(focuser));
 
