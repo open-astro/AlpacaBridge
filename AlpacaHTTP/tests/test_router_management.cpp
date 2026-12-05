@@ -858,14 +858,14 @@ int main() {
 
     {
         // case: a Secret field is kept in config/secrets.json (0600) and never returned
-        // Issue #3195, decision 0004 rule 5: no management or config response, no log line and registered_devices.json holds it; an edit that
-        // sends it empty keeps it, a new value replaces it, a device moved to another number has none there, a restart
-        // reads it back, a removal deletes it at once, and an edit that never adds the device again leaves it to the
-        // next start.
-        // Falsified by: router.cpp handle_configured_devices() returning the registered config instead of the persisted
-        // entry (the key appears in configureddevices); also fill_stored_secrets() not keeping a stored value for an
-        // empty field (the edit registers with no key); also handle_remove_device() not deleting the key without
-        // keepSecrets (the removed device's key stays in config/secrets.json).
+        // Issue #3195, decision 0004 rule 5: no management or config response, no log line and registered_devices.json
+        // holds it; an edit that sends it empty keeps it, a new value replaces it, a device moved to another number has
+        // none there, a restart reads it back, a removal deletes it at once, and an edit that never adds the device
+        // again leaves it to the next start. Falsified by: router.cpp handle_configured_devices() returning the
+        // registered config instead of the persisted entry (the key appears in configureddevices); also
+        // fill_stored_secrets() not keeping a stored value for an empty field (the edit registers with no key); also
+        // handle_remove_device() not deleting the key without keepSecrets (the removed device's key stays in
+        // config/secrets.json).
         static const catalog::Field<std::string> kToken{
             .key = "token", .default_value = "", .required = true, .role = catalog::Role::Secret};
         static const std::vector<catalog::FieldRef> fields{kCount.ref(), kToken.ref()};

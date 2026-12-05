@@ -3550,10 +3550,9 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
         // Secret fields are kept for the add; any other removal deletes them. A non-boolean is named, as
         // learnSiteFromClient is on configuredevice.
         if (catalog_json::has_value(config, "keepSecrets") && !config["keepSecrets"].is_boolean()) {
-            response.set_body(make_error_response(
-                client_tx_id, server_tx_id, util::ErrorCode::INVALID_VALUE,
-                std::string("Field 'keepSecrets' must be a boolean (got ") + config["keepSecrets"].type_name() + ")"));
-            return response;
+            return call.error(
+                util::ErrorCode::INVALID_VALUE,
+                std::string("Field 'keepSecrets' must be a boolean (got ") + config["keepSecrets"].type_name() + ")");
         }
         const bool keep_secrets = catalog_json::has_value(config, "keepSecrets") && config["keepSecrets"].get<bool>();
 
