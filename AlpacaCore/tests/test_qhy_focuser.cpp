@@ -17,8 +17,10 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -312,6 +314,34 @@ TEST_CASE(
     REQUIRE(alpacacore::test::settle_connected(*chip, true, std::chrono::seconds(10)));
     CHECK(chip->get_temperature() == Catch::Approx(18.727));
     chip->set_connected(false);
+}
+
+// #2032 rig check, 2026-12-05: with the socket empty the firmware's o_t floats from -92604 to -111311 (and INT_MIN),
+// so a -100 C floor read -98024 as a probe and ConformU flagged "Temperature < -50.0". Every value seen is a sentinel;
+// a cold real reading above the -60 C floor still answers.
+TEST_CASE("QHY Q-Focuser Driver - Every no-probe sentinel seen on the rig is not a temperature",
+          "[qhy][focuser][unit]") {
+    const int sentinel = GENERATE(-92604, -94962, -96378, -98024, -99996, -102473, -105846, -111311,
+                                  std::numeric_limits<std::int32_t>::min(), -60000);
+    CAPTURE(sentinel);
+    alpacacore::test::FakeQhyQFocuser fake;
+    fake.set_external_temperature_milli(sentinel);
+    auto driver = alpacacore::vendor::qhy::create_qhy_focuser(0, fake.slave_path(), {});
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    require_alpaca_error([&]() { driver->get_temperature(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    driver->set_connected(false);
+}
+
+TEST_CASE("QHY Q-Focuser Driver - A cold probe reading above the no-probe floor is a temperature",
+          "[qhy][focuser][unit]") {
+    const int milli_c = GENERATE(-59999, -40000);
+    CAPTURE(milli_c);
+    alpacacore::test::FakeQhyQFocuser fake;
+    fake.set_external_temperature_milli(milli_c);
+    auto driver = alpacacore::vendor::qhy::create_qhy_focuser(0, fake.slave_path(), {});
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    CHECK(driver->get_temperature() == Catch::Approx(milli_c / 1000.0));
+    driver->set_connected(false);
 }
 
 // The refusal a client reads carries the last attempt's reason (a stalled unit says "not taking data ...; unplug and
