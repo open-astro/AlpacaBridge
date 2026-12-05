@@ -43,6 +43,15 @@
 #include "fake_http_client.h"
 #endif
 
+#ifdef FAKE_CONFORMU_OPENWEATHER
+#include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
+
+#include <ctime>
+#include <string>
+
+#include "fake_http_client.h"
+#endif
+
 namespace alpacacore::test::conformu {
 
 #ifdef FAKE_CONFORMU_REMOTEALPACA
@@ -140,6 +149,30 @@ inline std::unique_ptr<ObservingConditionsDriver> make_weewx_observingconditions
     vendor::weewx::WeeWxHttpConfig config;
     config.url = "http://127.0.0.1:32324/weewx.json";  // never fetched: every request goes to the fake
     return vendor::weewx::create_weewx_observingconditions(device_number, config, weewx_feed().client());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_OPENWEATHER
+// The scripted client of the OpenWeather tests (fake_http_client.h), answering every fetch with a Current Weather
+// reply that carries all nine sensors the driver serves, observed at the time of the fetch. No request leaves the
+// process, and the placeholder key reaches nothing. The poll runs on the real task clock at the default 600 s interval.
+inline FakeHttpClient& openweather_feed() {
+    static FakeHttpClient http([] {
+        const long long now = static_cast<long long>(std::time(nullptr));
+        return R"({"weather":[{"id":500,"main":"Rain"}],"main":{"temp":10.0,"humidity":50,"pressure":1021,)"
+               R"("grnd_level":962},"wind":{"speed":3.5,"deg":220,"gust":7.25},"rain":{"1h":0.8},)"
+               R"("clouds":{"all":40},"dt":)" +
+               std::to_string(now) + "}";
+    });
+    return http;
+}
+inline std::unique_ptr<ObservingConditionsDriver> make_openweather_observingconditions(int device_number) {
+    vendor::openweather::OpenWeatherConfig config;
+    config.api_key = "0123456789abcdef0123456789abcdef";  // never sent: every request goes to the fake
+    config.latitude = 48.07;
+    config.longitude = 11.62;
+    return vendor::openweather::create_openweather_observingconditions(device_number, config,
+                                                                       openweather_feed().client());
 }
 #endif
 

@@ -78,6 +78,7 @@
 #include "management_call.h"
 #include "persisted_config_store.h"
 #include "router_helpers.h"
+#include "secret_store.h"
 #include "thread_join.h"
 
 namespace {
@@ -1175,7 +1176,8 @@ Router::Router(const CatalogExtension& extend_catalog, std::uint16_t listen_port
 Router::Router(const CatalogExtension& extend_catalog, std::uint16_t listen_port, ClientClock client_clock)
     : machine_hostname_(read_machine_hostname()),
       client_ledger_(std::make_unique<ClientConnectionLedger>(std::move(client_clock))),
-      persisted_store_(std::make_unique<PersistedConfigStore>(std::filesystem::path("config"))) {
+      persisted_store_(std::make_unique<PersistedConfigStore>(std::filesystem::path("config"))),
+      secret_store_(std::make_unique<SecretStore>(std::filesystem::path("config"))) {
     listen_port_->store(listen_port, std::memory_order_release);
     learned_sink_->router = this;
     alpacacore::catalog::register_builtin_schemas(catalog_);
@@ -2130,7 +2132,18 @@ Response Router::handle_configured_devices(const Request& request, std::uint32_t
 
             if (const auto* config = find_config(device["DeviceType"].get<std::string>(), cap.device_number)) {
                 device["Vendor"] = config->value("vendor", "");
-                device["Config"] = *config;
+                device["Config"] = *config;  // a persisted entry: it holds no Secret field (decision 0004 rule 5)
+                // Issue #3195: which Secret fields have a stored value, so the web form can say "set"; never a value.
+                if (const auto keys = secret_field_keys(*config); !keys.empty()) {
+                    const nlohmann::json stored =
+                        secret_store_->get(stored_unique_id(*config), catalog_json::get_string(*config, "deviceType"),
+                                           catalog_json::get_int(*config, "deviceNumber", -1));
+                    nlohmann::json set = nlohmann::json::array();
+                    for (const auto& key : keys) {
+                        if (stored.contains(key)) set.push_back(key);
+                    }
+                    device["SecretsSet"] = set;
+                }
             }
 
             // Surface the device's hardware firmware and/or vendor SDK version in
@@ -3473,6 +3486,9 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
                                   " configured devices, the most it keeps; remove one before adding another");
         }
 
+        // Issue #3195: a Secret field the form leaves empty keeps the stored value (the web UI never shows it).
+        fill_stored_secrets(config);
+
         std::string error_message;
         nlohmann::json learned_config = nlohmann::json::object();
         std::string warning;
@@ -3494,6 +3510,10 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
 
         nlohmann::json stored_config = config;
         stored_config.update(learned_config);
+        if (!store_secrets(stored_config)) {
+            const std::string not_saved = "its secret settings are in use for this session but could NOT be saved";
+            warning = warning.empty() ? not_saved : warning + "; " + not_saved;
+        }
         persisted_store_->add_or_replace(sanitize_device_config(stored_config));
         persisted_store_->save();
 
@@ -3525,6 +3545,16 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
 
         std::string device_type_str = catalog_json::get_string(config, "deviceType");
         int device_number = catalog_json::get_int(config, "deviceNumber", -1);
+
+        // Issue #3195: the web UI's edit removes a device and adds it again, and sends keepSecrets so the device's
+        // Secret fields are kept for the add; any other removal deletes them. A non-boolean is named, as
+        // learnSiteFromClient is on configuredevice.
+        if (catalog_json::has_value(config, "keepSecrets") && !config["keepSecrets"].is_boolean()) {
+            return call.error(
+                util::ErrorCode::INVALID_VALUE,
+                std::string("Field 'keepSecrets' must be a boolean (got ") + config["keepSecrets"].type_name() + ")");
+        }
+        const bool keep_secrets = catalog_json::has_value(config, "keepSecrets") && config["keepSecrets"].get<bool>();
 
         if (device_type_str.empty() || device_number < 0) {
             return call.error(util::ErrorCode::INVALID_VALUE, "Missing required fields: deviceType and deviceNumber");
@@ -3568,7 +3598,17 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
             was_registered = registry.unregister_device(device_type, device_number);
         }
 
+        // The removed entry's unique ID names its secrets (decision 0004 rule 5), so it is read before the removal.
+        std::string removed_unique_id;
+        for (const auto& entry : persisted_store_->snapshot()) {
+            if (PersistedConfigStore::matches(entry, device_type_str, device_number)) {
+                removed_unique_id = stored_unique_id(entry);
+            }
+        }
         bool was_persisted = persisted_store_->remove(device_type_str, device_number);
+        if (!keep_secrets && !removed_unique_id.empty()) {
+            secret_store_->remove(removed_unique_id, device_type_str);
+        }
         set_registration_warning(device_type, device_number, {});
 
         if (was_registered || was_persisted) {
@@ -4675,6 +4715,57 @@ nlohmann::json Router::sanitize_device_config(const nlohmann::json& raw_config) 
     return sanitized;
 }
 
+std::vector<std::string> Router::secret_field_keys(const nlohmann::json& config) const {
+    // An unknown device type declares no Secret field; the registration names the problem. Only the type lookup is
+    // guarded, as in register_device_from_config().
+    const std::string device_type_str = catalog_json::get_string(config, "deviceType");
+    std::optional<alpacacore::DeviceType> device_type;
+    try {
+        device_type = string_to_device_type(device_type_str);
+    } catch (const std::exception& ex) {
+        util::log_debug("secret_field_keys: device type \"" + util::escape_for_log(device_type_str) +
+                        "\" is not catalog-recognized (" + log_what(ex) + "); it has no Secret field");
+    }
+    std::vector<std::string> keys;
+    if (!device_type) return keys;
+    const alpacacore::catalog::DeviceKey key{catalog_json::get_string(config, "vendor"), *device_type};
+    if (auto view = catalog_.describe(key)) {
+        for (const auto& f : view->fields) {
+            if (f.role == alpacacore::catalog::Role::Secret) keys.emplace_back(f.key);
+        }
+    }
+    return keys;
+}
+
+void Router::fill_stored_secrets(nlohmann::json& config) const {
+    const std::vector<std::string> keys = secret_field_keys(config);
+    if (keys.empty()) return;
+    const nlohmann::json stored =
+        secret_store_->get(stored_unique_id(config), catalog_json::get_string(config, "deviceType"),
+                           catalog_json::get_int(config, "deviceNumber", -1));
+    for (const std::string& key : keys) {
+        const auto sent = config.find(key);
+        if (sent != config.end() && sent->is_string() && !sent->get<std::string>().empty()) continue;
+        if (const auto kept = stored.find(key); kept != stored.end()) {
+            config[key] = *kept;
+        } else if (sent != config.end() && sent->is_string()) {
+            config.erase(key);  // empty, and nothing stored: as if not sent, so a required key is named as missing
+        }
+    }
+}
+
+bool Router::store_secrets(const nlohmann::json& config) {
+    nlohmann::json secrets = nlohmann::json::object();
+    for (const std::string& key : secret_field_keys(config)) {
+        const auto value = config.find(key);
+        if (value != config.end() && value->is_string() && !value->get<std::string>().empty()) secrets[key] = *value;
+    }
+    const auto number = config.find("deviceNumber");
+    if (secrets.empty() || number == config.end() || !number->is_number_integer()) return true;
+    return secret_store_->put(stored_unique_id(config), catalog_json::get_string(config, "deviceType"),
+                              number->get<int>(), secrets);
+}
+
 void Router::persist_client_site(const alpacacore::AlpacaDriver& device, const char* key, double value) {
     // A NaN passes every driver's range check (both comparisons are false)
     // and parses, so the setter takes it for the session; nlohmann dumps a
@@ -4743,6 +4834,7 @@ void Router::load_persisted_devices() {
     // block on hardware. The constructor's call is this store's first load.
     PersistedConfigStore::LoadResult loaded =
         persisted_store_->load([this](const nlohmann::json& entry) { return sanitize_device_config(entry); });
+    secret_store_->load();
     // Decision 0021: once per start, whatever the file holds, so the boot ID
     // is recorded even before the first device is configured.
     const bool new_boot = alpacacore::util::PowerPortStateStore::begin_server_start();
@@ -4759,6 +4851,11 @@ void Router::load_persisted_devices() {
         pruned > 0) {
         util::log_info("Removed " + std::to_string(pruned) + " sync offset(s) of rotators no longer configured");
     }
+    // Issue #3195: a removal deletes a device's secrets, but an edit's removal (keepSecrets) keeps them for the add;
+    // an edit that never added the device again leaves them here.
+    if (const std::size_t pruned = secret_store_->prune(live_unique_ids); pruned > 0) {
+        util::log_info("Removed the secrets of " + std::to_string(pruned) + " device(s) no longer configured");
+    }
     if (const std::size_t pruned = alpacacore::util::PowerPortStateStore::prune_unknown_unique_ids(live_unique_ids);
         pruned > 0) {
         util::log_info("Removed " + std::to_string(pruned) +
@@ -4769,7 +4866,9 @@ void Router::load_persisted_devices() {
         std::string error_message;
         try {
             nlohmann::json learned_config = nlohmann::json::object();
-            if (!register_device_from_config(entry, error_message, ConfigSource::Persisted, &learned_config)) {
+            nlohmann::json with_secrets = entry;  // the stored entry holds none (decision 0004 rule 5)
+            fill_stored_secrets(with_secrets);
+            if (!register_device_from_config(with_secrets, error_message, ConfigSource::Persisted, &learned_config)) {
                 // The message can quote the saved vendor / deviceType; the file is
                 // outside the server's control, so escape it (no cut: the whole
                 // message is the diagnosis).

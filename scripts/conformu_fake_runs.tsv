@@ -43,6 +43,7 @@ wandererastro	switch	fake_serial_streamer.h	run	6	AlpacaCore/conformu/WandererAs
 wandererastro	rotator	fake_wandererastro_rotator.h	run	6	AlpacaCore/conformu/WandererAstro/Fake/Fake-rotator-fake_wandererastro_rotator-Linux-arm64.txt	-
 bisque	telescope	fake_bisque_mount.h	run	6	AlpacaCore/conformu/Bisque/Fake/Fake-telescope-fake_bisque_mount-Linux-arm64.txt	-
 weewx	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/WeeWX/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
+openweather	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/OpenWeather/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
 remotealpaca	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
 remotealpaca	safetymonitor	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-safetymonitor-fake_http_client-Linux-arm64.txt	-
 remotealpaca	rotator	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-rotator-fake_http_client-Linux-arm64.txt	-

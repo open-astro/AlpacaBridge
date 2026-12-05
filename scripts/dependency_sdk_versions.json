@@ -78,6 +78,7 @@
     "touptek": {"tracked": ["toupcam-sdk"]},
     "wandererastro": {"tracked": ["wanderer-cover-v4-protocol", "wanderer-rotator-mini-protocol", "wanderer-box-pro-v3-protocol", "indi-wanderer-rotator-mini", "indi-wandererbox-pro-v3", "indi-wanderer-snowflake"]},
     "weewx": {"no_upstream": "reads a JSON feed (current.json) the user configures in their own WeeWX install; no upstream format is vendored or referenced"},
+    "openweather": {"no_upstream": "reads OpenWeather's public Current Weather API (data/2.5/weather, units metric); no SDK or upstream source is vendored or referenced"},
     "zwo": {"tracked": ["zwo-asi-camera-sdk", "zwo-eaf-sdk", "zwo-efw-sdk", "zwo-caa-sdk", "indi-zwo-am5", "libgpiod"]}
   },
   "system_libraries": [
