@@ -313,6 +313,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 198,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "Without shutdown_connection() in ~BisqueTelescopeDriver (cpp:198) the finished connection_thread_ is still joinable when the AsyncConnectable base is destroyed (async_connectable.h:150 defaults the destructor, :251 is the only join), so ~std::thread calls std::terminate. Applied by hand, 'Contract sweep tier 2 - bisque_telescope - Connecting semantics' (case_t2_connecting, registered by CS2_CONNECTING at test_contract_sweep.cpp:6020; it calls connect() and then destroys the driver) dies with SIGABRT. Mull 0.39.1 kept the mutant alive in three of four reruns of the line (-a twice, plain once of two) and killed it once. The same shape as the playerone, touptek and remotealpaca destructor entries."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 276,
     "mutator": "cxx_pre_inc_to_pre_dec",
     "line": "++pulse_request_;",
@@ -561,6 +569,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 832,
+    "mutator": "cxx_remove_void_call",
+    "line": "start_motion_body([this, claim](util::OperationContext& ctx) { run_home_poll(ctx, claim); },",
+    "classification": "misreport",
+    "reason": "Deleting the whole start_motion_body(...) statement in find_home() (cpp:832-835) applied by hand fails 'Bisque FindHome - polls IsSlewComplete until TheSkyX has homed' (test_bisque_telescope.cpp:1330 CHECK(wait_real([&] { return driver->get_at_home(); })): no poll body runs, so AtHome never reads true). Mull 0.39.1 kept it alive in three of four reruns of the line (-a once of two, plain twice) and killed it once, while the 832:72 mutant on the same line was killed, the same shape as the Park entry at :863."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 863,
     "mutator": "cxx_remove_void_call",
     "line": "start_motion_body([this, claim](util::OperationContext& ctx) { run_park_poll(ctx, claim); },",
@@ -758,6 +774,14 @@
     "line": "if (!owns_slewing_locked(start.claim) || !slewing_cached_) {",
     "classification": "equivalent",
     "reason": "Only slew starts and AbortSlew write slew_claim_, all under initiator_mutex_, which the caller holds from arm to undo."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
+    "at": 1640,
+    "mutator": "cxx_remove_void_call",
+    "line": "frame.utc_error.clear();",
+    "classification": "equivalent",
+    "reason": "utc_error is read in one place, remote_utc_locked() (cpp:1499), and only after utc.current() has returned nothing. UtcOffset::current() answers nullopt only after clear() or before the first set(), and the sole utc.clear() (cpp:1647) sits in the same catch that assigns utc_error, as does the other catch (cpp:1652). A successful sample sets the anchor, so the stale text of an earlier failure can never be read, and every later failure overwrites it first. The same edit applied by hand passes the whole alpacacore_tests binary built with only Bisque on (1246 passed, 8 failed as expected). Mull 0.39.1 kept the mutant alive in three of four reruns of the line (-a twice, plain once of two) and killed it once."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",

@@ -317,6 +317,40 @@ std::string DeviceCall::get_string(const std::string& name) const {
     throw_bad_request("Missing parameter: " + name);
 }
 
+DeviceCall::CommandParameters DeviceCall::command_parameters() const {
+    std::string command;
+    bool raw = false;
+
+    if (const auto* val = json_field("Command")) {
+        if (!val->is_string()) {
+            throw_bad_request("Invalid JSON value for parameter: Command");
+        }
+        command = val->get<std::string>();
+    }
+    if (const auto* val = json_field("Raw")) {
+        if (val->is_boolean()) {
+            raw = val->get<bool>();
+        } else if (val->is_string()) {
+            raw = parse_bool_value(val->get<std::string>(), "Raw");
+        } else {
+            throw_bad_request("Invalid JSON value for parameter: Raw");
+        }
+    }
+    if (command.empty()) {
+        if (auto value = form_field("Command")) {
+            command = *value;
+        }
+    }
+    if (auto value = form_field("Raw")) {
+        raw = parse_bool_value(*value, "Raw");
+    }
+    if (command.empty()) {
+        throw_bad_request("Missing parameter: Command");
+    }
+    refuse_over_long("Command", command, kMaxCommandBytes);
+    return {std::move(command), raw};
+}
+
 Response DeviceCall::ok_void() const { return Response(AlpacaResponse(client_tx_id_, server_tx_id_)); }
 
 std::string DeviceCall::success_head() const {

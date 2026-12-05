@@ -81,6 +81,20 @@ public:
         before_block_ = std::move(stored);
     }
 
+    /// Test-only hook, null by default: called inside wait_for() each time the
+    /// caller's cv.wait returns, with the caller's lock held, before the
+    /// predicate is checked again. A hook may unlock and relock it to stand in
+    /// for a woken thread that is not scheduled for a while (open-astro#3071).
+    using AfterWake = std::function<void(std::unique_lock<std::mutex>& lock, const std::function<bool()>& pred)>;
+
+    /// Sets the after_wake hook, or clears it with nullptr; the lifetime rule
+    /// is set_before_block()'s.
+    void set_after_wake(AfterWake hook) {
+        auto stored = hook ? std::make_shared<const AfterWake>(std::move(hook)) : nullptr;
+        std::lock_guard<std::mutex> guard(mutex_);
+        after_wake_ = std::move(stored);
+    }
+
     /// Test-only hook, null by default: called at the start of each
     /// sleep_for(), on the sleeping thread, before the fake's mutex is taken.
     /// The SkyWatcher cases on a lock refused after a stop-wait (#2889) fill
@@ -183,6 +197,9 @@ public:
             // releases it.
             cv.wait(lock);
             blocked = true;
+            if (const auto wake = wake_hook_copy()) {
+                (*wake)(lock, pred);
+            }
         }
         {
             // Removed under the caller's mutex (still held) before return, so
@@ -440,6 +457,11 @@ private:
         return before_block_;
     }
 
+    std::shared_ptr<const AfterWake> wake_hook_copy() const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return after_wake_;
+    }
+
     bool reached(clock::time_point deadline) const {
         std::lock_guard<std::mutex> guard(mutex_);
         return now_ >= deadline;
@@ -456,6 +478,7 @@ private:
     std::shared_ptr<WokenTracker> tracker_ = std::make_shared<WokenTracker>();
     std::shared_ptr<const BeforeBlock> before_block_;            // guarded by mutex_
     std::shared_ptr<const std::function<void()>> before_sleep_;  // guarded by mutex_
+    std::shared_ptr<const AfterWake> after_wake_;                // guarded by mutex_
 };
 
 // Run a hook on the test thread after sampling time. A hook can remove itself or call the driver
