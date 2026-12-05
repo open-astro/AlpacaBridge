@@ -3464,7 +3464,15 @@ private:
             try {
                 const int bits = plan.precise ? 24 : 16;
                 const auto raw = protocol.get_alt_az_raw(plan.precise);
-                sample.altaz = {util::wrap_degrees(decode_angle(raw.first, bits)), decode_angle(raw.second, bits)};
+                double azimuth = decode_angle(raw.first, bits);
+                double altitude = decode_angle(raw.second, bits);
+                // The handset encodes a full turn. Reflect over the zenith or nadir and rotate azimuth
+                // half a turn to preserve the direction within the ASCOM altitude range (#3228).
+                if (std::abs(altitude) > 90.0) {
+                    altitude = std::copysign(180.0 - std::abs(altitude), altitude);
+                    azimuth += 180.0;
+                }
+                sample.altaz = {util::wrap_degrees(azimuth), altitude};
             } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): keeps the last value
                 slow_ok = false;
             }

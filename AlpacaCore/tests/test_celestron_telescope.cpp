@@ -1469,6 +1469,26 @@ TEST_CASE("Celestron snapshot - a failed seed leaves position and tracking unkno
     driver->set_connected(false);
 }
 
+TEST_CASE("Celestron NexStar publishes a canonical direction for the handset Alt/Az reply",
+          "[celestron][telescope][snapshot][nexstar-altaz]") {
+    // 0x400128 is the CGX handset reading captured after FindHome (#3228).
+    const auto [reply, altitude, azimuth] =
+        GENERATE(std::make_tuple("20000000,40012800#", 89.99364852905273, 225.0),
+                 std::make_tuple("C0000000,BFFED800#", -89.99364852905273, 90.0),
+                 std::make_tuple("20000000,E0000000#", -45.0, 45.0), std::make_tuple("20000000,40000000#", 90.0, 45.0));
+    FakeTaskClock clock;
+    SnapshotMount mount;
+    alpacacore::test::FakeMountServer server([&](const std::string& command) {
+        return command == "z" ? std::string(reply) : snapshot_reply(mount, command);
+    });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+
+    ALPACA_REQUIRE_APPROX(driver->get_altitude(), altitude);
+    ALPACA_REQUIRE_APPROX(driver->get_azimuth(), azimuth);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron snapshot - a failed tracking read retains the last measured mode",
           "[celestron][telescope][snapshot]") {
     FakeTaskClock clock;
