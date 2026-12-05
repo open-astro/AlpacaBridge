@@ -22,6 +22,7 @@
 #include <alpacacore/vendor/ioptron/ioptron_ifr_rotator_driver.h>
 #include <alpacacore/version.h>
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <future>
@@ -171,6 +172,47 @@ TEST_CASE("iOptron iFR Rotator Driver - State machine", "[ioptron][ifr][rotator]
         CHECK(driver->get_position() == Catch::Approx(30.0));
         CHECK(driver->get_target_position() == Catch::Approx(30.0));
     }
+}
+
+TEST_CASE("iOptron iFR Rotator Driver - arrival clears the hold at the angular seam and tolerance",
+          "[ioptron][ifr][rotator][unit]") {
+    constexpr std::array targets{0.0, 359.99, 0.0};
+    constexpr std::array reported_positions{359.99, 0.0, 0.02};
+    const auto scenario = GENERATE(0, 1, 2);
+    CAPTURE(scenario);
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto driver = connected_rotator(fake, clock);
+
+    driver->move_absolute(targets[scenario]);
+    fake.set_rotator_mechanical(reported_positions[scenario]);
+    CHECK_FALSE(driver->get_is_moving());
+
+    // A later stationary sample away from the target must not resurrect the startup hold.
+    next_poll(clock);
+    fake.set_rotator_mechanical(5.0);
+    CHECK_FALSE(driver->get_is_moving());
+}
+
+TEST_CASE("iOptron iFR Rotator Driver - a target just below 360 degrees uses the final wire step",
+          "[ioptron][ifr][rotator][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto driver = connected_rotator(fake, clock);
+
+    driver->move_absolute(std::nextafter(360.0, 0.0));
+    CHECK(fake.count(":RM129599999#") == 1);
+}
+
+TEST_CASE("iOptron iFR Rotator Driver - a truncated firmware reply leaves the version unavailable",
+          "[ioptron][ifr][rotator][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.override_reply(":FW1#", "ABCDEFx#");
+    auto driver = connected_rotator(fake, clock);
+
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+    CHECK(driver->get_mechanical_position() == Catch::Approx(35.0));
 }
 
 TEST_CASE("iOptron iFR Rotator Driver - Unsupported members", "[ioptron][ifr][rotator][unit]") {
