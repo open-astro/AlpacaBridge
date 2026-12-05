@@ -3114,8 +3114,8 @@ struct WandererT3Hold {
 };
 
 // SFW: the streamed frame keeps reporting the old slot, so the move cannot land; the stream then stops with the port
-// open (a hung MCU), and the task clock moves past kFilterWheelLinkSilenceMs (10 s). Falsified by: Position reporting
-// the requested slot when the stream dies.
+// open (a hung MCU), and the task clock moves past kFilterWheelMoveSilenceMs (30 s, the limit while a commanded move
+// has not reported its slot, #2145). Falsified by: Position reporting the requested slot when the stream dies.
 Tier3Recipe tier3_recipe_wandererastro_filterwheel() {
     return {[](Hosted& hosted) {
                 auto& f = dynamic_cast<alpacacore::FilterWheelDriver&>(*hosted.driver);
@@ -3124,15 +3124,19 @@ Tier3Recipe tier3_recipe_wandererastro_filterwheel() {
             [](Hosted& hosted) {
                 auto& s = t3_fake<WandererT3Hold>(hosted);
                 s.streamer.set_muted(true);
-                // Twice, each step waiting for the reader's next clock read: a frame already in the pty when the mute
-                // lands restarts the silence window once. 20 s stays under util::kLinkStalenessBound.
-                for (int i = 0; i < 2; ++i) {
+                // Let the reader take what was already in the pty when the mute landed, at the current virtual time.
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                // 10 s steps, each waiting for the reader's next clock read, until the fault latches: past the 30 s
+                // move limit, or a step later for each late frame that still restarted the silence window. Stopping
+                // at the latch keeps the fault under 10 s old, well inside util::kLinkStalenessBound, which counts
+                // from the latch.
+                for (int i = 0; i < 10 && hosted.driver->get_link_fault().empty(); ++i) {
                     s.clock.advance(std::chrono::milliseconds(10001));
                     (void)s.clock.wait_for_now_calls(s.clock.now_calls() + 1, std::chrono::milliseconds(2000));
                 }
             },
             [](Hosted& hosted) { t3_fake<WandererT3Hold>(hosted).streamer.set_muted(false); },
-            "FakeSerialStreamer::set_muted(true) mid-move, task clock +20 s",
+            "FakeSerialStreamer::set_muted(true) mid-move, task clock in 10 s steps to the latch",
             [](bool) {
                 return host_over(std::make_shared<WandererT3Hold>(),
                                  [](WandererT3Hold& s) -> std::unique_ptr<AlpacaDriver> {

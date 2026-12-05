@@ -413,10 +413,12 @@ This document lists all hardware vendors and device types that are verified to w
 - **Protocol**: ASCII serial over CH340 USB-serial, 19200 8N1 (streamed 'A'-delimited status frames; no SDK)
 - **Connection**: USB serial for control; the motor needs the separate 12 V DC input connected (moves silently do nothing without it)
 - **Tested model**: SFW36S 8x36mm (reports as `WSFW368`, firmware 20260124) on Linux arm64 — the SFW50/SFW50S (`WSFW508`) share the same 8-slot protocol
-- **ConformU**: 4.4.0 — 0 errors, 0 issues, 0 timing issues
+- **ConformU**: validated with ConformU 4.4.0. The committed report is from ConformU 4.6.0-rc.1 (build 56430) on the ToupTek StellaVita (Raspberry Pi CM4) over localhost against a 6.0.0-beta.8 build of this fix, 2026-12-05: 0 errors, 0 issues, 0 timing issues.
 - **Minimum firmware**: 20260124 (older firmware predates the status-stream protocol; update via WandererEmpire)
-- **Homing at connect**: the driver sends the automatic calibration command (`1500002`) once per connect, matching the vendor's INDI reference — expect the wheel to home once on connect.
+- **Homing at connect**: the driver sends the automatic calibration command (`1500002`) once per connect, matching the vendor's INDI reference. The wheel homes at the start of the next move, so the first move after a connect takes longer: up to 19 s on the SFW36S, against under 7 s for later moves.
 - **Position** reports −1 while the wheel is rotating, per the ASCOM IFilterWheelV3 contract.
+- **6.0 cross-cutting check (#2145)**: while disconnected, `Position` answers `NotConnected` and `DeviceState` is an empty list (#1478); names and focus offsets answer from the driver's settings. `Position` stayed fast while the wheel moved (#1072, slowest read 3.5 ms). The wheel sends nothing while it moves, and the first move after a connect (up to 19.1 s) outlasted the 10 s link watchdog, so `Position` raised "communications compromised" near the end of that move; the watchdog now allows 30 s while a commanded move has not reported its slot.
+- **A pulled USB cable on 6.0 is not a lost link**: the link fault latched 9.8 s after the pull, naming the read error (`Input/output error`), and `Connected` stayed true. Connect alone does nothing; Disconnect then Connect reopened the wheel on its new port node in 2.25 s. `main` drops `Connected` (#1988).
 
 </details>
 
