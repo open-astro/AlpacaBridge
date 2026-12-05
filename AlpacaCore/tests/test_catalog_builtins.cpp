@@ -4389,6 +4389,26 @@ const DeviceKey kIoptronSwitchKey{"ioptron", DeviceType::Switch};
 const DeviceKey kIoptronFocuserKey{"ioptron", DeviceType::Focuser};
 const DeviceKey kIoptronFilterWheelKey{"ioptron", DeviceType::FilterWheel};
 const DeviceKey kIoptronCameraKey{"ioptron", DeviceType::Camera};
+
+#ifdef ALPACACORE_ENABLE_IOPTRON
+class ScopedIoptronCatalogScan {
+public:
+    explicit ScopedIoptronCatalogScan(alpacacore::vendor::ioptron::iOptronScanHooks hooks = {}) {
+        namespace ioptron = alpacacore::vendor::ioptron;
+        if (!hooks.enumerate_ports) {
+            hooks.enumerate_ports = [] { return std::vector<ioptron::iOptronPortInfo>{}; };
+        }
+        if (!hooks.enumerate_hosts) {
+            hooks.enumerate_hosts = [] { return std::vector<ioptron::iOptronNetworkHostInfo>{}; };
+        }
+        ioptron::set_ioptron_scan_hooks_for_testing(std::move(hooks));
+    }
+
+    ~ScopedIoptronCatalogScan() { alpacacore::vendor::ioptron::set_ioptron_scan_hooks_for_testing({}); }
+    ScopedIoptronCatalogScan(const ScopedIoptronCatalogScan&) = delete;
+    ScopedIoptronCatalogScan& operator=(const ScopedIoptronCatalogScan&) = delete;
+};
+#endif
 }  // namespace
 
 TEST_CASE("Builtin catalog - register_builtin_schemas describes the iOptron devices in every build",
@@ -4620,6 +4640,7 @@ TEST_CASE("Builtin catalog - iOptron iFR exposes both device halves and validate
 
 TEST_CASE("Builtin catalog - iOptron telescope connects through its configured serial or TCP endpoint",
           "[catalog][ioptron][unit]") {
+    const ScopedIoptronCatalogScan no_discovery;
     const DeviceCatalog catalog = builtin_catalog();
     DeviceConfig config;
     config.set("apertureDiameter", 0.2);
@@ -4662,9 +4683,6 @@ TEST_CASE("Builtin catalog - iOptron telescope discovers an omitted serial or ne
     DeviceConfig config;
     config.set("mountIndex", std::int64_t{1});
     config.set("syncTimeOnConnect", false);
-    const struct ResetScanHooks {
-        ~ResetScanHooks() { ioptron::set_ioptron_scan_hooks_for_testing({}); }
-    } reset_scan_hooks;
     auto connect_and_check = [&] {
         auto telescope = catalog.create(kIoptronTelescopeKey, config, 3);
         REQUIRE_NOTHROW(telescope->set_connected(true));
@@ -4679,7 +4697,7 @@ TEST_CASE("Builtin catalog - iOptron telescope discovers an omitted serial or ne
             return std::vector<ioptron::iOptronPortInfo>{{"/dev/ttyUSB-nonexistent-ioptron", {}, "0012"},
                                                          {path, {}, "0012"}};
         };
-        ioptron::set_ioptron_scan_hooks_for_testing(std::move(hooks));
+        const ScopedIoptronCatalogScan scan(std::move(hooks));
         config.set("connectionType", std::string{});
         connect_and_check();
     }
@@ -4691,7 +4709,7 @@ TEST_CASE("Builtin catalog - iOptron telescope discovers an omitted serial or ne
         hooks.enumerate_hosts = [port = mount.port()] {
             return std::vector<ioptron::iOptronNetworkHostInfo>{{"127.0.0.1", 0, "0012"}, {"127.0.0.1", port, "0012"}};
         };
-        ioptron::set_ioptron_scan_hooks_for_testing(std::move(hooks));
+        const ScopedIoptronCatalogScan scan(std::move(hooks));
         config.set("connectionType", std::string{"network"});
         connect_and_check();
     }
