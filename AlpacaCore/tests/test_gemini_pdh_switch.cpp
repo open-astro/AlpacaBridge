@@ -997,7 +997,18 @@ TEST_CASE("Gemini PDH Switch Driver - A Connect over a lost link reopens without
     CHECK_FALSE(driver->get_connected());
     CHECK(replugged->commands().empty());
 
-    driver->set_connected(true);
+    // A working wire during the handshake must not publish Connected until the new session is ready.
+    std::optional<bool> connected_during_handshake;
+    {
+        gemini::GeminiPdhWrapperHooks hooks;
+        hooks.before_version_request = [&] { connected_during_handshake = driver->get_connected(); };
+        gemini::set_gemini_pdh_wrapper_hooks_for_testing(std::move(hooks));
+        struct Unhook {
+            ~Unhook() { gemini::set_gemini_pdh_wrapper_hooks_for_testing({}); }
+        } unhook;
+        driver->set_connected(true);
+    }
+    CHECK(connected_during_handshake == std::optional<bool>{false});
     CHECK(driver->get_connected());
     CHECK(replugged->received(">H#"));  // the connect probe ran again
     CHECK(driver->get_link_fault().empty());
