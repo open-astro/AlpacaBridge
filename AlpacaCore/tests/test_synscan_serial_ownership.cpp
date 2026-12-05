@@ -269,6 +269,96 @@ TEST_CASE("SynScan wrapper - a reply past the read cap throws and a raw command 
     CHECK(handset.sent() == std::vector<std::string>{bytes({'P', 1, 16, 254, 0, 0, 0, 2})});
 }
 
+TEST_CASE("SynScan wrapper - a reply of exactly the read cap with no terminator inside it throws",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    WrapperSession session(handset.info());
+    handset.set_answer([](const std::string&) { return std::string(65536, '0') + "#"; });  // the '#' is byte 65537
+    try {
+        (void)wrapper.send_command("V", true, 2000);
+        FAIL("a reply past the cap did not throw");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(std::string(e.what()) == "SynScan response too long");
+    }
+}
+
+TEST_CASE("SynScan wrapper - a binary reply is drained by one byte whatever it is", "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    WrapperSession session(handset.info());
+    const std::string payload = bytes({12, 34, 56, 10, 25, 26, 0, 0});
+    for (const char drain : {'X', '\n'}) {  // not a '#': a line feed is the drain byte, not framing to skip
+        INFO("drain byte " << static_cast<int>(drain));
+        handset.set_answer([&](const std::string&) { return payload + drain; });
+        const auto start = std::chrono::steady_clock::now();
+        CHECK(wrapper.get_time().minute == 34);
+        // The drain takes the byte at once; waiting for a '#' that never comes would take a whole 200 ms read slice.
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(150));
+    }
+}
+
+// A reply byte that starts past the response timeout is still taken for one read slice: 100 ms over serial, 200 ms
+// over TCP. The handset answers 150 ms past the 300 ms timeout.
+TEST_CASE("SynScan wrapper - a late byte is waited for 200 ms over TCP", "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    WrapperSession session(handset.info());
+    handset.set_answer([](const std::string&) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(450));
+        return std::string("#");
+    });
+    CHECK_NOTHROW(wrapper.send_command("Late", true, 300));
+}
+
+TEST_CASE("SynScan wrapper - a late byte is waited for 100 ms over serial", "[synscan][wrapper][serial][unit]") {
+    alpacacore::test::PtyResponder device(
+        [](const std::string&) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(450));
+            return std::string("#");
+        },
+        "SynScan handset");
+    WrapperSession session(serial_info(device.slave_path()));
+    CHECK_THROWS_AS(SynScanProtocolWrapper::instance().send_command("Late", true, 300), alpacacore::AlpacaException);
+}
+
+// A peer that never reads fills the socket buffers; the send then gives up after SO_SNDTIMEO (200 ms) plus the 2 s
+// partial-send retry budget. A peer reset at 8 s stands in for "never": it ends a send that has no timeout.
+TEST_CASE("SynScan wrapper - a send to a peer that stopped reading gives up in a few seconds",
+          "[synscan][wrapper][network][unit]") {
+    const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(listener >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    REQUIRE(::listen(listener, 1) == 0);
+    socklen_t len = sizeof(addr);
+    REQUIRE(::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
+    ConnectionInfo info;
+    info.type = ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = ntohs(addr.sin_port);
+
+    WrapperSession session(info);
+    const int peer = ::accept(listener, nullptr, nullptr);
+    REQUIRE(peer >= 0);
+    std::atomic<bool> done{false};
+    std::thread reset([&] {
+        for (int i = 0; i < 800 && !done.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        ::close(peer);
+    });
+    const auto start = std::chrono::steady_clock::now();
+    CHECK_THROWS_AS(
+        SynScanProtocolWrapper::instance().send_command(std::string(std::size_t{32} << 20, 'x'), true, 1000),
+        alpacacore::AlpacaException);
+    const auto took = std::chrono::steady_clock::now() - start;
+    done = true;
+    reset.join();
+    CHECK(took < std::chrono::seconds(4));
+    ::close(listener);
+}
+
 TEST_CASE("SynScan wrapper - a version reply reads as three hex pairs and a short or blank one reads 0.0.0",
           "[synscan][wrapper][unit]") {
     auto& wrapper = SynScanProtocolWrapper::instance();

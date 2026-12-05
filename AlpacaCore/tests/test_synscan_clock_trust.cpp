@@ -28,6 +28,8 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
+#include <ctime>
 #include <exception>
 #include <functional>
 #include <future>
@@ -311,6 +313,47 @@ TEST_CASE("SynScan host clock - a trusted connect writes the host clock into the
     CHECK(rig.handset.count('W') == 1);
     CHECK(rig.handset.count('h') == 0);  // the write established UTC; no sample
     CHECK(near_host_now(rig.driver->get_utc_date()));
+}
+
+// The zone byte and the DST flag of the `H` write come from the host zone at the written instant.
+TEST_CASE("SynScan host clock - a UTCDate write sends the host zone and DST flag", "[synscan][clock]") {
+    struct RestoreTimezone {
+        std::optional<std::string> previous;
+        RestoreTimezone() {
+            if (const auto* tz = std::getenv("TZ")) previous = tz;
+        }
+        ~RestoreTimezone() {
+            if (previous) {
+                ::setenv("TZ", previous->c_str(), 1);
+            } else {
+                ::unsetenv("TZ");
+            }
+            ::tzset();
+        }
+    } restore_timezone;
+    REQUIRE(::setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1) == 0);  // New York: UTC-5, UTC-4 in summer
+    ::tzset();
+    TrustGuard trust(false);
+    Rig rig(false);
+    rig.connect();
+
+    const auto h_command = [&] {
+        std::lock_guard<std::mutex> lock(rig.handset.mutex);
+        const auto it = std::find_if(rig.handset.commands.rbegin(), rig.handset.commands.rend(),
+                                     [](const std::string& c) { return !c.empty() && c[0] == 'H'; });
+        REQUIRE(it != rig.handset.commands.rend());
+        return *it;
+    };
+    rig.driver->set_utc_date(std::chrono::sys_days{std::chrono::year{2026} / 1 / 15} + std::chrono::hours(12));
+    auto winter = h_command();
+    REQUIRE(winter.size() == 9);
+    CHECK(static_cast<unsigned char>(winter[7]) == 251);  // -5 h
+    CHECK(winter[8] == 0);
+    rig.driver->set_utc_date(std::chrono::sys_days{std::chrono::year{2026} / 7 / 15} + std::chrono::hours(12));
+    auto summer = h_command();
+    REQUIRE(summer.size() == 9);
+    CHECK(static_cast<unsigned char>(summer[7]) == 251);  // the standard zone: DST is the flag
+    CHECK(summer[8] == 1);
 }
 
 TEST_CASE("SynScan host clock - a refused re-sync worker logs the failure and the next event retries",

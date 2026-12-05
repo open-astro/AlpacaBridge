@@ -20,6 +20,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/host_clock_trust.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
@@ -39,8 +40,10 @@
 #include <future>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -1374,6 +1377,73 @@ TEST_CASE("SynScan Link - EBADF on a command write loses the link at once",
           std::string::npos);
     driver.set_connected(false);
     CHECK(driver.get_link_fault().empty());
+}
+
+// A write that fails for a reason that is not a lost link (a full device, ENOSPC) fails the command and keeps the port.
+TEST_CASE("SynScan Link - a command write that fails with ENOSPC fails the command and keeps the link",
+          "[synscan][telescope][unit][fake][link-lost]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    const std::string pts = rig.fake().handset->slave_path();
+    const auto before = alpacacore::test::fds_open_on(pts);
+    connect_serial(rig);
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(pts));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::make_fd_full(fd));
+
+    require_alpaca_error([&] { driver.set_tracking(false); }, err::DriverException);
+    CHECK(driver.get_connected());
+    CHECK(driver.get_link_fault().find("link lost") == std::string::npos);
+}
+
+// The line operators read to see which mount went: it names the TCP endpoint or the serial port.
+TEST_CASE("SynScan Link - the link lost log names the TCP endpoint or the serial port",
+          "[synscan][telescope][unit][fake][link-lost]") {
+    std::mutex mutex;
+    std::vector<std::string> lost;
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
+    } sink_guard;
+    alpacacore::logging::set_log_sink(
+        [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
+            if (level != alpacacore::logging::LogLevel::Error || component != "SynScan") return;
+            if (message.rfind("Mount link lost on ", 0) != 0) return;
+            std::lock_guard<std::mutex> lock(mutex);
+            lost.emplace_back(message);
+        });
+    const auto logged = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return lost;
+    };
+
+    SECTION("TCP") {
+        TcpRig rig(3000);
+        auto& driver = rig.driver();
+        driver.set_connected(true);
+        REQUIRE(driver.get_connected());
+        rig.pause(true);
+        REQUIRE(rig.fake().server.drop_connections());
+        require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+        const auto lines = logged();
+        REQUIRE(lines.size() == 1);
+        const std::string where = "127.0.0.1:" + std::to_string(rig.fake().server.port());
+        CHECK(lines[0].rfind("Mount link lost on " + where + ": SynScan network link lost", 0) == 0);
+        driver.set_connected(false);
+    }
+    SECTION("serial") {
+        SerialRig rig;
+        ReleasePort release_port{rig.driver()};
+        auto& driver = rig.driver();
+        connect_serial(rig);
+        rig.fake().handset->unplug();
+        require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+        const auto lines = logged();
+        REQUIRE(lines.size() == 1);
+        CHECK(lines[0].rfind("Mount link lost on " + rig.fake().port.path.string() + ": SynScan serial link lost", 0) ==
+              0);
+    }
 }
 
 TEST_CASE("SynScan Link - a hangup in a fire-and-forget command's reply drain fails that call and Connect reopens it",
