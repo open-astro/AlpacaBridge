@@ -29,9 +29,11 @@ namespace alpacahttp {
 // server transaction id, built once by a management handler, as DeviceCall is
 // for the Device API. It owns what the handlers used to repeat:
 //  - ClientTransactionID: the query string's (the name matched in any case),
-//    else 0. A handler that reads the JSON body through json_body() then takes
-//    a non-zero body ID over the query one, the rule the description and log
-//    level writes have always had;
+//    else 0. When a handler reads the JSON body through json_body(), a non-zero
+//    body ID is then taken by the precedence given at construction: Body (the
+//    default, the rule the description and log level writes have always had)
+//    takes it over the query one; Query takes it only when the query gave none
+//    (clock sync and the wrong-method replies);
 //  - body field lookup: json_field() returns the first accepted spelling of a
 //    field that the JSON body has;
 //  - the envelope: ok() and error() build the Alpaca JSON response with both ids;
@@ -40,13 +42,15 @@ namespace alpacahttp {
 //    DriverError (util::exception_to_error_code).
 class ManagementCall {
 public:
-    ManagementCall(const Request& request, std::uint32_t server_tx_id);
+    enum class TransactionIdPrecedence : std::uint8_t { Body, Query };
+    ManagementCall(const Request& request, std::uint32_t server_tx_id,
+                   TransactionIdPrecedence precedence = TransactionIdPrecedence::Body);
 
     std::uint32_t client_tx_id() const { return client_tx_id_; }
     std::uint32_t server_tx_id() const { return server_tx_id_; }
 
     // The JSON body, parsed at most once; nullptr when the body is empty or not
-    // JSON. A non-zero ClientTransactionID in it (any case) replaces the query one.
+    // JSON. A non-zero ClientTransactionID in it (any case) follows the selected precedence.
     const nlohmann::json* json_body() const;
     // The member of the JSON body named by the first of `spellings` it has,
     // matched exactly; nullptr when it has none or there is no JSON body.
@@ -66,6 +70,7 @@ public:
 private:
     const Request& request_;
     std::uint32_t server_tx_id_;
+    TransactionIdPrecedence precedence_;
     mutable std::uint32_t client_tx_id_ = 0;
     mutable std::optional<nlohmann::json> body_json_;
     mutable bool body_parsed_ = false;

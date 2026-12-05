@@ -1734,10 +1734,7 @@ const std::vector<ManagementRoute>& Router::management_routes() {
 
 Response Router::handle_management(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id) {
     const ManagementRoute& route = *match.management;
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id, ManagementCall::TransactionIdPrecedence::Query);
 
     // A known sub-path of a sub-routed row answers for its own verbs; an unknown one reaches the handler, which
     // answers the unknown path whatever the verb (open-astro#2648).
@@ -1750,7 +1747,7 @@ Response Router::handle_management(const Request& request, const RouteMatch& mat
     }
     if (route.guard == ManagementRoute::Guard::BeforeVerbCheck ||
         (route.guard == ManagementRoute::Guard::AfterVerbCheck && accepted)) {
-        if (auto rejected = reject_cross_origin_request(request, client_tx_id, server_tx_id, route.guard_what)) {
+        if (auto rejected = reject_cross_origin_request(request, call.client_tx_id(), server_tx_id, route.guard_what)) {
             return *rejected;
         }
     }
@@ -1758,21 +1755,17 @@ Response Router::handle_management(const Request& request, const RouteMatch& mat
         return route.handler(*this, request, match, server_tx_id);
     }
 
-    Response response;
     if (route.wrong_verb == ManagementRoute::WrongVerb::AlpacaText) {
         // Alpaca API Reference s2.5: a method the path does not define is a text message with HTTP 400 (#1508).
+        Response response;
         set_bad_request_text(response, route.wrong_verb_message);
         return response;
     }
     // open-astro#674: a non-zero query-string ID wins over one in the body.
-    if (route.body_transaction_id && client_tx_id == 0 && !request.body().empty()) {
-        if (auto body = parse_json(request.body())) {
-            client_tx_id = extract_client_transaction_id(*body);
-        }
+    if (route.body_transaction_id && call.client_tx_id() == 0) {
+        (void)call.json_body();
     }
-    response.set_content_type("application/json");
-    response.set_body(
-        make_error_response(client_tx_id, server_tx_id, util::ErrorCode::INVALID_OPERATION, route.wrong_verb_message));
+    auto response = call.error(util::ErrorCode::INVALID_OPERATION, route.wrong_verb_message);
     response.set_status(405, "Method Not Allowed");
     response.set_header("Allow", allow_header(verbs));
     return response;
@@ -3969,13 +3962,7 @@ Response Router::handle_log_file_item(const Request& request,
 }
 
 Response Router::handle_shutdown(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-    
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     std::function<void()> shutdown_callback;
     {
@@ -3983,9 +3970,7 @@ Response Router::handle_shutdown(const Request& request, std::uint32_t server_tx
         shutdown_callback = shutdown_callback_;
     }
     if (shutdown_callback) {
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = std::string("Shutdown initiated");
-        response.set_body(alpaca_response);
+        auto response = call.ok(std::string("Shutdown initiated"));
 
         // Call callback asynchronously (after response is sent). The delay
         // lets the response go out first; the Router owns and joins the thread.
@@ -3993,13 +3978,7 @@ Response Router::handle_shutdown(const Request& request, std::uint32_t server_tx
 
         return response;
     } else {
-        AlpacaResponse alpaca_response = make_error_response(
-            client_tx_id, server_tx_id,
-            util::ErrorCode::NOT_IMPLEMENTED,
-            "Shutdown callback not configured"
-        );
-        response.set_body(alpaca_response);
-        return response;
+        return call.error(util::ErrorCode::NOT_IMPLEMENTED, "Shutdown callback not configured");
     }
 }
 
@@ -4064,22 +4043,9 @@ Response Router::handle_sync_time(const Request& request, std::uint32_t server_t
     // open-astro#676: one copy of the 2000..2100 UTC window, shared with the
     // UTCDate client-step path.
     using alpacacore::util::HostClock;
-    Response response;
-    response.set_content_type("application/json");
-
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
-    // open-astro#674: an ID sent only in the JSON body is echoed on every
-    // reply, not only on the cross-origin 403 (#509), with the same
-    // precedence: a non-zero query-string ID wins.
-    // Parsed once: the ID here and Epoch/Value below read the same body.
-    // parse_json() catches the JSON errors itself and returns nullopt; it never throws.
-    const auto body_json = request.body().empty() ? decltype(parse_json(request.body())){} : parse_json(request.body());
-    if (client_tx_id == 0 && body_json) {
-        client_tx_id = extract_client_transaction_id(*body_json);
-    }
+    // #674: a non-zero query ID wins, otherwise echo the body ID.
+    const ManagementCall call(request, server_tx_id, ManagementCall::TransactionIdPrecedence::Query);
+    const auto* body_json = call.json_body();
 
     // GET returns the server's current time (epoch seconds) without changing
     // anything — the web UI polls this to display a live server clock and to
@@ -4090,15 +4056,11 @@ Response Router::handle_sync_time(const Request& request, std::uint32_t server_t
         // open-astro#670: report a clock POST would refuse to set as an error,
         // not as a Value the UI would render as a year-1970 or year-2100+ time.
         if (now_seconds < HostClock::kMinEpoch || now_seconds > HostClock::kMaxEpoch) {
-            response.set_body(make_error_response(
-                client_tx_id, server_tx_id, util::ErrorCode::INVALID_OPERATION,
-                "Host clock is outside 2000-01-01..2100-01-01 UTC; set the time with POST /management/v1/synctime."));
-            return response;
+            return call.error(
+                util::ErrorCode::INVALID_OPERATION,
+                "Host clock is outside 2000-01-01..2100-01-01 UTC; set the time with POST /management/v1/synctime.");
         }
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = now_seconds;
-        response.set_body(alpaca_response);
-        return response;
+        return call.ok(now_seconds);
     }
 
     // POST or PUT sets the clock; the route table answers any other verb.
@@ -4123,11 +4085,8 @@ Response Router::handle_sync_time(const Request& request, std::uint32_t server_t
     // a bogus value (or a clock reset) would break Alpaca timestamps worse
     // than not syncing at all.
     if (epoch_seconds < HostClock::kMinEpoch || epoch_seconds > HostClock::kMaxEpoch) {
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::ErrorCode::INVALID_VALUE,
-                                "Epoch must be a Unix timestamp in seconds between 2000-01-01 and 2100-01-01 UTC");
-        response.set_body(alpaca_response);
-        return response;
+        return call.error(util::ErrorCode::INVALID_VALUE,
+                          "Epoch must be a Unix timestamp in seconds between 2000-01-01 and 2100-01-01 UTC");
     }
 
     // open-astro#2479: HostClock sets the clock, writes the RTC and marks the
@@ -4137,16 +4096,10 @@ Response Router::handle_sync_time(const Request& request, std::uint32_t server_t
     if (set.outcome == HostClock::Outcome::Failed) {
         // open-astro#292: HostClock latched the failure, so the connect line
         // stops claiming the clock is about to be corrected.
-        AlpacaResponse alpaca_response =
-            make_error_response(client_tx_id, server_tx_id, util::ErrorCode::DRIVER_ERROR, set.error);
-        response.set_body(alpaca_response);
-        return response;
+        return call.error(util::ErrorCode::DRIVER_ERROR, set.error);
     }
 
-    AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-    alpaca_response.value = epoch_seconds;
-    response.set_body(alpaca_response);
-    return response;
+    return call.ok(epoch_seconds);
 }
 
 util::WifiManager& Router::wifi_manager() {
@@ -4164,13 +4117,7 @@ Response Router::handle_wifi(const Request& request, const RouteMatch& match, st
     // Unauthenticated like the other management endpoints (trusted-LAN threat
     // model — see handle_sync_time). Privileged operations are bounded by the
     // polkit rule (NetworkManager actions) and CAP_NET_ADMIN (country only).
-    Response response;
-    response.set_content_type("application/json");
-
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     const std::string& sub = match.method_name;
     const bool is_get = request.method() == HttpMethod::GET;
@@ -4184,11 +4131,7 @@ Response Router::handle_wifi(const Request& request, const RouteMatch& match, st
         }
         return *parsed;
     };
-    auto fail = [&](int code, const std::string& msg) {
-        AlpacaResponse alpaca_response = make_error_response(client_tx_id, server_tx_id, code, msg);
-        response.set_body(alpaca_response);
-        return response;
-    };
+    auto fail = [&](int code, const std::string& msg) { return call.error(code, msg); };
     auto get_ssid = [](const nlohmann::json& body) {
         if (const auto* hex = find_json_value(body, "SsidHex")) {
             if (!hex->is_string()) throw util::WifiError("SsidHex (string) is required");
@@ -4201,20 +4144,20 @@ Response Router::handle_wifi(const Request& request, const RouteMatch& match, st
 
     try {
         auto& wifi = wifi_manager();
-        AlpacaResponse ok(client_tx_id, server_tx_id);
+        nlohmann::json value;
 
         if (sub == "status" && is_get) {
-            ok.value = wifi.status();
+            value = wifi.status();
         } else if (sub == "radio" && is_put) {
             auto body = body_json();
             const auto* v = find_json_value(body, "Enabled");
             if (!v || !v->is_boolean()) throw util::WifiError("Enabled (bool) is required");
             wifi.set_wireless_enabled(v->get<bool>());
-            ok.value = nlohmann::json{{"Enabled", v->get<bool>()}};
+            value = nlohmann::json{{"Enabled", v->get<bool>()}};
         } else if (sub == "scan" && is_get) {
-            ok.value = wifi.scan();
+            value = wifi.scan();
         } else if (sub == "profiles" && is_get) {
-            ok.value = wifi.profiles();
+            value = wifi.profiles();
         } else if (sub == "profiles" && is_put) {
             auto body = body_json();
             const auto ssid = get_ssid(body);
@@ -4235,10 +4178,10 @@ Response Router::handle_wifi(const Request& request, const RouteMatch& match, st
                 }
                 priority = static_cast<int>(pr->get<std::int64_t>());
             }
-            ok.value = wifi.save_profile(ssid, passphrase, autoconnect, priority);
+            value = wifi.save_profile(ssid, passphrase, autoconnect, priority);
         } else if (sub.rfind("profiles/", 0) == 0 && is_delete) {
             wifi.delete_profile(sub.substr(std::string("profiles/").size()));
-            ok.value = nlohmann::json{{"Deleted", true}};
+            value = nlohmann::json{{"Deleted", true}};
         } else if (sub == "connect" && is_put) {
             auto body = body_json();
             const auto* uuid = find_json_value(body, "Uuid");
@@ -4247,9 +4190,9 @@ Response Router::handle_wifi(const Request& request, const RouteMatch& match, st
             // over this wifi link it may lose connectivity right after this
             // returns. The web UI warns before calling.
             wifi.connect_profile(uuid->get<std::string>());
-            ok.value = nlohmann::json{{"Connecting", true}};
+            value = nlohmann::json{{"Connecting", true}};
         } else if (sub == "ap" && is_get) {
-            ok.value = wifi.get_ap();
+            value = wifi.get_ap();
         } else if (sub == "ap" && is_put) {
             auto body = body_json();
             const auto ssid = get_ssid(body);
@@ -4272,7 +4215,7 @@ Response Router::handle_wifi(const Request& request, const RouteMatch& match, st
             if (const auto* e = find_json_value(body, "Enabled"); e && e->is_boolean()) {
                 enabled = e->get<bool>();
             }
-            ok.value = wifi.set_ap(ssid, passphrase, band, channel, enabled);
+            value = wifi.set_ap(ssid, passphrase, band, channel, enabled);
         } else if (sub == "adapter" && is_put) {
             // Issue #856: the client adapter preference, a permanent MAC or "" to
             // clear. The manager validates the form before it touches the bus; the
@@ -4283,21 +4226,20 @@ Response Router::handle_wifi(const Request& request, const RouteMatch& match, st
             if (mac->get_ref<const std::string&>().size() > 17) {
                 throw util::WifiError("Mac must be six hex pairs separated by ':' (or empty to clear)");
             }
-            ok.value = wifi.set_client_adapter(mac->get<std::string>());
+            value = wifi.set_client_adapter(mac->get<std::string>());
         } else if (sub == "country" && is_get) {
-            ok.value = wifi.get_country();
+            value = wifi.get_country();
         } else if (sub == "country" && is_put) {
             auto body = body_json();
             const auto* cc = find_json_value(body, "Alpha2");
             if (!cc || !cc->is_string()) throw util::WifiError("Alpha2 (string) is required");
             wifi.set_country(cc->get<std::string>());
-            ok.value = nlohmann::json{{"Alpha2", cc->get<std::string>()}};
+            value = nlohmann::json{{"Alpha2", cc->get<std::string>()}};
         } else {
             return fail(util::ErrorCode::INVALID_VALUE, "Unknown wifi endpoint or method: " + sub);
         }
 
-        response.set_body(ok);
-        return response;
+        return call.ok(value);
     } catch (const util::WifiError& e) {
         return fail(util::ErrorCode::DRIVER_ERROR, std::string("WiFi: ") + e.what());
     } catch (const std::exception& e) {
@@ -4318,19 +4260,9 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
     // unit and the two channel instances. The channel route takes no request
     // text into a unit name (a two-entry table picks it). The check is
     // read-only.
-    Response response;
-    response.set_content_type("application/json");
+    const ManagementCall call(request, server_tx_id);
 
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
-
-    auto fail = [&](std::int32_t code, const std::string& msg) {
-        AlpacaResponse alpaca_response = make_error_response(client_tx_id, server_tx_id, code, msg);
-        response.set_body(alpaca_response);
-        return response;
-    };
+    auto fail = [&](std::int32_t code, const std::string& msg) { return call.error(code, msg); };
 
     if (!software_update_) {
         return fail(util::ErrorCode::NOT_IMPLEMENTED, "Software update not configured");
@@ -4341,13 +4273,13 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
     const bool is_put = request.method() == HttpMethod::PUT || request.method() == HttpMethod::POST;
 
     try {
-        AlpacaResponse ok(client_tx_id, server_tx_id);
+        nlohmann::json value;
         if (sub == "status" && is_get) {
-            ok.value = software_update_->status();
+            value = software_update_->status();
         } else if (sub == "check" && is_put) {
-            ok.value = software_update_->check();
+            value = software_update_->check();
         } else if (sub == "install" && is_put) {
-            ok.value = software_update_->install();
+            value = software_update_->install();
         } else if (sub == "channel" && is_put) {
             // Body {"Channel":"stable"|"beta"}; anything else is refused
             // before the manager is reached. The unit started is picked from
@@ -4363,12 +4295,11 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
                 bad.set_status(400, "Bad Request");
                 return bad;
             }
-            ok.value = software_update_->set_channel(*channel);
+            value = software_update_->set_channel(*channel);
         } else {
             return fail(util::ErrorCode::INVALID_VALUE, "Unknown update endpoint or method: " + sub);
         }
-        response.set_body(ok);
-        return response;
+        return call.ok(value);
     } catch (const util::SoftwareUpdateError& e) {
         return fail(e.alpaca_error(), e.what());
     } catch (const std::exception& e) {
@@ -4377,13 +4308,7 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
 }
 
 Response Router::handle_restart(const Request& request, std::uint32_t server_tx_id) {
-    Response response;
-    response.set_content_type("application/json");
-
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
+    const ManagementCall call(request, server_tx_id);
 
     std::function<void()> restart_callback;
     {
@@ -4391,22 +4316,14 @@ Response Router::handle_restart(const Request& request, std::uint32_t server_tx_
         restart_callback = restart_callback_;
     }
     if (restart_callback) {
-        AlpacaResponse alpaca_response(client_tx_id, server_tx_id);
-        alpaca_response.value = std::string("Restart initiated");
-        response.set_body(alpaca_response);
+        auto response = call.ok(std::string("Restart initiated"));
 
         start_delayed_callback(std::move(restart_callback));
 
         return response;
     }
 
-    AlpacaResponse alpaca_response = make_error_response(
-        client_tx_id, server_tx_id,
-        util::ErrorCode::NOT_IMPLEMENTED,
-        "Restart callback not configured"
-    );
-    response.set_body(alpaca_response);
-    return response;
+    return call.error(util::ErrorCode::NOT_IMPLEMENTED, "Restart callback not configured");
 }
 
 namespace {
