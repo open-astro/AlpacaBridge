@@ -3124,8 +3124,17 @@ private:
             mount_model_id_ = model_id;
             if (ra_offset_model_id_ != model_id) {
                 ra_offset_model_id_ = model_id;
-                // The initial 27 arcsecond lead was measured on the CGX-L.
-                ra_slew_offset_hours_ = model_id == 24 ? 0.0005 : 0.0;
+                // The initial leads were measured on the NexStar hand-controller path.
+                switch (model_id) {
+                    case 23:  // CGX
+                        ra_slew_offset_hours_ = 25.0 / 54000.0;
+                        break;
+                    case 24:  // CGX-L
+                        ra_slew_offset_hours_ = 27.0 / 54000.0;
+                        break;
+                    default:
+                        ra_slew_offset_hours_ = 0.0;
+                }
                 ra_offset_samples_ = 0;
             }
             mount_model_name_ = model_name;

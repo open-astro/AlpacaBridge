@@ -3656,13 +3656,14 @@ TEST_CASE("Celestron NexStar - a GoTo that needs the forced meridian flip is ref
     driver->set_connected(false);
 }
 
-TEST_CASE("Celestron NexStar - only the CGX-L starts with the measured RA slew lead",
+TEST_CASE("Celestron NexStar starts CGX and CGX-L with their measured RA slew leads",
           "[celestron][telescope][async][ra-offset]") {
     alpacacore::test::FakeTaskClock clock;
     auto handset = make_handset(clock);
-    constexpr unsigned char kCgxLModel = 24;
-    const bool cgx_l = GENERATE(false, true);
-    handset->model_id.store(cgx_l ? kCgxLModel : FakeCelestronHandset::kCpcModel);
+    const auto [model, expected_lead] =
+        GENERATE(std::make_pair(23, 25.0), std::make_pair(24, 27.0),
+                 std::make_pair(static_cast<int>(FakeCelestronHandset::kCpcModel), 0.0));
+    handset->model_id.store(static_cast<unsigned char>(model));
     handset->pier_side.store('0');
 
     alpacacore::test::FakeMountServer server(handset->responder());
@@ -3677,7 +3678,7 @@ TEST_CASE("Celestron NexStar - only the CGX-L starts with the measured RA slew l
     double wire_dec_deg = 0.0;
     REQUIRE(alpacacore::test::hc_wire::parse_aim(handset->goto_text(), wire_ra_deg, wire_dec_deg));
     const double lead_arcseconds = (wire_ra_deg - ra_hours * 15.0) * 3600.0;
-    CHECK(lead_arcseconds == Catch::Approx(cgx_l ? 27.0 : 0.0).margin(0.1));
+    CHECK(lead_arcseconds == Catch::Approx(expected_lead).margin(0.1));
     driver->set_connected(false);
 }
 
