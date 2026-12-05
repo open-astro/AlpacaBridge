@@ -246,6 +246,11 @@ the whole driver and runs the whole binary; only the mutants differ.
   `scripts/mutation_baselines/`, so their reports stay as `mull-report-<vendor>-<shard>` artifacts for the
   triage that makes the baseline. A manual run takes a `vendors` input (space-separated vendor names, empty
   for every row); a row of another vendor finishes at once, doing nothing.
+  Their binaries are slow: a single-vendor `alpacacore_tests` ran 803 s (OnStep), 935 s (Celestron) and
+  1205 s (Sky-Watcher) on a 12-core x86_64 host, so `mutant_timeout_ms` is about three times that (Mull's
+  timeout also bounds the warm-up run, which the first run overran), and the 175-minute estimate above, which
+  assumed a binary of about a minute, is not a measured figure for them. The ZWO rows build libgpiod 2 from
+  the vendored tarball first (the runner's apt has 1.6), as `nightly-build.yml` does.
 - Bisque has four rows and RemoteAlpaca five: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
   on a loaded x86_64 host, which divide by four and five to fit even at 1.5 times slower on the arm64 runner.
 
