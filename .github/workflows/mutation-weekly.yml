@@ -17,7 +17,7 @@
 # `mutant_timeout_ms` Mull's bound for one mutant's run of the whole binary
 # (above the binary's own run time, or every mutant reads as a timeout) and
 # `minutes` the job bound. A driver whose run does not fit one 360-minute job
-# (#3166) has several rows with the same `vendor`, each with a `shard` number and
+# (#3166) has several rows with the same `vendor`, each with a distinct `shard` value and
 # `ranges`: space-separated `<file>:<first>-<last>` (or a bare `<file>`) under
 # vendors/<vendor>/, written to a Mull `mutationRanges` file. The ranges of a
 # driver's rows must cover each of its source lines once; the last range of a
@@ -31,6 +31,12 @@ on:
   schedule:
     - cron: "17 3 * * 6"   # Saturday, clear of the Monday scheduled workflows
   workflow_dispatch:
+    inputs:
+      vendors:
+        description: "Space-separated vendors to run (a vendor directory name, for example 'onstep zwo'); empty runs every row"
+        required: false
+        default: ""
+        type: string
 
 permissions: {}
 
@@ -72,7 +78,7 @@ jobs:
             minutes: 150
           - vendor: gphoto
             option: GPHOTO
-            packages: libraw-dev libltdl-dev libexif-dev libjpeg-dev
+            packages: libraw-dev libltdl-dev libexif-dev libjpeg-dev libomp-18-dev
             mutant_timeout_ms: 30000
             minutes: 150
           - vendor: svbony
@@ -80,6 +86,55 @@ jobs:
             packages: ""
             mutant_timeout_ms: 190000
             minutes: 330
+          - vendor: gemini
+            shard: pdh-wire
+            scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: pdh-driver
+            scope: 'vendors/gemini/gemini_pdh_switch_driver[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: flatpanel-wire
+            scope: 'vendors/gemini/gemini_flatpanel_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: flatpanel-driver
+            scope: 'vendors/gemini/gemini_flatpanel_driver[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: focuser-wire
+            scope: 'vendors/gemini/gemini_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: focuser-driver
+            scope: 'vendors/gemini/gemini_focuser_driver[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: catalog
+            scope: 'vendors/gemini/gemini_(catalog[.]cpp|schema[.]cpp|fields[.]h)$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
           - vendor: altair
             option: ALTAIR
             packages: ""
@@ -167,66 +222,354 @@ jobs:
             ranges: "remotealpaca_observingconditions_driver.cpp remotealpaca_rotator_driver.cpp remotealpaca_focuser_driver.cpp remotealpaca_safetymonitor_driver.cpp remotealpaca_catalog.cpp remotealpaca_fields.h"
             mutant_timeout_ms: 240000
             minutes: 360
-          - vendor: gemini
-            shard: pdh-wire
-            scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
-            option: GEMINI
+          # OnStep, Celestron, Sky-Watcher and ZWO (#3166): no run of their own was timed
+          # (the all-vendor baseline run on the home VM never finished them), so every row
+          # holds at most 1250 source lines (1100 with a protocol wrapper), about 0.14
+          # minutes per line, 175 minutes, and up to x1.5 of that, 262, on the arm64 runner.
+          # Their binaries have 525 to 966 cases against Bisque's 342, so the warm-up and
+          # the timeout are scaled from the case count at 0.25 s a case, times three;
+          # replace them with the run's own warm-up line. No baseline exists for them yet:
+          # `compare` skips a driver without one, and the reports stay as artifacts.
+          - vendor: onstep
+            shard: 1
+            option: ONSTEP
             packages: ""
-            mutant_timeout_ms: 480000
+            ranges: "onstep_protocol_wrapper.cpp:1-1096"
+            mutant_timeout_ms: 395000
             minutes: 360
-          - vendor: gemini
-            shard: pdh-driver
-            scope: 'vendors/gemini/gemini_pdh_switch_driver[.]cpp$'
-            option: GEMINI
+          - vendor: onstep
+            shard: 2
+            option: ONSTEP
             packages: ""
-            mutant_timeout_ms: 480000
+            ranges: "onstep_protocol_wrapper.cpp:1097-999999"
+            mutant_timeout_ms: 395000
             minutes: 360
-          - vendor: gemini
-            shard: flatpanel-wire
-            scope: 'vendors/gemini/gemini_flatpanel_protocol_wrapper[.]cpp$'
-            option: GEMINI
+          - vendor: onstep
+            shard: 3
+            option: ONSTEP
             packages: ""
-            mutant_timeout_ms: 480000
+            ranges: "onstep_catalog.cpp onstep_fields.h onstep_rotator_driver.cpp onstep_schema.cpp"
+            mutant_timeout_ms: 395000
             minutes: 360
-          - vendor: gemini
-            shard: flatpanel-driver
-            scope: 'vendors/gemini/gemini_flatpanel_driver[.]cpp$'
-            option: GEMINI
+          - vendor: onstep
+            shard: 4
+            option: ONSTEP
             packages: ""
-            mutant_timeout_ms: 480000
+            ranges: "onstep_focuser_driver.cpp onstep_switch_driver.cpp"
+            mutant_timeout_ms: 395000
             minutes: 360
-          - vendor: gemini
-            shard: focuser-wire
-            scope: 'vendors/gemini/gemini_protocol_wrapper[.]cpp$'
-            option: GEMINI
+          - vendor: onstep
+            shard: 5
+            option: ONSTEP
             packages: ""
-            mutant_timeout_ms: 480000
+            ranges: "onstep_telescope_driver.cpp:1-1230"
+            mutant_timeout_ms: 395000
             minutes: 360
-          - vendor: gemini
-            shard: focuser-driver
-            scope: 'vendors/gemini/gemini_focuser_driver[.]cpp$'
-            option: GEMINI
+          - vendor: onstep
+            shard: 6
+            option: ONSTEP
             packages: ""
-            mutant_timeout_ms: 480000
+            ranges: "onstep_telescope_driver.cpp:1231-2460"
+            mutant_timeout_ms: 395000
             minutes: 360
-          - vendor: gemini
-            shard: catalog
-            scope: 'vendors/gemini/gemini_(catalog[.]cpp|schema[.]cpp|fields[.]h)$'
-            option: GEMINI
+          - vendor: onstep
+            shard: 7
+            option: ONSTEP
             packages: ""
-            mutant_timeout_ms: 480000
+            ranges: "onstep_telescope_driver.cpp:2461-3690"
+            mutant_timeout_ms: 395000
+            minutes: 360
+          - vendor: onstep
+            shard: 8
+            option: ONSTEP
+            packages: ""
+            ranges: "onstep_telescope_driver.cpp:3691-4920"
+            mutant_timeout_ms: 395000
+            minutes: 360
+          - vendor: onstep
+            shard: 9
+            option: ONSTEP
+            packages: ""
+            ranges: "onstep_telescope_driver.cpp:4921-999999"
+            mutant_timeout_ms: 395000
+            minutes: 360
+          - vendor: celestron
+            shard: 1
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_protocol_wrapper.cpp celestron_dew_heater_protocol.cpp"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: celestron
+            shard: 2
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_telescope_driver.cpp:1-1067 celestron_schema.cpp"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: celestron
+            shard: 3
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_catalog.cpp celestron_cgx_telescope_driver.cpp:1068-2134"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: celestron
+            shard: 4
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_telescope_driver.cpp:2135-999999 celestron_fields.h"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: celestron
+            shard: 5
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_dew_heater_switch_driver.cpp"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: celestron
+            shard: 6
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_focuser_driver.cpp"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: celestron
+            shard: 7
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_dew_heater_scan.cpp celestron_protocol_wrapper.cpp:1-780"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: celestron
+            shard: 8
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_protocol_wrapper.cpp:781-999999"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: celestron
+            shard: 9
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_geometry.cpp celestron_telescope_driver.cpp:1-1020"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: celestron
+            shard: 10
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_aux_beacon.cpp celestron_telescope_driver.cpp:1021-2040"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: celestron
+            shard: 11
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_protocol.cpp celestron_telescope_driver.cpp:2041-3060"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: celestron
+            shard: 12
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_telescope_driver.cpp:3061-4080"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: celestron
+            shard: 13
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_telescope_driver.cpp:4081-999999"
+            mutant_timeout_ms: 660000
+            minutes: 360
+          - vendor: skywatcher
+            shard: 1
+            option: SKYWATCHER
+            packages: ""
+            ranges: "skywatcher_catalog.cpp skywatcher_fields.h skywatcher_schema.cpp"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: skywatcher
+            shard: 2
+            option: SKYWATCHER
+            packages: ""
+            ranges: "skywatcher_protocol_wrapper.cpp:1-1027"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: skywatcher
+            shard: 3
+            option: SKYWATCHER
+            packages: ""
+            ranges: "skywatcher_protocol_wrapper.cpp:1028-999999"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: skywatcher
+            shard: 4
+            option: SKYWATCHER
+            packages: ""
+            ranges: "skywatcher_telescope_driver.cpp:1-1183"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: skywatcher
+            shard: 5
+            option: SKYWATCHER
+            packages: ""
+            ranges: "skywatcher_telescope_driver.cpp:1184-2366"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: skywatcher
+            shard: 6
+            option: SKYWATCHER
+            packages: ""
+            ranges: "skywatcher_telescope_driver.cpp:2367-3549"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: skywatcher
+            shard: 7
+            option: SKYWATCHER
+            packages: ""
+            ranges: "skywatcher_telescope_driver.cpp:3550-4732"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: skywatcher
+            shard: 8
+            option: SKYWATCHER
+            packages: ""
+            ranges: "skywatcher_telescope_driver.cpp:4733-5915"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: skywatcher
+            shard: 9
+            option: SKYWATCHER
+            packages: ""
+            ranges: "skywatcher_telescope_driver.cpp:5916-7098"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: skywatcher
+            shard: 10
+            option: SKYWATCHER
+            packages: ""
+            ranges: "skywatcher_telescope_driver.cpp:7099-999999"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: zwo
+            shard: 1
+            option: ZWO
+            packages: ""
+            ranges: "zwo_camera_driver.cpp:1-1020 zwo_schema.cpp"
+            mutant_timeout_ms: 725000
+            minutes: 360
+          - vendor: zwo
+            shard: 2
+            option: ZWO
+            packages: ""
+            ranges: "zwo_camera_driver.cpp:1021-999999 zwo_camera_identity.cpp"
+            mutant_timeout_ms: 725000
+            minutes: 360
+          - vendor: zwo
+            shard: 3
+            option: ZWO
+            packages: ""
+            ranges: "zwo_caa_wrapper.cpp zwo_filterwheel_driver.cpp"
+            mutant_timeout_ms: 725000
+            minutes: 360
+          - vendor: zwo
+            shard: 4
+            option: ZWO
+            packages: ""
+            ranges: "zwo_catalog.cpp zwo_focuser_driver.cpp"
+            mutant_timeout_ms: 725000
+            minutes: 360
+          - vendor: zwo
+            shard: 5
+            option: ZWO
+            packages: ""
+            ranges: "pwm_gpio_misc_backend.cpp zwo_mount_protocol_wrapper.cpp:1-924"
+            mutant_timeout_ms: 725000
+            minutes: 360
+          - vendor: zwo
+            shard: 6
+            option: ZWO
+            packages: ""
+            ranges: "zwo_mount_protocol_wrapper.cpp:925-999999"
+            mutant_timeout_ms: 725000
+            minutes: 360
+          - vendor: zwo
+            shard: 7
+            option: ZWO
+            packages: ""
+            ranges: "zwo_fields.h zwo_rotator_driver.cpp"
+            mutant_timeout_ms: 725000
+            minutes: 360
+          - vendor: zwo
+            shard: 8
+            option: ZWO
+            packages: ""
+            ranges: "pwm_gpio.h zwo_efw_wrapper.cpp zwo_sdk_wrapper.cpp"
+            mutant_timeout_ms: 725000
+            minutes: 360
+          - vendor: zwo
+            shard: 9
+            option: ZWO
+            packages: ""
+            ranges: "zwo_eaf_wrapper.cpp zwo_switch_driver.cpp"
+            mutant_timeout_ms: 725000
+            minutes: 360
+          - vendor: zwo
+            shard: 10
+            option: ZWO
+            packages: ""
+            ranges: "zwo_asiair_plus_switch_driver.cpp zwo_telescope_driver.cpp:1-1119"
+            mutant_timeout_ms: 725000
+            minutes: 360
+          - vendor: zwo
+            shard: 11
+            option: ZWO
+            packages: ""
+            ranges: "pwm_gpio_misc_backend.h zwo_telescope_driver.cpp:1120-2238 zwo_thermal_listing.cpp"
+            mutant_timeout_ms: 725000
+            minutes: 360
+          - vendor: zwo
+            shard: 12
+            option: ZWO
+            packages: ""
+            ranges: "zwo_asiair_switch_driver.cpp zwo_telescope_driver.cpp:2239-3357"
+            mutant_timeout_ms: 725000
+            minutes: 360
+          - vendor: zwo
+            shard: 13
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:3358-999999"
+            mutant_timeout_ms: 725000
             minutes: 360
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.
       MULL_KEY_FPR: 6975C1E8A078A727081F4B7541DB35380DE6BD6F
     steps:
+      - name: Select the row
+        id: select
+        env:
+          SELECTED: ${{ inputs.vendors }}
+          VENDOR: ${{ matrix.vendor }}
+        # A manual run may name vendors; a scheduled run has no input and runs every row.
+        run: |
+          case " ${SELECTED:-${VENDOR}} " in
+            *" ${VENDOR} "*) echo "run=true" >> "${GITHUB_OUTPUT}" ;;
+            *) echo "::notice::${VENDOR} is not in the selected vendors; this row does nothing" ;;
+          esac
+
       - name: Checkout
+        if: steps.select.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install clang 18, Mull and the build dependencies
+        if: steps.select.outputs.run == 'true'
         env:
           PACKAGES: ${{ matrix.packages }}
         run: |
@@ -249,10 +592,11 @@ jobs:
 
       - name: Build the bundled libgphoto2
         # The gphoto driver links the vendored libgphoto2, never the distro's (as nightly-build.yml does).
-        if: matrix.vendor == 'gphoto'
+        if: steps.select.outputs.run == 'true' && matrix.vendor == 'gphoto'
         run: sudo scripts/build_bundled_gphoto.sh --build-dir "${RUNNER_TEMP}/gphoto-src" --jobs "$(nproc)"
 
       - name: Build the test binary with the Mull plugin
+        if: steps.select.outputs.run == 'true'
         env:
           VENDOR: ${{ matrix.vendor }}
           OPTION: ${{ matrix.option }}
@@ -288,6 +632,7 @@ jobs:
           ninja -C AlpacaCore/build-mull "${TEST_TARGET:-alpacacore_tests}"
 
       - name: Run Mull
+        if: steps.select.outputs.run == 'true'
         env:
           REPORT_NAME: ${{ matrix.vendor }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
           TEST_TARGET: ${{ matrix.test_target }}
@@ -306,7 +651,7 @@ jobs:
           test -s "${GITHUB_WORKSPACE}/mull-report/${REPORT_NAME}.json"
 
       - name: Upload the Mull report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.select.outputs.run == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: mull-report-${{ matrix.vendor }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}

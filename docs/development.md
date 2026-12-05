@@ -216,7 +216,8 @@ Bisque and RemoteAlpaca run in shards, because one job cannot hold them (#3166).
 #### The weekly job
 
 `.github/workflows/mutation-weekly.yml` ("Mutation testing (weekly)") runs every Saturday at 03:17 UTC,
-and on demand from the Actions tab (`workflow_dispatch`). It has one or more matrix rows per driver on an arm64 runner. Each row installs clang 18 and Mull 0.39.1 (`mull-18`) from the Mull project's Cloudsmith
+and on demand from the Actions tab (`workflow_dispatch`). It has one or more matrix rows per driver on an arm64 runner. Each row installs clang 18 and
+Mull 0.39.1 (`mull-18`) from the Mull project's Cloudsmith
 repository, builds the row's test executable with only that driver enabled and the Mull plugin in the
 compiler, runs `mull-runner-18` over the whole binary and uploads the report as the `mull-report-<vendor>` artifact (kept
 7 days; a shard's is `mull-report-<vendor>-<shard>`). A final `compare` job fails when any row did not
@@ -225,31 +226,34 @@ with one `--report` per shard of that driver.
 
 #### Sharding a driver
 
-A hosted job may run 360 minutes, and a driver of about 900 mutants on four cores takes longer. Such a
-driver has several matrix rows with the same `vendor`, each with a `shard` number and `ranges`: the
-files, and for a large file the line spans (`<file>:<first>-<last>`), whose mutants that row runs. The
-row writes them to a Mull `mutationRanges` file, so the build mutates only those lines. Every row builds
-the whole driver and runs the whole test executable. A source-file shard can instead set a
-`scope` regex for the compiler. A shard that needs a different executable can set `test_target`.
+A hosted job may run 360 minutes, and a driver of about 900 mutants on four cores takes longer. Use
+several matrix rows with the same `vendor` and distinct `shard` values. A row can use `ranges` to
+select files or line spans (`<file>:<first>-<last>`) through Mull's `mutationRanges` file, or `scope`
+to select source files with a compiler regex. Each row builds the whole driver and runs
+`alpacacore_tests` unless it specifies another `test_target`.
+
 The weekly comparison merges every shard and checks the combined report against the driver's baseline.
 When comparing a single shard locally, pass `--scope` to reject mutations outside the chosen regex and
 show baseline entries that disappeared within its scope. When changing shard boundaries, verify that
 the union of their mutation IDs matches an unsharded build and that no ID appears twice.
 
-- Together the ranges of a driver's rows must cover each source file once. The last range of a file ends
-  past its last line (`2001-999999`), so lines added later stay covered. A line in no row's range is never
-  mutated, and the compare cannot tell.
-- A shard whose ranges match no source file writes no mutants; the row fails, and so does the compare.
+- The rows must cover the intended source files and lines without overlap. End a file's last line
+  range past its current last line (`2001-999999`) so added lines stay covered.
+- A shard that reports no mutants fails the comparison.
 - Split by where the slow mutants are, not by mutant count: a mutant that hangs holds a worker for Mull's
   timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so it
   shares a row only with the small files. Measure a shard's wall time on the first weekly run and move a boundary if
   it nears 360 minutes.
+- OnStep (9 rows), Celestron (13), Sky-Watcher (10) and ZWO (13) have rows but no baseline yet (#3166): each row
+  holds at most 1250 source lines (1100 with a protocol wrapper), about 0.14 minutes per line, so an estimated 175
+  minutes and 262 at 1.5 times slower. `compare` only visits drivers that have a file in
+  `scripts/mutation_baselines/`, so their reports stay as `mull-report-<vendor>-<shard>` artifacts for the
+  triage that makes the baseline. A manual run takes a `vendors` input (space-separated vendor names, empty
+  for every row); a row of another vendor finishes at once, doing nothing.
 - Bisque has four rows and RemoteAlpaca five: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
   on a loaded x86_64 host, which divide by four and five to fit even at 1.5 times slower on the arm64 runner.
 
-Gemini uses seven source scopes for its PDH, flat-panel, focuser, and catalog code.
-
-Each driver has a baseline, `scripts/mutation_baselines/<vendor>.json`. It lists every survivor a person
+Each driver that has a baseline keeps it in `scripts/mutation_baselines/<vendor>.json`. It lists every survivor a person
 has triaged and accepted, each with a `classification` and a one-line `reason`:
 
 - `equivalent`: the mutant behaves like the original, so no test can tell them apart.
