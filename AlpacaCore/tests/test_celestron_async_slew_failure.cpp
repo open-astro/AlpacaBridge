@@ -90,6 +90,7 @@ struct FakeCelestronState {
     std::atomic<bool> tracking_on{true};  // what the 't' query answers: EQ-North when on, Off when not
     std::atomic<int> requests{0};
     std::atomic<int> muted_ra_stops{0};  // rate-0 variable-rate moves on the RA motor (0x10) that arrived while muted
+    std::atomic<char> pier_side{'W'};
     std::atomic<unsigned char> model_id{24};  // CGX-L
     std::atomic<unsigned char> firmware_major{5};
     std::atomic<unsigned char> firmware_minor{35};
@@ -227,7 +228,7 @@ alpacacore::test::FakeMountServer::Responder celestron_responder(const std::shar
                 return st->aligned.load() ? "1#" : "0#";
             }
             case 'p':  // pier side used by the DEC guide command
-                return "W#";
+                return std::string{st->pier_side.load(), '#'};
             case 't':  // tracking mode query
                 return st->tracking_on.load() ? std::string("\x02#") : std::string("\x00#", 2);
             case 'T':
@@ -340,6 +341,12 @@ void run_virtual(alpacacore::test::FakeTaskClock& clock, Fn&& fn, const std::fun
 // Threw only for the driver-specific DriverException (0x500) the #575 contract
 // requires; any other code is ThrewOther, so a changed code fails the tests.
 enum class SlewingRead : std::uint8_t { True, False, Threw, ThrewOther };
+
+void keep_current_park_on_same_pier(FakeCelestronState& st, alpacacore::TelescopeDriver& driver) {
+    const int side = driver.get_destination_side_of_pier(driver.get_right_ascension(), driver.get_declination());
+    REQUIRE((side == 0 || side == 1));
+    st.pier_side = side == 0 ? 'W' : 'E';
+}
 
 SlewingRead read_slewing(alpacacore::TelescopeDriver& driver, std::string* message = nullptr) {
     try {
@@ -1918,6 +1925,7 @@ TEST_CASE("Celestron site - site and time writes are refused during a Park and a
     };
 
     SECTION("a Park") {
+        keep_current_park_on_same_pier(*st, *driver);
         st->hold_slew.store(true);
         REQUIRE_NOTHROW(driver->park());
         REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5000));
@@ -1941,6 +1949,7 @@ void stop_sibling_after_held_goto(alpacacore::test::FakeTaskClock& clock, FakeCe
                                   alpacacore::TelescopeDriver& driver, bool park, int ignored) {
     st.hold_slew.store(true);
     if (park) {
+        keep_current_park_on_same_pier(st, driver);
         REQUIRE_NOTHROW(driver.park());
     } else {
         REQUIRE_NOTHROW(driver.slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
@@ -2073,6 +2082,7 @@ TEST_CASE("Celestron Unpark - after a refused park GOTO, an Unpark during its fa
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    keep_current_park_on_same_pier(*st, *driver);
     CHECK(after_failed_goto_then([](auto& d) { d.park(); }, [](auto& d) { d.unpark(); }, *st, *driver) ==
           SlewingRead::False);
     driver->set_connected(false);
