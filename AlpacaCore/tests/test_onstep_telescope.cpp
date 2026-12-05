@@ -5397,14 +5397,13 @@ TEST_CASE("OnStep Telescope Driver - a synchronous GOTO the poll stops at its bo
                 REQUIRE(rig.mount->count(":MS#") == 1);
                 REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the slew's wait and the poll
                 rig.mount->set_status("pEW180#");                                 // the GOTO runs, tracking on
-                // Exactly the bound: the poll's check (>=) fires, the wait's own timeout (>) does not yet. In steps
-                // the poll ticks through, so no getter reads a frame 30 s old, a lost link (#2495).
-                for (int i = 0; i < 4; ++i) {
-                    rig.clock.advance(std::chrono::seconds(29));
+                // Exactly the bound: the poll's check (>=) fires, the wait's own timeout (>) does not yet. In 1 s
+                // steps, one per poll period: a frame 30 s old is a lost link (#2495), and with 29 s steps one tick
+                // that published nothing under load left the next step's frame past it.
+                for (int i = 0; i < 120; ++i) {
+                    rig.clock.advance(std::chrono::seconds(1));
                     (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));
                 }
-                rig.clock.advance(std::chrono::seconds(4));
-                (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));
                 REQUIRE(alpacacore::vendor::onstep::poll_status_now_for_testing(*rig.driver));  // the bound fires
                 rig.mount->set_status("nNpEW180#");  // the stop landed: no GOTO, tracking off
                 rig.mount->clear_log();
