@@ -556,6 +556,27 @@ TEST_CASE("Gemini PDH Switch Driver - Writes go on the wire and read back as com
     CHECK_FALSE(hub.received(">O1#"));
 }
 
+TEST_CASE("Gemini PDH Switch Driver - commanded dew modes take precedence over stale status",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    // Keep reporting Manual for both channels, even after the driver writes a new mode.
+    hub.set_reply_override(">G#", "*G1111U111111A1T1D1M1D1M1B0C0S12.5H21.3V45.2P8.9D13.1C0.85B11.2#");
+    auto driver = connect_fake_hub(hub);
+    REQUIRE(driver->get_max_switch_value(11) == 100.0);
+    REQUIRE(driver->get_max_switch_value(12) == 100.0);
+
+    driver->set_switch_value(13, 0.0);  // DEW6 Auto
+    driver->set_switch_value(14, 2.0);  // DEW7 Switch
+    CHECK(driver->get_max_switch_value(11) == 1.0);
+    CHECK(driver->get_max_switch_value(12) == 1.0);
+
+    driver->set_switch(11, true);
+    driver->set_switch(12, false);
+    REQUIRE(wait_until([&] { return hub.received(">Z11#") && hub.received(">Z20#"); }, std::chrono::milliseconds(500)));
+    CHECK_FALSE(hub.received(">X100#"));
+    CHECK_FALSE(hub.received(">Y0#"));
+}
+
 TEST_CASE("Gemini PDH Switch Driver - Reconnect reads each dew channel from the hub frame",
           "[gemini][switch][unit][fake]") {
     FakeGeminiPdh hub;

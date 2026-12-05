@@ -1528,5 +1528,65 @@
     ],
     "classification": "misreport",
     "reason": "The exact ARM64 replay removed the loss latch. The test failed because the wrapper still reported a live link."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 70,
+    "mutator": "cxx_sub_to_add",
+    "line": "if (id >= kUsbA && id <= kUsbF) return 6 + (id - kUsbA);",
+    "identity": [
+      1,
+      52,
+      0,
+      53,
+      "+"
+    ],
+    "classification": "equivalent",
+    "reason": "The USB enum begins at zero. Adding kUsbA computes the same wire channel as subtracting it for every USB switch."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 515,
+    "mutator": "cxx_sub_to_add",
+    "line": "return s.usb[static_cast<std::size_t>(id - kUsbA)] ? 1.0 : 0.0;",
+    "identity": [
+      1,
+      58,
+      0,
+      59,
+      "+"
+    ],
+    "classification": "equivalent",
+    "reason": "The USB enum begins at zero. Adding kUsbA computes the same USB array index as subtracting it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 574,
+    "mutator": "cxx_div_to_mul",
+    "line": "std::clamp(info.min + std::round((value - info.min) / info.step) * info.step, info.min, max);",
+    "identity": [
+      1,
+      65,
+      0,
+      66,
+      "*"
+    ],
+    "classification": "equivalent",
+    "reason": "Every writable switch has a unit step. Dividing the nonnegative write value by 1.0 and multiplying it by 1.0 produce the same quantisation input."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 574,
+    "mutator": "cxx_sub_to_add",
+    "line": "std::clamp(info.min + std::round((value - info.min) / info.step) * info.step, info.min, max);",
+    "identity": [
+      1,
+      53,
+      0,
+      54,
+      "+"
+    ],
+    "classification": "equivalent",
+    "reason": "Every writable switch has minimum zero. For every validated finite write value, replacing subtraction of zero with addition of zero leaves the rounded command unchanged."
   }
 ]
