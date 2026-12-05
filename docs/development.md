@@ -249,7 +249,7 @@ the whole driver and runs the whole binary; only the mutants differ.
 - Bisque has four rows and RemoteAlpaca five: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
   on a loaded x86_64 host, which divide by four and five to fit even at 1.5 times slower on the arm64 runner.
 
-Each driver has a baseline, `scripts/mutation_baselines/<vendor>.json`. It lists every survivor a person
+Each driver that has a baseline keeps it in `scripts/mutation_baselines/<vendor>.json`. It lists every survivor a person
 has triaged and accepted, each with a `classification` and a one-line `reason`:
 
 - `equivalent`: the mutant behaves like the original, so no test can tell them apart.
