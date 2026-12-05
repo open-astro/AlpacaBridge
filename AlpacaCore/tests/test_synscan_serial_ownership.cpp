@@ -22,9 +22,15 @@
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <termios.h>
+#include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -32,6 +38,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -260,6 +267,164 @@ TEST_CASE("SynScan wrapper - a reply past the read cap throws and a raw command 
     handset.set_answer([](const std::string&) { return std::string("raw#"); });
     CHECK(wrapper.send_raw_command(bytes({'P', 1, 16, 254, 0, 0, 0, 2}), true, 0) == "raw");
     CHECK(handset.sent() == std::vector<std::string>{bytes({'P', 1, 16, 254, 0, 0, 0, 2})});
+}
+
+TEST_CASE("SynScan wrapper - a version reply reads as three hex pairs and a short or blank one reads 0.0.0",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    WrapperSession session(handset.info());
+    auto version_of = [&](const std::string& reply) {
+        handset.set_answer([reply](const std::string&) { return reply + "#"; });
+        return wrapper.get_handset_firmware_version();
+    };
+    CHECK(version_of("030900") == "3.9.0");
+    CHECK(version_of("042A") == "0.0.0");    // under six bytes: no version
+    CHECK(version_of("      ") == "0.0.0");  // six bytes that hold no hex digit at all
+}
+
+TEST_CASE("SynScan wrapper - a connect clears an interrupt left raised by the last session",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    REQUIRE(wrapper.connect(handset.info()));
+    wrapper.set_interrupt(true);
+    wrapper.disconnect();
+    WrapperSession session(handset.info());
+    handset.set_answer([](const std::string&) { return std::string("042A00#"); });
+    CHECK(wrapper.send_command("V", true, 300) == "042A00");
+}
+
+TEST_CASE("SynScan wrapper - a network disconnect closes the socket so the peer sees the end of the stream",
+          "[synscan][wrapper][unit]") {
+    const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(listener >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    REQUIRE(::listen(listener, 1) == 0);
+    socklen_t len = sizeof(addr);
+    REQUIRE(::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
+    ConnectionInfo info;
+    info.type = ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = ntohs(addr.sin_port);
+
+    WrapperSession session(info);
+    const int peer = ::accept(listener, nullptr, nullptr);
+    REQUIRE(peer >= 0);
+    SynScanProtocolWrapper::instance().disconnect();
+    struct pollfd pfd {};
+    pfd.fd = peer;
+    pfd.events = POLLIN;
+    CHECK(::poll(&pfd, 1, 1000) == 1);
+    char byte = 0;
+    CHECK(::recv(peer, &byte, 1, MSG_DONTWAIT) == 0);  // end of stream, not "would block"
+    ::close(peer);
+    ::close(listener);
+}
+
+TEST_CASE("SynScan wrapper - a blind command whose reply drain is interrupted does not throw",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    WrapperSession session(handset.info());
+    wrapper.set_interrupt(true);
+    CHECK_NOTHROW(wrapper.send_command_blind(bytes({'P', 2, 16, 36, 4, 0, 0, 0})));
+    wrapper.set_interrupt(false);
+}
+
+TEST_CASE("SynScan wrapper - a variable rate of exactly 1e-6 goes out as the slowest rate and zero sends both stops",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    WrapperSession session(handset.info());
+    wrapper.move_axis_variable_rate(0, 1e-6);
+    CHECK(handset.sent() == std::vector<std::string>{bytes({'P', 3, 16, 6, 0, 1, 0, 0})});
+
+    handset.set_answer([](const std::string&) { return std::string("#"); });
+    wrapper.move_axis_variable_rate(0, 0.0);
+    CHECK(handset.sent() ==
+          std::vector<std::string>{bytes({'P', 3, 16, 6, 0, 0, 0, 0}), bytes({'P', 3, 16, 7, 0, 0, 0, 0}),
+                                   bytes({'P', 2, 16, 36, 0, 0, 0, 0}), bytes({'P', 2, 16, 37, 0, 0, 0, 0})});
+}
+
+TEST_CASE("SynScan wrapper - a malformed position reply is retried once and then refused", "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    WrapperSession session(handset.info());
+    const std::vector<std::pair<std::string, std::string>> cases = {{"e", "34AB0500,12CE0500#"},
+                                                                    {"z", "8A4FDA00,0D527400#"}};
+    for (const auto& [command, valid] : cases) {
+        INFO(command);
+        const auto read = [&] { return command == "e" ? wrapper.get_ra_dec_raw(true) : wrapper.get_alt_az_raw(true); };
+        auto calls = std::make_shared<std::atomic<int>>(0);
+        handset.set_answer([calls, valid = valid](const std::string&) {
+            return calls->fetch_add(1) == 0 ? std::string("garbage#") : valid;
+        });
+        const auto pair = read();  // the second reply is good
+        CHECK(pair.first != 0);
+        CHECK(handset.sent() == std::vector<std::string>{command, command});
+
+        handset.set_answer([](const std::string&) { return std::string("garbage#"); });
+        try {
+            (void)read();
+            FAIL("a position reply that never parsed was accepted");
+        } catch (const alpacacore::AlpacaException& e) {
+            CHECK(std::string(e.what()).find("Invalid SynScan") == 0);
+        }
+        CHECK(handset.sent() == std::vector<std::string>{command, command});  // two tries, not three
+    }
+}
+
+TEST_CASE("SynScan wrapper - a northern site and the largest positive zone byte read back as sent",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    WrapperSession session(handset.info());
+    handset.set_answer([](const std::string& chunk) {
+        if (chunk == "w") return bytes({51, 28, 40, 0, 0, 0, 5, 1}) + "#";  // 51 deg 28' 40" N, 0 deg 0' 5" W
+        if (chunk == "h") return bytes({1, 2, 3, 4, 5, 26, 127, 0}) + "#";
+        return std::string("#");
+    });
+    CHECK(wrapper.get_location().latitude_degrees == Catch::Approx(51.0 + 28.0 / 60.0 + 40.0 / 3600.0));
+    CHECK(wrapper.get_time().timezone_offset_minutes == 127 * 60);
+}
+
+TEST_CASE("SynScan wrapper - a serial connect drops bytes queued on the port before it opened",
+          "[synscan][wrapper][serial][unit]") {
+    alpacacore::test::PtyResponder device(
+        [](const std::string& chunk) { return chunk == "V" ? std::string("042A00#") : std::string(); },
+        "SynScan handset");
+    device.push("stale#");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // let the line discipline queue it
+    WrapperSession session(serial_info(device.slave_path()));
+    CHECK(SynScanProtocolWrapper::instance().get_handset_firmware_version() == "4.42.0");
+}
+
+TEST_CASE("SynScan wrapper - an echo test stops reading past stale tokens once the response timeout is spent",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;  // response timeout 300 ms
+    WrapperSession session(handset.info());
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    // The first echo is wrong; the retry's is right and prompt.
+    handset.set_answer([calls](const std::string&) { return std::string(calls->fetch_add(1) == 0 ? "X#" : "B#"); });
+    // An empty token lands after the 300 ms the echo has, with the real echo right behind it. Both are late: the test
+    // must give up and retry (a second K) rather than read on and accept the late echo.
+    std::thread late([&] {
+        while (handset.sent().empty()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(380));
+        handset.server.push("#B#");
+    });
+    const bool ok = wrapper.echo_test();
+    late.join();
+    CHECK(ok);
+    // The retry took the queued echo, so it can return before the server logs its K.
+    for (int i = 0; i < 100 && handset.sent().size() < 2; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(handset.sent() == std::vector<std::string>{"KB", "KB"});
 }
 
 TEST_CASE("SynScan wrapper - each listed baud rate sets the line, any other falls back to 9600",
