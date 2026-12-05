@@ -3359,8 +3359,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - routes a pointing-state change t
     driver->sync_to_coordinates(ra, -29.0);
     CHECK(driver->get_tracking());
     const auto encoder_revolution = alpacacore::vendor::celestron::kCgxEncoderStepsPerRevolution;
-    const auto expected_rehome_label = [encoder_revolution](std::uint32_t home, std::uint32_t before,
-                                                            std::uint32_t after) {
+    const auto expected_rehome_label = [](std::uint32_t home, std::uint32_t before, std::uint32_t after) {
         const auto shift = alpacacore::vendor::celestron::signed_cgx_encoder_delta(after, before);
         return static_cast<std::uint32_t>((static_cast<std::int64_t>(home) + shift + encoder_revolution) %
                                           encoder_revolution);
