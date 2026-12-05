@@ -1110,6 +1110,21 @@ TEST_CASE("QHY Filter Wheel Driver - a close that fails after a loss still drops
     driver->set_connected(false);
 }
 
+TEST_CASE("QHY Filter Wheel Driver - destruction joins a completed Connect and releases the camera reference",
+          "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    {
+        auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+        driver->connect();
+        REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+        REQUIRE(driver->get_connected());
+        REQUIRE(fake.ref_count("fake-qhy-0") == 1);
+    }
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+    CHECK(fake.physical_closes == 1);
+}
+
 TEST_CASE("QHY Filter Wheel Driver - destroying a connected wheel whose close throws does not throw",
           "[qhy][filterwheel][unit]") {
     auto fake = make_fake();

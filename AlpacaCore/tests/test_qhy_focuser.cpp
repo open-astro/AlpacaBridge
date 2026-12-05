@@ -811,6 +811,20 @@ TEST_CASE("QHY Q-Focuser Driver - a setting the unit leaves unanswered refuses t
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
 }
 
+TEST_CASE("QHY Q-Focuser Driver - destruction joins a completed Connect and releases the serial port",
+          "[qhy][focuser][unit]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    const auto port = fake.slave_path();
+    {
+        auto driver = alpacacore::vendor::qhy::create_qhy_focuser(0, port);
+        driver->connect();
+        REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+        REQUIRE(driver->get_connected());
+        REQUIRE(alpacacore::util::is_serial_port_in_use(port));
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
 TEST_CASE("QHY Q-Focuser Driver - destroying a connected driver whose disconnect throws does not throw",
           "[qhy][focuser][unit]") {
     // The teardown runs no wire exchange that can throw; the log line it ends with can, through the sink.

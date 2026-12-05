@@ -407,6 +407,7 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - A failed move makes Position raise unt
     settings.move_timeout_ms = 300;
     auto driver = alpacacore::vendor::qhy::create_qhy_cfw3_filterwheel(0, fake.slave_path(), settings);
     driver->set_connected(true);
+    REQUIRE(driver->get_position() == 0);
 
     fake.set_muted(true);
     driver->set_position(3);
@@ -434,10 +435,14 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - A failed move makes Position raise unt
     require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::DriverException);
     CHECK(fake.count("NOW") == now_before);
 
-    // The next Position PUT clears it.
+    // The wheel reached slot 3 but sent no reply. Returning to the last confirmed slot must send
+    // a real move because the driver no longer knows where the wheel is.
+    REQUIRE(fake.position() == 3);
     fake.set_muted(false);
-    driver->set_position(3);
-    CHECK(settle_position(*driver) == 3);
+    driver->set_position(0);
+    CHECK(settle_position(*driver) == 0);
+    CHECK(fake.count("0") == 1);
+    CHECK(fake.position() == 0);
 }
 
 TEST_CASE("QHY CFW3 Filter Wheel Driver - A reconnect clears a failed move", "[qhy][filterwheel][cfw3][unit]") {
@@ -962,6 +967,20 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - a refused move thread keeps Position a
     CHECK(message.find("could not start a background thread") != std::string::npos);
     CHECK(driver->get_position() == 0);  // not -1: no body runs
     CHECK(fake.count("3") == 0);
+}
+
+TEST_CASE("QHY CFW3 Filter Wheel Driver - destruction joins a completed Connect and releases the serial port",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    const auto port = fake.slave_path();
+    {
+        auto driver = make_driver(fake);
+        driver->connect();
+        REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+        REQUIRE(driver->get_connected());
+        REQUIRE(alpacacore::util::is_serial_port_in_use(port));
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
 }
 
 TEST_CASE("QHY CFW3 Filter Wheel Driver - destroying a connected driver whose disconnect throws does not throw",
