@@ -3656,13 +3656,62 @@ TEST_CASE("Celestron NexStar - a GoTo that needs the forced meridian flip is ref
     driver->set_connected(false);
 }
 
-TEST_CASE("Celestron NexStar - only the CGX-L starts with the measured RA slew lead",
+TEST_CASE("Celestron NexStar CGX and CGX-L use the handset GoTo and verify its landing pier side",
+          "[celestron][telescope][goto-safety][nexstar-handset-flip]") {
+    const bool asynchronous = GENERATE(false, true);
+    const char reported_pier = GENERATE('E', 'W', '?');
+    const unsigned char model_id = GENERATE(23, 24);
+    alpacacore::test::FakeTaskClock clock;
+    auto handset = make_handset(clock);
+    handset->model_id.store(model_id);
+    const auto respond = handset->responder();
+    alpacacore::test::FakeMountServer server([&](const std::string& command) {
+        if (command == "w") return std::string("\x28\0\0\0\0\0\0\0#", 9);
+        if (command == "p" && handset->goto_count.load() > 0) return std::string{reported_pier, '#'};
+        return respond(command);
+    });
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::celestron::create_celestron_telescope_with_site(
+        0, endpoint(server.port()), 40.0, 0.0, std::nullopt, false,
+        alpacacore::vendor::celestron::CelestronAlignmentSetting::Auto, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    const double ra = std::fmod(no_flip_ra_hours() + 4.0, 24.0);  // HA -3 h
+    REQUIRE(driver->get_destination_side_of_pier(ra, 85.0) == 1);
+    alpacacore::test::require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, -85.0); },
+                                           alpacacore::AlpacaError::InvalidValue);
+    CHECK(handset->goto_requests.load() == 0);
+
+    std::string failure;
+    if (asynchronous) {
+        REQUIRE_NOTHROW(driver->slew_to_coordinates_async(ra, 85.0));
+        REQUIRE(wait_until([&] { return handset->goto_count.load() == 1; }, 3s));
+        REQUIRE(advance_until(clock, [&] { return read_slewing(*driver, &failure) != SlewingRead::True; }));
+    } else {
+        run_virtual(
+            clock, [&] { alpacacore::test::error_code_of([&] { driver->slew_to_coordinates(ra, 85.0); }, &failure); },
+            [&] { return handset->goto_count.load() == 1; });
+    }
+    CHECK(handset->goto_requests.load() == 1);
+    CHECK(mc_goto_fast_count(*handset) == 0);
+    if (reported_pier != '?') {
+        CHECK(failure.empty());
+        CHECK(driver->get_side_of_pier() == (reported_pier == 'E' ? 1 : 0));
+        CHECK_FALSE(driver->get_slewing());
+    } else {
+        CHECK(failure.find("without a verified landing pier side") != std::string::npos);
+        CHECK(read_slewing(*driver) == SlewingRead::Threw);
+    }
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar starts CGX and CGX-L with their measured RA slew leads",
           "[celestron][telescope][async][ra-offset]") {
     alpacacore::test::FakeTaskClock clock;
     auto handset = make_handset(clock);
-    constexpr unsigned char kCgxLModel = 24;
-    const bool cgx_l = GENERATE(false, true);
-    handset->model_id.store(cgx_l ? kCgxLModel : FakeCelestronHandset::kCpcModel);
+    const auto [model, expected_lead] =
+        GENERATE(std::make_pair(23, 25.0), std::make_pair(24, 27.0),
+                 std::make_pair(static_cast<int>(FakeCelestronHandset::kCpcModel), 0.0));
+    handset->model_id.store(static_cast<unsigned char>(model));
     handset->pier_side.store('0');
 
     alpacacore::test::FakeMountServer server(handset->responder());
@@ -3677,7 +3726,7 @@ TEST_CASE("Celestron NexStar - only the CGX-L starts with the measured RA slew l
     double wire_dec_deg = 0.0;
     REQUIRE(alpacacore::test::hc_wire::parse_aim(handset->goto_text(), wire_ra_deg, wire_dec_deg));
     const double lead_arcseconds = (wire_ra_deg - ra_hours * 15.0) * 3600.0;
-    CHECK(lead_arcseconds == Catch::Approx(cgx_l ? 27.0 : 0.0).margin(0.1));
+    CHECK(lead_arcseconds == Catch::Approx(expected_lead).margin(0.1));
     driver->set_connected(false);
 }
 
