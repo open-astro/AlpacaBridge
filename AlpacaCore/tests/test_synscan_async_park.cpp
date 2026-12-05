@@ -1365,7 +1365,9 @@ TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples 
 
 TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or during verification",
           "[park][synscan][send-fault]") {
-    const bool during_verification = GENERATE(false, true);
+    enum class Takeover { BeforeStop, DuringStop, DuringVerification };
+    const auto takeover = GENERATE(Takeover::BeforeStop, Takeover::DuringStop, Takeover::DuringVerification);
+    const bool during_verification = takeover == Takeover::DuringVerification;
     alpacacore::test::FakeTaskClock clock;
     auto handset = make_handset(clock);
     alpacacore::test::FakeMountServer server(handset->responder());
@@ -1375,13 +1377,26 @@ TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or 
     std::atomic<bool> failed_tracking_stop{false};
     std::atomic<bool> abort_claimed{false};
     std::atomic<int> park_cancels{0};
+    std::atomic<bool> stale_park_error{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message.starts_with("stop after park failure failed:")) {
+                                                     stale_park_error.store(true);
+                                                 }
+                                             });
     SynScanSendFault fault(EHOSTUNREACH, [&](const std::string& command) {
         if (!park_body.on_body_thread()) return false;
         if (command == std::string("T\0", 2)) {
             failed_tracking_stop = true;
             return true;
         }
-        if (command == "M") ++park_cancels;
+        if (command == "M") {
+            ++park_cancels;
+            if (takeover == Takeover::DuringStop) {
+                stop_stage.block();
+                return true;  // this stop reports a send error after AbortSlew takes ownership
+            }
+        }
         if (during_verification && park_cancels.load() && command == "L") stop_stage.block();
         return false;
     });
@@ -1393,7 +1408,7 @@ TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or 
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
         if (!failed_tracking_stop) return;
         if (park_body.on_body_thread()) {
-            if (!during_verification) stop_stage.block();
+            if (takeover == Takeover::BeforeStop) stop_stage.block();
         } else {
             abort_claimed = true;
             stop_stage.release();
@@ -1412,7 +1427,9 @@ TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or 
     alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
     CHECK(abort_claimed.load());
-    CHECK(park_cancels.load() == (during_verification ? 1 : 0));
+    REQUIRE(park_body.finish(clock));
+    CHECK(park_cancels.load() == (takeover == Takeover::BeforeStop ? 0 : 1));
+    CHECK_FALSE(stale_park_error.load());
     CHECK_FALSE(driver->get_at_park());
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);

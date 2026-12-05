@@ -410,7 +410,7 @@ format lives in `util/motion_safety.h`. A new field bumps `version`.
 | ZWO AM | override | `ha_model` | false | HA model with a site; GoTo enforces the firmware horizon and height limits. On a bare AM5, both a same-side GoTo and a westward MoveAxis crossed the configured −5° meridian limit ([#2943 rig evidence](https://github.com/open-astro/AlpacaBridge/issues/2943#issuecomment-7299505241)). |
 | OnStep | override | `ha_model` | true | OnStepX GEM reports its own `:GU#` side letter, else the HA model; the firmware's horizon and meridian limits. |
 | Sky-Watcher direct | override | `mechanical` | true only with both #436 limits set | SideOfPier from the Dec axis position the board reports (`k` is +1 on a board with no measured Dec sense). The board has no limits; the driver's are off by default, and one alone is false. |
-| Celestron NexStar | override | `ha_model` | false | The hand controller's `p` pointing state; its limits are neither read nor verified, and the forced flip bypasses them (#2767). |
+| Celestron NexStar | override | `ha_model` | false | SideOfPier uses the handset's `p` reply. The driver checks altitude for CGX/CGX-L cross-pier handset GoTos only (#3231). The handset applies its own limits. Forced motor flips are refused (#2767). |
 | Celestron CGX (USB and Wi-Fi) | true | `mechanical` | false | SideOfPier from the Dec encoder counts; no altitude or meridian limit, only the travel guard. |
 | SynScan | override | `ha_model` | false | The handset's pointing state; its limits are neither read nor verified. |
 | Bisque / TheSkyX | true | `ha_model` | false | TheSkyX's `DoCommand(11)`; TheSkyX's slew limits are not read. |

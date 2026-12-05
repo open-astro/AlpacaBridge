@@ -550,6 +550,9 @@ public:
     bool get_is_pulse_guiding() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected();
+        if (!has_autoguider_port_) {
+            throw AlpacaException("Pulse guiding not supported", AlpacaError::PropertyNotImplemented);
+        }
         throw_if_link_faulted();
         const auto now = clock_.now();
         return pulse_hold_[0].active(now) || pulse_hold_[1].active(now);
@@ -1401,7 +1404,7 @@ public:
             // still throws from Park (as the blocking implementation did)
             // rather than silently never reaching AtPark.
             check_slew_safety(lock, "Park");
-            check_forced_flip(lock, park_ra, park_dec, "Park");
+            check_goto_pier_side(lock, park_ra, park_dec, "Park", /*allow_handset_flip=*/false);
             // Every check that can refuse Park has run: claim the slot, then snapshot what the block below
             // overwrites (for a refused start) and publish.
             superseded = live_slew_claim_locked();
@@ -2187,7 +2190,7 @@ public:
         // The flip decision's pier read can throw: it runs before the claim, as the async slew's does, so a failed read
         // leaves a running PulseGuide (and the rest of the mount) as it was. initiator_mutex_ keeps every claimer out
         // while mutex_ is free for the read and through the dispatch.
-        check_forced_flip(lock, ra, dec, "SlewToCoordinates");
+        const bool verify_pier = check_goto_pier_side(lock, ra, dec, "SlewToCoordinates", /*allow_handset_flip=*/true);
         check_not_parked_locked("SlewToCoordinates");
         claim_slew_locked();  // supersedes a slew, park or pulse body in flight; none is joined
         const util::MotionClaim mine = slew_claim_;
@@ -2213,7 +2216,7 @@ public:
         // The initiator lock stays held through the dispatch, so no other initiator runs while mutex_ is free.
         do_slew_to_coordinates(lock, ra, dec, nullptr, still_mine);
         ilock.unlock();
-        if (!wait_for_slew_complete(lock, mine, ra, dec)) {
+        if (!wait_for_slew_complete(lock, mine, ra, dec, verify_pier)) {
             // Another client's AbortSlew / Park / MoveAxis / FindHome / slew took the
             // mount: skip the completion tail so it cannot write T2 over their motion.
             throw AlpacaException("Slew superseded by a concurrent motion command", AlpacaError::InvalidOperation);
@@ -2242,6 +2245,7 @@ public:
         bool prev_at_home = false;
         bool prev_manual[2] = {false, false};
         util::MotionClaim superseded;
+        bool verify_pier = false;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             check_connected();
@@ -2257,16 +2261,16 @@ public:
             precise = use_precise_commands_;
 
             // The last read that can refuse the slew: nothing is claimed yet, so a throw leaves the mount as it was.
-            if (compute_flip(lock, ra, dec, ra_biased)) refuse_forced_flip("SlewToCoordinatesAsync");
+            verify_pier = check_goto_pier_side(lock, ra, dec, "SlewToCoordinatesAsync", /*allow_handset_flip=*/true);
 
             {
                 char buf[256];
                 std::snprintf(buf, sizeof(buf),
                               "slew_to_coordinates_async request ra_h=%.6f dec_deg=%.6f "
                               "ra_biased=%.6f offset=%.1f\" "
-                              "ra_raw=0x%06X dec_raw=0x%06X bits=%d path=%s flip=0",
+                              "ra_raw=0x%06X dec_raw=0x%06X bits=%d path=%s verify_pier=%d",
                               ra, dec, ra_biased, ra_slew_offset_hours_ * 54000.0, ra_raw, dec_raw, bits,
-                              use_passthrough ? "MC_PASSTHROUGH" : "HC");
+                              use_passthrough ? "MC_PASSTHROUGH" : "HC", verify_pier);
                 ALPACA_LOG_WARN("Celestron", std::string(buf));
             }
 
@@ -2296,8 +2300,8 @@ public:
         double slew_target_ra = ra;
         double slew_target_dec = dec;
         start_slew_body(
-            [this, ra_raw, dec_raw, precise, use_passthrough, slew_target_ra,
-             slew_target_dec](util::OperationContext& ctx) {
+            [this, ra_raw, dec_raw, precise, use_passthrough, slew_target_ra, slew_target_dec,
+             verify_pier](util::OperationContext& ctx) {
                 {
                     // The goto goes out through the send gate with mutex_ free. An initiator that supersedes this body
                     // does not join it: a goto already committed to the wire lands before the newer initiator's own
@@ -2429,7 +2433,11 @@ public:
                     }
                     const Measurement landed = measure_full(lock);
                     run_slew_body_hook(lock, ctx, SlewBodyStep::Measured);
-                    if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
+                    if (!owns()) {
+                        return;
+                    }
+                    if (verify_pier && !has_landing_pier(landed)) {
+                        fail_slew(lock, kPierLandingNotVerified, ctx);
                         return;
                     }
                     // Slewing, the flags and the position the mount stopped at flip in one locked step.
@@ -3121,8 +3129,17 @@ private:
             mount_model_id_ = model_id;
             if (ra_offset_model_id_ != model_id) {
                 ra_offset_model_id_ = model_id;
-                // The initial 27 arcsecond lead was measured on the CGX-L.
-                ra_slew_offset_hours_ = model_id == 24 ? 0.0005 : 0.0;
+                // The initial leads were measured on the NexStar hand-controller path.
+                switch (model_id) {
+                    case 23:  // CGX
+                        ra_slew_offset_hours_ = 25.0 / 54000.0;
+                        break;
+                    case 24:  // CGX-L
+                        ra_slew_offset_hours_ = 27.0 / 54000.0;
+                        break;
+                    default:
+                        ra_slew_offset_hours_ = 0.0;
+                }
                 ra_offset_samples_ = 0;
             }
             mount_model_name_ = model_name;
@@ -3464,7 +3481,15 @@ private:
             try {
                 const int bits = plan.precise ? 24 : 16;
                 const auto raw = protocol.get_alt_az_raw(plan.precise);
-                sample.altaz = {util::wrap_degrees(decode_angle(raw.first, bits)), decode_angle(raw.second, bits)};
+                double azimuth = decode_angle(raw.first, bits);
+                double altitude = decode_angle(raw.second, bits);
+                // The handset encodes a full turn. Reflect over the zenith or nadir and rotate azimuth
+                // half a turn to preserve the direction within the ASCOM altitude range (#3228).
+                if (std::abs(altitude) > 90.0) {
+                    altitude = std::copysign(180.0 - std::abs(altitude), altitude);
+                    azimuth += 180.0;
+                }
+                sample.altaz = {util::wrap_degrees(azimuth), altitude};
             } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): keeps the last value
                 slow_ok = false;
             }
@@ -3626,6 +3651,13 @@ private:
         std::optional<Sample> sample;
     };
 
+    static constexpr const char* kPierLandingNotVerified =
+        "NexStar handset GoTo ended without a verified landing pier side";
+
+    static bool has_landing_pier(const Measurement& landed) {
+        return landed.sample && (landed.sample->pier == 0 || landed.sample->pier == 1);
+    }
+
     // No driver state touched: `plan` is read under mutex_ by the caller.
     Measurement take_measurement(SamplePlan plan) const {
         plan.read_slewing = false;
@@ -3667,18 +3699,18 @@ private:
     }
 
     // The first frame, read at the end of a connect with mutex_ free and published as the module's first probe, so the
-    // getters have an answer the moment Connect returns. Best effort: a mount that does not answer the slewing query
-    // still gives its position, and one that answers nothing leaves a frame with nothing known; the poll fills it in.
+    // getters have an answer the moment Connect returns. Retry the full sample once so a transient missed Slewing
+    // reply does not leave it unknown after Connect (#3230). If the retry fails, still try to seed position.
     // The seed's failures feed no fault latch: the status poll that follows judges the link.
     PolledFrame seed_frame(SamplePlan plan) const {
         PolledFrame frame;
-        for (int attempt = 0; attempt < 2; ++attempt) {
+        for (const bool read_slewing : {true, true, false}) {
+            plan.read_slewing = read_slewing;
             try {
                 frame = decode_sample(sample_raw(plan), frame);
                 break;
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): retried without the slewing query
+            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): retries the seed within a fixed budget
             }
-            plan.read_slewing = false;
         }
         return frame;
     }
@@ -4405,49 +4437,31 @@ private:
                               AlpacaError::InvalidOperation);
     }
 
-    // Determines whether the mount needs a forced meridian flip to reach
-    // the target. The encoder coordinates belong in the refusal diagnostic only.
-    bool compute_flip(std::unique_lock<std::mutex>& lock, double ra, double dec, double ra_biased) const {
+    // Returns true when the handset may choose a different pier side and the landing must confirm its actual side.
+    bool check_goto_pier_side(std::unique_lock<std::mutex>& lock, double ra, double dec, const char* member,
+                              bool allow_handset_flip) {
         if (!hc_available_) return false;
-        if (!ensure_site_info_cached(lock)) return false;
-        char hw_side = without_lock(lock, [] { return CelestronProtocolWrapper::instance().get_pier_side(); });
-        int curr = (hw_side == 'W') ? 0 : (hw_side == 'E') ? 1 : -1;
-        if (curr < 0) return false;
+        const bool have_site = ensure_site_info_cached(lock);
+        check_connected();
+        if (!have_site) return false;
+        const char hw_side = without_lock(lock, [] { return CelestronProtocolWrapper::instance().get_pier_side(); });
+        check_connected();
+        const int current = hw_side == 'W' ? 0 : (hw_side == 'E' ? 1 : -1);
+        if (current < 0) return false;
 
-        double lst = util::local_sidereal_hours(std::chrono::system_clock::now(), site_longitude_cached_);
-        double ha = util::shortest_ra_delta_hours(lst, ra);
-        int dest = util::pier_side_for_hour_angle(ha);  // 0=pierEast, 1=pierWest
-        if (dest == curr) return false;
-
-        uint32_t ra_raw_out = 0, dec_raw_out = 0;
-        if (dest == 0) {
-            // Flip to pierEast: RA encoder = RA+12h, DEC encoder = 180°-DEC
-            double ra_flip = std::fmod(ra_biased + 12.0, 24.0);
-            ra_raw_out = encode_ra_raw(ra_flip, 24);
-            dec_raw_out = encode_angle(180.0 - dec, 24);
-        } else {
-            // Flip to pierWest: normal encoder coords
-            ra_raw_out = encode_ra_raw(ra_biased, 24);
-            dec_raw_out = encode_angle(dec, 24);
-        }
-        {
-            char buf[256];
-            std::snprintf(buf, sizeof(buf),
-                          "forced meridian flip: curr=%c dest=%d ha=%.2fh "
-                          "ra_raw=0x%06X dec_raw=0x%06X",
-                          hw_side, dest, ha, ra_raw_out, dec_raw_out);
-            // INFO: a GoTo that needs the flip is a client-triggered refusal (#2767, decision 0007 rule 9).
-            ALPACA_LOG_INFO("Celestron", std::string(buf));
+        const double lst = util::local_sidereal_hours(std::chrono::system_clock::now(), site_longitude_cached_);
+        const int destination = util::pier_side_for_hour_angle(util::shortest_ra_delta_hours(lst, ra));
+        if (destination == current) return false;
+        // The CGX handset handled both directions on the northern rig (#3231). CGX and CGX-L use the handset's
+        // normal GoTo and limits. Park and other models retain the guard against a forced motor flip.
+        const bool cgx_family = mount_model_id_ == 23 || mount_model_id_ == 24;
+        if (!allow_handset_flip || !cgx_family || site_latitude_cached_ <= 0.0) refuse_forced_flip(member);
+        const double altitude = util::alt_az_from_ra_dec(ra, dec, lst, site_latitude_cached_).first;
+        if (altitude < 0.0) {
+            throw AlpacaException("NexStar handset GoTo refused: cross-pier target is below the horizon",
+                                  AlpacaError::InvalidValue);
         }
         return true;
-    }
-
-    void check_forced_flip(std::unique_lock<std::mutex>& lock, double ra, double dec, const char* member) {
-        double ra_biased = std::fmod(ra + ra_slew_offset_hours_, 24.0);
-        if (ra_biased < 0.0) ra_biased += 24.0;
-        const bool flip = compute_flip(lock, ra, dec, ra_biased);
-        check_connected();
-        if (flip) refuse_forced_flip(member);
     }
 
     // The blocking slew's and the park's dispatch. The blocking slew's caller holds the initiator lock. The park
@@ -4527,7 +4541,7 @@ private:
         if (body_ctx != nullptr) {
             // A hand-pad motion can change pier side after Park returned and before its worker sends the GOTO.
             try {
-                check_forced_flip(lock, ra, dec, "Park");
+                check_goto_pier_side(lock, ra, dec, "Park", /*allow_handset_flip=*/false);
             } catch (...) {
                 roll_back_locked();
                 throw;
@@ -4618,7 +4632,7 @@ private:
     // Returns false when a concurrent motion command took or cancelled the slew's claim `mine` while the lock was
     // released (the slew was superseded).
     bool wait_for_slew_complete(std::unique_lock<std::mutex>& lock, const util::MotionClaim& mine, double target_ra,
-                                double target_dec) {
+                                double target_dec, bool verify_pier) {
         const auto timeout = std::chrono::seconds(120);
         auto start = clock_.now();
         const auto start_grace = std::chrono::seconds(2);
@@ -4681,6 +4695,10 @@ private:
         });
         if (lost_locked(mine)) {
             return false;
+        }
+        if (verify_pier && !has_landing_pier(landed)) {
+            fail_blocking_slew_locked(lock, kPierLandingNotVerified, mine, /*verify_stop=*/false);
+            throw AlpacaException(kPierLandingNotVerified, AlpacaError::DriverException);
         }
         publish_measurement_locked(landed);
         set_slewing_locked(false);
