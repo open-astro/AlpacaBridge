@@ -2186,30 +2186,6 @@ public:
                 check_connected();
                 stop_error = "the stops were not sent";
             }
-            if (stop_error.empty() && was_moving) {
-                // A resend that fails is logged; the reads after it decide (util::run_verified_stop's rule).
-                const auto resend = [&] {
-                    if (!send_stops() || !stop_error.empty()) {
-                        check_connected();
-                        ALPACA_LOG_WARN("SynScan", "AbortSlew resend failed: " + stop_error);
-                        stop_error.clear();
-                    }
-                };
-                try {
-                    if (!verify_stop_locked(lock, owns, resend, nullptr)) {
-                        check_connected();
-                        stop_error = closing_.load() ? "a disconnect ended the check that the mount stopped"
-                                                     : "the stops were not verified";
-                    }
-                } catch (const AlpacaException& ex) {
-                    if (ex.error_code() == AlpacaError::DriverException) {
-                        // The mount may still be moving: Slewing raises it, the slew state stays as it was.
-                        parking_ = false;
-                        last_slew_error_ = ex.what();
-                    }
-                    throw;
-                }
-            }
             // An aborted park never reaches AtPark, even when a stop failed: the claim above superseded the park
             // body, whose abandon hook (park()) then leaves parking_ alone, so nothing else would end it.
             parking_ = false;
@@ -2218,33 +2194,107 @@ public:
                 // The mount may still be moving: leave Slewing and the rest of the slew state as they were.
                 throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
             }
-            bump_motion_generation();
-            set_slewing_locked(false);
-            clear_pulse_guiding_locked();
-            // open-astro#575: AbortSlew is a valid clearing command for a stored
-            // slew failure -- the client acted on the error, so the next Slewing
-            // read must answer normally again.
-            last_slew_error_.clear();
-            slew_force_until_ = util::TaskClock::clock::time_point::min();
-            position_override_until_ = util::TaskClock::clock::time_point::min();
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
-            ra_stop_unconfirmed_ = false;
-            if (restore_mode > 0) {
-                // Stopping an RA guide pulse also stops sidereal tracking.
-                // AbortSlew owns this stop, so restore the currently
-                // requested mode only after both axes have stopped. The motion
-                // state is already clear, so a throwing write cannot leave
-                // Slewing true over stopped axes (#830).
-                if (restore_error) {
-                    ra_stop_unconfirmed_ = true;  // the RA motor may be stopped under the cached mode (#1722)
-                    std::rethrow_exception(restore_error);
-                }
-                // Written through, so a poll sampled during the RA stop (tracking off) cannot publish over it.
+            const bool restore_failed = restore_mode > 0 && restore_error != nullptr;
+            // The tracking restore went out with the stops, so the cache follows it now, whether or not the stop
+            // is still being verified. Only an answered restore is written through, so a poll sampled during the RA
+            // stop (tracking off) cannot publish over it; after a failed one the RA motor may be stopped under the
+            // cached mode (#1722).
+            ra_stop_unconfirmed_ = restore_failed;
+            if (restore_mode > 0 && !restore_failed) {
                 set_tracking_mode_cached_locked(restore_mode);
                 invalidate_readback_top_locked();
             }
+            if (was_moving) {
+                // Only a stop of motion is verified (#2412), and on the slew slot (#3202): the check takes seconds
+                // on a handset, and AbortSlew must return within its response time. Slewing reads true while the
+                // body runs and raises the failure it keeps.
+                // A retried AbortSlew clears the earlier failure (#575); the verify stores its own.
+                last_slew_error_.clear();
+                abort_verify_generation_ = owner_generation;  // Slewing holds true until the verify ends
+                lock.unlock();
+                start_slew_body(
+                    [this, owner_generation](util::OperationContext& ctx) { verify_abort_stop(ctx, owner_generation); },
+                    false,
+                    [this] {
+                        abort_verify_generation_ = 0;
+                        last_slew_error_ = "AbortSlew stop failed: the stop check did not start";
+                    });
+            } else {
+                publish_abort_stopped_locked();
+            }
+            if (restore_failed) {
+                // Stopping an RA guide pulse also stops sidereal tracking, and its restore failed (#830, #1722).
+                std::rethrow_exception(restore_error);
+            }
         }
+    }
+
+    // The AbortSlew state once its stops are verified, or sent with nothing moving: Slewing false and the motion state
+    // clear. mutex_ held.
+    void publish_abort_stopped_locked() {
+        bump_motion_generation();
+        set_slewing_locked(false);
+        clear_pulse_guiding_locked();
+        // open-astro#575: AbortSlew is a valid clearing command for a stored
+        // slew failure -- the client acted on the error, so the next Slewing
+        // read must answer normally again.
+        last_slew_error_.clear();
+        slew_force_until_ = util::TaskClock::clock::time_point::min();
+        position_override_until_ = util::TaskClock::clock::time_point::min();
+        manual_axis_slewing_[0] = false;
+        manual_axis_slewing_[1] = false;
+    }
+
+    // The slew-slot body of an AbortSlew that stopped a motion (#3202): verifies the stop as abort_slew() did inline
+    // (resending the stops and the tracking restore), then publishes the stopped state. A stop it cannot verify is
+    // kept for Slewing, and the slew state stays: the mount may still be moving. A newer motion command or a
+    // disconnect ends it with nothing written.
+    void verify_abort_stop(util::OperationContext& ctx, uint64_t owner_generation) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        // However the verify ends, Slewing stops being held true by it (a published stop bumps the generation too). A
+        // superseded body only clears its own stale marker, which readers already ignore (the generation moved on).
+        struct EndVerify {
+            uint64_t& marker;
+            const uint64_t generation;
+            ~EndVerify() {
+                if (marker == generation) marker = 0;
+            }
+        } end_verify{abort_verify_generation_, owner_generation};
+        const auto owns = [&] { return motion_generation_ == owner_generation && connected_ && !slot_stopped(&ctx); };
+        // A resend that fails is logged; the reads after it decide (util::run_verified_stop's rule). Its tracking
+        // mode is read at its turn, as send_stops' is: a Tracking write during the verify is the mode kept (#1722).
+        const auto resend = [&] {
+            std::string stop_error;
+            std::string restore_error;
+            int restore_mode = 0;
+            if (!send_in_turn(
+                    lock,
+                    [&] {
+                        restore_mode = tracking_mode_cached_;
+                        return owns();
+                    },
+                    [&] { stop_error = stop_and_restore_tracking_wire(restore_mode, restore_error); })) {
+                return;
+            }
+            if (!stop_error.empty()) {
+                ALPACA_LOG_WARN("SynScan", "AbortSlew resend failed: " + stop_error);
+            }
+            if (owns()) {
+                note_tracking_restore_locked(stop_error, restore_error, restore_mode, "AbortSlew resend");
+            }
+        };
+        try {
+            if (!owns() || !verify_stop_locked(lock, owns, resend, &ctx)) {
+                return;
+            }
+        } catch (const AlpacaException& ex) {
+            if (ex.error_code() == AlpacaError::DriverException && owns()) {
+                last_slew_error_ = ex.what();
+                ALPACA_LOG_WARN("SynScan", std::string("AbortSlew: the stop was not verified: ") + ex.what());
+            }
+            return;
+        }
+        publish_abort_stopped_locked();
     }
 
     void slew_to_alt_az(double altitude, double azimuth) override {
@@ -4042,12 +4092,16 @@ private:
         }
     }
 
-    // The slewing the driver itself knows: a park in flight, a refinement, a manual axis, the start force window.
+    // The slewing the driver itself knows: a park in flight, an AbortSlew stop under
+    // verification, a refinement, a manual axis, the start force window.
     bool slewing_by_driver_state_locked() const {
         // A park in flight reports Slewing until the park task flips AtPark
         // (same locked step) — never Slewing false with AtPark false.
         if (parking_) {
             return true;
+        }
+        if (abort_verify_generation_ != 0 && abort_verify_generation_ == motion_generation_) {
+            return true;  // an AbortSlew whose stop is still being verified (#3202)
         }
         if (refining_generation_ != 0 && refining_generation_ == motion_generation_) {
             return true;  // a GOTO whose landing is still being refined (open-astro#880)
@@ -5023,6 +5077,8 @@ private:
     mutable int park_poll_failures_ = 0;  // consecutive failed Park status polls, under mutex_
     // motion_generation_ of the GOTO whose landing refinement is under way; 0 when none (open-astro#880).
     mutable uint64_t refining_generation_ = 0;
+    // motion_generation_ of an AbortSlew whose stop is being verified on the slew slot; 0 when none (#3202).
+    uint64_t abort_verify_generation_ = 0;
     // open-astro#575: an async slew dispatch that fails AFTER
     // slew_to_coordinates_async() returned used to be logged and forgotten,
     // leaving Slewing read FALSE -- indistinguishable from a landed goto. Set
