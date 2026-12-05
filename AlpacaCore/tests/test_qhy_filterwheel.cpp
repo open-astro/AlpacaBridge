@@ -318,7 +318,11 @@ TEST_CASE("QHY Filter Wheel Driver - A move reports -1 in transit then settles",
     fake.cfw_position_script = {1, 2, 3};
     CHECK(driver->get_position() == -1);
     CHECK(driver->get_position() == -1);
+    REQUIRE(driver->get_position() == 3);
+    const int reads_at_target = fake.call_count("get_cfw_position");
+    fake.cfw_position_script = {4};
     CHECK(driver->get_position() == 3);
+    CHECK(fake.call_count("get_cfw_position") == reads_at_target);
 
     driver->set_connected(false);
     CHECK(fake.underflow_closes == 0);
@@ -336,6 +340,10 @@ TEST_CASE("QHY Filter Wheel Driver - A slot above the protocol ceiling issues no
     // are not degraded to live reads for a move that never happened.
     require_alpaca_error([&]() { driver->set_position(10); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(fake.call_count("move_cfw") == 0);
+
+    REQUIRE_NOTHROW(driver->set_position(9));
+    CHECK(fake.last_cfw_target == 9);
+    CHECK(driver->get_position() == 9);
 }
 
 TEST_CASE("QHY Filter Wheel Driver - Shares one physical handle with the paired camera", "[qhy][filterwheel][unit]") {
@@ -433,19 +441,19 @@ TEST_CASE("QHY Filter Wheel Driver - A wheel settling on a non-target slot repor
 
     driver->set_position(3);
     // Transit readings change every poll, so they stay -1 however long the move runs.
-    fake.cfw_position_script = {4, 5, 6, 0, 1, 2};
+    fake.cfw_position_script = {4, 5, 6, 1, 2, 0, 0, 0};
     for (int i = 0; i < 6; ++i) {
         clock.advance(std::chrono::seconds(1));
         CHECK(driver->get_position() == -1);
     }
-    // Rest at slot 2: still -1 until the settle time has passed.
-    CHECK(driver->get_position() == -1);
+    // The last read is the first sighting of slot 0. The third at two seconds settles it.
     clock.advance(std::chrono::seconds(1));
     CHECK(driver->get_position() == -1);
-    clock.advance(std::chrono::seconds(2));
-    CHECK(driver->get_position() == 2);
-    // The pending state ended: later reads are served from the settled slot.
-    CHECK(driver->get_position() == 2);
+    clock.advance(std::chrono::seconds(1));
+    REQUIRE(driver->get_position() == 0);
+    const int reads_at_rest = fake.call_count("get_cfw_position");
+    CHECK(driver->get_position() == 0);
+    CHECK(fake.call_count("get_cfw_position") == reads_at_rest);
     driver->set_connected(false);
 }
 
@@ -471,6 +479,20 @@ TEST_CASE("QHY Filter Wheel Driver - A move still reading -1 at its deadline fai
     CHECK(fake.call_count("get_cfw_position") == reads);
     CHECK(driver->get_connected());
     driver->set_connected(false);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - slot zero at the move deadline still reports motion", "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    driver->set_connected(true);
+
+    driver->set_position(3);
+    fake.cfw_position_script = {0, 3};
+    clock.advance(std::chrono::seconds(15));
+    CHECK(driver->get_position() == -1);
+    CHECK(driver->get_position() == 3);
 }
 
 // Falsified by: qhy_filterwheel_driver.cpp set_position() not clearing move_failure_, so a good move still raises.
@@ -1028,13 +1050,15 @@ TEST_CASE("QHY Filter Wheel Driver - a slot past the wheel's count is InvalidVal
 
 TEST_CASE("QHY Filter Wheel Driver - a wheel still moving at connect reads Position live", "[qhy][filterwheel][unit]") {
     auto fake = make_fake();
-    fake.cfw_position_script = {-1, 3};  // the warm-up read finds it between slots
+    fake.cfw_position_script = {-1, 0, 4};  // the warm-up read finds it between slots
     LockedQHYSDK sdk(fake);
     auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
     driver->set_connected(true);
     REQUIRE(fake.call_count("get_cfw_position") == 1);
 
-    CHECK(driver->get_position() == 3);  // no cache to serve: a live read
+    REQUIRE(driver->get_position() == 0);  // no cache to serve: a live read
+    CHECK(fake.call_count("get_cfw_position") == 2);
+    CHECK(driver->get_position() == 0);  // the live read of slot 0 now serves from cache
     CHECK(fake.call_count("get_cfw_position") == 2);
     driver->set_connected(false);
 }
