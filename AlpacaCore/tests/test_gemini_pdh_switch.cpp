@@ -279,6 +279,7 @@ TEST_CASE("Gemini PDH Protocol Wrapper - Status frame parsing", "[gemini][switch
     CHECK(no_sensors->ambient_temp == -127.0);
     CHECK(no_sensors->humidity == 0.0);
     CHECK(no_sensors->dew_point == -127.0);
+    CHECK_FALSE(no_sensors->dew6.enabled);
     CHECK(no_sensors->dew6.mode == PdhDewMode::Manual);
     CHECK(no_sensors->input_voltage == 12.0);
 
