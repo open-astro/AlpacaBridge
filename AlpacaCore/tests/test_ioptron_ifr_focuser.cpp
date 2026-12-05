@@ -119,6 +119,50 @@ TEST_CASE("iOptron iFR Focuser Driver - Device metadata", "[ioptron][ifr][focuse
     CHECK_FALSE(driver->get_device_firmware().has_value());
 }
 
+TEST_CASE("iOptron iFR Focuser Driver - focuser capabilities require a connection",
+          "[ioptron][ifr][focuser][unit]") {
+    auto driver = ifr::create_ifr_focuser(0, "/dev/ttyUSB0");
+
+    require_alpaca_error([&] { (void)driver->get_max_step(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_max_increment(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_step_size(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_temp_comp_available(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_temp_comp(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_temp_comp(false); }, AlpacaError::NotConnected);
+}
+
+TEST_CASE("iOptron iFR Focuser Driver - an empty firmware reply leaves the version unavailable",
+          "[ioptron][ifr][focuser][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.override_reply(":FW1#", "#");
+    auto driver = connected_focuser(fake, clock);
+
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+    CHECK(driver->get_position() == 1000);
+}
+
+TEST_CASE("iOptron iFR Focuser Driver - Connect keeps a healthy session and its pending move",
+          "[ioptron][ifr][focuser][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_start_delay_polls(1 << 20);
+    auto driver = connected_focuser(fake, clock);
+    driver->move(4000);
+    REQUIRE(driver->get_is_moving());
+    const int handshakes = fake.count(":DeviceInfo#");
+
+    driver->set_connected(true);
+    CHECK(fake.count(":DeviceInfo#") == handshakes);
+    CHECK(driver->get_is_moving());
+    CHECK(driver->get_position() == 1000);
+
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK_FALSE(driver->get_is_moving());
+    CHECK(driver->get_position() == 1000);
+}
+
 TEST_CASE("iOptron iFR Focuser Driver - Device specifics once connected", "[ioptron][ifr][focuser][unit]") {
     FakeIoptronIfr fake;
     FakeTaskClock clock;
@@ -213,6 +257,15 @@ TEST_CASE("iOptron iFR Focuser Driver - State machine", "[ioptron][ifr][focuser]
         driver->halt();
         CHECK(fake.count(":FQ#") == 1);
         CHECK(driver->get_is_moving() == false);
+    }
+
+    SECTION("A motor that started can stop short before the startup hold would expire") {
+        fake.set_focuser_limits(0, 3500);
+        driver->move(4000);
+        REQUIRE(driver->get_is_moving());
+        next_poll(clock);
+        CHECK_FALSE(driver->get_is_moving());
+        CHECK(driver->get_position() == 3500);
     }
 }
 
