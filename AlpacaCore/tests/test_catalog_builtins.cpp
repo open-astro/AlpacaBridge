@@ -4625,7 +4625,23 @@ TEST_CASE("Builtin catalog - iOptron registers iGuider and rejects an invalid ca
 
     DeviceConfig invalid;
     invalid.set("devicePath", std::string{"/tmp/non-video-device"});
+    REQUIRE(catalog.normalize(key, invalid, Source::Api).rejection.has_value());
     require_alpaca_error([&] { (void)catalog.create(key, invalid, 2); }, AlpacaError::InvalidValue);
+
+    // The catalog accepts at most 256 characters. Construction defers all device I/O until Connect.
+    DeviceConfig capture;
+    std::string path = "/dev/video";
+    path.resize(256, '0');
+    capture.set("devicePath", path);
+    const auto valid = catalog.normalize(key, capture, Source::Api);
+    REQUIRE_FALSE(valid.rejection.has_value());
+    CHECK(string_at(valid.config, "devicePath") == path);
+    CHECK(catalog.create(key, capture, 2) != nullptr);
+
+    path.push_back('0');
+    capture.set("devicePath", path);
+    REQUIRE(catalog.normalize(key, capture, Source::Api).rejection.has_value());
+    require_alpaca_error([&] { (void)catalog.create(key, capture, 2); }, AlpacaError::InvalidValue);
 }
 
 TEST_CASE("Builtin catalog - iOptron iFR exposes both device halves and validates their configuration",
@@ -4796,6 +4812,22 @@ TEST_CASE("Builtin catalog - iOptron telescope normalize keeps the arm's refusal
     const auto longitude = catalog.normalize(kIoptronTelescopeKey, site, Source::Api);
     REQUIRE(longitude.rejection.has_value());
     CHECK(*longitude.rejection == "siteLongitude 180.5 is out of range: must be between -180 and 180 degrees");
+    // An exact pole or antimeridian is a valid configured site.
+    DeviceConfig endpoint;
+    for (const double sign : {-1.0, 1.0}) {
+        CAPTURE(sign);
+        endpoint.set("siteLatitude", sign * 90.0);
+        endpoint.set("siteLongitude", sign * 180.0);
+        const auto result = catalog.normalize(kIoptronTelescopeKey, endpoint, Source::Api);
+        REQUIRE_FALSE(result.rejection.has_value());
+        const auto* latitude = result.config.find_value("siteLatitude");
+        const auto* longitude = result.config.find_value("siteLongitude");
+        REQUIRE(latitude != nullptr);
+        REQUIRE(longitude != nullptr);
+        CHECK(same_scalar(*latitude, ConfigValue{sign * 90.0}));
+        CHECK(same_scalar(*longitude, ConfigValue{sign * 180.0}));
+    }
+
     // No range on the elevation, as the arm had none.
     DeviceConfig elevation;
     elevation.set("connectionType", std::string{"auto"});
