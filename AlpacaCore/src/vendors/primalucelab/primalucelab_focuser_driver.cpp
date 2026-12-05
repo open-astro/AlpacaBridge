@@ -39,6 +39,10 @@ namespace {
 // IsMoving stays true from the GOTO until a frame shows the motor running or at its target, so a poll that lands
 // before the motor starts never reads as arrived (INDI waits 2 s for the same reason).
 constexpr auto kMoveHold = std::chrono::milliseconds(2000);
+// The ESATTO ends a move in two stages: a run that stops a few hundred steps short, a pause, then a short final
+// approach (ESATTO 2" LP: 216884, stopped, then 217418, the pause under 0.2 s). A stop short of the target is read as
+// that pause for this long before it counts as the end of the move (an end stop, a stall).
+constexpr auto kSettleHold = std::chrono::milliseconds(1500);
 // The vendor driver caches replies for 200 ms; a status frame is two exchanges.
 constexpr auto kStatusTtl = std::chrono::milliseconds(150);
 constexpr auto kTemperatureTtl = std::chrono::seconds(2);
@@ -169,15 +173,30 @@ public:
         const PrimaLuceFocuserStatus status = read_status();
         const auto now = clock_.now();
         std::lock_guard<std::mutex> lock(mutex_);
-        if (move_hold_.active(now)) {
-            // The motor started, or the move is already over: the frame is the truth from here on.
-            if (status.moving || status.position == target_) {
-                move_hold_.clear();
-                return status.moving;
-            }
+        if (status.moving) {
+            move_hold_.clear();  // the motor started: the start hold has done its job
+            settle_hold_.clear();
+            settle_armed_ = false;
             return true;
         }
-        return status.moving;
+        if (!has_target_) return false;  // no move of ours in flight (connected idle, or after Halt)
+        if (status.position == target_) {
+            end_move_locked();
+            return false;
+        }
+        // Not started yet: the start hold answers until the motor runs or its deadline passes.
+        if (move_hold_.active(now)) return true;
+        // Stopped short: the pause before the ESATTO's final approach, until the settle window ends.
+        if (!settle_armed_) {
+            settle_hold_.arm(now, kSettleHold);
+            settle_armed_ = true;
+        }
+        if (settle_hold_.active(now)) return true;
+        ALPACA_LOG_WARN(kLog, "Focuser stopped at " + std::to_string(status.position) + ", " +
+                                  std::to_string(target_ - status.position) + " steps from the target " +
+                                  std::to_string(target_));
+        end_move_locked();
+        return false;
     }
 
     int get_max_step() const override {
@@ -262,6 +281,9 @@ public:
             // Armed before the command goes out (decision 0022 rule 2's shape).
             std::lock_guard<std::mutex> lock(mutex_);
             target_ = position;
+            has_target_ = true;
+            settle_hold_.clear();
+            settle_armed_ = false;
             move_hold_.arm(clock_.now(), kMoveHold);
         }
         PrimaLuceAck ack = PrimaLuceAck::Silent;
@@ -343,7 +365,15 @@ private:
 
     void clear_hold() {
         std::lock_guard<std::mutex> lock(mutex_);
+        end_move_locked();
+    }
+
+    // Caller holds mutex_. The move is over (arrived, halted, refused, torn down): no hold, no target to settle onto.
+    void end_move_locked() const {
         move_hold_.clear();
+        settle_hold_.clear();
+        settle_armed_ = false;
+        has_target_ = false;
     }
 
     // Caller holds transition_mutex_. Driver state first, then the session (driver-lifecycle: state is cleared
@@ -371,6 +401,9 @@ private:
     // Leaf state lock: the move target and hold. Never held across an exchange; taken after a refill returns.
     mutable std::mutex mutex_;
     mutable util::HoldWindow move_hold_;
+    mutable util::HoldWindow settle_hold_;
+    mutable bool settle_armed_ = false;  // the settle window was armed for this stop
+    mutable bool has_target_ = false;    // a move of ours is in flight
     int target_ = 0;
     // Each cache's lock is held across its refill and then the session's I/O lock: cache -> I/O -> nothing else.
     mutable util::TtlStatusCache<PrimaLuceFocuserStatus> status_cache_;

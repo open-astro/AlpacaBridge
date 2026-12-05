@@ -211,12 +211,46 @@ TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser
         CHECK(driver->get_position() == 4000);
     }
 
-    SECTION("the hold ends at its deadline when nothing ever moves") {
+    SECTION("a move that never starts ends after the start hold and the settle window") {
         fake.set_start_delay_polls(1 << 20);
         driver->move(4000);
         CHECK(driver->get_is_moving() == true);
         clock.advance(std::chrono::milliseconds(2100));
+        CHECK(driver->get_is_moving() == true);  // stopped short: settling
+        clock.advance(std::chrono::milliseconds(1600));
         CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == 3000);
+    }
+
+    // ConformU "Move - TempComp False" on an ESATTO 2" LP (fork rig, 2026-12-05): the move from 176726 to 217418
+    // stopped at 216884, read stopped for under 0.2 s, then reached 217418; IsMoving answered false at 216884 and
+    // ConformU logged "Move ended at 215055, 2363 steps away". Falsified by: get_is_moving() answering a stop short
+    // of the target as the end of the move.
+    SECTION("the ESATTO's pause short of the target is not the end of the move") {
+        fake.set_focuser_pause(534, 2);
+        driver->move(5000);
+        CHECK(driver->get_is_moving() == true);  // running
+        next_poll(clock);
+        CHECK(driver->get_position() == 4466);   // stopped 534 short
+        CHECK(fake.focuser_moving() == false);
+        CHECK(driver->get_is_moving() == true);  // the pause, not the end
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == true);
+        next_poll(clock);  // the final approach
+        CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == 5000);
+    }
+
+    SECTION("a stop short of the target ends the move after the settle window") {
+        fake.set_focuser_pause(534, 1 << 20);
+        driver->move(5000);
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == true);
+        clock.advance(std::chrono::milliseconds(2100));  // past the start hold: the settle window arms
+        CHECK(driver->get_is_moving() == true);
+        clock.advance(std::chrono::milliseconds(1600));
+        CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == 4466);
     }
 
     SECTION("Halt ends the hold and stops the motor") {
@@ -434,4 +468,44 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a SESTO SENSO 3 is named by its submode
     FakePrimaLuceLab esatto;
     auto other = connected_focuser(esatto, clock);
     CHECK(esatto.count("GET_MODEL_SUBMODEL") == 0);
+}
+
+// One request a status frame where the unit answers a two-key get (DeviceState inside ConformU's 0.1 s), one a key
+// where it does not. Falsified by: primalucelab_protocol_wrapper.cpp get_pair() always sending two requests, or not
+// falling back when the unit answers one key.
+TEST_CASE("PrimaLuceLab Focuser Driver - a status frame is one request where the unit allows it",
+          "[primalucelab][focuser][unit]") {
+    FakeTaskClock clock;
+    SECTION("a unit that answers both keys") {
+        FakePrimaLuceLab fake;
+        fake.set_two_key_gets(true);
+        auto driver = connected_focuser(fake, clock);
+        const int before = fake.count("\"MOT1\"");
+        next_poll(clock);
+        CHECK(driver->get_position() == 1000);
+        CHECK(fake.count("\"MOT1\"") == before + 1);
+    }
+    SECTION("a unit that answers the first key only") {
+        FakePrimaLuceLab fake;
+        auto driver = connected_focuser(fake, clock);
+        const int before = fake.count("\"MOT1\"");
+        next_poll(clock);
+        CHECK(driver->get_position() == 1000);
+        CHECK(fake.count("\"MOT1\"") == before + 2);
+        CHECK(fake.count("{\"ABS_POS_STEP\":\"\",\"STATUS\":\"\"}") == 1);  // tried once, at connect
+    }
+}
+
+// Falsified by: focuser_temperature() reading EXT_T on every refill while no probe is plugged in.
+TEST_CASE("PrimaLuceLab Focuser Driver - no external probe is looked for on every reading",
+          "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = connected_focuser(fake, clock);
+    for (int i = 0; i < 5; ++i) {
+        clock.advance(std::chrono::seconds(3));
+        CHECK(driver->get_temperature() == Catch::Approx(18.25));
+    }
+    CHECK(fake.count("\"EXT_T\"") == 1);
+    CHECK(fake.count("\"NTC_T\"") == 5);
 }

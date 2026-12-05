@@ -5,3 +5,6 @@
 ### Added (tests)
 
 - **PrimaLuceLab cases** (AlpacaCore): `test_primalucelab_focuser.cpp` and `test_primalucelab_rotator.cpp` over a pty fake ESATTO with an ARCO on a fake clock (defaults, metadata, the vendor driver's connect checks, reply markers and firmware warning lines, braking, the move hold and the ARCO's settle window, Sync and Reverse, the shared session, a disabled ARCO port, cable pull and stale-fault link loss), the `[stress]` registration, the contract sweep tier 1 entries, tier 2 hosts and tier 3 recipes, the fake ConformU server rows and the configuration round trip in `test_routing`.
+- PrimaLuceLab focuser: a move no longer reads as finished during the ESATTO's pause short of the target
+  before its final approach (ConformU "Move ended ... steps away from the expected position"), and a
+  status frame costs fewer serial exchanges so DeviceState answers faster.

@@ -124,6 +124,15 @@ public:
         max_pos_ = m;
     }
     void set_focuser_polls(int polls) { foc_polls_.store(polls); }
+    /// The ESATTO's two-stage finish: the next move stops @p short_by steps before its target, reports stopped
+    /// (BUSY 0, MST stop) for @p pause_polls position reads, then reaches it.
+    void set_focuser_pause(int short_by, int pause_polls) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        foc_short_ = short_by;
+        foc_pause_polls_ = pause_polls;
+    }
+    /// Answer a get of two keys of one node in one reply (off: only the first key is answered).
+    void set_two_key_gets(bool on) { two_key_gets_.store(on); }
     /// Status reads after the last moving one that report BUSY 0 with MST still "dec" (the ESATTO's braking).
     void set_braking_polls(int polls) { braking_polls_.store(polls); }
     /// Status reads after an accepted command that still report stopped at the old place.
@@ -251,17 +260,15 @@ private:
         if (verb == "get" && node == "MOT1") {
             if (has(req, "\"ABS_POS_STEP\"")) {
                 step_focuser_locked();  // the driver reads the position first: the frame then agrees with STATUS
+                if (two_key_gets_.load() && has(req, "\"STATUS\"")) {
+                    return res(verb, node, "{\"ABS_POS_STEP\":" + std::to_string(foc_pos_) + ",\"STATUS\":" +
+                                               focuser_status_locked() + "}");
+                }
                 return value("ABS_POS_STEP", std::to_string(foc_pos_));
             }
             if (has(req, "\"CAL_MAXPOS\"")) return value("CAL_MAXPOS", std::to_string(max_pos_));
             if (has(req, "\"NTC_T\"")) return value("NTC_T", "\"18.25\"");
-            if (has(req, "\"STATUS\"")) {
-                const bool moving = foc_delay_left_ <= 0 && foc_polls_left_ > 0;
-                const bool braking = !moving && foc_braking_left_ > 0;
-                if (braking) --foc_braking_left_;
-                const char* mst = moving ? "CstSpeed" : (braking ? "dec" : "stop");
-                return value("STATUS", std::string("{\"BUSY\":") + (moving ? "1" : "0") + ",\"MST\":" + quoted(mst) + "}");
-            }
+            if (has(req, "\"STATUS\"")) return value("STATUS", focuser_status_locked());
             return error("unknown key");
         }
         if (verb == "get" && node == "MOT2") {
@@ -299,7 +306,10 @@ private:
             foc_polls_left_ = foc_polls_.load();
             foc_delay_left_ = start_delay_polls_.load();
             foc_braking_left_ = braking_polls_.load();
-            if (foc_polls_left_ <= 0 && foc_delay_left_ <= 0) foc_pos_ = foc_target_;
+            foc_pause_left_ = foc_short_ != 0 ? foc_pause_polls_ : 0;
+            foc_move_short_ = foc_short_;  // this move's shortfall; the knob is one shot
+            foc_short_ = 0;
+            if (foc_polls_left_ <= 0 && foc_delay_left_ <= 0) foc_pos_ = focuser_end_locked();
             return is_goto ? value("GOTO", "\"done\"") : res(verb, node, "{\"MOVE_ABS\":{\"STEP\":\"done\"}}");
         }
         if (verb == "cmd" && node == "MOT2" && has(req, "\"MOVE_ABS\"")) {
@@ -319,20 +329,35 @@ private:
         return error("unknown command");
     }
 
+    std::string focuser_status_locked() {
+        const bool moving = foc_delay_left_ <= 0 && foc_polls_left_ > 0;
+        const bool braking = !moving && foc_braking_left_ > 0;
+        if (braking) --foc_braking_left_;
+        const char* mst = moving ? "CstSpeed" : (braking ? "dec" : "stop");
+        return std::string("{\"BUSY\":") + (moving ? "1" : "0") + ",\"MST\":" + quoted(mst) + "}";
+    }
+
+    int focuser_end_locked() const { return foc_pause_left_ > 0 ? foc_target_ - foc_move_short_ : foc_target_; }
+
     void step_focuser_locked() {
         if (foc_delay_left_ > 0) {
             if (--foc_delay_left_ > 0 || foc_polls_left_ > 0) return;
-            foc_pos_ = foc_target_;
+            foc_pos_ = focuser_end_locked();
             return;
         }
-        if (foc_polls_left_ <= 0) return;
+        if (foc_polls_left_ <= 0) {
+            // Paused short of the target: the final approach starts once the pause is over.
+            if (foc_pause_left_ > 0 && --foc_pause_left_ == 0) foc_pos_ = foc_target_;
+            return;
+        }
         --foc_polls_left_;
         const int total = foc_polls_.load();
+        const int end = focuser_end_locked();
         if (foc_polls_left_ == 0 || total <= 0) {
-            foc_pos_ = foc_target_;
+            foc_pos_ = end;
             foc_polls_left_ = 0;
         } else {
-            foc_pos_ = foc_start_ + (foc_target_ - foc_start_) * (total - foc_polls_left_) / total;
+            foc_pos_ = foc_start_ + (end - foc_start_) * (total - foc_polls_left_) / total;
         }
     }
 
@@ -370,6 +395,7 @@ private:
     std::atomic<int> foc_polls_{2};
     std::atomic<int> rot_polls_{2};
     std::atomic<int> braking_polls_{0};
+    std::atomic<bool> two_key_gets_{false};
     std::atomic<int> start_delay_polls_{0};
 
     mutable std::mutex mutex_;
@@ -385,6 +411,10 @@ private:
     int foc_polls_left_ = 0;
     int foc_delay_left_ = 0;
     int foc_braking_left_ = 0;
+    int foc_short_ = 0;
+    int foc_move_short_ = 0;
+    int foc_pause_polls_ = 0;
+    int foc_pause_left_ = 0;
     int max_pos_ = 60000;
     double rot_pos_ = 10.0;
     double rot_start_ = 10.0;

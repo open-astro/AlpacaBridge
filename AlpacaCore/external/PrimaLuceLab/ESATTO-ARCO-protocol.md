@@ -94,3 +94,11 @@ driver, as INDI does.
 Resolution: 1 arcsec per step (PrimaLuceLab ARCO 2" product page). INDI accepts an arrival within 0.01
 deg and waits up to 3 s for a move that stopped further off to settle. INDI warns under 11 V on `VIN_12V`
 that the ARCO cannot rotate reliably on USB power.
+
+## Observed on an ESATTO 2" LP (fork rig, 2026-12-05)
+
+- A move ends in two stages: the motor stops a few hundred steps short of the target (BUSY 0, MST "stop"),
+  pauses for under 0.2 s, then makes a short final approach (216884, stopped, then 217418). The driver
+  reads a stop short of the target as that pause for 1.5 s before it ends the move.
+- One status exchange takes about 30 ms. The driver asks for ABS_POS_STEP and STATUS in one get where
+  the unit answers both keys, and otherwise asks one key a request (unconfirmed which the ESATTO does).

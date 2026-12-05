@@ -162,6 +162,7 @@ private:
     std::string port_;
     PrimaLuceDeviceInfo info_;
     std::atomic<bool> move_abs_{false};  // this unit refused GOTO and took MOVE_ABS
+    std::atomic<int> external_probe_skips_{0};  // EXT_T reads to skip: no probe was plugged in at the last look
 };
 
 /// Test seam: forget every registered session (each holder keeps its own pointer).

@@ -413,10 +413,44 @@ public:
         return get_locked(node, key, kReplyTimeoutMs);
     }
 
-    // Two gets under one hold of the I/O lock, so a status frame is never split by another device's exchange.
+    // Two values of one node under one hold of the I/O lock, so a status frame is never split by another device's
+    // exchange. One request with both keys where the unit answers it (one exchange instead of two: a status frame
+    // costs ~30 ms an exchange, and DeviceState must answer inside ConformU's 0.1 s), else one request a key. The
+    // first frame of each node finds out which, and the answer holds for the session.
     std::pair<json::Value, json::Value> get_pair(std::string_view node, std::string_view a, std::string_view b) {
         std::lock_guard<std::mutex> lock(io_mutex_);
         ensure_open_locked();
+        std::atomic<int>& mode = node == "MOT2" ? mot2_combined_ : mot1_combined_;  // -1 unknown, 0 no, 1 yes
+        if (mode.load() != 0) {
+            const std::string inner = "{" + json::quote(a) + ":\"\"," + json::quote(b) + ":\"\"}";
+            const std::string req = request("get", node, inner);
+            std::optional<std::string> reply;
+            try {
+                reply = exchange_locked(req, kReplyTimeoutMs);
+            } catch (const AlpacaException& e) {
+                if (e.error_code() == AlpacaError::NotConnected || mode.load() == 1) throw;
+                reply.reset();  // a unit that ignores a two-key get: ask one key at a time from now on
+            }
+            if (reply) {
+                const auto doc = json::parse(*reply);
+                const json::Value* res = doc ? doc->find("res") : nullptr;
+                const json::Value* get = res ? res->find("get") : nullptr;
+                const json::Value* scope = get ? get->find(node) : nullptr;
+                const json::Value* va = scope ? scope->find(a) : nullptr;
+                const json::Value* vb = scope ? scope->find(b) : nullptr;
+                if (va && vb) {
+                    if (mode.exchange(1) != 1) ALPACA_LOG_INFO(kLog, std::string(node) + " status reads one request a frame");
+                    return {*va, *vb};
+                }
+                if (mode.load() == 1) {
+                    throw AlpacaException("PrimaLuceLab focuser did not report " + std::string(a) + " and " +
+                                              std::string(b) + ": unexpected reply " + *reply,
+                                          AlpacaError::DriverException);
+                }
+            }
+            mode.store(0);
+            ALPACA_LOG_INFO(kLog, std::string(node) + " status reads one request a key");
+        }
         json::Value first = get_locked(node, a, kReplyTimeoutMs);
         json::Value second = get_locked(node, b, kReplyTimeoutMs);
         return {std::move(first), std::move(second)};
@@ -647,6 +681,8 @@ private:
     std::string port_;
     bool opened_ = false;  // guarded by io_mutex_; true once open() has succeeded
     std::atomic<bool> lost_{false};
+    std::atomic<int> mot1_combined_{-1};  // get_pair(): -1 not yet tried, 0 one key a request, 1 both in one
+    std::atomic<int> mot2_combined_{-1};
     mutable std::mutex fault_mutex_;  // leaf: the loss reason only, never held across an exchange
     std::string fault_;
 #ifndef _WIN32
@@ -727,11 +763,17 @@ std::int32_t PrimaLuceLink::focuser_max_position() {
 }
 
 std::optional<double> PrimaLuceLink::focuser_temperature() {
-    // The external probe when one is plugged in: the vendor driver treats NC, or below -120, as none.
-    try {
-        if (const auto ext = impl_->get("", "EXT_T").as_number(); ext && *ext > -120.0) return *ext;
-    } catch (const AlpacaException& e) {
-        if (e.error_code() == AlpacaError::NotConnected) throw;
+    // The external probe when one is plugged in: the vendor driver treats NC, or below -120, as none. With none
+    // plugged in, EXT_T is looked at again only every tenth reading, so a reading costs one exchange, not two.
+    if (external_probe_skips_.load() > 0) {
+        external_probe_skips_.fetch_sub(1);
+    } else {
+        try {
+            if (const auto ext = impl_->get("", "EXT_T").as_number(); ext && *ext > -120.0) return *ext;
+        } catch (const AlpacaException& e) {
+            if (e.error_code() == AlpacaError::NotConnected) throw;
+        }
+        external_probe_skips_.store(9);
     }
     try {
         if (const auto motor = impl_->get("MOT1", "NTC_T").as_number(); motor && *motor > -120.0) return *motor;
