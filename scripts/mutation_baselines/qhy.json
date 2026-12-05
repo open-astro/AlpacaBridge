@@ -268,5 +268,65 @@
     ],
     "classification": "misreport",
     "reason": "The existing builtin catalog test creates a valid wheel with no refusal. With the same checked libstdc++ flags, the original passes and the exact ARM64 mutant aborts when it dereferences the empty optional. The unchecked Mull build does not diagnose that invalid access."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 198,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (pending_target_.has_value()) return -1;",
+    "identity": [
+      1,
+      13,
+      0,
+      40,
+      "((void)(pending_target_), false)"
+    ],
+    "classification": "equivalent",
+    "reason": "While pending_target_ is set, set_position has cleared both position_cache_ and move_failure_ under the same mutex. Publication or rollback clears pending_target_ in that same locked step. Position therefore still returns -1 through value_or; the direct ARM64 in-transit replay passed."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 289,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.set_names(names);",
+    "identity": [
+      1,
+      9,
+      0,
+      32,
+      "((void)(slots_), (void)(names))"
+    ],
+    "classification": "misreport",
+    "reason": "The direct removal fails the existing Names and focus offsets configurable while disconnected case on ARM64 when the name readback stays empty."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 279,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.set_offsets(offsets);",
+    "identity": [
+      1,
+      9,
+      0,
+      36,
+      "((void)(slots_), (void)(offsets))"
+    ],
+    "classification": "misreport",
+    "reason": "The direct removal fails the existing Names and focus offsets configurable while disconnected case on ARM64 when the offset readback stays empty."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 302,
+    "mutator": "cxx_remove_void_call",
+    "line": "move_op_.set_spawn_for_testing(std::move(spawn));",
+    "identity": [
+      1,
+      9,
+      0,
+      57,
+      "((void)(move_op_), (void)(std::move(spawn)))"
+    ],
+    "classification": "misreport",
+    "reason": "The direct removal fails the existing a refused move thread keeps Position at the slot it was case on ARM64 because the test spawn refusal is not installed."
   }
 ]
