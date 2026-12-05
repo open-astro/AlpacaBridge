@@ -1243,5 +1243,140 @@
     ],
     "classification": "misreport",
     "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 89,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (text.empty()) return fallback;",
+    "identity": [
+      1,
+      9,
+      0,
+      21,
+      "((void)(text), false)"
+    ],
+    "classification": "equivalent",
+    "reason": "For empty input strtod makes no conversion and sets end to text.c_str(), so the later check returns the same fallback. Nonempty inputs already take that path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 97,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (text.empty()) return fallback;",
+    "identity": [
+      2,
+      9,
+      0,
+      21,
+      "((void)(text), false)"
+    ],
+    "classification": "equivalent",
+    "reason": "For empty input strtol makes no conversion and sets end to text.c_str(), so the later check returns the same fallback. Nonempty inputs already take that path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 150,
+    "mutator": "cxx_init_const",
+    "line": "char ch = 0;",
+    "identity": [
+      1,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "read_frame examines ch only when SerialLink reports a one-byte read. A successful one-byte read overwrites ch and every other return path ignores it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 499,
+    "mutator": "cxx_init_const",
+    "line": "int firmware = 0;",
+    "identity": [
+      1,
+      24,
+      0,
+      25,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The firmware request either throws or assigns the parsed reply to firmware before its first read. A different initializer is never observed."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 800,
+    "mutator": "cxx_init_const",
+    "line": "bool restored = false;",
+    "identity": [
+      1,
+      33,
+      0,
+      38,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The lost-link branch returns before using restored. Every path that reaches the read first assigns health_.on_reply()."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 865,
+    "mutator": "cxx_init_const",
+    "line": "bool stale = false;",
+    "identity": [
+      1,
+      26,
+      0,
+      31,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The block under state_mutex_ always assigns stale from the last frame time before the conditional reads it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 947,
+    "mutator": "cxx_init_const",
+    "line": "int polls = 0;",
+    "identity": [
+      1,
+      21,
+      0,
+      22,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The state lock block always assigns polls from the consecutive failures counter before either the warning condition or the log reads it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 275,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (frame.size() < 2 || frame[0] != '*' || frame[1] != 'G') {",
+    "identity": [
+      1,
+      22,
+      0,
+      23,
+      "<="
+    ],
+    "classification": "equivalent",
+    "reason": "Changing the minimum length check affects only two-byte frames. Non-status prefixes still reject and the two-byte status prefix cannot supply the required 17 fields."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 283,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (std::size_t i = 2; i < frame.size(); ++i) {",
+    "identity": [
+      1,
+      31,
+      0,
+      32,
+      "<="
+    ],
+    "classification": "equivalent",
+    "reason": "The extra iteration reads the std::string terminator and appends it to the final field. An accepted frame already has at least 17 fields, so only the final numeric field can be affected. strtod stops at the same NUL, and fields beyond the first 17 are ignored."
   }
 ]
