@@ -1228,6 +1228,20 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - retains a full length numeric to
     wrapper.disconnect();
 }
 
+TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery discards frames queued before the probe",
+          "[wandererastro][switch][unit][fake][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
+    REQUIRE(alpacacore::test::wanderer::stage_stale_frame(box, kOtherBoxFrame));
+
+    const auto found = wanderer::enumerate_wandererbox_ports();
+    REQUIRE(found.size() == 1);
+    CHECK(found.front().port_path == box.slave_path());
+    CHECK(found.front().firmware_version == 20250501);
+}
+
 // Falsified by: wandererastro_box_protocol_wrapper.cpp open_serial_locked leaving old frame bytes queued.
 TEST_CASE("WandererAstro Box Protocol Wrapper - Connect flushes queued status from before the session",
           "[wandererastro][switch][unit][fake]") {
