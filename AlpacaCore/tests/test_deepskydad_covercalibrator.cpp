@@ -317,6 +317,58 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - Connect seeds a lit panel", "[d
     CHECK(rig.driver->get_cover_state() == CoverState::Open);
 }
 
+TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A light switched outside the driver is served after a poll",
+          "[deepskydad][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    REQUIRE(rig.driver->get_calibrator_state() == CalibratorState::Off);
+
+    // Lit outside the driver (the vendor's app): the next poll serves it.
+    rig.panel.set_light(true, 900);
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Off);  // not polled yet
+    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
+    CHECK(rig.driver->get_brightness() == 900);
+
+    // A commanded level, then a change outside the driver: the panel wins after the poll.
+    rig.driver->calibrator_on(1500);
+    CHECK(rig.driver->get_brightness() == 1500);  // write-through, before any poll
+    rig.panel.set_light(true, 300);
+    rig.tick();
+    CHECK(rig.driver->get_brightness() == 300);
+
+    // The panel went dark (a power cycle): Off, not the commanded Ready.
+    rig.panel.set_light(false, 300);
+    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Off);
+    CHECK(rig.driver->get_brightness() == 0);
+}
+
+TEST_CASE("Deep Sky Dad CoverCalibrator Driver - Ready at zero holds while the panel stays dark",
+          "[deepskydad][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->calibrator_on(0);
+    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);  // a dark frame keeps it
+    CHECK(rig.driver->get_brightness() == 0);
+
+    rig.panel.set_light(true, 700);  // lit outside the driver
+    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
+    CHECK(rig.driver->get_brightness() == 700);
+
+    rig.driver->calibrator_off();
+    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Off);
+
+    // A reconnect forgets Ready at zero: a dark panel reads Off.
+    rig.driver->calibrator_on(0);
+    rig.driver->set_connected(false);
+    REQUIRE(rig.connect());
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Off);
+}
+
 TEST_CASE("Deep Sky Dad CoverCalibrator Driver - FP1 reads the flap angle", "[deepskydad][covercalibrator][fake]") {
     Rig rig(/*fp2=*/false);
     REQUIRE(rig.connect());

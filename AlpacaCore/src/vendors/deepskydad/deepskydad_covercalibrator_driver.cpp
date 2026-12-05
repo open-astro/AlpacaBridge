@@ -182,11 +182,11 @@ public:
                                        : "Deep Sky Dad flat panel did not answer the first status poll",
                                   lost ? AlpacaError::NotConnected : AlpacaError::DriverException);
         }
-        // Seed the calibrator from the panel: a light left on from a previous session reads Ready.
-        if (const auto first = state_.read()) {
+        {
+            // The calibrator is served from the poll frame: a light left on from a previous session
+            // reads Ready from the first frame, with no seeding here.
             std::lock_guard<std::mutex> lock(mutex_);
-            calibrator_engaged_ = first->value.light_on;
-            commanded_brightness_ = first->value.light_on ? first->value.brightness : 0;
+            calibrator_ready_at_zero_ = false;
             clear_cover_command_locked();
         }
         connected_.store(true);
@@ -200,16 +200,21 @@ public:
         return kDeepSkyDadMaxBrightness;
     }
 
+    // Served from the poll frame ([GLON], [GLBR]), so a light switched outside the driver (the
+    // vendor's app, a power cycle of the panel) is seen within a poll; CalibratorOn/Off write through.
     int get_brightness() const override {
-        (void)served();  // a number cannot say "unknown": a faulted link throws (issue #237)
-        std::lock_guard<std::mutex> lock(mutex_);
-        return calibrator_engaged_ ? commanded_brightness_ : 0;
+        // A number cannot say "unknown": a faulted link throws (issue #237).
+        const auto reading = served();
+        return reading.value.light_on ? reading.value.brightness : 0;
     }
 
     CalibratorState get_calibrator_state() const override {
-        if (!served_or_unknown()) return CalibratorState::Unknown;
+        const auto reading = served_or_unknown();
+        if (!reading) return CalibratorState::Unknown;
+        if (reading->value.light_on) return CalibratorState::Ready;
+        // CalibratorOn(0) leaves the panel dark but Ready at zero (ICoverCalibratorV2).
         std::lock_guard<std::mutex> lock(mutex_);
-        return calibrator_engaged_ ? CalibratorState::Ready : CalibratorState::Off;
+        return calibrator_ready_at_zero_ ? CalibratorState::Ready : CalibratorState::Off;
     }
 
     bool get_calibrator_changing() const override {
@@ -231,8 +236,7 @@ public:
         protocol_.set_light(brightness > 0, brightness);
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            calibrator_engaged_ = true;
-            commanded_brightness_ = brightness;
+            calibrator_ready_at_zero_ = brightness == 0;
         }
         state_.write([brightness](FlatPanelStatus& s) {
             s.light_on = brightness > 0;
@@ -246,8 +250,7 @@ public:
         protocol_.set_light(false, 0);
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            calibrator_engaged_ = false;
-            commanded_brightness_ = 0;
+            calibrator_ready_at_zero_ = false;
         }
         state_.write([](FlatPanelStatus& s) { s.light_on = false; });
     }
@@ -402,15 +405,14 @@ private:
         return state_.served();
     }
 
-    // False when the poll is faulted (a state read answers Unknown then); NotConnected propagates.
-    bool served_or_unknown() const {
+    // Empty when the poll is faulted (a state read answers Unknown then); NotConnected propagates.
+    std::optional<Reading> served_or_unknown() const {
         try {
-            (void)served();
-            return true;
+            return served();
         } catch (const AlpacaException& e) {
             if (e.error_code() != AlpacaError::DriverException) throw;
             ensure_connected();
-            return false;
+            return std::nullopt;
         }
     }
 
@@ -428,8 +430,8 @@ private:
     std::mutex transition_mutex_;
     std::mutex command_mutex_;
     mutable std::mutex mutex_;
-    bool calibrator_engaged_ = false;
-    int commanded_brightness_ = 0;
+    // CalibratorOn(0): Ready with the panel dark, which the frame alone cannot say.
+    bool calibrator_ready_at_zero_ = false;
     CoverTarget cover_target_ = CoverTarget::None;
     util::TaskClock::clock::time_point cover_command_at_{};
     bool cover_halted_ = false;
