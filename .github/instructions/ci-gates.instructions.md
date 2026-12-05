@@ -180,10 +180,10 @@ author must do. Read the docstring before changing a gate.
   workflow name, so its failure shows as one tracked issue.
 - **Weekly mutation testing** (`.github/workflows/mutation-weekly.yml`, issue #2959): Mull on each driver
   in its matrix, one row per driver, or several shard rows (`shard`, `ranges`) for a driver that does not fit
-  one 360-minute job (Bisque and RemoteAlpaca, #3166); a final `compare` job fails when any row failed and
+  one 360-minute job (Bisque, RemoteAlpaca, OnStep, Celestron, Sky-Watcher and ZWO, #3166); a final `compare` job fails when any row failed and
   otherwise merges each driver's shard reports (`scripts/mutation_survivors.py`, repeatable `--report`), which
   fails only on a survivor the baseline does not accept. A shard's ranges must cover each source file once.
-  A new driver row needs its triaged baseline in the same PR (docs/development.md, "Mutation testing with Mull"). `scheduled-failure.yml` watches it by workflow name.
+  A new driver row needs its triaged baseline in the same PR (docs/development.md, "Mutation testing with Mull"), except the rows of the four drivers added for the first full run (OnStep, Celestron, Sky-Watcher, ZWO, #3166), which have none yet and keep their reports as artifacts; `compare` skips a driver with no baseline. A manual run takes a `vendors` input. `scheduled-failure.yml` watches it by workflow name.
 - **Daily APT install check** (`.github/workflows/apt-install-check.yml`, issue #1360): in a
   `debian:trixie` container it runs the install commands cut out of README.md's Installation
   section (never copied into the workflow), compares the installed version with the newest stable
