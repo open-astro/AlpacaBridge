@@ -178,5 +178,245 @@
     ],
     "classification": "misreport",
     "reason": "The exact ARM64 replay omitted registration of the focuser factory. The existing builtin catalog test failed because the QHY focuser factory was unavailable."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 47,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!id.empty()) return vendor::qhy::create_qhy_camera(device_number, id);",
+    "identity": [
+      1,
+      14,
+      0,
+      24,
+      "((void)(id), true)"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 source replay forced the camera ID selection branch. The builtin catalog factory test failed on the explicit-ID or indexed camera path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 47,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!id.empty()) return vendor::qhy::create_qhy_camera(device_number, id);",
+    "identity": [
+      1,
+      14,
+      0,
+      24,
+      "((void)(id), false)"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 source replay forced the camera ID selection branch. The builtin catalog factory test failed on the explicit-ID or indexed camera path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 71,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!id.empty()) {",
+    "identity": [
+      1,
+      18,
+      0,
+      28,
+      "((void)(id), true)"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 source replay forced the filter-wheel camera ID selection branch. The builtin catalog factory test failed on the explicit-ID or indexed wheel path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 71,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!id.empty()) {",
+    "identity": [
+      1,
+      18,
+      0,
+      28,
+      "((void)(id), false)"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 source replay forced the filter-wheel camera ID selection branch. The builtin catalog factory test failed on the explicit-ID or indexed wheel path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 88,
+    "mutator": "cxx_assign_const",
+    "line": "settings.reverse = config.get(kQhyReverse);",
+    "identity": [
+      1,
+      26,
+      0,
+      27,
+      "= true;"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay forced reverse to true. The Q-Focuser catalog wire test rejected the resulting setup command."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 89,
+    "mutator": "cxx_assign_const",
+    "line": "settings.speed = static_cast<int>(config.get(kQhySpeed));",
+    "identity": [
+      1,
+      24,
+      0,
+      25,
+      "= 42;"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay forced speed to 42. The Q-Focuser catalog wire test rejected the resulting setup command."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 90,
+    "mutator": "cxx_assign_const",
+    "line": "settings.hold_force = config.get(kQhyHoldForce);",
+    "identity": [
+      1,
+      29,
+      0,
+      30,
+      "= true;"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay forced hold force to true. The Q-Focuser catalog wire test rejected the resulting setup command."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 91,
+    "mutator": "cxx_assign_const",
+    "line": "settings.hold_ihold = static_cast<int>(config.get(kQhyHoldIhold));",
+    "identity": [
+      1,
+      29,
+      0,
+      30,
+      "= 42;"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay forced hold current to 42. The Q-Focuser catalog wire test rejected the resulting setup command."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 92,
+    "mutator": "cxx_assign_const",
+    "line": "settings.hold_irun = static_cast<int>(config.get(kQhyHoldIrun));",
+    "identity": [
+      1,
+      28,
+      0,
+      29,
+      "= 42;"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay forced run current to 42. The Q-Focuser catalog wire test rejected the resulting setup command."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 96,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!port_path.empty()) return vendor::qhy::create_qhy_focuser(device_number, port_path, settings);",
+    "identity": [
+      1,
+      14,
+      0,
+      31,
+      "((void)(port_path), false)"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay forced the explicit-port branch. The empty-port Q-Focuser catalog test failed because Connect could not find the fake focuser."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 105,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({DeviceKey{\"qhy\", DeviceType::Focuser}, vendor::qhy::qfocuser_usb_tokens(), {}});",
+    "identity": [
+      1,
+      5,
+      0,
+      117,
+      "((void)(catalog), (void)(DeviceKey{\"qhy\", DeviceType::Focuser}), (void)(vendor::qhy::qfocuser_usb_tokens()))"
+    ],
+    "classification": "misreport",
+    "reason": "The ARM64 replay omitted USB identity registration. The builtin catalog test failed because the Q-Focuser serial identity was missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_schema.cpp",
+    "at": 55,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "identity": [
+      1,
+      5,
+      0,
+      35,
+      "((void)(catalog), (void)(std::move(schema)))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 source replay omitted the schema registration call. The builtin catalog QHY schema test failed because the expected schema was missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_schema.cpp",
+    "at": 61,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Camera, \"QHY Camera\", qhy_camera_fields(), refuse_with(qhy_camera_refusal));",
+    "identity": [
+      1,
+      5,
+      0,
+      112,
+      "((void)(catalog), (void)(DeviceType::Camera), (void)(\"QHY Camera\"), (void)(qhy_camera_fields()), (void)(refuse_with(qhy_camera_refusal)))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 source replay omitted the schema registration call. The builtin catalog QHY schema test failed because the expected schema was missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_schema.cpp",
+    "at": 62,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::FilterWheel, \"QHY Filter Wheel\", qhy_filterwheel_fields(),",
+    "identity": [
+      1,
+      5,
+      1,
+      53,
+      "((void)(catalog), (void)(DeviceType::FilterWheel), (void)(\"QHY Filter Wheel\"), (void)(qhy_filterwheel_fields()), (void)(refuse_with(qhy_filterwheel_refusal)))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 source replay omitted the schema registration call. The builtin catalog QHY schema test failed because the expected schema was missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_schema.cpp",
+    "at": 64,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Focuser, \"QHY Q-Focuser\", qhy_focuser_fields());",
+    "identity": [
+      1,
+      5,
+      0,
+      84,
+      "((void)(catalog), (void)(DeviceType::Focuser), (void)(\"QHY Q-Focuser\"), (void)(qhy_focuser_fields()))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 source replay omitted the schema registration call. The builtin catalog QHY schema test failed because the expected schema was missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 57,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (const auto refusal = qhy_filterwheel_refusal(config); refusal && *refusal != kQhyCfw3SerialPortRequired) {",
+    "identity": [
+      1,
+      67,
+      0,
+      74,
+      "((void)(refusal), true)"
+    ],
+    "classification": "misreport",
+    "reason": "The existing builtin catalog test creates a valid wheel with no refusal. With the same checked libstdc++ flags, the original passes and the exact ARM64 mutant aborts when it dereferences the empty optional. The unchecked Mull build does not diagnose that invalid access."
   }
 ]
