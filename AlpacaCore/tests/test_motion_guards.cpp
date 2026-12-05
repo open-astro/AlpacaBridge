@@ -30,6 +30,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -223,6 +224,53 @@ TEST_CASE("StopVerifier - resends each second and fails at 3 s after the third s
     CHECK(verifier.feed(at(3000ms), status_at(3000ms, true), read_at(3000ms, 1.0, 10.0)) == StopStep::Failed);
 }
 
+// 6.0 rig check (HAE29C over Wi-Fi, 2026-12-05): the first status read after each stop took about 600 ms, so each 1 s
+// round held two still reads only 390 ms apart, and a mount standing still was reported "still reports motion".
+// Falsified by: motion_guards.h StopVerifier::feed() without the kStillPairGrace branch (Resend at 1 s).
+TEST_CASE("StopVerifier - a round that ends with a still pair short of 500 ms waits for the next read",
+          "[motion-guards]") {
+    StopVerifier verifier(at(0ms));
+    CHECK(verifier.feed(at(700ms), status_at(700ms, false), read_at(700ms, 1.0, 10.0)) == StopStep::Wait);
+    CHECK(verifier.feed(at(1000ms), status_at(1000ms, false), read_at(1000ms, 1.0, 10.0)) == StopStep::Wait);
+    CHECK(verifier.feed(at(1250ms), status_at(1250ms, false), read_at(1250ms, 1.0, 10.0)) == StopStep::Verified);
+    CHECK(verifier.stops_sent() == 1);
+}
+
+// Falsified by: motion_guards.h StopVerifier::feed() granting the grace with no kStillPairGrace bound.
+TEST_CASE("StopVerifier - the grace ends kStillPairGrace after the kept read", "[motion-guards]") {
+    // A cache that serves the 700 ms read again and again: it agrees with itself, and the pair never spans 500 ms.
+    StopVerifier verifier(at(0ms));
+    CHECK(verifier.feed(at(700ms), status_at(700ms, false), read_at(700ms, 1.0, 10.0)) == StopStep::Wait);
+    CHECK(verifier.feed(at(1699ms), status_at(1699ms, false), read_at(700ms, 1.0, 10.0)) == StopStep::Wait);
+    CHECK(verifier.feed(at(1700ms), status_at(1700ms, false), read_at(700ms, 1.0, 10.0)) == StopStep::Resend);
+}
+
+// Falsified by: motion_guards.h StopVerifier::feed() granting the grace without `status_stopped` or
+// `still_.last_read_agreed()`.
+TEST_CASE("StopVerifier - no grace when the status moves or the position moved or a read failed", "[motion-guards]") {
+    SECTION("the status still reads moving") {
+        StopVerifier verifier(at(0ms));
+        CHECK(verifier.feed(at(700ms), status_at(700ms, true), read_at(700ms, 1.0, 10.0)) == StopStep::Wait);
+        CHECK(verifier.feed(at(1000ms), status_at(1000ms, true), read_at(1000ms, 1.0, 10.0)) == StopStep::Resend);
+    }
+    SECTION("the position moved past 30 arcsec") {
+        StopVerifier verifier(at(0ms));
+        CHECK(verifier.feed(at(700ms), status_at(700ms, false), read_at(700ms, 1.0, 10.0)) == StopStep::Wait);
+        CHECK(verifier.feed(at(1000ms), status_at(1000ms, false), read_at(1000ms, 1.0, 10.0 + 40 * kArcsecToDegrees)) ==
+              StopStep::Resend);
+    }
+    SECTION("the position read failed") {
+        StopVerifier verifier(at(0ms));
+        CHECK(verifier.feed(at(700ms), status_at(700ms, false), read_at(700ms, 1.0, 10.0)) == StopStep::Wait);
+        CHECK(verifier.feed(at(1000ms), status_at(1000ms, false), std::nullopt) == StopStep::Resend);
+    }
+    SECTION("the status read failed") {
+        StopVerifier verifier(at(0ms));
+        CHECK(verifier.feed(at(700ms), status_at(700ms, false), read_at(700ms, 1.0, 10.0)) == StopStep::Wait);
+        CHECK(verifier.feed(at(1000ms), std::nullopt, read_at(1000ms, 1.0, 10.0)) == StopStep::Resend);
+    }
+}
+
 // ── Verified stop: the runner ─────────────────────────────────────────────────────────────────────────────────
 
 TEST_CASE("run_verified_stop - moving for one round, then still: verified after two stops", "[motion-guards]") {
@@ -323,6 +371,65 @@ TEST_CASE("run_verified_stop - a body superseded before a resend sends nothing m
         clock.advance(kStopVerifyPollInterval);
         REQUIRE(clock.wait_for_woken_settled(2s));
     }
+    step_until_returned(clock, slot);
+    CHECK_FALSE(slot.last_failure().has_value());
+    REQUIRE(verified.has_value());
+    CHECK_FALSE(*verified);
+    CHECK(mount.stops == 1);
+}
+
+// Falsified by: motion_guards.h run_verified_stop() ignoring hooks.resend_deferred (the resend goes out at 1 s), or
+// counting a held resend (the stop fails after two stops).
+TEST_CASE("run_verified_stop - a resend held for a waiting motion command goes out at the next poll and counts once",
+          "[motion-guards]") {
+    FakeTaskClock clock;
+    ScriptedMount mount{clock};
+    mount.moving = [](int) { return true; };
+    std::vector<MotionTime> stop_times;
+    StopVerifyHooks hooks = mount.hooks();
+    hooks.send_stop = [&] {
+        ++mount.stops;
+        stop_times.push_back(clock.now());
+    };
+    int asked = 0;
+    hooks.resend_deferred = [&asked] { return ++asked == 1; };  // a command waits only when the first resend is due
+    MotionTime ended{};
+    const auto failure = run_in_slot(clock, [&](OperationContext& ctx) {
+        try {
+            run_verified_stop(ctx, clock, hooks);
+        } catch (...) {
+            ended = clock.now();
+            throw;
+        }
+    });
+    REQUIRE(failure.has_value());
+    CHECK(*failure == kStopNotVerifiedText);
+    CHECK(mount.stops == 3);
+    REQUIRE(stop_times.size() == 3);
+    CHECK(stop_times[0] == at(0ms));
+    CHECK(stop_times[1] == at(1250ms));  // held at 1 s, sent at the next poll
+    CHECK(stop_times[2] == at(2250ms));
+    CHECK(ended == at(3250ms));
+}
+
+// Falsified by: motion_guards.h run_verified_stop() sending the held resend without checking the context again: the
+// command that waited took over, and a stop would land on its motion.
+TEST_CASE("run_verified_stop - a resend held while a newer command takes over sends nothing more", "[motion-guards]") {
+    FakeTaskClock clock;
+    OperationGeneration generation;
+    AsyncOperation slot("motion-guards-test", generation, clock);
+    ScriptedMount mount{clock};
+    mount.moving = [](int) { return true; };
+    // The fifth poll (1.25 s) comes after the held resend: the waiting command has taken the axes by then.
+    mount.on_read = [&generation](int reads) {
+        if (reads == 5) {
+            generation.bump();
+        }
+    };
+    StopVerifyHooks hooks = mount.hooks();
+    hooks.resend_deferred = [] { return true; };
+    std::optional<bool> verified;
+    slot.start([&](OperationContext& ctx) { verified = run_verified_stop(ctx, clock, hooks); });
     step_until_returned(clock, slot);
     CHECK_FALSE(slot.last_failure().has_value());
     REQUIRE(verified.has_value());
