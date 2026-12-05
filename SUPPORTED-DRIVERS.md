@@ -590,9 +590,11 @@ This document lists all hardware vendors and device types that are verified to w
 <details>
 <summary><strong>WeeWX ObservingConditions Driver Notes</strong></summary>
 
-- **Source**: WeeWX HTTP JSON feed (`lcd_datasheet.current`); missing sensors return NaN.
+- **Source**: WeeWX HTTP JSON feed (`lcd_datasheet.current`). A sensor the feed has never carried answers `PropertyNotImplemented`; one that has reported and then has no value answers `ValueNotSet`.
 - **Connection**: HTTP(S) to WeeWX REST/JSON endpoint.
 - **Configuration**: `weewxUrl` (required), optional `pollIntervalSeconds`, `timeoutMs` (1-60000 ms). A response body over 1 MiB fails the fetch.
+- **ConformU**: 4.6.0-rc.1 (build 56430) on the ToupTek StellaVita (Raspberry Pi CM4) over localhost against the `v6.0.0-beta.8` release `.deb`, 2026-12-05, reading a public WeeWX station over https: 0 errors, 0 issues, 0 timing issues (interface version 2). That feed carries temperature, humidity, dew point, pressure and wind speed; the other sensors answer not implemented. It has no `dateTime` or `generation_time`, so `TimeSinceLastUpdate` counts from the last fetch.
+- **6.0 rig check (#2144)**: while disconnected `TimeSinceLastUpdate` answers `NotConnected` (#1016). The https URL connects; the station only serves https (its http address redirects there), so a plain-http feed was not tried on hardware. Refusing other schemes and the 1 MiB cap (#1718) are covered by the fake tests in `test_weewx_observingconditions.cpp`, `test_catalog_builtins.cpp` and `test_http_client.cpp`.
 
 </details>
 
