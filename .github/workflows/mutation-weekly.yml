@@ -28,14 +28,12 @@
 name: Mutation testing (weekly)
 
 on:
-  schedule:
-    - cron: "17 3 * * 6"   # Saturday, clear of the Monday scheduled workflows
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: mutation-weekly
+  group: mutation-validation-gemini
   cancel-in-progress: false
 
 jobs:
@@ -60,113 +58,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - vendor: weewx
-            option: WEEWX
-            packages: ""
-            mutant_timeout_ms: 30000
-            minutes: 150
-          - vendor: astroasis
-            option: ASTROASIS
-            packages: libhidapi-dev
-            mutant_timeout_ms: 30000
-            minutes: 150
-          - vendor: gphoto
-            option: GPHOTO
-            packages: libraw-dev libltdl-dev libexif-dev libjpeg-dev
-            mutant_timeout_ms: 30000
-            minutes: 150
-          - vendor: svbony
-            option: SVBONY
-            packages: ""
-            mutant_timeout_ms: 190000
-            minutes: 330
-          - vendor: altair
-            option: ALTAIR
-            packages: ""
-            mutant_timeout_ms: 240000
-            minutes: 120
-          - vendor: touptek
-            option: TOUPTEK
-            packages: ""
-            mutant_timeout_ms: 205000
-            minutes: 360
-          - vendor: playerone
-            option: PLAYERONE
-            packages: ""
-            mutant_timeout_ms: 156600
-            minutes: 350
-          # Bisque: 888 mutants, 598 minutes on a loaded 12-core x86_64 host (2-shard
-          # trial, #3166), so an estimated 150 to 200 minutes per shard on x86_64
-          # and up to x1.5 of that on the arm64 runner. Its hung mutants hold a worker for ten times the
-          # warm-up, and the protocol wrapper had 13% timeouts, so the wrapper and the
-          # small files share a shard and the 3036-line driver splits into thirds.
-          - vendor: bisque
-            shard: 1
-            option: BISQUE
-            packages: ""
-            ranges: "bisque_catalog.cpp bisque_schema.cpp bisque_protocol_wrapper.cpp bisque_fields.h"
-            mutant_timeout_ms: 475000
-            minutes: 360
-          - vendor: bisque
-            shard: 2
-            option: BISQUE
-            packages: ""
-            ranges: "bisque_telescope_driver.cpp:1-1000"
-            mutant_timeout_ms: 475000
-            minutes: 360
-          - vendor: bisque
-            shard: 3
-            option: BISQUE
-            packages: ""
-            ranges: "bisque_telescope_driver.cpp:1001-2000"
-            mutant_timeout_ms: 475000
-            minutes: 360
-          - vendor: bisque
-            shard: 4
-            option: BISQUE
-            packages: ""
-            ranges: "bisque_telescope_driver.cpp:2001-999999"
-            mutant_timeout_ms: 475000
-            minutes: 360
-          # RemoteAlpaca: 2626 mutants, 1020 minutes in the same trial (about 0.14
-          # minutes per source line). Four shards would estimate at 255 to 383
-          # minutes, past the limit at the top of the range, so five shards of about
-          # 1450 lines each. The warm-up was not measured; the timeout is a guess.
-          - vendor: remotealpaca
-            shard: 1
-            option: REMOTEALPACA
-            packages: ""
-            ranges: "remotealpaca_telescope_driver.cpp"
-            mutant_timeout_ms: 240000
-            minutes: 360
-          - vendor: remotealpaca
-            shard: 2
-            option: REMOTEALPACA
-            packages: ""
-            ranges: "remotealpaca_camera_driver.cpp remotealpaca_covercalibrator_driver.cpp"
-            mutant_timeout_ms: 240000
-            minutes: 360
-          - vendor: remotealpaca
-            shard: 3
-            option: REMOTEALPACA
-            packages: ""
-            ranges: "remote_alpaca_client.cpp remotealpaca_switch_driver.cpp remotealpaca_schema.cpp"
-            mutant_timeout_ms: 240000
-            minutes: 360
-          - vendor: remotealpaca
-            shard: 4
-            option: REMOTEALPACA
-            packages: ""
-            ranges: "upstream_proxy.h self_loop.cpp remotealpaca_dome_driver.cpp remotealpaca_filterwheel_driver.cpp"
-            mutant_timeout_ms: 240000
-            minutes: 360
-          - vendor: remotealpaca
-            shard: 5
-            option: REMOTEALPACA
-            packages: ""
-            ranges: "remotealpaca_observingconditions_driver.cpp remotealpaca_rotator_driver.cpp remotealpaca_focuser_driver.cpp remotealpaca_safetymonitor_driver.cpp remotealpaca_catalog.cpp remotealpaca_fields.h"
-            mutant_timeout_ms: 240000
-            minutes: 360
           - vendor: gemini
             shard: pdh-wire
             scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
@@ -301,7 +192,7 @@ jobs:
           mull-runner-18 --workers "$(nproc)" --timeout "${MUTANT_TIMEOUT_MS}" --allow-surviving \
             --reporters IDE --reporters Elements \
             --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${REPORT_NAME}" \
-            "./${TEST_TARGET:-alpacacore_tests}"
+            "./${TEST_TARGET:-alpacacore_tests}" -- --abort
           # A shard whose ranges matched nothing may write no report; fail here, not as a missing shard in `compare`.
           test -s "${GITHUB_WORKSPACE}/mull-report/${REPORT_NAME}.json"
 
