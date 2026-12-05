@@ -4569,6 +4569,54 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
 }
 
 #ifdef ALPACACORE_ENABLE_IOPTRON
+TEST_CASE("Builtin catalog - iOptron registers iGuider and rejects an invalid capture path",
+          "[catalog][ioptron][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const DeviceKey key{"iguider", DeviceType::Camera};
+    const auto views = catalog.describe();
+    const auto* camera = find_view(views, key);
+    REQUIRE(camera != nullptr);
+    CHECK(camera->available);
+
+    auto driver = catalog.create(key, DeviceConfig{}, 2);
+    REQUIRE(driver != nullptr);
+    CHECK(driver->get_device_type() == DeviceType::Camera);
+    CHECK(driver->get_device_number() == 2);
+
+    DeviceConfig invalid;
+    invalid.set("devicePath", std::string{"/tmp/non-video-device"});
+    require_alpaca_error([&] { (void)catalog.create(key, invalid, 2); }, AlpacaError::InvalidValue);
+}
+
+TEST_CASE("Builtin catalog - iOptron iFR exposes both device halves and validates their configuration",
+          "[catalog][ioptron][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const auto& identities = catalog.usb_serial_identities();
+    const auto device_type = GENERATE(DeviceType::Focuser, DeviceType::Rotator);
+    const DeviceKey key{"ifr", device_type};
+    const auto* view = find_view(views, key);
+    REQUIRE(view != nullptr);
+    CHECK(view->available);
+
+    auto driver = catalog.create(key, DeviceConfig{}, 2);
+    REQUIRE(driver != nullptr);
+    CHECK(driver->get_device_type() == device_type);
+    CHECK(driver->get_device_number() == 2);
+
+    const auto identity = std::find_if(identities.begin(), identities.end(),
+                                       [&](const UsbSerialIdentity& row) { return row.key == key; });
+    REQUIRE(identity != identities.end());
+    CHECK(std::find(identity->tokens.begin(), identity->tokens.end(), "PL2303") != identity->tokens.end());
+
+    DeviceConfig no_port;
+    no_port.set("connectionType", std::string{"serial"});
+    require_alpaca_error([&] { (void)catalog.create(key, no_port, 2); }, AlpacaError::InvalidValue);
+    DeviceConfig bad_model;
+    bad_model.set("model", std::string{"ifr9"});
+    require_alpaca_error([&] { (void)catalog.create(key, bad_model, 2); }, AlpacaError::InvalidValue);
+}
+
 TEST_CASE("Builtin catalog - iOptron telescope connects through its configured serial or TCP endpoint",
           "[catalog][ioptron][unit]") {
     const DeviceCatalog catalog = builtin_catalog();
