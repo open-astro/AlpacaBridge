@@ -23,14 +23,17 @@
 #include <array>
 #include <cerrno>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <optional>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 
 namespace {
 
@@ -61,6 +64,10 @@ struct VideoNode {
     std::uint32_t buffer_count = 2;
     std::optional<std::pair<unsigned long, int>> stream_error = std::nullopt;
     short poll_events = 0;
+    int poll_error = 0;
+    bool interrupt_poll = false;
+    bool fail_second_map = false;
+    std::optional<std::uint32_t> dequeue_index = std::nullopt;
 };
 
 // Model the V4L2 ownership changes so a missing map, requeue or release is observable.
@@ -73,6 +80,9 @@ struct StreamBuffers {
     };
 
     std::array<Buffer, 2> buffers;
+    std::pair<std::uint32_t, std::uint32_t> requested_size{};
+    std::uint32_t requested_buffers = 0;
+    int release_requests = 0;
     bool formatted = false;
     bool allocated = false;
     bool streaming = false;
@@ -120,6 +130,7 @@ private:
             pixel.field != V4L2_FIELD_NONE || allocated) {
             return fail(EINVAL);
         }
+        requested_size = {pixel.width, pixel.height};
         pixel.width = kFrameWidth;
         pixel.height = kFrameHeight;
         formatted = true;
@@ -127,12 +138,17 @@ private:
     }
 
     int allocate(v4l2_requestbuffers& request, std::uint32_t available) {
+        if (request.count == 0) ++release_requests;
         if (!formatted || request.type != V4L2_BUF_TYPE_VIDEO_CAPTURE || request.memory != V4L2_MEMORY_MMAP ||
             streaming || std::ranges::any_of(buffers, [](const Buffer& buffer) { return buffer.mapped; })) {
             return fail(EINVAL);
         }
+        if (request.count != 0) requested_buffers = request.count;
         request.count = std::min({request.count, available, static_cast<std::uint32_t>(buffers.size())});
         allocated = request.count != 0;
+        if (!allocated) {
+            for (auto& buffer : buffers) buffer.queued = false;
+        }
         return 0;
     }
 
@@ -144,7 +160,7 @@ private:
             if (!streaming) return fail(EINVAL);
             const auto ready = std::ranges::find_if(buffers, [](const Buffer& slot) { return slot.queued; });
             if (!node.frame_ready || ready == buffers.end()) return fail(EAGAIN);
-            buffer.index = static_cast<std::uint32_t>(ready - buffers.begin());
+            buffer.index = node.dequeue_index.value_or(static_cast<std::uint32_t>(ready - buffers.begin()));
             buffer.bytesused = node.bytes_used;
             buffer.flags = node.frame_flags;
             ready->queued = false;
@@ -174,7 +190,7 @@ private:
 
 class FakeVideoNodes {
 public:
-    FakeVideoNodes() {
+    explicit FakeVideoNodes(int first_fd = kFirstFakeFd) : next_fd_(first_fd) {
         REQUIRE(active == nullptr);
         active = this;
     }
@@ -187,7 +203,9 @@ public:
         if (it == nodes.end()) return fail(ENOENT);
         if (flags != (O_RDWR | O_NONBLOCK | O_CLOEXEC)) return fail(EINVAL);
         const int fd = next_fd_++;
-        open_nodes_.emplace(fd, OpenNode{.node = &it->second, .interrupt_query = it->second.interrupt_query});
+        open_nodes_.emplace(fd, OpenNode{.node = &it->second,
+                                         .interrupt_query = it->second.interrupt_query,
+                                         .interrupt_poll = it->second.interrupt_poll});
         return fd;
     }
 
@@ -226,9 +244,15 @@ public:
         open_nodes_.erase(handle);
         return 0;
     }
+    bool owns(int fd) const { return open_nodes_.contains(fd); }
     bool handles_closed() const { return open_nodes_.empty(); }
     int active_closes() const { return active_closes_; }
     std::optional<v4l2_control> last_control(int fd) const { return open_nodes_.at(fd).last_control; }
+    auto requested_size(int fd) const { return open_nodes_.at(fd).stream.requested_size; }
+    const std::vector<int>& poll_timeouts(int fd) const { return open_nodes_.at(fd).poll_timeouts; }
+    std::uint32_t requested_buffers(int fd) const { return open_nodes_.at(fd).stream.requested_buffers; }
+    int release_requests(int fd) const { return open_nodes_.at(fd).stream.release_requests; }
+    int unmap_calls(int fd) const { return open_nodes_.at(fd).unmap_calls; }
     bool buffers_allocated(int fd) const { return open_nodes_.at(fd).stream.allocated; }
     bool buffers_queued(int fd) const { return open_nodes_.at(fd).stream.all_queued(); }
     bool buffers_mapped(int fd) const {
@@ -241,6 +265,10 @@ public:
             fail(EBADF);
             return MAP_FAILED;
         }
+        if (handle->second.node->fail_second_map && offset == kMapStride) {
+            fail(ENOMEM);
+            return MAP_FAILED;
+        }
         return handle->second.stream.map(length, protection, flags, offset);
     }
 
@@ -248,6 +276,7 @@ public:
         for (auto& [fd, handle] : open_nodes_) {
             for (auto& buffer : handle.stream.buffers) {
                 if (address != buffer.yuyv.data()) continue;
+                ++handle.unmap_calls;
                 if (length != buffer.yuyv.size() || !buffer.mapped) return fail(EINVAL);
                 buffer.mapped = false;
                 return 0;
@@ -256,11 +285,14 @@ public:
         return std::nullopt;
     }
 
-    int poll(pollfd& descriptor) const {
+    int poll(pollfd& descriptor, int timeout) {
         const auto handle = open_nodes_.find(descriptor.fd);
         if (handle == open_nodes_.end()) return fail(EBADF);
         if (descriptor.events != POLLIN || !handle->second.stream.streaming) return fail(EINVAL);
         const auto& node = *handle->second.node;
+        handle->second.poll_timeouts.push_back(timeout);
+        if (std::exchange(handle->second.interrupt_poll, false)) return fail(EINTR);
+        if (node.poll_error != 0) return fail(node.poll_error);
         descriptor.revents = node.poll_events != 0 ? node.poll_events : (node.frame_ready ? POLLIN : 0);
         return descriptor.revents != 0 ? 1 : 0;
     }
@@ -269,11 +301,14 @@ public:
     std::map<std::string_view, VideoNode> nodes;
 
 private:
-    int next_fd_ = kFirstFakeFd;
+    int next_fd_;
     int active_closes_ = 0;
     struct OpenNode {
         const VideoNode* node;
         bool interrupt_query;
+        bool interrupt_poll;
+        std::vector<int> poll_timeouts{};
+        int unmap_calls = 0;
         std::optional<v4l2_control> last_control = std::nullopt;
         StreamBuffers stream{};
     };
@@ -313,7 +348,7 @@ extern "C" int __wrap_open(const char* path, int flags, ...) {
 
 extern "C" int __wrap_ioctl(int fd, unsigned long request, ...) {
     auto* fake = FakeVideoNodes::active;
-    if (fake == nullptr || fd < kFirstFakeFd) return fail(EBADF);
+    if (fake == nullptr || (fd < kFirstFakeFd && !fake->owns(fd))) return fail(EBADF);
     va_list args;
     va_start(args, request);
     void* arg = va_arg(args, void*);
@@ -322,14 +357,16 @@ extern "C" int __wrap_ioctl(int fd, unsigned long request, ...) {
 }
 
 extern "C" int __wrap_close(int fd) {
-    if (fd < kFirstFakeFd) return __real_close(fd);
     auto* fake = FakeVideoNodes::active;
+    if (fd < kFirstFakeFd && (fake == nullptr || !fake->owns(fd))) return __real_close(fd);
     return fake == nullptr ? fail(EBADF) : fake->close(fd);
 }
 
 extern "C" void* __wrap_mmap(void* address, std::size_t length, int protection, int flags, int fd, off_t offset) {
-    if (fd < kFirstFakeFd) return __real_mmap(address, length, protection, flags, fd, offset);
     auto* fake = FakeVideoNodes::active;
+    if (fd < kFirstFakeFd && (fake == nullptr || !fake->owns(fd))) {
+        return __real_mmap(address, length, protection, flags, fd, offset);
+    }
     if (fake == nullptr || address != nullptr) {
         fail(EINVAL);
         return MAP_FAILED;
@@ -345,9 +382,9 @@ extern "C" int __wrap_munmap(void* address, std::size_t length) {
 }
 
 extern "C" int __wrap_poll(pollfd* descriptors, nfds_t count, int timeout) {
-    if (count == 1 && descriptors[0].fd >= kFirstFakeFd) {
-        auto* fake = FakeVideoNodes::active;
-        return fake == nullptr ? fail(EBADF) : fake->poll(descriptors[0]);
+    auto* fake = FakeVideoNodes::active;
+    if (count == 1 && (descriptors[0].fd >= kFirstFakeFd || (fake != nullptr && fake->owns(descriptors[0].fd)))) {
+        return fake == nullptr ? fail(EBADF) : fake->poll(descriptors[0], timeout);
     }
     return __real_poll(descriptors, count, timeout);
 }
@@ -394,17 +431,40 @@ TEST_CASE("iGuider V4L2 wrapper releases a partially configured stream before re
     CHECK_FALSE(fake.buffers_allocated(fd));
 
     node.buffer_count = 2;
-    node.stream_error.emplace(VIDIOC_QBUF, EINVAL);
-    CHECK_THROWS_WITH(wrapper.start_stream(fd, kFrameWidth, kFrameHeight), ContainsSubstring("VIDIOC_QBUF"));
+    for (const auto& [request, name] : {
+             std::pair{VIDIOC_S_FMT, "VIDIOC_S_FMT"},
+             std::pair{VIDIOC_REQBUFS, "VIDIOC_REQBUFS"},
+             std::pair{VIDIOC_QUERYBUF, "VIDIOC_QUERYBUF"},
+             std::pair{VIDIOC_QBUF, "VIDIOC_QBUF"},
+             std::pair{VIDIOC_STREAMON, "VIDIOC_STREAMON"},
+         }) {
+        CAPTURE(name);
+        node.stream_error.emplace(request, EINVAL);
+        CHECK_THROWS_WITH(wrapper.start_stream(fd, kFrameWidth, kFrameHeight), ContainsSubstring(name));
+        CHECK_FALSE(fake.buffers_allocated(fd));
+        CHECK_FALSE(fake.buffers_mapped(fd));
+        CHECK_FALSE(fake.buffers_queued(fd));
+    }
+    node.stream_error.reset();
+
+    node.fail_second_map = true;
+    CHECK_THROWS_WITH(wrapper.start_stream(fd, kFrameWidth, kFrameHeight),
+                      ContainsSubstring("mmap of a capture buffer"));
     CHECK_FALSE(fake.buffers_allocated(fd));
     CHECK_FALSE(fake.buffers_mapped(fd));
+    node.fail_second_map = false;
 
-    node.stream_error.reset();
     wrapper.start_stream(fd, kFrameWidth, kFrameHeight);
     REQUIRE(fake.buffers_queued(fd));
 
+    int stop_errors = 0;
+    const alpacacore::test::CaseLogSink logs(alpacacore::logging::LogLevel::Debug,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message.starts_with("VIDIOC_STREAMOFF failed")) ++stop_errors;
+                                             });
     node.stream_error.emplace(VIDIOC_STREAMOFF, EIO);
     CHECK_NOTHROW(wrapper.stop_stream(fd));
+    CHECK(stop_errors == 1);
     CHECK_FALSE(fake.buffers_mapped(fd));
     wrapper.close(fd);
     CHECK(fake.handles_closed());
@@ -426,30 +486,93 @@ TEST_CASE("iGuider V4L2 wrapper distinguishes empty dequeue from link loss and p
 
     node.stream_error.emplace(VIDIOC_DQBUF, EAGAIN);
     CHECK_FALSE(wrapper.read_frame(fd, luma, 0ms));
+    node.poll_events = POLLPRI;
+    CHECK_FALSE(wrapper.read_frame(fd, luma, 0ms));
     node.poll_events = POLLERR;
     CHECK_THROWS_WITH(wrapper.read_frame(fd, luma, 0ms),
                       ContainsSubstring("poll reported an error with no frame ready"));
     node.stream_error.emplace(VIDIOC_DQBUF, ENODEV);
     CHECK_THROWS_AS(wrapper.read_frame(fd, luma, 0ms), IGuiderDeviceGone);
+    node.stream_error.emplace(VIDIOC_DQBUF, EINVAL);
+    CHECK_THROWS_WITH(wrapper.read_frame(fd, luma, 0ms), ContainsSubstring("VIDIOC_DQBUF"));
     CHECK(luma.empty());
+
+    node.poll_events = POLLIN;
+    node.stream_error.emplace(VIDIOC_QBUF, EINVAL);
+    CHECK_THROWS_WITH(wrapper.read_frame(fd, luma, 0ms), ContainsSubstring("VIDIOC_QBUF"));
+
+    node.stream_error.reset();
+    node.dequeue_index = 2;  // two buffers were allocated, with indices 0 and 1
+    const auto luma_before_invalid_index = luma;
+    CHECK_THROWS_WITH(wrapper.read_frame(fd, luma, 0ms), ContainsSubstring("VIDIOC_QBUF"));
+    CHECK(luma == luma_before_invalid_index);
+}
+
+TEST_CASE("iGuider V4L2 wrapper retries an interrupted poll and reports a failed poll",
+          "[ioptron][iguider][v4l2-wrapper]") {
+    using namespace std::chrono_literals;
+    using Catch::Matchers::ContainsSubstring;
+    FakeVideoNodes fake;
+    auto& node = fake.nodes["/dev/video7"];
+    node = {"iGuider", "usb-poll", kCaptureAndStream};
+    node.interrupt_poll = true;
+    auto& wrapper = IGuiderV4L2Wrapper::instance();
+    const int fd = wrapper.open("/dev/video7");
+    const CloseHandle close_at_exit{wrapper, fd};
+    wrapper.start_stream(fd, kFrameWidth, kFrameHeight);
+    const auto [width, height] = fake.requested_size(fd);
+    CHECK(width == kFrameWidth);
+    CHECK(height == kFrameHeight);
+    CHECK(fake.requested_buffers(fd) == 4);
+
+    std::vector<std::uint8_t> luma;
+    REQUIRE(wrapper.read_frame(fd, luma, 12ms));
+    CHECK(fake.poll_timeouts(fd) == std::vector<int>{12, 12});
+    CHECK(luma == std::vector<std::uint8_t>{11, 22, 33, 44});
+
+    node.poll_error = EINVAL;
+    CHECK_THROWS_WITH(wrapper.read_frame(fd, luma, 8ms), ContainsSubstring("poll failed"));
+    CHECK(fake.poll_timeouts(fd) == std::vector<int>{12, 12, 8});
+    CHECK(fake.buffers_queued(fd));
 }
 
 TEST_CASE("iGuider V4L2 wrapper lists streaming iGuiders and closes each probed node",
           "[ioptron][iguider][v4l2-wrapper]") {
     FakeVideoNodes fake;
     fake.nodes = {
-        {"/dev/video0", {"Generic camera", "usb-test0", kCaptureAndStream}},
+        {"/dev/video0", {"iGuider first node", "usb-test0", kCaptureAndStream}},
         {"/dev/video1", {"iGuider without streaming", "usb-test1", V4L2_CAP_VIDEO_CAPTURE}},
         {"/dev/video2", {"iGuider failed query", "usb-test2", kCaptureAndStream, 0, EIO}},
         {"/dev/video3", {"IOPTRON IGUIDER", "usb-test3", V4L2_CAP_DEVICE_CAPS, kCaptureAndStream}},
-        {"/dev/video8", {"iGuider legacy caps", "usb-test8", kCaptureAndStream}},
+        {"/dev/video8", {"Generic camera", "usb-test8", kCaptureAndStream}},
+        {"/dev/video63", {"iGuider last node", "usb-test63", kCaptureAndStream}},
+        {"/dev/video64", {"iGuider past the limit", "usb-test64", kCaptureAndStream}},
     };
     const auto found = IGuiderV4L2Wrapper::instance().enumerate();
-    REQUIRE(found.size() == 2);
-    CHECK(found.at(0).path == "/dev/video3");
-    CHECK(found.at(0).card == "IOPTRON IGUIDER");
-    CHECK(found.at(0).bus_info == "usb-test3");
-    CHECK(found.at(1).path == "/dev/video8");
+    REQUIRE(found.size() == 3);
+    CHECK(found.at(0).path == "/dev/video0");
+    CHECK(found.at(1).path == "/dev/video3");
+    CHECK(found.at(1).card == "IOPTRON IGUIDER");
+    CHECK(found.at(1).bus_info == "usb-test3");
+    CHECK(found.at(2).path == "/dev/video63");
+    CHECK(fake.handles_closed());
+}
+
+TEST_CASE("iGuider V4L2 wrapper accepts descriptor zero in discovery and on open", "[ioptron][iguider][v4l2-wrapper]") {
+    FakeVideoNodes fake(0);
+    fake.nodes.emplace("/dev/video0", VideoNode{"iGuider", "usb-fd-zero", kCaptureAndStream});
+    auto& wrapper = IGuiderV4L2Wrapper::instance();
+
+    SECTION("discovery includes the node opened on descriptor zero") {
+        const auto found = wrapper.enumerate();
+        REQUIRE(found.size() == 1);
+        CHECK(found.front().path == "/dev/video0");
+    }
+    SECTION("opening a configured node returns descriptor zero") {
+        const int fd = wrapper.open("/dev/video0");
+        wrapper.close(fd);
+        CHECK(fd == 0);
+    }
     CHECK(fake.handles_closed());
 }
 
@@ -508,8 +631,11 @@ TEST_CASE("iGuider V4L2 wrapper sends raw control IDs and reports kernel errors"
                       ContainsSubstring("exposure_time_absolute=14"));
     CHECK_THROWS_WITH(wrapper.set_control(fd, IGuiderControl::Gain, 96), ContainsSubstring("gain=96"));
     CHECK_THROWS_WITH(wrapper.set_control(fd, static_cast<IGuiderControl>(255), 96), ContainsSubstring("control=96"));
-    node.control_error = EIO;
-    CHECK_THROWS_AS(wrapper.set_control(fd, IGuiderControl::Gain, 96), IGuiderDeviceGone);
+    for (const int error : {EIO, ENXIO, ENODEV, EBADF}) {
+        CAPTURE(error);
+        node.control_error = error;
+        CHECK_THROWS_AS(wrapper.set_control(fd, IGuiderControl::Gain, 96), IGuiderDeviceGone);
+    }
     wrapper.close(fd);
     CHECK_THROWS_WITH(wrapper.set_control(fd, IGuiderControl::Gain, 96), ContainsSubstring("handle is not open"));
 }
@@ -554,6 +680,13 @@ TEST_CASE("iGuider V4L2 wrapper copies luma and requeues partial frames before r
     wrapper.stop_stream(fd);
     CHECK_FALSE(fake.buffers_allocated(fd));
     CHECK_FALSE(fake.buffers_queued(fd));
+    CHECK_THROWS_WITH(wrapper.read_frame(fd, luma, 1ms), ContainsSubstring("iGuider is not streaming"));
+    const int unmaps_after_stop = fake.unmap_calls(fd);
+    const int releases_after_stop = fake.release_requests(fd);
+    wrapper.stop_stream(fd);
+    CHECK(fake.unmap_calls(fd) == unmaps_after_stop);
+    CHECK(fake.release_requests(fd) == releases_after_stop);
+
     wrapper.start_stream(fd, kFrameWidth, kFrameHeight);
     CHECK(fake.buffers_queued(fd));
     wrapper.close(fd);

@@ -165,6 +165,14 @@ jobs:
             ranges: "remotealpaca_observingconditions_driver.cpp remotealpaca_rotator_driver.cpp remotealpaca_focuser_driver.cpp remotealpaca_safetymonitor_driver.cpp remotealpaca_catalog.cpp remotealpaca_fields.h"
             mutant_timeout_ms: 240000
             minutes: 360
+          - vendor: ioptron
+            shard: iguider-v4l2
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_iguider_v4l2_wrapper.cpp"
+            test_target: alpacacore_iguider_v4l2_tests
+            mutant_timeout_ms: 30000
+            minutes: 30
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.
@@ -207,6 +215,7 @@ jobs:
           OPTION: ${{ matrix.option }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
           RANGES: ${{ matrix.ranges }}
+          TEST_TARGET: ${{ matrix.test_target }}
         # MULL_CONFIG is read at build time: the plugin mutates only the
         # driver's sources, and only the shard's ranges when it has some.
         # The -Wno-error flags: clang 18 with the other vendors off flags unused constants under -Werror.
@@ -227,16 +236,22 @@ jobs:
           if [ "$OPTION" = ALTAIR ]; then
             vendor_options+=("-DALPACACORE_ENABLE_TOUPTEK=ON")
           fi
+          cxx_flags="-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
+          # The V4L2 tests also reject frame indices outside the mapped buffers.
+          if [ "${TEST_TARGET}" = alpacacore_iguider_v4l2_tests ]; then
+            cxx_flags+=" -D_GLIBCXX_ASSERTIONS"
+          fi
           CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "${vendor_options[@]}" \
             -DALPACACORE_BUILD_TESTS=ON \
-            "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
-          ninja -C AlpacaCore/build-mull alpacacore_tests
+            "-DCMAKE_CXX_FLAGS=${cxx_flags}"
+          ninja -C AlpacaCore/build-mull "${TEST_TARGET:-alpacacore_tests}"
 
       - name: Run Mull
         env:
           REPORT_NAME: ${{ matrix.vendor }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
+          TEST_TARGET: ${{ matrix.test_target }}
         # The whole binary, not the vendor's tag: catalog and stress cases kill
         # its mutants too. --allow-surviving: the compare step decides.
         # --timeout: the build step's MULL_CONFIG export does not reach this
@@ -246,7 +261,7 @@ jobs:
           mull-runner-18 --workers "$(nproc)" --timeout "${MUTANT_TIMEOUT_MS}" --allow-surviving \
             --reporters IDE --reporters Elements \
             --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${REPORT_NAME}" \
-            ./alpacacore_tests
+            "./${TEST_TARGET:-alpacacore_tests}"
           # A shard whose ranges matched nothing may write no report; fail here, not as a missing shard in `compare`.
           test -s "${GITHUB_WORKSPACE}/mull-report/${REPORT_NAME}.json"
 

@@ -376,6 +376,10 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   test binary. Mull's `cxx_remove_void_call` on a call that takes a by-value `std::function` or
   `std::string` drops that temporary's destructor, so those mutants survive in Mull while the same edit by
   hand fails a case; the baseline lists them as `misreport`.
+- iOptron's iGuider V4L2 wrapper runs in `alpacacore_iguider_v4l2_tests`, which replaces Linux video
+  syscalls with a fake that tracks descriptor, stream, and buffer ownership. Its weekly shard builds
+  with `_GLIBCXX_ASSERTIONS` to detect out-of-bounds access when a frame's buffer index or length
+  check is mutated.
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 
