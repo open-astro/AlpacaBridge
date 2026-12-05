@@ -352,6 +352,35 @@ TEST_CASE("Remote Alpaca Telescope Driver - an upstream UTCDate keeps its fracti
           base + std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::nanoseconds(123456789)));
 }
 
+// Falsified by: remotealpaca_telescope_driver.cpp:202 `year < 1678 || year > 2261` removed: an upstream UTCDate in
+// 1600 reads back as 2184 and one in 2300 as 1715 (int64 nanoseconds overflow, #3215).
+TEST_CASE("Remote Alpaca Telescope Driver - an upstream UTCDate in a year the system clock cannot hold is refused",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    const auto upstream_utc = [&](const std::string& text) {
+        rig.upstream.set("utcdate", "\"" + text + "\"");
+        rig.poll();
+        return t.get_utc_date();
+    };
+    using namespace std::chrono;
+    // The first and last accepted years, each at its very edge.
+    CHECK(upstream_utc("1678-01-01T00:00:00Z") ==
+          time_point_cast<system_clock::duration>(sys_days{year{1678} / 1 / 1}));
+    CHECK(upstream_utc("2261-12-31T23:59:59Z") ==
+          time_point_cast<system_clock::duration>(sys_days{year{2261} / 12 / 31} + hours{23} + minutes{59} +
+                                                  seconds{59}));
+    for (const char* bad : {"1677-12-31T23:59:59Z", "2262-01-01T00:00:00Z", "1600-01-01T00:00:00Z",
+                            "2300-01-01T00:00:00Z", "0050-01-01T00:00:00Z", "9999-12-31T23:59:59Z"}) {
+        INFO(bad);
+        rig.upstream.set("utcdate", std::string("\"") + bad + "\"");
+        rig.poll();
+        require_alpaca_error([&] { (void)t.get_utc_date(); }, AlpacaError::DriverException);
+        CHECK(t.get_link_fault().empty());
+    }
+}
+
 // Falsified by: remotealpaca_telescope_driver.cpp:248 `proxy_.link_lost()` in get_connected() reads false (a loss a
 // getter latched while the poll is paused reads Connected true until on_lost() runs).
 TEST_CASE("Remote Alpaca Telescope Driver - a loss a getter latches reads Connected false at once",
