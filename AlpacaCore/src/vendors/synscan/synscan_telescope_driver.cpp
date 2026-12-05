@@ -94,6 +94,12 @@ constexpr auto kSiteInfoRetryDelay = std::chrono::seconds(2);
 // 1.7 s later, and it read 1 while a Dec move ran (rig TRACE, 2026-12-05): a poll or a MoveAxis start that took those
 // reads lost the mode the driver had commanded, and ConformU's MoveAxis tracking check failed (#3224).
 constexpr auto kTrackingReadSettle = std::chrono::seconds(3);
+// How long the status poll stays off the line after the driver stops a moving axis. The same handset answered the
+// first command after stopping a 4 deg/s MoveAxis 1.55 s later (rig TRACE, 2026-12-05); a poll exchange caught in
+// that time held the line, and the next MoveAxis stop waited behind it (1.7 s, a ConformU timing miss). Blind stops
+// do not wait for an answer, so a stop sent in the window goes out at once.
+constexpr auto kStopQuietWindow = std::chrono::seconds(2);
+static_assert(kStopQuietWindow < kSnapshotMaxAge, "a quiet window must not make a healthy frame read stale");
 constexpr double kMaxMoveAxisRateDegPerSec = 4.0;
 constexpr double kDefaultGuideRateDegPerSec = 7.5 / 3600.0;
 constexpr double kSiderealDegPerSec = 15.0411 / 3600.0;
@@ -2030,6 +2036,7 @@ public:
                 }
             }
         }
+        const bool stops_moving_axis = !moving && manual_axis_slewing_[axis];
         manual_axis_slewing_[axis] = moving;
         // With the flag, before the send: the bound body acts only on a moving axis whose deadline has passed, so it
         // never sees this move with an older move's deadline.
@@ -2089,6 +2096,9 @@ public:
             set_tracking_mode_cached_locked(restore_mode);  // written through, as AbortSlew's restore
         } else if (!moving) {
             hold_tracking_reads_locked();  // a Dec stop: the handset reads a moving mode while the motor settles
+        }
+        if (stops_moving_axis) {
+            quiet_polls_after_stop_locked();
         }
         last_slew_error_.clear();
         set_slewing_locked(false);
@@ -2202,6 +2212,9 @@ public:
                 throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
             }
             hold_tracking_reads_locked();  // the stops went out: the handset reads a moving mode while the axes settle
+            if (was_moving) {
+                quiet_polls_after_stop_locked();
+            }
             const bool restore_failed = restore_mode > 0 && restore_error != nullptr;
             // The tracking restore went out with the stops, so the cache follows it now, whether or not the stop
             // is still being verified. Only an answered restore is written through, so a poll sampled during the RA
@@ -3374,6 +3387,11 @@ public:
     // exactly one frame (alt/az, pier side and tracking mode included).
     void poll_status_now_for_testing() {
         probe_tick_ = 0;
+        {
+            // "Now": the tick does not wait out a stop's quiet window (on a fake clock nothing would advance it).
+            std::lock_guard<std::mutex> hold_lock(hold_mutex_);
+            poll_quiet_until_ = util::TaskClock::clock::time_point::min();
+        }
         polled_.poll_now_for_testing();
     }
 
@@ -3911,6 +3929,16 @@ private:
     // A stop or a `T` the driver sent: the handset's tracking read is not believed for kTrackingReadSettle.
     void hold_tracking_reads_locked() const { tracking_read_trusted_from_ = clock_.now() + kTrackingReadSettle; }
 
+    // A moving axis was just stopped: the next probe waits kStopQuietWindow before its first exchange, so no poll
+    // exchange holds the line while the handset is still busy with the stop. mutex_ held (hold_mutex_ is its leaf).
+    void quiet_polls_after_stop_locked() const {
+        {
+            std::lock_guard<std::mutex> hold_lock(hold_mutex_);
+            poll_quiet_until_ = clock_.now() + kStopQuietWindow;
+        }
+        hold_cv_.notify_all();
+    }
+
     // Whether a tracking read the handset gave at `read_at` replaces the mode the driver holds: not while an axis moves
     // under the driver (a GOTO, a manual move, a guide pulse), nor before the settle after its last stop or `T`. A
     // frame that holds no mode yet takes any read.
@@ -4055,6 +4083,12 @@ private:
             // hold and waits; never both go ahead. Past the bound, or on a disconnect, the probe fails: the frame is
             // not renewed and no old frame is returned.
             std::unique_lock<std::mutex> hold_lock(hold_mutex_);
+            // A stop of a moving axis keeps the poll off the line for kStopQuietWindow (one wait, so a run of stops
+            // delays a probe by at most that).
+            const auto quiet_until = poll_quiet_until_;
+            if (const auto now = clock_.now(); now < quiet_until) {
+                clock_.wait_for(hold_lock, hold_cv_, quiet_until - now, [this] { return closing_.load(); });
+            }
             clock_.wait_for(hold_lock, hold_cv_, kProbeHoldWaitBound,
                             [this] { return hunt_holds_ == 0 || closing_.load(); });
             if (closing_.load() || hunt_holds_ > 0) {
@@ -5062,6 +5096,8 @@ private:
     mutable std::mutex hold_mutex_;
     mutable std::condition_variable hold_cv_;
     mutable int hunt_holds_ = 0;        // hunts that own the line; a probe waits for 0
+    // Until then a probe does not start its exchanges: a moving axis was just stopped (kStopQuietWindow).
+    mutable util::TaskClock::clock::time_point poll_quiet_until_ = util::TaskClock::clock::time_point::min();
     bool probe_sampling_ = false;       // a probe is inside its exchanges
     std::atomic<bool> closing_{false};  // a disconnect is under way: probes and the hunt stop at the next exchange
     std::atomic<bool> seeding_{false};  // the next probe is the connect's first and may return an unknown frame
