@@ -307,7 +307,8 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A refused brightness throws and
     CHECK(rig.driver->get_brightness() == 0);
 }
 
-TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A lit panel reads Ready from the first frame", "[deepskydad][covercalibrator][fake]") {
+TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A lit panel reads Ready from the first frame",
+          "[deepskydad][covercalibrator][fake]") {
     Rig rig;
     rig.panel.set_light(true, 2000);
     rig.panel.set_cover_open(true);
