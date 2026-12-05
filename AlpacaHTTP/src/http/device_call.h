@@ -92,6 +92,13 @@ public:
     const nlohmann::json* json_field(const std::string& name) const;
     std::optional<std::string> form_field(const std::string& name) const;
 
+    struct CommandParameters {
+        std::string command;
+        bool raw;
+    };
+    // Command* accepts the named JSON and form members using its legacy ordering.
+    CommandParameters command_parameters() const;
+
     // How many times the body was handed to the JSON parser (0 or 1).
     std::size_t body_parse_count() const { return body_parse_count_; }
 

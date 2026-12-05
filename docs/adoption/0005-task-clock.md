@@ -29,6 +29,7 @@ Symbol: `TaskClock`
 | gphoto camera | `AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp` | adopted | #1282 | |
 | ZWO camera | `AlpacaCore/src/vendors/zwo/zwo_camera_driver.cpp` | adopted | #1328 | |
 | Astroasis focuser | `AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp` | adopted | #1327 | on the clock from its first slot |
+| Deep Sky Dad flat panel | `AlpacaCore/src/vendors/deepskydad/deepskydad_covercalibrator_driver.cpp` | adopted |  | on the clock from its first slot: state poll and the flap-move grace and time limit |
 | Gemini focuser | `AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp` | adopted | #1229 | on the clock from its first slot |
 | Gemini flat panel | `AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp` | adopted | #1255 | |
 | Celestron focus motor | `AlpacaCore/src/vendors/celestron/celestron_focuser_driver.cpp` | adopted | #1320 | on the clock from its first slot |
@@ -51,6 +52,7 @@ Symbol: `TaskClock`
 | ZWO EFW filter wheel | `AlpacaCore/src/vendors/zwo/zwo_filterwheel_driver.cpp` | adopted | #1668 | Position cache age and its fault stamp (the decision 0009 staleness bound) |
 | ZWO CAA rotator | `AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp` | adopted | #1668 | status cache age and its fault stamp (the decision 0009 staleness bound) |
 | WeeWX observing conditions | `AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp` | adopted | #2085, #1984 | feed poll interval wait (#2085) and its fault stamp (the decision 0009 staleness bound, #1984) |
+| OpenWeather observing conditions | `AlpacaCore/src/vendors/openweather/openweather_observingconditions_driver.cpp` | adopted | #3195 | reply poll interval wait and its fault stamp (the decision 0009 staleness bound), as WeeWX |
 | remotealpaca observing conditions | `AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp`, `AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h` | adopted | #1753 | upstream poll period wait, the wait for the upstream's Connecting, the fault stamp (the decision 0009 staleness bound) and the snapshot age; the Connecting wait and the poll's clock are held by the vendor's shared `UpstreamProxy` |
 | remotealpaca safety monitor | `AlpacaCore/src/vendors/remotealpaca/remotealpaca_safetymonitor_driver.cpp` | adopted | #1753 | as the observing conditions row, through the vendor's shared `UpstreamProxy` (`upstream_proxy.h`) |
 | remotealpaca rotator | `AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp` | adopted | #1753, #2708 | as the observing conditions row, through the vendor's shared `UpstreamProxy` (`upstream_proxy.h`); `DeviceState`'s `TimeStamp` is the frame's age on the task clock |

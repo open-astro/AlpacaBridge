@@ -94,6 +94,7 @@
                         <option value="altair">Altair</option>
                         <option value="astroasis">Astroasis</option>
                         <option value="celestron">Celestron</option>
+                        <option value="deepskydad">Deep Sky Dad</option>
                         <option value="gemini">Gemini</option>
                         <option value="gphoto">DSLR / Mirrorless</option>
                         <option value="ioptron">iOptron</option>
@@ -101,6 +102,7 @@
                         <option value="ifr">iOptron iFR</option>
                         <option value="playerone">Player One</option>
                         <option value="onstep">OnStep</option>
+                        <option value="openweather">OpenWeather</option>
                         <option value="qhy">QHY</option>
                         <option value="remotealpaca">Remote Alpaca</option>
                         <option value="synscan">Sky-Watcher</option>
@@ -120,6 +122,34 @@
                         <option value="synscan">Hand controller (SynScan)</option>
                         <option value="skywatcher">Direct cable (EQMOD)</option>
                     </select>
+                </div>
+
+                <!-- Deep Sky Dad FP1/FP2 flat panel (CoverCalibrator) -->
+                <div id="deepskydad-config" data-vendor="deepskydad" data-device-type="covercalibrator" class="vendor-config" style="display: none;">
+                    <h3>Deep Sky Dad Flat Panel (FP1/FP2)</h3>
+                    <p><small>Motorized flap with LED panel, USB serial at 115200 baud. Protocol from the INDI
+                       deepskydad_fp driver; validated with ConformU on an FP2.</small></p>
+
+                    <div class="form-group">
+                        <label for="deepskydad-connection-type">Connection Type:</label>
+                        <select id="deepskydad-connection-type" name="deepskydadConnectionType" data-config-key="connectionType">
+                            <option value="auto" selected>Auto-detect</option>
+                            <option value="serial">Serial (USB) - manual port (recommended)</option>
+                        </select>
+                        <small>Auto-detect only finds ports whose USB name mentions Deep Sky Dad; if it finds nothing, choose Serial.</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="deepskydad-panel-index">Panel Index:</label>
+                        <input type="number" id="deepskydad-panel-index" name="deepskydadPanelIndex" data-config-key="panelIndex" value="0" min="0">
+                        <small>0-based index if several panels are detected. Usually 0.</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="deepskydad-port-path">Serial Port:</label>
+                        <input type="text" id="deepskydad-port-path" name="deepskydadPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0">
+                        <small>The panel appears as /dev/ttyACM0 (or a /dev/serial/by-id/... path).</small>
+                    </div>
                 </div>
 
                 <!-- Astroasis Oasis Focuser Configuration -->
@@ -1892,6 +1922,34 @@
                     <div class="form-group">
                         <label for="weewx-timeout">HTTP Timeout (ms):</label>
                         <input type="number" id="weewx-timeout" name="timeoutMs" data-config-key="timeoutMs" value="5000" min="1000">
+                    </div>
+                </div>
+
+                <!-- OpenWeather ObservingConditions Configuration (issue #3195) -->
+                <div id="openweather-config" data-vendor="openweather" data-device-type="observingconditions" class="vendor-config" style="display: none;">
+                    <h3>OpenWeather Observing Conditions</h3>
+
+                    <div class="form-group">
+                        <label for="openweather-api-key">API key:</label>
+                        <input type="password" id="openweather-api-key" name="openweatherApiKey" data-config-key="apiKey" autocomplete="off" placeholder="Not set">
+                        <small>A free key from openweathermap.org. It is kept on this device and never shown again: leave the box empty to keep the stored key. A new key can take two hours to activate.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="openweather-latitude">Latitude (degrees, north positive):</label>
+                        <input type="number" id="openweather-latitude" name="openweatherLatitude" data-config-key="latitude" value="0" min="-90" max="90" step="any">
+                    </div>
+                    <div class="form-group">
+                        <label for="openweather-longitude">Longitude (degrees, east positive):</label>
+                        <input type="number" id="openweather-longitude" name="openweatherLongitude" data-config-key="longitude" value="0" min="-180" max="180" step="any">
+                    </div>
+                    <div class="form-group">
+                        <label for="openweather-poll-interval">Poll Interval (seconds):</label>
+                        <input type="number" id="openweather-poll-interval" name="openweatherPollIntervalSeconds" data-config-key="pollIntervalSeconds" value="600" min="120" max="3600">
+                        <small>The free plan allows 1000 calls a day. OpenWeather updates its model about every 10 minutes.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="openweather-timeout">HTTP Timeout (ms):</label>
+                        <input type="number" id="openweather-timeout" name="openweatherTimeoutMs" data-config-key="timeoutMs" value="5000" min="1" max="60000">
                     </div>
                 </div>
 

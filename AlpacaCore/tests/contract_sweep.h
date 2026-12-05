@@ -89,6 +89,9 @@
 #ifdef ALPACACORE_ENABLE_WEEWX
 #include <alpacacore/vendor/weewx/weewx_observingconditions_driver.h>
 #endif
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+#include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
+#endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 #include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_covercalibrator_driver.h>
@@ -141,6 +144,9 @@
 #endif
 #ifdef ALPACACORE_ENABLE_ASTROASIS
 #include <alpacacore/vendor/astroasis/astroasis_focuser_driver.h>
+#endif
+#ifdef ALPACACORE_ENABLE_DEEPSKYDAD
+#include <alpacacore/vendor/deepskydad/deepskydad_covercalibrator_driver.h>
 #endif
 #ifdef ALPACACORE_ENABLE_GPHOTO
 #include <alpacacore/vendor/gphoto/gphoto_camera_driver.h>
@@ -716,6 +722,20 @@ inline ContractEntry contract_entry_weewx_observingconditions() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+// No tier-1 probe reaches OpenWeather: the placeholder key is never sent.
+inline ContractEntry contract_entry_openweather_observingconditions() {
+    return make_entry(
+        "openweather_observingconditions", "openweather", "observingconditions", DeviceType::ObservingConditions,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            vendor::openweather::OpenWeatherConfig config;
+            config.api_key = "0123456789abcdef0123456789abcdef";
+            return vendor::openweather::create_openweather_observingconditions(n, config);
+        },
+        kSrcAgents);
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 // A proxied device (decision 0023): no tier-1 probe reaches the upstream, so the placeholder upstream is never called.
 inline ContractEntry contract_entry_remotealpaca_observingconditions() {
@@ -1018,6 +1038,17 @@ inline ContractEntry contract_entry_wandererastro_switch() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_DEEPSKYDAD
+inline ContractEntry contract_entry_deepskydad_covercalibrator() {
+    return make_entry(
+        "deepskydad_covercalibrator", "deepskydad", "covercalibrator", DeviceType::CoverCalibrator,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            return vendor::deepskydad::create_deepskydad_covercalibrator(n, "/dev/ttyACM0");
+        },
+        kSrcAgents);
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_ASTROASIS
 inline ContractEntry contract_entry_astroasis_focuser() {
     return with_clamping_focuser(
@@ -1107,6 +1138,11 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #else
 #define CS_WEEWX(X)
 #endif
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+#define CS_OPENWEATHER(X) X(openweather_observingconditions)
+#else
+#define CS_OPENWEATHER(X)
+#endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 #define CS_REMOTEALPACA(X)              \
     X(remotealpaca_observingconditions) \
@@ -1168,6 +1204,11 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #else
 #define CS_ASTROASIS(X)
 #endif
+#ifdef ALPACACORE_ENABLE_DEEPSKYDAD
+#define CS_DEEPSKYDAD(X) X(deepskydad_covercalibrator)
+#else
+#define CS_DEEPSKYDAD(X)
+#endif
 
 // The formatter does not reach a fixed point on this continuation list.
 // clang-format off
@@ -1183,6 +1224,7 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_CELESTRON(X) \
     CS_BISQUE(X) \
     CS_WEEWX(X) \
+    CS_OPENWEATHER(X) \
     CS_REMOTEALPACA(X) \
     CS_GEMINI(X) \
     CS_SVBONY(X) \
@@ -1191,7 +1233,8 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_TOUPTEK_STELLAVITA(X) \
     CS_ALTAIR(X) \
     CS_WANDERERASTRO(X) \
-    CS_ASTROASIS(X)
+    CS_ASTROASIS(X) \
+    CS_DEEPSKYDAD(X)
 // clang-format on
 
 namespace alpacacore::test::contract {
@@ -1270,6 +1313,8 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"remotealpaca", "dome", "fake_http_client.h"},                 // the same, as a Dome
     {"remotealpaca", "covercalibrator", "fake_http_client.h"},      // the same, as a CoverCalibrator
     {"weewx", "observingconditions", "fake_http_client.h"},         // a scripted WeeWX JSON feed
+    {"openweather", "observingconditions", "fake_http_client.h"},   // a scripted OpenWeather reply
+    {"deepskydad", "covercalibrator", "fake_deepskydad_flatpanel.h"},
     {"gemini", "focuser", "fake_gemini_focuser.h"},
     {"gemini", "covercalibrator", "fake_gemini_flatpanel.h"},       // the Pro firmware: gemini_covercalibrator_pro
     {"gemini", "covercalibrator", "fake_gemini_flatpanel_rev2.h"},  // the same fake as Rev2: gemini_covercalibrator_v2
@@ -1344,6 +1389,8 @@ inline constexpr SnapshotAdopterRow kSnapshotAdopterRoster[] = {
     {"remotealpaca_dome", "remotealpaca", "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp"},
     {"remotealpaca_covercalibrator", "remotealpaca",
      "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp"},
+    {"deepskydad_covercalibrator", "deepskydad",
+     "AlpacaCore/src/vendors/deepskydad/deepskydad_covercalibrator_driver.cpp"},
 };
 
 }  // namespace alpacacore::test::contract

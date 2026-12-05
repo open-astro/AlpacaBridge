@@ -271,6 +271,12 @@ const std::vector<ConformuHost> kHosts = {
      "FakeWandererRotator (a simulated WandererRotator Mini over a pseudo-terminal)",
      [] { return !cu::wandererastro_rotator().slave_path().empty(); }, driver_of(cu::make_wandererastro_rotator)},
 #endif
+#ifdef FAKE_CONFORMU_DEEPSKYDAD
+    {"deepskydad", "covercalibrator", "fake_deepskydad_flatpanel.h", alpacacore::DeviceType::CoverCalibrator,
+     "deepskydad-fake", "Deep Sky Dad FP2 (fake, test only)", "ALPACACORE_ENABLE_DEEPSKYDAD",
+     "FakeDeepSkyDadFlatPanel (simulated FP2 firmware over a pseudo-terminal)",
+     [] { return !cu::deepskydad_flatpanel().slave_path().empty(); }, driver_of(cu::make_deepskydad_flatpanel)},
+#endif
 #ifdef FAKE_CONFORMU_GEMINI
     {"gemini", "covercalibrator", "fake_gemini_flatpanel.h", alpacacore::DeviceType::CoverCalibrator, "gemini-fake",
      "Gemini Flat Panel Pro (fake, test only)", "ALPACACORE_ENABLE_GEMINI",
@@ -449,6 +455,12 @@ const std::vector<ConformuHost> kHosts = {
      "WeeWX Observing Conditions (fake feed, test only)", "ALPACACORE_ENABLE_WEEWX",
      "FakeHttpClient (a scripted WeeWX JSON feed with seven sensors, in process)", [] { return true; },
      driver_of(cu::make_weewx_observingconditions)},
+#endif
+#ifdef FAKE_CONFORMU_OPENWEATHER
+    {"openweather", "observingconditions", "fake_http_client.h", alpacacore::DeviceType::ObservingConditions,
+     "openweather-fake", "OpenWeather Observing Conditions (fake reply, test only)", "ALPACACORE_ENABLE_OPENWEATHER",
+     "FakeHttpClient (a scripted OpenWeather Current Weather reply with nine sensors, in process)", [] { return true; },
+     driver_of(cu::make_openweather_observingconditions)},
 #endif
 #ifdef FAKE_CONFORMU_GPHOTO
     {"gphoto", "camera", "fake_gphoto_sdk.h", alpacacore::DeviceType::Camera, "gphoto-fake",

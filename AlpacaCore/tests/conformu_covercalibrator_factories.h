@@ -23,6 +23,11 @@
 #include <chrono>
 #include <memory>
 
+#ifdef FAKE_CONFORMU_DEEPSKYDAD
+#include <alpacacore/vendor/deepskydad/deepskydad_covercalibrator_driver.h>
+
+#include "fake_deepskydad_flatpanel.h"
+#endif
 #ifdef FAKE_CONFORMU_GEMINI
 #include <alpacacore/vendor/gemini/gemini_flatpanel_driver.h>
 
@@ -59,6 +64,24 @@ inline std::unique_ptr<CoverCalibratorDriver> make_remotealpaca_covercalibrator(
     config.port = 32323;
     return vendor::remotealpaca::create_remotealpaca_covercalibrator(device_number, config, http.client(), {},
                                                                      util::default_task_clock());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_DEEPSKYDAD
+// The FP2 flap travels in 11 s on the real panel (AlpacaCore/conformu/DeepSkyDad/FP2/), so it takes that long here
+// too: a move over before ConformU can see it would make it judge the cover synchronous.
+inline constexpr std::chrono::milliseconds kDeepSkyDadCoverTravel{11000};
+inline FakeDeepSkyDadFlatPanel& deepskydad_flatpanel() {
+    static FakeDeepSkyDadFlatPanel fake;
+    static const bool configured = [] {
+        fake.set_move_time(kDeepSkyDadCoverTravel);
+        return true;
+    }();
+    (void)configured;
+    return fake;
+}
+inline std::unique_ptr<CoverCalibratorDriver> make_deepskydad_flatpanel(int device_number) {
+    return vendor::deepskydad::create_deepskydad_covercalibrator(device_number, deepskydad_flatpanel().slave_path());
 }
 #endif
 

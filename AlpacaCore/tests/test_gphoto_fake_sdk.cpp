@@ -3455,7 +3455,8 @@ TEST_CASE("GPhoto camera fake - a Disconnect recorded against a connect task is 
 
 TEST_CASE("GPhoto camera fake - a cached connect reads no mirror lock-up state",
           "[gphoto][camera][unit][fakesdk][mlu]") {
-    reset_gphoto_sensor_cache();
+    // Its own cache file: a sibling process's rewrite of the shared one can drop the line this case wrote.
+    ScopedWorkingDir cwd;
     FakeGPhotoSDK fake;
     fake.cameras.push_back(make_mlu_camera("mirrorlock", "0"));
     FakeRawDecoder decoder;

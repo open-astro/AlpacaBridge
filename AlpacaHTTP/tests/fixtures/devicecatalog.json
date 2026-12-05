@@ -88,6 +88,18 @@
     ]
   },
   {
+    "vendor": "deepskydad",
+    "deviceType": "covercalibrator",
+    "displayName": "Deep Sky Dad Flat Panel (FP1/FP2)",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_DEEPSKYDAD",
+    "fields": [
+      {"key": "connectionType", "type": "string", "default": "auto", "required": false, "secret": false, "role": "Discriminator"},
+      {"key": "portPath", "type": "string", "default": "", "required": false, "secret": false, "role": "PortPath", "appliesWhen": {"key": "connectionType", "value": "serial"}},
+      {"key": "panelIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"}
+    ]
+  },
+  {
     "vendor": "gemini",
     "deviceType": "covercalibrator",
     "displayName": "Gemini Flat Panel",
@@ -330,6 +342,20 @@
       {"key": "allowRawMotionCommands", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain"},
       {"key": "moveAxisTimeLimitSeconds", "type": "int", "default": 60, "required": false, "secret": false, "role": "Plain", "range": {"min": 5, "max": 300}},
       {"key": "maxSyncOffsetDegrees", "type": "double", "default": 5.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 1.0, "max": 30.0}}
+    ]
+  },
+  {
+    "vendor": "openweather",
+    "deviceType": "observingconditions",
+    "displayName": "OpenWeather Observing Conditions",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_OPENWEATHER",
+    "fields": [
+      {"key": "apiKey", "type": "string", "default": "", "required": true, "secret": true, "role": "Secret"},
+      {"key": "latitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -90.0, "max": 90.0}},
+      {"key": "longitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -180.0, "max": 180.0}},
+      {"key": "pollIntervalSeconds", "type": "int", "default": 600, "required": false, "secret": false, "role": "Plain", "range": {"min": 120, "max": 3600}},
+      {"key": "timeoutMs", "type": "int", "default": 5000, "required": false, "secret": false, "role": "Plain", "range": {"min": 1, "max": 60000}}
     ]
   },
   {

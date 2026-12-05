@@ -196,6 +196,20 @@ function editAssignments(descriptor, config, formFields) {
     return assignments;
 }
 
+// Issue #3195: the form elements of the descriptor's Secret fields, each with whether the server holds a value for
+// it. secretsSet is the SecretsSet list of the device's configureddevices row ([] or absent for a new device). The
+// server never returns a secret, so the form shows this state, and an empty box keeps the stored value. [] without
+// a descriptor.
+function secretStates(descriptor, formFields, secretsSet) {
+    if (!descriptor) {
+        return [];
+    }
+    const held = new Set(Array.isArray(secretsSet) ? secretsSet : []);
+    return elementsByField(descriptor, formFields)
+        .filter(({ field }) => field.role === 'Secret')
+        .map(({ field, element }) => ({ id: element.id, key: field.key, set: held.has(field.key) }));
+}
+
 // Whether each mapped element's field applies, given the values the form holds
 // (valuesById: element id to value). A field applies when it has no
 // appliesWhen, or when the discriminator element nearest to it (longest shared
@@ -244,5 +258,5 @@ function applicability(descriptor, formFields, valuesById) {
 // module so index.html can keep loading the file with a plain <script> tag.
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = { catalogFromResponse, catalogLoader, offeredVendors, vendorSelectState, offeredDeviceTypes, deriveIndexFields,
-        editAssignments, applicability };
+        editAssignments, secretStates, applicability };
 }
