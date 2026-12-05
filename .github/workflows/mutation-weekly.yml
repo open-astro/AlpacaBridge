@@ -17,11 +17,13 @@
 # `mutant_timeout_ms` Mull's bound for one mutant's run of the whole binary
 # (above the binary's own run time, or every mutant reads as a timeout) and
 # `minutes` the job bound. A driver whose run does not fit one 360-minute job
-# (#3166) has several rows with the same `vendor`, each with a `shard` number and
+# (#3166) has several rows with the same `vendor`, each with a distinct `shard` value and
 # `ranges`: space-separated `<file>:<first>-<last>` (or a bare `<file>`) under
 # vendors/<vendor>/, written to a Mull `mutationRanges` file. The ranges of a
 # driver's rows must cover each of its source lines once; the last range of a
 # file ends at a line number past its end, so added lines stay covered.
+# A shard can also select source files with a `scope` regex. The optional
+# `test_target` selects a dedicated test executable for that shard.
 
 name: Mutation testing (weekly)
 
@@ -84,6 +86,55 @@ jobs:
             packages: ""
             mutant_timeout_ms: 190000
             minutes: 330
+          - vendor: gemini
+            shard: pdh-wire
+            scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: pdh-driver
+            scope: 'vendors/gemini/gemini_pdh_switch_driver[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: flatpanel-wire
+            scope: 'vendors/gemini/gemini_flatpanel_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: flatpanel-driver
+            scope: 'vendors/gemini/gemini_flatpanel_driver[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: focuser-wire
+            scope: 'vendors/gemini/gemini_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: focuser-driver
+            scope: 'vendors/gemini/gemini_focuser_driver[.]cpp$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: catalog
+            scope: 'vendors/gemini/gemini_(catalog[.]cpp|schema[.]cpp|fields[.]h)$'
+            option: GEMINI
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
           - vendor: altair
             option: ALTAIR
             packages: ""
@@ -551,11 +602,14 @@ jobs:
           OPTION: ${{ matrix.option }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
           RANGES: ${{ matrix.ranges }}
+          SCOPE: ${{ matrix.scope }}
+          TEST_TARGET: ${{ matrix.test_target }}
         # MULL_CONFIG is read at build time: the plugin mutates only the
         # driver's sources, and only the shard's ranges when it has some.
         # The -Wno-error flags: clang 18 with the other vendors off flags unused constants under -Werror.
         run: |
-          printf 'mutators: [cxx_all]\nincludePaths: ["vendors/%s/"]\ntimeout: %s\n' "${VENDOR}" "${MUTANT_TIMEOUT_MS}" > "${RUNNER_TEMP}/mull.yml"
+          scope="${SCOPE:-vendors/${VENDOR}/}"
+          printf 'mutators: [cxx_all]\nincludePaths: ["%s"]\ntimeout: %s\n' "${scope}" "${MUTANT_TIMEOUT_MS}" > "${RUNNER_TEMP}/mull.yml"
           if [ -n "${RANGES}" ]; then
             : > "${RUNNER_TEMP}/mull.ranges"
             for range in ${RANGES}; do
@@ -575,12 +629,13 @@ jobs:
             -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "${vendor_options[@]}" \
             -DALPACACORE_BUILD_TESTS=ON \
             "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
-          ninja -C AlpacaCore/build-mull alpacacore_tests
+          ninja -C AlpacaCore/build-mull "${TEST_TARGET:-alpacacore_tests}"
 
       - name: Run Mull
         if: steps.select.outputs.run == 'true'
         env:
           REPORT_NAME: ${{ matrix.vendor }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
+          TEST_TARGET: ${{ matrix.test_target }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
         # The whole binary, not the vendor's tag: catalog and stress cases kill
         # its mutants too. --allow-surviving: the compare step decides.
@@ -591,7 +646,7 @@ jobs:
           mull-runner-18 --workers "$(nproc)" --timeout "${MUTANT_TIMEOUT_MS}" --allow-surviving \
             --reporters IDE --reporters Elements \
             --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${REPORT_NAME}" \
-            ./alpacacore_tests
+            "./${TEST_TARGET:-alpacacore_tests}"
           # A shard whose ranges matched nothing may write no report; fail here, not as a missing shard in `compare`.
           test -s "${GITHUB_WORKSPACE}/mull-report/${REPORT_NAME}.json"
 
