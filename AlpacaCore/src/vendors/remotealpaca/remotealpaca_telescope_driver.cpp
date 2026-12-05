@@ -199,7 +199,7 @@ std::optional<TimePoint> parse_utc(const std::string& text) {
         }
     }
     if (at < text.size() && (text[at] == 'Z' || text[at] == 'z')) ++at;
-    if (at != text.size()) return std::nullopt;
+    if (at != text.size() || year < 1678 || year > 2261) return std::nullopt;  // TimePoint's int64 ns span (#3215)
     const auto time = std::chrono::hours(hour) + std::chrono::minutes(minute) + std::chrono::seconds(second) + fraction;
     return std::chrono::sys_days(date) + std::chrono::duration_cast<TimePoint::duration>(time);
 }

@@ -1604,7 +1604,8 @@ TEST_CASE("ZWO async - disconnect during a refused GOTO start reports NotConnect
 
 // A GOTO fenced before ":MS" leaves no paused poll behind: the fence releases the pause the slew set, because the
 // fenced body no longer owns the driver state and writes none of it.
-// Falsified by: zwo_telescope_driver.cpp fence_goto(): removing poll_pause_.store(false), so ":GU" never grows.
+// Falsified by: zwo_telescope_driver.cpp fence_goto(): removing poll_pause_.store(false), so the poll never publishes
+// the stopped frame and Slewing stays true.
 TEST_CASE("ZWO async - AbortSlew during a held GOTO target write resumes the poll",
           "[zwo][telescope][async][operation-slot]") {
     Rig rig(5000);
@@ -1622,10 +1623,14 @@ TEST_CASE("ZWO async - AbortSlew during a held GOTO target write resumes the pol
     abort.wait();
     CHECK(returned);
 
-    const int status = mount.count(":GU");
-    rig.tick();
-    CHECK(mount.wait_for_count(":GU", status + 1, std::chrono::seconds(5)));
-    CHECK(read_slewing(*driver) == SlewingRead::False);
+    // The AbortSlew stop check sends ":GU" too, and a poll that was not parked at a tick's advance samples only on a
+    // later one: step the poll until it has published the stopped frame.
+    bool stopped = false;
+    for (int i = 0; i < 20 && !stopped; ++i) {
+        rig.tick();
+        stopped = read_slewing(*driver) == SlewingRead::False;
+    }
+    CHECK(stopped);
     CHECK(mount.count(":MS") == 0);
     driver->set_connected(false);
 }

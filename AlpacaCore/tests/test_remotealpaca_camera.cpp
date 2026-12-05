@@ -1229,6 +1229,38 @@ TEST_CASE("Remote Alpaca client - get_utc_time takes every field at its edges", 
               alpacacore::test::parse_timestamp(std::string(edge) + "T12:00:00.000Z"));
 }
 
+// Falsified by: remote_alpaca_client.cpp:464 `year < 1678 || year > 2261` removed: 1600 reads back as 2184 and 2300
+// as 1715 (int64 nanoseconds overflow, #3215), and a non-digit century parses to a year before 0.
+TEST_CASE("Remote Alpaca client - get_utc_time refuses a year the system clock cannot hold",
+          "[remotealpaca][client][unit]") {
+    FakeHttpClient http;
+    std::string value;
+    http.set_responder([&](const FakeHttpClient::Request&) {
+        return alpacacore::util::HttpResponse{
+            200,
+            "{\"Value\":\"" + value + "\",\"ClientTransactionID\":1,\"ServerTransactionID\":1,\"ErrorNumber\":0}",
+            {}};
+    });
+    remote::RemoteAlpacaClient client(http.client(), {"127.0.0.1", kUpstreamPort, "camera", 0}, 7);
+    const auto read = [&](const char* text) {
+        value = text;
+        INFO(text);
+        return client.get_utc_time("lastexposurestarttime");
+    };
+    using namespace std::chrono;
+    // The first and last accepted years, each at its very edge.
+    CHECK(read("1678-01-01T00:00:00") == time_point_cast<system_clock::duration>(sys_days{year{1678} / 1 / 1}));
+    CHECK(read("2261-12-31T23:59:59") == time_point_cast<system_clock::duration>(
+                                             sys_days{year{2261} / 12 / 31} + hours{23} + minutes{59} + seconds{59}));
+    for (const char* bad :
+         {"1677-12-31T23:59:59", "2262-01-01T00:00:00", "1600-01-01T00:00:00", "2300-01-01T00:00:00",
+          "0050-01-01T00:00:00", "0000-01-01T00:00:00", "9999-12-31T23:59:59", "x026-11-26T12:00:00"}) {
+        INFO(bad);
+        value = bad;
+        require_alpaca_error([&] { (void)client.get_utc_time("lastexposurestarttime"); }, AlpacaError::DriverException);
+    }
+}
+
 TEST_CASE(
     "Remote Alpaca Camera Driver - the capabilities follow an upstream that answers true and keep the last "
     "Connect's value",
@@ -1596,6 +1628,21 @@ TEST_CASE("Remote Alpaca Camera Driver - a bin is forwarded when the upstream's 
     rig.connect();
     rig.driver->set_bin_x(2);
     CHECK(rig.driver->get_bin_x() == 2);
+    const auto puts = rig.puts();
+    CHECK(std::count(puts.begin(), puts.end(), "binx") == 1);
+}
+
+// A MaxBin the Connect could not read sets no local bound: any bin goes to the upstream, and its own refusal comes
+// back. The largest int stands for what the check would read from the empty limit if it ignored that the read failed.
+// Falsified by: remotealpaca_camera_driver.cpp:616 `if (limit.value && bin > *limit.value)` with the `limit.value &&`
+// test dropped (the empty limit is dereferenced, and the bin is refused here with the local text, never sent).
+TEST_CASE("Remote Alpaca Camera Driver - the upstream judges the largest bin when its MaxBin read failed",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set_error("maxbinx", 0x400, "not here");
+    rig.connect();
+    CHECK(alpaca_error_message([&] { rig.driver->set_bin_x(std::numeric_limits<int>::max()); },
+                               AlpacaError::InvalidValue) == "127.0.0.1:11111: Bin 2147483647 is above MaxBin");
     const auto puts = rig.puts();
     CHECK(std::count(puts.begin(), puts.end(), "binx") == 1);
 }

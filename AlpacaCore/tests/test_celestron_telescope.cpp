@@ -1403,6 +1403,27 @@ TEST_CASE("Celestron snapshot - a site written during the poll's location read i
     driver->set_connected(false);
 }
 
+TEST_CASE("Celestron NexStar retries the initial Slewing query before publishing Connected",
+          "[celestron][telescope][snapshot][nexstar-slewing-seed]") {
+    const bool moving = GENERATE(false, true);
+    FakeTaskClock clock;
+    SnapshotMount mount;
+    mount.slewing = moving;
+    std::atomic<int> checks{0};
+    alpacacore::test::FakeMountServer server([&](const std::string& command) {
+        if (command == "L" && checks.fetch_add(1) == 0) return std::string("#");
+        return snapshot_reply(mount, command);
+    });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+    REQUIRE(driver->get_connected());
+    const int at_connect = checks.load();
+    CHECK(driver->get_slewing() == moving);
+    CHECK(at_connect == 2);
+    CHECK(checks.load() == at_connect);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron snapshot - Slewing is unknown, not false, until a query has answered",
           "[celestron][telescope][snapshot]") {
     FakeTaskClock clock;
@@ -1466,6 +1487,26 @@ TEST_CASE("Celestron snapshot - a failed seed leaves position and tracking unkno
     REQUIRE(st->p_count.load() > pier_reads);
     CHECK(std::isfinite(driver->get_right_ascension()));
     CHECK(std::isfinite(driver->get_altitude()));
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron NexStar publishes a canonical direction for the handset Alt/Az reply",
+          "[celestron][telescope][snapshot][nexstar-altaz]") {
+    // 0x400128 is the CGX handset reading captured after FindHome (#3228).
+    const auto [reply, altitude, azimuth] =
+        GENERATE(std::make_tuple("20000000,40012800#", 89.99364852905273, 225.0),
+                 std::make_tuple("C0000000,BFFED800#", -89.99364852905273, 90.0),
+                 std::make_tuple("20000000,E0000000#", -45.0, 45.0), std::make_tuple("20000000,40000000#", 90.0, 45.0));
+    FakeTaskClock clock;
+    SnapshotMount mount;
+    alpacacore::test::FakeMountServer server([&](const std::string& command) {
+        return command == "z" ? std::string(reply) : snapshot_reply(mount, command);
+    });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+
+    ALPACA_REQUIRE_APPROX(driver->get_altitude(), altitude);
+    ALPACA_REQUIRE_APPROX(driver->get_azimuth(), azimuth);
     driver->set_connected(false);
 }
 
@@ -4389,6 +4430,25 @@ TEST_CASE("Celestron NexStar telescope - the handset firmware and gps_status are
     CHECK(rig.driver->get_device_firmware() == std::optional<std::string>("5.35"));
     const auto actions = rig.driver->get_supported_actions();
     CHECK(std::find(actions.begin(), actions.end(), "gps_status") != actions.end());
+}
+
+TEST_CASE("Celestron NexStar exposes IsPulseGuiding only when it can pulse guide",
+          "[celestron][telescope][unit][fake][nexstar-pulse-capability]") {
+    const bool has_autoguider = GENERATE(false, true);
+    HandsetRig rig([has_autoguider](const std::string& chunk) {
+        return !has_autoguider && chunk.size() == 8 && chunk[0] == 'P' &&
+               static_cast<unsigned char>(chunk[2]) == 0x32 && static_cast<unsigned char>(chunk[3]) == 0xFE;
+    });
+    require_alpaca_error([&] { (void)rig.driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
+    rig.connect();
+    REQUIRE(rig.driver->get_can_pulse_guide() == has_autoguider);
+
+    if (has_autoguider) {
+        CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    } else {
+        require_alpaca_error([&] { (void)rig.driver->get_is_pulse_guiding(); },
+                             alpacacore::AlpacaError::PropertyNotImplemented);
+    }
 }
 
 TEST_CASE("Celestron NexStar telescope - a bus with no autoguider port refuses guide rates",

@@ -458,12 +458,14 @@ std::optional<std::chrono::system_clock::time_point> parse_utc(std::string_view 
     const int hour = two_digits(text, 11);
     const int minute = two_digits(text, 14);
     const int second = two_digits(text, 17);
-    if (century < 0 || year_low < 0 || month < 1 || month > 12 || day < 1 || hour < 0 || hour > 23 || minute < 0 ||
-        minute > 59 || second < 0 || second > 60) {
+    // system_clock::time_point is int64 nanoseconds, 1677-09-21 to 2262-04-11: a year outside 1678 to 2261 would
+    // overflow it (#3215). A non-digit century (-1) lands below the range too.
+    const int year = century * 100 + year_low;
+    if (year < 1678 || year > 2261 || year_low < 0 || month < 1 || month > 12 || day < 1 || hour < 0 || hour > 23 ||
+        minute < 0 || minute > 59 || second < 0 || second > 60) {
         return std::nullopt;
     }
-    const std::chrono::year_month_day date{std::chrono::year{century * 100 + year_low},
-                                           std::chrono::month{static_cast<unsigned>(month)},
+    const std::chrono::year_month_day date{std::chrono::year{year}, std::chrono::month{static_cast<unsigned>(month)},
                                            std::chrono::day{static_cast<unsigned>(day)}};
     if (!date.ok()) return std::nullopt;
     std::size_t at = 19;

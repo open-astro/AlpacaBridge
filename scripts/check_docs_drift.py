@@ -2099,6 +2099,7 @@ SUPPORTED_HEADING_TO_README_BRAND = {
     "GPhoto": "Canon and Nikon DSLRs",  # no library name in user-facing text since 4.1.0 (issue #691)
     "iOptron": "iOptron",
     "OnStep": "OnStep",
+    "OpenWeather": "OpenWeather",
     "Player One": "Player One Astronomy",
     "QHY": "QHY",
     "Sky-Watcher (EQMOD direct)": "Sky-Watcher",

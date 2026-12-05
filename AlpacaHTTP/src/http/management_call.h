@@ -54,7 +54,9 @@ public:
     const nlohmann::json* json_body() const;
     // The member of the JSON body named by the first of `spellings` it has,
     // matched exactly; nullptr when it has none or there is no JSON body.
-    const nlohmann::json* json_field(std::initializer_list<const char*> spellings) const;
+    // When requested, returns the matched spelling for validation errors.
+    const nlohmann::json* json_field(std::initializer_list<const char*> spellings,
+                                     const char** matched_spelling = nullptr) const;
 
     template <typename T>
     Response ok(const T& value) const {

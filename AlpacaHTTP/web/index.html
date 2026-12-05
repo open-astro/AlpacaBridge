@@ -102,6 +102,7 @@
                         <option value="ifr">iOptron iFR</option>
                         <option value="playerone">Player One</option>
                         <option value="onstep">OnStep</option>
+                        <option value="openweather">OpenWeather</option>
                         <option value="qhy">QHY</option>
                         <option value="remotealpaca">Remote Alpaca</option>
                         <option value="synscan">Sky-Watcher</option>
@@ -1921,6 +1922,34 @@
                     <div class="form-group">
                         <label for="weewx-timeout">HTTP Timeout (ms):</label>
                         <input type="number" id="weewx-timeout" name="timeoutMs" data-config-key="timeoutMs" value="5000" min="1000">
+                    </div>
+                </div>
+
+                <!-- OpenWeather ObservingConditions Configuration (issue #3195) -->
+                <div id="openweather-config" data-vendor="openweather" data-device-type="observingconditions" class="vendor-config" style="display: none;">
+                    <h3>OpenWeather Observing Conditions</h3>
+
+                    <div class="form-group">
+                        <label for="openweather-api-key">API key:</label>
+                        <input type="password" id="openweather-api-key" name="openweatherApiKey" data-config-key="apiKey" autocomplete="off" placeholder="Not set">
+                        <small>A free key from openweathermap.org. It is kept on this device and never shown again: leave the box empty to keep the stored key. A new key can take two hours to activate.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="openweather-latitude">Latitude (degrees, north positive):</label>
+                        <input type="number" id="openweather-latitude" name="openweatherLatitude" data-config-key="latitude" value="0" min="-90" max="90" step="any">
+                    </div>
+                    <div class="form-group">
+                        <label for="openweather-longitude">Longitude (degrees, east positive):</label>
+                        <input type="number" id="openweather-longitude" name="openweatherLongitude" data-config-key="longitude" value="0" min="-180" max="180" step="any">
+                    </div>
+                    <div class="form-group">
+                        <label for="openweather-poll-interval">Poll Interval (seconds):</label>
+                        <input type="number" id="openweather-poll-interval" name="openweatherPollIntervalSeconds" data-config-key="pollIntervalSeconds" value="600" min="120" max="3600">
+                        <small>The free plan allows 1000 calls a day. OpenWeather updates its model about every 10 minutes.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="openweather-timeout">HTTP Timeout (ms):</label>
+                        <input type="number" id="openweather-timeout" name="openweatherTimeoutMs" data-config-key="timeoutMs" value="5000" min="1" max="60000">
                     </div>
                 </div>
 

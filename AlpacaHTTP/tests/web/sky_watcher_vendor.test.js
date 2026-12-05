@@ -298,7 +298,7 @@ test('an edit that switches the Sky-Watcher connection submits the new key with 
     await handler.call({ dataset }, { preventDefault: () => {} });
 
     assert.deepEqual(posts.map((p) => p.url), ['/management/v1/removedevice', '/management/v1/configuredevice']);
-    assert.deepEqual(posts[0].body, { deviceType: 'telescope', deviceNumber: 0, vendor: 'synscan' });
+    assert.deepEqual(posts[0].body, { deviceType: 'telescope', deviceNumber: 0, vendor: 'synscan', keepSecrets: true });
     assert.equal(posts[1].body.vendor, 'skywatcher');
     assert.equal(posts[1].body.uniqueId, dataset.originalUniqueId);
 });
