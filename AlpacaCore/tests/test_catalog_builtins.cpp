@@ -51,6 +51,8 @@
 
 #ifdef ALPACACORE_ENABLE_IOPTRON
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+
+#include "fake_ioptron_mount.h"
 #endif
 
 using namespace alpacacore;
@@ -4530,6 +4532,7 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
     auto named = catalog.create(kIoptronFilterWheelKey, named_wheel, 7);
     REQUIRE(named != nullptr);
     CHECK(named->get_device_number() == 7);
+    CHECK(dynamic_cast<FilterWheelDriver&>(*named).get_names() == std::vector<std::string>{"L", "R", "G"});
     // The factory refuses what normalize refuses: a serial wheel with no port.
     DeviceConfig wheel_no_port;
     wheel_no_port.set("connectionType", std::string{"serial"});
@@ -4564,6 +4567,53 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
 #endif
 #endif
 }
+
+#ifdef ALPACACORE_ENABLE_IOPTRON
+TEST_CASE("Builtin catalog - iOptron telescope connects through its configured serial or TCP endpoint",
+          "[catalog][ioptron][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config;
+    config.set("apertureDiameter", 0.2);
+    config.set("focalLength", 1.2);
+    config.set("siteElevation", 256.0);
+    config.set("syncTimeOnConnect", false);
+    auto connect_and_check = [&] {
+        auto device = catalog.create(kIoptronTelescopeKey, config, 3);
+        auto* telescope = dynamic_cast<TelescopeDriver*>(device.get());
+        REQUIRE(telescope != nullptr);
+        REQUIRE_NOTHROW(telescope->set_connected(true));
+        REQUIRE(telescope->get_connected());
+        CHECK(telescope->get_aperture_diameter() == 0.2);
+        CHECK(telescope->get_focal_length() == 1.2);
+        CHECK(telescope->get_site_elevation() == 256.0);
+        telescope->set_connected(false);
+    };
+
+    SECTION("TCP uses the configured loopback address and port") {
+        alpacacore::test::FakeIoptronMount mount;
+        REQUIRE(mount.ok());
+        config.set("connectionType", std::string{"network"});
+        config.set("host", std::string{"127.0.0.1"});
+        config.set("tcpPort", static_cast<std::int64_t>(mount.port()));
+        connect_and_check();
+    }
+
+    SECTION("serial opens the configured pseudo-terminal") {
+        alpacacore::test::PtyIoptronMount mount;
+        config.set("connectionType", std::string{"serial"});
+        config.set("portPath", mount.slave_path());
+        connect_and_check();
+    }
+}
+
+TEST_CASE("Builtin catalog - iOptron telescope rejects an invalid configured site elevation",
+          "[catalog][ioptron][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config;
+    config.set("siteElevation", 10001.0);
+    require_alpaca_error([&] { (void)catalog.create(kIoptronTelescopeKey, config, 3); }, AlpacaError::InvalidValue);
+}
+#endif
 
 TEST_CASE("Builtin catalog - iOptron telescope normalize keeps the arm's refusals and texts",
           "[catalog][ioptron][unit]") {
