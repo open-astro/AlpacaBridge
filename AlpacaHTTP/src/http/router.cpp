@@ -4725,7 +4725,7 @@ std::vector<std::string> Router::secret_field_keys(const nlohmann::json& config)
                 if (f.role == alpacacore::catalog::Role::Secret) keys.emplace_back(f.key);
             }
         }
-    } catch (const std::exception&) {
+    } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): an unknown type has no Secret field
         // An unknown device type declares no Secret field; the registration names the problem.
     }
     return keys;
