@@ -457,6 +457,29 @@ TEST_CASE("QHY Filter Wheel Driver - A wheel settling on a non-target slot repor
     driver->set_connected(false);
 }
 
+TEST_CASE("QHY Filter Wheel Driver - A replacement move starts a new settling window", "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    driver->set_connected(true);
+
+    driver->set_position(3);
+    fake.cfw_position_script = {0, 0};
+    CHECK(driver->get_position() == -1);
+    clock.advance(std::chrono::seconds(1));
+    CHECK(driver->get_position() == -1);
+
+    driver->set_position(4);
+    fake.cfw_position_script = {0, 0, 0};
+    clock.advance(std::chrono::seconds(1));
+    CHECK(driver->get_position() == -1);
+    clock.advance(std::chrono::seconds(1));
+    CHECK(driver->get_position() == -1);
+    clock.advance(std::chrono::seconds(1));
+    CHECK(driver->get_position() == 0);
+}
+
 // Falsified by: qhy_filterwheel_driver.cpp get_position() dropping the deadline check, so a pulled cable reads -1
 // forever, or not keeping move_failure_, so the error shows once and Position goes back to -1.
 TEST_CASE("QHY Filter Wheel Driver - A move still reading -1 at its deadline fails and keeps the error",
