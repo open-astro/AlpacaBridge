@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <exception>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -1151,6 +1152,61 @@ void park_dispatch_held_then(const std::function<void(alpacacore::TelescopeDrive
 }
 
 }  // namespace
+
+TEST_CASE("Celestron NexStar refuses Tracking after Park stops tracking and before AtPark",
+          "[celestron][telescope][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeCelestronState>();
+    st->clock = &clock;
+    st->tracking_on = true;
+    auto held = std::make_shared<HeldBody>();
+    std::atomic<bool> reading_landing{false};
+    alpacacore::test::FakeMountServer server([&, respond = celestron_responder(st)](const std::string& request) {
+        if (request == "m") return std::string("\x17#", 2);  // CGX
+        if (request.size() == 2 && request[0] == 'T') {
+            st->tracking_on.store(request[1] != '\0');
+        }
+        if (!request.empty() && (request[0] == 'e' || request[0] == 'E') && st->t_count.load() == 1 &&
+            !reading_landing.exchange(true)) {
+            std::unique_lock<std::mutex> lock(held->m);
+            held->entered = true;
+            held->cv.notify_all();
+            held->cv.wait(lock, [&] { return held->released; });
+        }
+        return respond(request);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, 5000);
+    ReleaseOnExit release_on_exit{held};
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE(driver->get_name() == "Celestron CGX");
+    REQUIRE(driver->get_tracking());
+    driver->set_park();
+    driver->park();
+
+    REQUIRE(advance_until(clock, [&] { return reading_landing.load(); }, 2));
+    REQUIRE(held->wait_entered(1000));
+    REQUIRE(st->t_count.load() == 1);
+    REQUIRE_FALSE(driver->get_at_park());
+    REQUIRE_FALSE(driver->get_tracking());
+
+    auto enable = std::async(std::launch::async, [&] {
+        try {
+            driver->set_tracking(true);
+            return 0;
+        } catch (const alpacacore::AlpacaException& e) {
+            return e.error_code();
+        }
+    });
+    const bool refused_during_landing = enable.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    held->release();  // unblock the wire even when the tracking request reached it
+    CHECK(refused_during_landing);
+    CHECK(enable.get() == alpacacore::AlpacaError::InvalidWhileParked);
+    REQUIRE(wait_until([&] { return driver->get_at_park(); }, 5000));
+    CHECK(st->t_count.load() == 1);
+    CHECK_FALSE(driver->get_tracking());
+}
 
 TEST_CASE("Celestron initiator supersede - AbortSlew over a Park body in its dispatch keeps its state",
           "[celestron][telescope][initiator-supersede]") {
