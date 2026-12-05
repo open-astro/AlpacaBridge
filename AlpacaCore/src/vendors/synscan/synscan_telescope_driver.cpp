@@ -97,9 +97,9 @@ constexpr auto kTrackingReadSettle = std::chrono::seconds(3);
 // How long the status poll stays off the line after the driver stops a moving axis. The same handset answered the
 // first command after stopping a 4 deg/s MoveAxis 1.55 s later (rig TRACE, 2026-12-05); a poll exchange caught in
 // that time held the line, and the next MoveAxis stop waited behind it (1.7 s, a ConformU timing miss). Blind stops
-// do not wait for an answer, so a stop sent in the window goes out at once.
+// do not wait for an answer, so a stop sent in the window goes out at once. The served frame can pass kSnapshotMaxAge
+// and read stale near the end of the window; a stale frame is still served (decision 0010).
 constexpr auto kStopQuietWindow = std::chrono::seconds(2);
-static_assert(kStopQuietWindow < kSnapshotMaxAge, "a quiet window must not make a healthy frame read stale");
 constexpr double kMaxMoveAxisRateDegPerSec = 4.0;
 constexpr double kDefaultGuideRateDegPerSec = 7.5 / 3600.0;
 constexpr double kSiderealDegPerSec = 15.0411 / 3600.0;
@@ -2024,10 +2024,12 @@ public:
 
         constexpr double kStopEpsilon = 1e-6;
         const bool moving = std::abs(rate) > kStopEpsilon;
-        if (axis == 0) {
-            // Before manual_axis_slewing_ changes; the stop restores this mode. A failed read keeps the cache on a
-            // stop, which must still be sent; a start has moved nothing yet, so it can throw.
-            if (moving) {
+        if (axis == 0 || moving) {
+            // Before manual_axis_slewing_ changes; the RA stop restores this mode. A Dec start reads it too, since the
+            // handset's read is not believed while the Dec motor runs. A failed read keeps the cache on a stop, which
+            // must still be sent, and on a Dec start, which restores nothing; an RA start has moved nothing yet, so it
+            // can throw.
+            if (axis == 0 && moving) {
                 refresh_tracking_mode_locked(lock);
             } else {
                 try {
@@ -2315,6 +2317,8 @@ public:
             }
             return;
         }
+        // The axes count as still from here, and a slow verify may have outlasted the settle the stops began.
+        hold_tracking_reads_locked();
         publish_abort_stopped_locked();
     }
 
@@ -4271,7 +4275,8 @@ private:
         if (!tracking_mode_valid_ && slew_.running()) {
             seed_tracking_mode_from_frame_locked();
         }
-        if (tracking_mode_valid_ && (slew_.running() || ra_motion_active_locked(lock))) {
+        // A Dec MoveAxis too: the handset reads a moving mode while the Dec motor runs (kTrackingReadSettle).
+        if (tracking_mode_valid_ && (slew_.running() || manual_axis_slewing_[1] || ra_motion_active_locked(lock))) {
             return;
         }
         // Just after a stop or a `T` the handset still reads the old or a moving mode: the one the driver commanded

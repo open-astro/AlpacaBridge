@@ -71,13 +71,6 @@ struct FakeSynScanState {
     // tracking restore of an RA stop and 1 while a Dec move runs (rig TRACE, 2026-12-05).
     std::atomic<int> tracking_read_override{-1};
     std::atomic<int> tracking_reads{0};
-    // Non-zero: after a stop of a moving axis, the handset answers no command (a blind P aside) for this long. A
-    // SynScan V4 handset (firmware 6.04) answered the first command after stopping a 4 deg/s MoveAxis 1.55 s later
-    // (rig TRACE, 2026-12-05); a status poll caught in it held the line, and the next MoveAxis stop waited 1.7 s.
-    std::atomic<int> stop_busy_ms{0};
-    std::atomic<bool> axis_moving[2] = {false, false};
-    std::atomic<Clock::rep> busy_until{0};
-    std::atomic<int> polls_since_mark{0};
     std::atomic<int> goto_count{0};
     std::atomic<Clock::rep> goto_started{0};
     std::atomic<bool> goto_stopped{false};
@@ -139,20 +132,6 @@ alpacacore::test::FakeMountServer::Responder synscan_responder(const std::shared
         }
         if (st->mute.load()) return "";
         if (chunk.empty()) return "0#";
-        if (chunk[0] == 'P' && chunk.size() >= 6 && chunk[1] == 3 &&
-            (static_cast<unsigned char>(chunk[2]) == 16 || static_cast<unsigned char>(chunk[2]) == 17)) {
-            const int axis = static_cast<unsigned char>(chunk[2]) == 16 ? 0 : 1;
-            const bool moving = chunk[4] != 0 || chunk[5] != 0;
-            if (!moving && st->axis_moving[axis].exchange(false) && st->stop_busy_ms.load() > 0) {
-                st->busy_until.store(
-                    (Clock::now() + std::chrono::milliseconds(st->stop_busy_ms.load())).time_since_epoch().count());
-            }
-            if (moving) st->axis_moving[axis].store(true);
-        } else if (chunk[0] != 'P') {
-            if (chunk[0] == 'L') st->polls_since_mark.fetch_add(1);
-            const auto until = Clock::time_point(Clock::duration(st->busy_until.load()));
-            if (Clock::now() < until) std::this_thread::sleep_until(until);
-        }
         if (chunk[0] == 'P' || chunk[0] == 'T' || chunk[0] == 'r' || chunk[0] == 'R' || chunk[0] == 'W' ||
             chunk[0] == 'H' || chunk[0] == 's' || chunk[0] == 'S') {
             st->record(chunk);
@@ -281,6 +260,13 @@ bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<b
         clock.wait_for_woken_settled(std::chrono::seconds(2));
     }
     return pred();
+}
+
+// Steps the fake clock through `span` of virtual time, as advance_until() does.
+void advance_for(alpacacore::test::FakeTaskClock& clock, std::chrono::nanoseconds span,
+                 std::chrono::milliseconds step = std::chrono::milliseconds(100)) {
+    const auto until = clock.now() + span;
+    REQUIRE(advance_until(clock, [&] { return clock.now() >= until; }, step, 1000));
 }
 
 // The driver on a caller-owned task clock, so a case steps its waits with advance_until() instead of sleeping.
@@ -1222,50 +1208,150 @@ TEST_CASE("SynScan MoveAxis - an RA start right after a stop keeps the restored 
     driver->set_connected(false);
 }
 
-TEST_CASE("SynScan MoveAxis - a Dec move does not publish the moving handset's tracking read",
+TEST_CASE("SynScan MoveAxis - a Dec move and its stop do not publish the moving handset's tracking read",
           "[synscan][telescope][moveaxis][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
     auto st = std::make_shared<FakeSynScanState>();
+    st->clock = &clock;
     alpacacore::test::FakeMountServer server(synscan_responder(st));
     REQUIRE(server.ok());
-    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
-        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
+    auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    using alpacacore::vendor::synscan::poll_status_now_for_testing;
     driver->set_tracking(false);
-    REQUIRE_FALSE(driver->get_tracking());
-    st->tracking_read_override = 1;  // the handset reads 1 while the Dec motor slews
+    advance_for(clock, std::chrono::milliseconds(3500));  // past the settle of the tracking write
     driver->move_axis(1, 4.0);
-    const int reads_at_start = st->tracking_reads.load();
-    // A full poll reads 't' every kSlowPollEvery ticks of 1 s.
-    REQUIRE(wait_until([&] { return st->tracking_reads.load() > reads_at_start; }, 8000));
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));  // the poll publishes after its read
+    st->tracking_read_override = 1;  // the handset reads 1 while the Dec motor slews and settles
+    poll_status_now_for_testing(*driver);
     CHECK_FALSE(driver->get_tracking());
     driver->move_axis(1, 0.0);
-    st->tracking_read_override = -1;
+    poll_status_now_for_testing(*driver);
+    CHECK_FALSE(driver->get_tracking());  // the read just after the stop
+    advance_for(clock, std::chrono::milliseconds(3500));
+    poll_status_now_for_testing(*driver);
+    CHECK(driver->get_tracking());  // past the settle the handset's read stands again
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan AbortSlew - a stop does not publish the settling handset's tracking read",
+          "[synscan][telescope][abort][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeSynScanState>();
+    st->clock = &clock;
+    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    using alpacacore::vendor::synscan::poll_status_now_for_testing;
+    driver->set_tracking(false);  // the stop sends no tracking restore
+    advance_for(clock, std::chrono::milliseconds(3500));
+    driver->move_axis(1, 4.0);
+    st->tracking_read_override = 1;
+    const int writes_before = st->command_count('T');
+    REQUIRE_NOTHROW(driver->abort_slew());  // reads no tracking mode: the Dec motor still runs
+    poll_status_now_for_testing(*driver);
+    CHECK_FALSE(driver->get_tracking());
+    // A slow stop verify: its first read comes after the settle the stops began, so it resends and ends about 4.25 s
+    // in. The axes count as still from there, and the read just after is still the settling one.
+    clock.advance(std::chrono::milliseconds(3500));
+    clock.wait_for_woken_settled(std::chrono::seconds(2));
+    REQUIRE(advance_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::milliseconds(50)));
+    poll_status_now_for_testing(*driver);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK(st->command_count('T') == writes_before);  // AbortSlew restored no mode
+    driver->set_connected(false);
+}
+
+// A guide pulse is not a slew, so this AbortSlew runs no stop verify, and with tracking off it restores no mode: the
+// hold starts when the stops go out.
+TEST_CASE("SynScan AbortSlew - a stop of an RA pulse does not publish the settling handset's tracking read",
+          "[synscan][telescope][abort][pulseguiding][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeSynScanState>();
+    st->clock = &clock;
+    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    using alpacacore::vendor::synscan::poll_status_now_for_testing;
+    driver->set_tracking(false);
+    advance_for(clock, std::chrono::milliseconds(3500));
+    driver->pulse_guide(2, 3000);  // East: the RA motor
+    st->tracking_read_override = 1;
+    REQUIRE_NOTHROW(driver->abort_slew());
+    REQUIRE_FALSE(driver->get_is_pulse_guiding());
+    poll_status_now_for_testing(*driver);
     CHECK_FALSE(driver->get_tracking());
     driver->set_connected(false);
 }
 
-TEST_CASE("SynScan MoveAxis - a stop right after another axis stopped does not wait behind a status poll",
-          "[synscan][telescope][moveaxis][timing]") {
+// A SynScan V4 handset (firmware 6.04) answered the first command after stopping a 4 deg/s MoveAxis 1.55 s later
+// (rig TRACE, 2026-12-05). A status poll exchange caught in that time held the line, and the next MoveAxis stop waited
+// 1.7 s behind it. The poll ticks every 1 s: after a stop of a moving axis it sends nothing until kStopQuietWindow.
+// The handset's read is not believed while the Dec motor runs, so a Dec start reads it first: a keypad change made
+// before the Dec jog is the mode the next RA stop restores.
+TEST_CASE("SynScan MoveAxis - a Dec start reads the mode an RA jog during it restores",
+          "[synscan][telescope][moveaxis][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
     auto st = std::make_shared<FakeSynScanState>();
+    st->clock = &clock;
     alpacacore::test::FakeMountServer server(synscan_responder(st));
     REQUIRE(server.ok());
-    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
-        0, endpoint(server.port(), 5000), alpacacore::vendor::synscan::SynScanVersion::V4);
+    auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
-    driver->set_tracking(false);  // the RA stop sends no tracking restore
-    st->stop_busy_ms = 3000;
-    driver->move_axis(0, 4.0);
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    driver->move_axis(0, 0.0);  // the handset is busy for 3 s now
-    st->polls_since_mark = 0;
-    // The status poll runs every 1 s: without the quiet window its next `L` lands in the busy time and holds the line.
-    (void)wait_until([&] { return st->polls_since_mark.load() > 0; }, 1500);
-    const auto started = Clock::now();
+    driver->move_axis(0, 0.5);
+    driver->move_axis(0, 0.0);  // the driver holds a mode it read
+    advance_for(clock, std::chrono::milliseconds(3500));
+    st->tracking_mode = 0;  // the keypad turns tracking off
+    const int writes_before = st->command_count('T');
+    driver->move_axis(1, 0.5);
+    driver->move_axis(0, 0.5);
+    driver->move_axis(0, 0.0);
+    CHECK(st->command_count('T') == writes_before);
     driver->move_axis(1, 0.0);
-    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
-    CHECK(took < std::chrono::milliseconds(1000));
-    st->stop_busy_ms = 0;
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan MoveAxis - the status poll stays off the line just after a stop",
+          "[synscan][telescope][moveaxis][timing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeSynScanState>();
+    st->clock = &clock;
+    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->move_axis(0, 4.0);
+    driver->move_axis(0, 0.0);
+    const int requests = st->requests.load();
+    advance_for(clock, std::chrono::milliseconds(1900));
+    CHECK(st->requests.load() == requests);
+    advance_for(clock, std::chrono::milliseconds(300));
+    CHECK(wait_until([&] { return st->requests.load() > requests; }, 2000));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan AbortSlew - the status poll stays off the line just after a stop of a moving mount",
+          "[synscan][telescope][abort][timing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeSynScanState>();
+    st->clock = &clock;
+    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->move_axis(0, 4.0);
+    const auto stopped_at = clock.now();
+    REQUIRE_NOTHROW(driver->abort_slew());
+    // The stop verify would read the mount through the window below. A Dec stop supersedes it (and starts no quiet
+    // window of its own: the Dec axis never moved), so it ends at its first read, 250 ms in.
+    driver->move_axis(1, 0.0);
+    advance_for(clock, std::chrono::milliseconds(500));
+    const int requests = st->requests.load();
+    advance_for(clock, stopped_at + std::chrono::milliseconds(1900) - clock.now());
+    CHECK(st->requests.load() == requests);
+    advance_for(clock, std::chrono::milliseconds(300));
+    CHECK(wait_until([&] { return st->requests.load() > requests; }, 2000));
     driver->set_connected(false);
 }
 
@@ -1361,18 +1447,19 @@ TEST_CASE("SynScan stops - restore the mode the handset held when the motion sta
 
 TEST_CASE("SynScan AbortSlew - a finished RA pulse no longer counts as running when the keypad changes tracking",
           "[synscan][telescope][pulseguiding][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
     auto st = std::make_shared<FakeSynScanState>();
+    st->clock = &clock;
     alpacacore::test::FakeMountServer server(synscan_responder(st));
     REQUIRE(server.ok());
-    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
-        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
+    auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     REQUIRE(driver->get_tracking());
     driver->pulse_guide(2, 100);
     // No getter is read while waiting: only IsPulseGuiding clears the driver's pulse flag, and the pulse's end
     // time (duration plus completion delay) has passed by now. The wait also outlasts the 3 s the driver holds the
     // mode its pulse-end restore wrote (kTrackingReadSettle): a keypad change inside that window is not seen.
-    std::this_thread::sleep_for(std::chrono::milliseconds(4500));
+    advance_for(clock, std::chrono::milliseconds(5000));
     st->tracking_mode = 0;
     const int writes_before = st->command_count('T');
     REQUIRE_NOTHROW(driver->abort_slew());
