@@ -288,7 +288,7 @@ TEST_CASE("QHY Q-Focuser Driver - Hold settings skipped on USB power", "[qhy][fo
     driver->set_connected(false);
 }
 
-// #2032: with nothing in the probe socket the firmware reports about -111 C, which is a sentinel, not a reading.
+// #2032: with nothing in the probe socket the firmware reports about -93 to -111 C, a sentinel, not a reading.
 TEST_CASE(
     "QHY Q-Focuser Driver - No external probe: Temperature is PropertyNotImplemented and the board sensor still "
     "answers",
