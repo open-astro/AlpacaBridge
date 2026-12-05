@@ -2,7 +2,7 @@
 
 <img src="docs/image/ab.png" alt="AlpacaBridge logo" width="420">
 
-## Updated 2026-12-04
+## Updated 2026-12-05
 This document lists all hardware vendors and device types that are verified to work with AlpacaBridge.
 
 ## Contents
@@ -537,6 +537,22 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 
 </details>
 
+### PrimaLuceLab
+
+| Model Series | Connection | Linux<br>(arm64) | Status |
+|--------------|------------|------------------|--------|
+| ESATTO 2" LP | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ESATTO%202%20LP/) |
+
+<details>
+<summary><strong>PrimaLuceLab Focuser Driver Notes</strong></summary>
+
+- **Protocol**: PrimaLuceLab JSON serial protocol at 115200 8N1 over the unit's CP210x bridge (no SDK); summary in `AlpacaCore/external/PrimaLuceLab/ESATTO-ARCO-protocol.md`. ESATTO and SESTO SENSO 3 share the driver; one USB link per unit, shared with an ARCO plugged into it (see the Rotator section).
+- **Capabilities**: absolute moves within the calibrated travel (`MaxStep` is the unit's calibrated maximum; a connect is refused on an uncalibrated unit), halt, temperature (external probe when plugged in, else the internal sensor). No temperature compensation; `StepSize` is not reported for the ESATTO 2" LP.
+- **Two-stage finish**: the ESATTO stops a few hundred steps short of the target, pauses under 0.2 s, then makes its final approach; the driver reads a stop short of the target as that pause for 1.5 s before it ends the move.
+- **Tested model**: ESATTO 2" LP on Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1: 0 errors, 0 issues, 0 timing issues (DeviceState 81 ms against the 100 ms FAST target).
+
+</details>
+
 ### QHY
 
 | Model Series | Connection | Linux<br>(arm64) | Status |
@@ -656,6 +672,22 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device
 - **Capabilities**: absolute, relative and mechanical moves, Halt, hardware Reverse, IRotatorV4 Sync stored in the unit (survives a power cycle). StepSize 0.004 deg.
 - **Moves never cross 0/360**: the firmware turns the long way rather than through 0 (360 deg in about 82 s at 4.4 deg/s), so a client's move timeout must allow about 90 s. The ConformU runs here used `RotatorTimeout` 120 s; at the 60 s default, `MoveAbsolute 405` (315 to 45 deg, the long way) times out at 61 s.
 - **Tested model**: iFR 3" (model code 05, CAA firmware 260324), USB through VMware Fusion passthrough to a Debian 13 arm64 VM on Apple Silicon, ConformU 4.6.0-rc.1 run in the VM against localhost: 0 errors, 0 issues, 0 timing issues.
+
+</details>
+
+### PrimaLuceLab
+
+| Model Series | Connection | Linux<br>(arm64) | Status |
+|--------------|------------|------------------|--------|
+| ARCO 2 | USB (via ESATTO / SESTO SENSO 3) | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ARCO%202/) |
+
+<details>
+<summary><strong>PrimaLuceLab Rotator Driver Notes</strong></summary>
+
+- **Connection**: the ARCO has no USB port of its own; it plugs into an ESATTO or SESTO SENSO 3 and shares that unit's USB link with the focuser. A connect is refused while the host unit reports its ARCO port disabled.
+- **Capabilities**: absolute/relative/mechanical moves, halt, Reverse and IRotatorV4 Sync done in the driver (the ARCO's own frame is never moved). The ARCO turns within -180..+180 degrees, so a move across 180 degrees goes the long way round.
+- **Speed**: about 1.3 degrees/s on the tested unit, so a 90 degree move takes about 70 s and a move across 180 degrees up to about 270 s. ConformU's default 60 s rotator timeout (`RotatorTimeout` in `conform.settings`) is too short; the validation run used 300 s.
+- **Tested model**: ARCO 2 on an ESATTO 2" LP, Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1 with `RotatorTimeout` 300: 0 errors, 0 issues, 0 timing issues.
 
 </details>
 

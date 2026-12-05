@@ -8,3 +8,5 @@
 - PrimaLuceLab focuser: a move no longer reads as finished during the ESATTO's pause short of the target
   before its final approach (ConformU "Move ended ... steps away from the expected position"), and a
   status frame costs fewer serial exchanges so DeviceState answers faster.
+- ConformU 4.6.0-rc.1 validation on hardware: PrimaLuceLab ESATTO 2" LP focuser and ARCO 2 rotator (0 errors,
+  0 issues, 0 timing issues).
