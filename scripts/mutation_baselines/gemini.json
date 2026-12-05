@@ -1378,5 +1378,155 @@
     ],
     "classification": "equivalent",
     "reason": "The extra iteration reads the std::string terminator and appends it to the final field. An accepted frame already has at least 17 fields, so only the final numeric field can be affected. strtod stops at the same NUL, and fields beyond the first 17 are ignored."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 395,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({resolved, name});",
+    "identity": [
+      1,
+      13,
+      0,
+      51,
+      "((void)(candidates), (void)(resolved), (void)(name))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the by-id candidate. The scan test failed its expected port list."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 411,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({resolved, \"\"});",
+    "identity": [
+      1,
+      9,
+      0,
+      45,
+      "((void)(candidates), (void)(resolved), (void)(\"\"))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the raw-node candidate. The scan test failed its expected port list."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 445,
+    "mutator": "cxx_remove_void_call",
+    "line": "results.push_back({candidates[i].path, candidates[i].name});",
+    "identity": [
+      1,
+      9,
+      0,
+      68,
+      "((void)(results), (void)(candidates[i].path), (void)(candidates[i].name))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed publication of a found port. The scan test failed its expected port list."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 515,
+    "mutator": "cxx_remove_void_call",
+    "line": "unlisted_model_.store(strip_frame(reply) != kPdhHandshakeReply);",
+    "identity": [
+      1,
+      25,
+      0,
+      88,
+      "((void)(unlisted_model_), (void)(strip_frame(reply) != kPdhHandshakeReply))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the unlisted model update. The generic identity test failed its device name assertion."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 639,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command((on ? \">O\" : \">C\") + std::to_string(channel) + \"#\");",
+    "identity": [
+      1,
+      9,
+      0,
+      73,
+      "(void)((on ? \">O\" : \">C\") + std::to_string(channel) + \"#\")"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the output command. The write test failed its captured wire-command assertion."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 648,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command((channel == kPdhDewChannelFirst ? \">X\" : \">Y\") + std::to_string(percent) + \"#\");",
+    "identity": [
+      1,
+      9,
+      0,
+      101,
+      "(void)((channel == kPdhDewChannelFirst ? \">X\" : \">Y\") + std::to_string(percent) + \"#\")"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the dew PWM command. The write test failed its captured wire-command assertion."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 654,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command(\">Z\" + std::to_string(channel - 5) + (on ? \"1\" : \"0\") + \"#\");",
+    "identity": [
+      1,
+      9,
+      0,
+      82,
+      "(void)(\">Z\" + std::to_string(channel - 5) + (on ? \"1\" : \"0\") + \"#\")"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the dew enable command. The write test failed its captured wire-command assertion."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 660,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command(\">M\" + std::to_string(channel - 5) + std::to_string(static_cast<int>(mode)) + \"#\");",
+    "identity": [
+      1,
+      9,
+      0,
+      104,
+      "(void)(\">M\" + std::to_string(channel - 5) + std::to_string(static_cast<int>(mode)) + \"#\")"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the dew mode command. The write test failed its captured wire-command assertion."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 663,
+    "mutator": "cxx_remove_void_call",
+    "line": "void request_status() { send_command(\">G#\"); }",
+    "identity": [
+      1,
+      29,
+      0,
+      48,
+      "(void)(\">G#\")"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the post-write status query. The test failed to observe the scripted failure after the write."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 711,
+    "mutator": "cxx_remove_void_call",
+    "line": "latch_loss_locked(lost_text(err));",
+    "identity": [
+      1,
+      13,
+      0,
+      46,
+      "(void)(lost_text(err))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the loss latch. The test failed because the wrapper still reported a live link."
   }
 ]
