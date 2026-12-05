@@ -644,7 +644,10 @@ This document lists all hardware vendors and device types that are verified to w
 - **Auto-detection**: Scans `/dev/serial/by-id/` for CH340/CH341 USB-serial devices (vendor `1a86`) and probes each with the rotator identity handshake. Falls back to `/dev/ttyUSB0`–`/dev/ttyUSB9`.
 - **Capabilities**: absolute/relative/mechanical moves, halt, hardware reverse, IRotatorV4 Sync (driver-side offset). StepSize is 1/1142°.
 - **Tested model**: WandererRotator Mini V2 (firmware 20250222) on Linux arm64 (Debian 13).
-- **ConformU**: 4.4.0 — 0 errors, 0 issues, 0 timing issues.
+- **ConformU**: validated with ConformU 4.4.0. The committed report is from ConformU 4.6.0-rc.1 (build 56430) on the ToupTek StellaVita (Raspberry Pi CM4) over localhost against the `v6.0.0-beta.8` release `.deb`, 2026-12-05: 0 errors, 0 issues, 0 timing issues.
+- **6.0 rig check (#2143)**: no angle reads exactly 360 (#1756): sub-step moves either side of 0, `MoveAbsolute(359.9999)`, `MoveMechanical(359.99999)` and a sync to 359.99999 left `Position`, `MechanicalPosition` and `TargetPosition` in [0, 360). The connected link holds the port exclusively, so another program's `stty` is refused ("Device or resource busy"); after a root retune to 9600 baud, `VMIN=1`, `VTIME=0`, the move ended with the no-completion-report fault after 8.1 s and Disconnect returned in 0.01 s (#1202), and one Connect restored the port settings.
+- **A pulled USB cable on 6.0 is not a lost link**: pulled mid-move, the driver reported the no-completion-report fault ("check the DC power supply") about 4.6 s later and `Connected` stayed true; the next move failed with `Serial write failed: Input/output error`. Disconnect and Connect recover it (auto-detect finds the new port node). `main` drops `Connected` at once (#1989, #2249).
+- **The mechanical angle can re-zero at a connect**: the firmware's angle accumulates across moves, and past ±400 degrees (a ConformU run gets there) the next connect resets it to zero with `1500002`, as the INDI driver does, so `MechanicalPosition` reads 0 while the rotator has not moved.
 
 </details>
 
