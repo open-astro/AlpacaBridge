@@ -70,7 +70,7 @@ jobs:
             minutes: 150
           - vendor: gphoto
             option: GPHOTO
-            packages: libraw-dev libltdl-dev libexif-dev libjpeg-dev
+            packages: libraw-dev libltdl-dev libexif-dev libjpeg-dev libomp-18-dev
             mutant_timeout_ms: 30000
             minutes: 150
           - vendor: svbony
