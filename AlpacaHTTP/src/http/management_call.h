@@ -29,9 +29,11 @@ namespace alpacahttp {
 // server transaction id, built once by a management handler, as DeviceCall is
 // for the Device API. It owns what the handlers used to repeat:
 //  - ClientTransactionID: the query string's (the name matched in any case),
-//    else 0. A handler that reads the JSON body through json_body() then takes
-//    a non-zero body ID over the query one, the rule the description and log
-//    level writes have always had;
+//    else 0. When a handler reads the JSON body through json_body(), a non-zero
+//    body ID is then taken by the precedence given at construction: Body (the
+//    default, the rule the description and log level writes have always had)
+//    takes it over the query one; Query takes it only when the query gave none
+//    (clock sync and the wrong-method replies);
 //  - body field lookup: json_field() returns the first accepted spelling of a
 //    field that the JSON body has;
 //  - the envelope: ok() and error() build the Alpaca JSON response with both ids;
