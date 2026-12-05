@@ -377,6 +377,12 @@ TEST_CASE("Celestron async - Park returns immediately, AtPark flips when the sle
     REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
     REQUIRE_FALSE(driver->get_slewing());
     REQUIRE_FALSE(driver->get_tracking());  // park stops tracking
+    const int tracking_writes = st->t_count.load();
+    alpacacore::test::require_alpaca_error([&] { driver->set_tracking(true); },
+                                           alpacacore::AlpacaError::InvalidWhileParked);
+    CHECK(st->t_count.load() == tracking_writes);
+    REQUIRE_NOTHROW(driver->set_tracking(false));
+    CHECK(st->t_count.load() == tracking_writes + 1);
 
     driver->park();  // second Park on a parked mount is harmless
     REQUIRE(driver->get_at_park());

@@ -654,19 +654,32 @@ public:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 check_connected();
+                check_not_fully_parked_locked("Tracking");
                 alignment = alignment_mode_locked();
                 read_site = alignment != AlignmentMode::AltAz && !site_info_valid_ && site_info_attempt_due_locked();
             }
             if (read_site) {
                 read_site_info_unlocked();
             }
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::unique_lock<std::mutex> lock(mutex_);
             check_connected();
             if (alignment != AlignmentMode::AltAz && !site_info_valid_) {
                 throw AlpacaException("Set SiteLatitude before enabling equatorial tracking", AlpacaError::ValueNotSet);
             }
             mode = tracking_mode_for_alignment_locked(alignment);
-        } else {
+            // #3109: a tracking write that reaches the handset before Park's T 0 is overridden by that stop.
+            const auto owns = [this] { return connected_ && !parked_ && !(parking_ && park_stopped_tracking_); };
+            if (!send_motion_locked(lock, owns,
+                                    [mode] { CelestronProtocolWrapper::instance().set_tracking_mode(mode); })) {
+                check_connected();
+                throw AlpacaException("Tracking is not allowed while parked", AlpacaError::InvalidWhileParked);
+            }
+            if (connected_) {
+                set_tracking_mode_cached_locked(mode);
+            }
+            return;
+        }
+        {
             std::lock_guard<std::mutex> lock(mutex_);
             check_connected();
         }
@@ -1444,6 +1457,7 @@ public:
             // goto failed while it's parking.
             clear_motion_errors_locked();
             parking_ = true;
+            park_stopped_tracking_ = false;
         }
 
         // Every hook runs with mutex_ held and releases it around its own exchange; whatever takes the park over
@@ -1473,6 +1487,7 @@ public:
                         [] { CelestronProtocolWrapper::instance().set_tracking_mode(0); });
                     if (sent) {
                         set_tracking_mode_cached_locked(0);  // the mount was told, whoever owns the slot now
+                        if (still_mine(ctx)) park_stopped_tracking_ = true;
                     }
                 };
                 hooks.fail = [&](const std::string& message) { fail_park(lock, message, ctx); };
@@ -3551,8 +3566,7 @@ private:
     }
 
     // The first frame, read at the end of a connect with mutex_ free, so the getters have an answer the moment Connect
-    // returns. Best effort: a mount that does not answer the slewing query still gives its position, and one that
-    // answers nothing leaves a frame with nothing known; the poll fills it in.
+    // returns. Retry the Slewing read once before falling back to a position-only sample (#3230).
     // The seed's failures do not feed position_link_health_: the status poll that follows judges the link.
     PolledFrame seed_frame(SamplePlan plan) const {
         PolledFrame frame;
@@ -4688,6 +4702,7 @@ private:
     std::vector<CelestronProtocolWrapper::BusDevice> detected_devices_;
     bool park_position_set_ = false;
     mutable bool parking_ = false;  // park task in flight (Slewing true, AtPark false)
+    bool park_stopped_tracking_ = false;  // the current Park sent its tracking stop (#3109)
     double park_ra_hours_ = 0.0;
     double park_dec_degrees_ = 0.0;
     double ra_slew_offset_hours_ = 0.0;
