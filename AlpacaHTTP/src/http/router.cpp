@@ -4716,17 +4716,23 @@ nlohmann::json Router::sanitize_device_config(const nlohmann::json& raw_config) 
 }
 
 std::vector<std::string> Router::secret_field_keys(const nlohmann::json& config) const {
-    std::vector<std::string> keys;
+    // An unknown device type declares no Secret field; the registration names the problem. Only the type lookup is
+    // guarded, as in register_device_from_config().
+    const std::string device_type_str = catalog_json::get_string(config, "deviceType");
+    std::optional<alpacacore::DeviceType> device_type;
     try {
-        const alpacacore::catalog::DeviceKey key{catalog_json::get_string(config, "vendor"),
-                                                 string_to_device_type(catalog_json::get_string(config, "deviceType"))};
-        if (auto view = catalog_.describe(key)) {
-            for (const auto& f : view->fields) {
-                if (f.role == alpacacore::catalog::Role::Secret) keys.emplace_back(f.key);
-            }
+        device_type = string_to_device_type(device_type_str);
+    } catch (const std::exception& ex) {
+        util::log_debug("secret_field_keys: device type \"" + util::escape_for_log(device_type_str) +
+                        "\" is not catalog-recognized (" + log_what(ex) + "); it has no Secret field");
+    }
+    std::vector<std::string> keys;
+    if (!device_type) return keys;
+    const alpacacore::catalog::DeviceKey key{catalog_json::get_string(config, "vendor"), *device_type};
+    if (auto view = catalog_.describe(key)) {
+        for (const auto& f : view->fields) {
+            if (f.role == alpacacore::catalog::Role::Secret) keys.emplace_back(f.key);
         }
-    } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): an unknown type has no Secret field
-        // An unknown device type declares no Secret field; the registration names the problem.
     }
     return keys;
 }
