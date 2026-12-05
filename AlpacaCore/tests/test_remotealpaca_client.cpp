@@ -196,7 +196,7 @@ TEST_CASE("Remote Alpaca client - a refused connection is RemoteConnectRefused, 
     alpacacore::test::FakeHttpClient http(
         [] { return std::string(R"({"Value":1.0,"ClientTransactionID":0,"ErrorNumber":0,"ErrorMessage":""})"); });
     RemoteAlpacaClient client(http.client(), upstream_at(11111), 9);
-    const auto refused_by = [&client](auto&& call) {
+    const auto refused_by = [](auto&& call) {
         try {
             call();
         } catch (const alpacacore::vendor::remotealpaca::RemoteConnectRefused& e) {
