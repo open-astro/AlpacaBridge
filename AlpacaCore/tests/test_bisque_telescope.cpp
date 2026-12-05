@@ -5497,6 +5497,36 @@ TEST_CASE("Bisque a Park poll ends on a lost link and keeps no timeout", "[bisqu
     for (const auto& line : logged) CHECK_FALSE(contains(line, "Park timed out"));
 }
 
+// #3170: the lost-link case above only reaches the Park body's outer catch when the body is already asleep on the clock
+// as the link goes (it races the body's start). Here the body is parked on its one-second wait first: the link is lost
+// while it sleeps, and the next wake finds the connected check throwing NotConnected with the wait having returned
+// true. The body must end there: a body that kept polling would sleep on the clock again. (The catch's return itself
+// has no other effect to read: AtPark raises NotConnected on a lost link and a relink re-reads it from the mount.)
+// Falsified by: bisque_telescope_driver.cpp run_park_poll() dropping its check_connected_now() call.
+TEST_CASE("Bisque a Park poll whose connected check throws after its wait ends at once",
+          "[bisque][telescope][park][link-lost][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.park_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->park());
+    REQUIRE(advance_until(rig.clock, [&] { return rig.mount.park_polls.load() >= 1; }));
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the body sleeps between its polls
+
+    // Lose the link as lose_link() does, but let the body wake, poll (mute) and sleep again before it is declared,
+    // so the declaring tick is not racing the body's wake.
+    rig.mount.mute = true;
+    for (int i = 0; i < 3; ++i) poll_now(*rig.driver);
+    rig.clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));
+    poll_now(*rig.driver);
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.mount.mute = false;
+
+    rig.clock.advance(std::chrono::seconds(1));  // the wait returns true; check_connected_now() throws
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    CHECK_FALSE(rig.clock.wait_for_waiters(1, std::chrono::milliseconds(500)));  // the body ended: no sleep again
+}
+
 TEST_CASE("Bisque a FindHome timeout names a non-standard IsSlewComplete failure",
           "[bisque][telescope][home][taskclock]") {
     ClockedBisque rig;

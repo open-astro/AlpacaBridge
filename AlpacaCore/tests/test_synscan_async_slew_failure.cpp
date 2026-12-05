@@ -2175,7 +2175,7 @@ TEST_CASE("SynScan PulseGuide - a slew or Park supersedes a running pulse withou
         std::atomic<bool> threw{false};
         // The pulse body is held off-clock. Only the paused status poll can be parked now.
         REQUIRE(clock.wait_for_waiters(1, 5s));
-        const auto parked_before = clock.waiter_threads();
+        const auto wait_snapshot = clock.waiter_snapshot();
         std::thread initiator([&] {
             try {
                 if (op == Op::SlewToCoordinates) {
@@ -2205,7 +2205,7 @@ TEST_CASE("SynScan PulseGuide - a slew or Park supersedes a running pulse withou
         CHECK(zero_rate_commands(*st, 17) == stops + 2);  // the superseded body sent no stop of its own
         CHECK_FALSE(driver->get_is_pulse_guiding());
         // The synchronous slew waits for its landing on the clock; the asynchronous ones have returned.
-        alpacacore::test::join_stepping(clock, initiator, done, parked_before, 50ms);
+        alpacacore::test::join_stepping(clock, initiator, done, wait_snapshot, 50ms);
         CHECK_FALSE(threw.load());
         alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
         driver->set_connected(false);

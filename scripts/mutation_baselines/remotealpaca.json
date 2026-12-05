@@ -481,14 +481,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 467,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (modes && static_cast<std::size_t>(mode) >= modes->size()) {",
-    "classification": "skipped-gap",
-    "reason": "Real gap, skipped: With `modes` forced true, a V2+ upstream whose ReadoutModes read answered an error (answer_of returns value nullopt, upstream_proxy.h:96; stored at :810) dereferences an empty optional at modes->size() (:467): UB, a hardened-libc++ trap or a spurious InvalidValue. The original forwards the write. No case errors readoutmodes and then sets ReadoutMode; 'members an older upstream lacks' uses V1, stopped at :464."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
     "at": 480,
     "mutator": "cxx_remove_void_call",
     "line": "run([this, fast](util::OperationContext& ctx) {",
@@ -1238,6 +1230,14 @@
     "line": "remote->set_command_hook(std::move(hook));",
     "classification": "misreport",
     "reason": "Caught by test_remotealpaca_filterwheel.cpp:276 'two Position writes reach the upstream in caller order'. The command hook is never set, so REQUIRE(first_body.wait_entered()) at :284 fails. Moved std::function argument, the invoke artifact."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_filterwheel_driver.cpp",
+    "at": 282,
+    "mutator": "cxx_remove_void_call",
+    "line": "remote->set_command_waiting_hook(std::move(hook));",
+    "classification": "misreport",
+    "reason": "Removing remote->set_command_waiting_hook(...) from set_command_waiting_hook_for_testing (:282) installs no waiting hook. Applied by hand (the statement dropped), 'Remote Alpaca FilterWheel Driver - two Position writes reach the upstream in caller order' (test_remotealpaca_filterwheel.cpp:279) fails CHECK(second_waits.wait_entered()) at :294. Mull 0.39.1 kept the mutant alive in four reruns of the line (two with -a, two without). It is the same by-value std::function invoke artifact as the camera :918, dome :489 and focuser :319 entries."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",

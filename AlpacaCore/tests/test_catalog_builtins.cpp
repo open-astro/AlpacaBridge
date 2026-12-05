@@ -341,6 +341,104 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the WeeWX observin
 }
 
 // ---------------------------------------------------------------------------
+// OpenWeather (issue #3195): the ranges live in the schema, so normalize refuses an API config out of range and turns
+// a persisted one into the default; the factory refuses only an empty key.
+
+namespace {
+
+const DeviceKey kOpenWeatherKey{"openweather", DeviceType::ObservingConditions};
+
+}  // namespace
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the OpenWeather observing conditions in every build",
+          "[catalog][openweather][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kOpenWeatherKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "OpenWeather Observing Conditions");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_OPENWEATHER");
+    CHECK_FALSE(v->available);
+    REQUIRE(v->fields.size() == 5);
+    CHECK(std::string_view(v->fields[0].key) == "apiKey");
+    CHECK(std::string_view(v->fields[1].key) == "latitude");
+    CHECK(std::string_view(v->fields[2].key) == "longitude");
+    CHECK(std::string_view(v->fields[3].key) == "pollIntervalSeconds");
+    CHECK(std::string_view(v->fields[4].key) == "timeoutMs");
+    for (const FieldRef& f : v->fields) {
+        INFO(f.key);
+        const bool key = std::string_view(f.key) == "apiKey";
+        CHECK(f.role == (key ? Role::Secret : Role::Plain));  // issue #3195: the key is kept apart, never returned
+        CHECK(f.required == key);
+    }
+
+    DeviceConfig good;
+    good.set("apiKey", std::string{"0123456789abcdef"});
+    good.set("latitude", 48.07);
+    good.set("longitude", 11.62);
+    CHECK_FALSE(catalog.normalize(kOpenWeatherKey, good, Source::Api).rejection.has_value());
+
+    DeviceConfig no_key;
+    no_key.set("latitude", 48.07);
+    CHECK(catalog.normalize(kOpenWeatherKey, no_key, Source::Api).rejection.has_value());
+
+    for (const auto& [key, value] :
+         std::vector<std::pair<const char*, ConfigValue>>{{"latitude", 90.5},
+                                                          {"longitude", -180.5},
+                                                          {"pollIntervalSeconds", std::int64_t{60}},
+                                                          {"pollIntervalSeconds", std::int64_t{3601}},
+                                                          {"timeoutMs", std::int64_t{0}},
+                                                          {"timeoutMs", std::int64_t{60001}}}) {
+        INFO(key);
+        DeviceConfig bad = good;
+        bad.set(key, value);
+        CHECK(catalog.normalize(kOpenWeatherKey, bad, Source::Api).rejection.has_value());
+        CHECK_FALSE(catalog.normalize(kOpenWeatherKey, bad, Source::Persisted).warnings.empty());
+    }
+
+    good.set("cameraIndex", std::int64_t{1});
+    const DeviceConfig sanitized = catalog.sanitize(kOpenWeatherKey, good);
+    CHECK_FALSE(sanitized.has("apiKey"));  // decision 0004 rule 5: sanitize drops a Secret field
+    CHECK(sanitized.has("latitude"));
+    CHECK_FALSE(sanitized.has("cameraIndex"));
+}
+
+TEST_CASE(
+    "Builtin catalog - register_builtin_factories makes the OpenWeather observing conditions available only "
+    "when built",
+    "[catalog][openweather][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kOpenWeatherKey);
+    REQUIRE(v != nullptr);
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+    CHECK(v->available);
+    DeviceConfig config;
+    config.set("apiKey", std::string{"0123456789abcdef"});
+    config.set("latitude", 48.07);
+    config.set("longitude", 11.62);
+    const auto driver =
+        catalog.create(kOpenWeatherKey, catalog.normalize(kOpenWeatherKey, config, Source::Api).config, 4);
+    REQUIRE(driver);
+    CHECK(driver->get_device_number() == 4);
+    CHECK(driver->get_description() == "OpenWeather current weather at 48.0700, 11.6200");
+
+    config.set("apiKey", std::string{});
+    try {
+        (void)catalog.create(kOpenWeatherKey, config, 0);
+        FAIL("an empty apiKey was accepted");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::InvalidValue);
+        CHECK(std::string(e.what()) == "OpenWeather observing conditions requires apiKey");
+    }
+#else
+    CHECK_FALSE(v->available);
+    CHECK_THROWS_AS(catalog.create(kOpenWeatherKey, DeviceConfig{}, 0), std::runtime_error);
+#endif
+}
+
+// ---------------------------------------------------------------------------
 // SVBONY camera: schema in every build, factory only when built.
 
 namespace {

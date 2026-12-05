@@ -191,6 +191,10 @@ double sanitize(int id, double value) {
 
 bool is_auto_port(const std::string& path) { return path.empty() || path == "auto"; }
 
+}  // namespace
+
+namespace detail {
+
 // The shared CGX transport names itself in its errors ("Celestron CGX USB: ..."); an operator of this controller
 // must not be sent looking at a mount. Same code, the transport's prefix replaced by this driver's.
 std::string dew_heater_message(const std::string& message) {
@@ -207,6 +211,12 @@ std::string dew_heater_message(const std::string& message) {
     }
     return text;
 }
+
+}  // namespace detail
+
+namespace {
+
+using detail::dew_heater_message;
 
 [[noreturn]] void rethrow_as_dew_heater(const AlpacaException& e) {
     throw AlpacaException(dew_heater_message(e.what()), e.error_code());
