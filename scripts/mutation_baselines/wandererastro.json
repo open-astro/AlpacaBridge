@@ -1748,5 +1748,37 @@
     "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
     "classification": "equivalent",
     "reason": "The transition mutex keeps the raw flag stable through both checks. If it is true the helper receives its original argument. If it is false and a Connect is in flight, both calls record and cancel the pending Connect; the forced true merely falls through to the raw-disconnected return. With no Connect in flight both return through the same path. Only the internal trace text can differ."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp",
+    "at": 282,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "GetSwitchValue checks the same connection and link state before reading a value or sending a command. Removing the outer call preserves the disconnected and faulted results. The isolated removal passed the existing ARM64 disconnected, faulted and read-only cases."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp",
+    "at": 283,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_link_up();",
+    "classification": "equivalent",
+    "reason": "GetSwitchValue checks the same connection and link state before reading a value or sending a command. Removing the outer call preserves the disconnected and faulted results. The isolated removal passed the existing ARM64 disconnected, faulted and read-only cases."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp",
+    "at": 289,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "SetSwitchValue checks the same connection and link state before reading a value or sending a command. Removing the outer call preserves the disconnected and faulted results. The isolated removal passed the existing ARM64 disconnected, faulted and read-only cases."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp",
+    "at": 290,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_link_up();",
+    "classification": "equivalent",
+    "reason": "SetSwitchValue checks the same connection and link state before reading a value or sending a command. Removing the outer call preserves the disconnected and faulted results. The isolated removal passed the existing ARM64 disconnected, faulted and read-only cases."
   }
 ]
