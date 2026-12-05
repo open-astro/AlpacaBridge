@@ -3704,6 +3704,33 @@ TEST_CASE("Celestron NexStar CGX and CGX-L use the handset GoTo and verify its l
     driver->set_connected(false);
 }
 
+TEST_CASE("Celestron NexStar CGX and CGX-L refuse cross-pier GoTos at southern and equatorial sites",
+          "[celestron][telescope][goto-safety][nexstar-handset-flip]") {
+    const unsigned char model_id = GENERATE(23, 24);
+    const double latitude = GENERATE(-30.0, 0.0);
+    CAPTURE(model_id, latitude);
+    alpacacore::test::FakeTaskClock clock;
+    auto handset = make_handset(clock);
+    handset->model_id.store(model_id);
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_site_latitude(latitude);
+    REQUIRE(driver->get_site_latitude() == latitude);
+
+    const double ra = std::fmod(no_flip_ra_hours() + 4.0, 24.0);  // HA -3 h
+    constexpr double dec = -20.0;                                 // Above the horizon at both sites.
+    REQUIRE(driver->get_destination_side_of_pier(ra, dec) == 1);
+    alpacacore::test::require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, dec); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(handset->goto_requests.load() == 0);
+    CHECK(mc_goto_fast_count(*handset) == 0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron NexStar starts CGX and CGX-L with their measured RA slew leads",
           "[celestron][telescope][async][ra-offset]") {
     alpacacore::test::FakeTaskClock clock;
@@ -3873,30 +3900,31 @@ TEST_CASE("Celestron NexStar - the deferred factory refuses an empty connection 
         alpacacore::AlpacaError::InvalidValue);
 }
 
-TEST_CASE("Celestron NexStar - Park refuses the same forced flip as a slew to its saved target",
+TEST_CASE("Celestron NexStar CGX and CGX-L refuse cross-pier Park before starting its worker",
           "[celestron][telescope][park][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;
     const int expected_side = GENERATE(0, 1);
+    const unsigned char model_id = GENERATE(23, 24);
+    CAPTURE(model_id);
     auto st = make_handset(clock);
+    st->model_id.store(model_id);
     // Put the saved target on each side of the meridian independently of the wall time.
     const double target_ra = std::fmod(no_flip_ra_hours() + (expected_side == 0 ? 0.0 : 12.0), 24.0);
-    st->set_position(alpacacore::test::hc_wire::axis_pair(target_ra * 15.0, 45.0, true));
+    st->set_position(alpacacore::test::hc_wire::axis_pair(target_ra * 15.0, 85.0, true));
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    // Use a northern site where a cross-pier coordinate GoTo is normally eligible.
+    driver->set_site_latitude(40.0);
+    REQUIRE(driver->get_site_latitude() == 40.0);
     driver->set_park();
     const double ra = driver->get_right_ascension();
     const double dec = driver->get_declination();
     const int side = driver->get_destination_side_of_pier(ra, dec);
     REQUIRE(side == expected_side);
     st->pier_side = side == 0 ? 'E' : 'W';
-    std::string reason;
-    CHECK(alpacacore::test::error_code_of([&] { driver->slew_to_coordinates_async(ra, dec); }, &reason) ==
-          alpacacore::AlpacaError::InvalidOperation);
-    CHECK(reason.find("forced meridian flip") != std::string::npos);
-    REQUIRE(mc_goto_fast_count(*st) == 0);
     const bool axis_was_moving = GENERATE(false, true);
     if (axis_was_moving) REQUIRE_NOTHROW(driver->move_axis(0, 1.0));
     std::atomic<int> workers{0};
@@ -3904,7 +3932,7 @@ TEST_CASE("Celestron NexStar - Park refuses the same forced flip as a slew to it
         ++workers;
         return std::thread(std::move(body));
     });
-    reason.clear();
+    std::string reason;
     CHECK(alpacacore::test::error_code_of([&] { driver->park(); }, &reason) ==
           alpacacore::AlpacaError::InvalidOperation);
     CHECK(reason.find("forced meridian flip") != std::string::npos);
@@ -3914,6 +3942,7 @@ TEST_CASE("Celestron NexStar - Park refuses the same forced flip as a slew to it
     CHECK(driver->get_right_ascension() == ra);
     CHECK(driver->get_declination() == dec);
     CHECK(mc_goto_fast_count(*st) == 0);
+    CHECK(st->goto_requests.load() == 0);
     if (axis_was_moving) REQUIRE_NOTHROW(driver->move_axis(0, 0.0));
     driver->set_connected(false);
 }
@@ -3921,19 +3950,26 @@ TEST_CASE("Celestron NexStar - Park refuses the same forced flip as a slew to it
 TEST_CASE("Celestron NexStar - Park refuses a pier side change between acceptance and its GOTO",
           "[celestron][telescope][park][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;
+    const unsigned char model_id = GENERATE(23, 24);
+    CAPTURE(model_id);
     auto st = make_handset(clock);
+    st->model_id.store(model_id);
+    st->set_position(alpacacore::test::hc_wire::axis_pair(no_flip_ra_hours() * 15.0, 85.0, true));
+    std::atomic<bool> done{false};
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    // Use a northern site where a cross-pier coordinate GoTo is normally eligible.
+    driver->set_site_latitude(40.0);
+    REQUIRE(driver->get_site_latitude() == 40.0);
     driver->set_park();
     const double ra = driver->get_right_ascension();
     const double dec = driver->get_declination();
     const int side = driver->get_destination_side_of_pier(ra, dec);
     REQUIRE((side == 0 || side == 1));
     st->pier_side = side == 0 ? 'W' : 'E';
-    std::atomic<bool> done{false};
     alpacacore::vendor::celestron::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
         return std::thread([&, body = std::move(body)] {
             st->pier_side = side == 0 ? 'E' : 'W';
@@ -3942,7 +3978,8 @@ TEST_CASE("Celestron NexStar - Park refuses a pier side change between acceptanc
         });
     });
     REQUIRE_NOTHROW(driver->park());
-    REQUIRE(wait_until([&] { return done.load(); }, 5s));
+    REQUIRE(wait_until([&] { return done.load() || st->goto_requests.load() > 0; }, 5s));
+    CHECK(done.load());
     std::string reason;
     CHECK(read_slewing(*driver, &reason) == SlewingRead::Threw);
     CHECK(reason.find("forced meridian flip") != std::string::npos);
