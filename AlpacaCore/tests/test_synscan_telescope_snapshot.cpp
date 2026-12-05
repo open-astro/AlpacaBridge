@@ -1265,6 +1265,28 @@ TEST_CASE("SynScan snapshot - a never-connected second device's teardown leaves 
     connected->set_connected(false);
 }
 
+// open-astro#2070 for the destructor: it raises the wrapper interrupt before it joins the poll, so a poll read in
+// flight on a silent handset ends at once instead of after the response timeout.
+TEST_CASE("SynScan snapshot - destroying a connected driver interrupts a read a silent handset never answers",
+          "[synscan][telescope][snapshot][connect]") {
+    FakeTaskClock clock;
+    TcpHandset fake;
+    REQUIRE(fake.server.ok());
+    auto driver = make_tcp_driver(fake, clock, kDefaultResponseTimeoutMs, true);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kSettle));
+    fake.st->mute = true;
+    const int before = fake.st->transactions.load();
+    clock.advance(kPollPeriod);  // the next tick sends `L`, which the handset never answers
+    const auto deadline = std::chrono::steady_clock::now() + seconds(2);
+    while (fake.st->transactions.load() == before && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(milliseconds(5));
+    }
+    REQUIRE(fake.st->transactions.load() > before);  // the poll is inside its read
+    std::this_thread::sleep_for(milliseconds(100));  // real time: let the read settle into its wait
+    const auto elapsed = timed([&] { driver.reset(); });
+    CHECK(elapsed < seconds(1));
+}
+
 // Decision 0009 rule 2a (issue #1723): a pulled cable loses a serial link at once. The handset answers on a pty behind
 // a by-id style link (ReplugPort), so a case pulls the cable mid-exchange (PtyResponder::unplug_on) or while idle
 // (unplug) and plugs a new handset in under the same name. The driver runs on a FakeTaskClock, as above.
@@ -1333,6 +1355,27 @@ TEST_CASE("SynScan Link - a cable pulled during a command loses the link at once
     CHECK(driver.get_connected());
     CHECK(driver.get_link_fault().empty());
     CHECK(std::abs(driver.get_right_ascension() - ra_at_connect) < 1e-9);
+}
+
+// A Disconnect over the lost link ends the dead session, so the next Connect finds nothing to tear down.
+TEST_CASE("SynScan Link - a Connect after a Disconnect of a lost link opens a session without a teardown",
+          "[synscan][telescope][unit][fake][link-lost]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    rig.fake().handset->unplug();
+    require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+    check_lost(driver);
+    driver.set_connected(false);
+    rig.fake().replug();
+
+    std::atomic<int> teardowns{0};
+    sc::set_closing_hook_for_testing(driver, [&] { ++teardowns; });
+    driver.set_connected(true);
+    sc::set_closing_hook_for_testing(driver, {});
+    CHECK(driver.get_connected());
+    CHECK(teardowns.load() == 0);
 }
 
 TEST_CASE("SynScan Link - a write to a pulled mount loses the link at once and Disconnect clears the reason",
@@ -1786,6 +1829,17 @@ TEST_CASE("SynScan findhomeissensorsearch is false", "[synscan][telescope][findh
                          alpacacore::AlpacaError::NotConnected);
 }
 
+TEST_CASE("SynScan findhomeissensorsearch - an unknown action name is not an action while connected",
+          "[synscan][telescope][findhome-sensor]") {
+    TcpRig rig;
+    REQUIRE(rig.fake().server.ok());
+    REQUIRE(rig.connect());
+    auto* const driver = &rig.driver();
+    CHECK_FALSE(driver->can_action("no-such-action"));
+    CHECK_FALSE(driver->can_action(""));
+    driver->set_connected(false);
+}
+
 // #2412 (#2652 review): the relink stop is verified like AbortSlew's: a mount still moving after 3 stops fails the
 // Connect, and the record stays for the next one.
 TEST_CASE("SynScan Link - a relink stop the mount ignores fails the Connect after 3 stops",
@@ -1887,6 +1941,17 @@ TEST_CASE("SynScan raw commands - CommandBool with raw=false returns the reply (
     CHECK_FALSE(driver.command_bool("L", false));  // "0#": no GOTO
     CHECK(rig.fake().st->l_count.load() == l_before + 1);
     CHECK_FALSE(driver.command_bool("L", true));
+}
+
+TEST_CASE("SynScan raw commands - CommandBool returns true for a reply of 1 (#2858)",
+          "[synscan][telescope][unit][fake][goto-safety]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    rig.fake().st->slewing = true;  // `L` answers "1#": a GOTO in progress
+    CHECK(driver.command_bool("L", false));
+    CHECK(driver.command_bool("L", true));
 }
 
 // ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────

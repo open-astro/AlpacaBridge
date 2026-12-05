@@ -304,6 +304,19 @@ TEST_CASE("SynScan host clock - an untrusted connect leaves the mount clock alon
                     "leaving the mount clock alone until the host clock is set or a client writes UTCDate") == 1);
 }
 
+TEST_CASE("SynScan host clock - every untrusted connect warns once that the mount clock is left alone",
+          "[synscan][clock]") {
+    TrustGuard trust(false);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    rig.driver->set_connected(false);
+    rig.connect();
+
+    CHECK(log.count(alpacacore::logging::LogLevel::Warn,
+                    "leaving the mount clock alone until the host clock is set or a client writes UTCDate") == 2);
+}
+
 TEST_CASE("SynScan host clock - a trusted connect writes the host clock into the mount", "[synscan][clock]") {
     TrustGuard trust(true);
     Rig rig(true);

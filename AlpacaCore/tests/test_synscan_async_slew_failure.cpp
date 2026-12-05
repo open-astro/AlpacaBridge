@@ -500,6 +500,24 @@ TEST_CASE("SynScan PulseGuide - short Dec pulse keeps the position override of a
     driver->set_connected(false);
 }
 
+// The estimate a pulse leaves is served for Declination as it is for RightAscension.
+TEST_CASE("SynScan PulseGuide - a Dec pulse serves its own declination estimate while it is held",
+          "[synscan][telescope][pulseguiding]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    // The fake mount never moves, so any difference from this reading is the private estimate.
+    const double live_dec = driver->get_declination();
+    driver->pulse_guide(0, 1500);  // North, Dec
+    REQUIRE(driver->get_is_pulse_guiding());
+    CHECK(std::abs(driver->get_declination() - live_dec) > 1e-6);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan PulseGuide - guide position does not publish as target", "[synscan][telescope][pulseguiding]") {
     auto st = make_handset();
     alpacacore::test::FakeMountServer server(st->responder());
@@ -3881,6 +3899,20 @@ TEST_CASE("SynScan Command* - with Allow raw motion commands on a GOTO and a mov
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan Command* - CommandString with Allow raw motion commands on sends a move to the mount",
+          "[synscan][telescope][goto-safety]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_allow_raw_motion_commands(true);
+    CHECK_NOTHROW(driver->command_string(kRawMove, false));
+    CHECK(exact_command_count(*st, kRawMove) == 1);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan - lost transport during an unstarted or timed-out GOTO stop stays NotConnected",
           "[synscan][telescope][goto-safety][send-fault]") {
     const bool never_started = GENERATE(false, true);
@@ -4012,6 +4044,99 @@ TEST_CASE("SynScan disconnect - stop verification and the Park sample leave the 
     CHECK(closed);
     CHECK(closing.load());
     CHECK(extra_sends.load() == 0);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// A Disconnect that meets a connect task in flight records itself against the task, and still tears a connected
+// driver down: the record only stops the task from undoing it.
+TEST_CASE("SynScan disconnect - a Disconnect racing a connect task still disconnects a connected driver",
+          "[synscan][telescope][async][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    std::atomic<int> hook_calls{0};
+    // The first call runs inside the Disconnect, once it holds the transition lock: the task started here is in
+    // flight, queued on that lock, when the Disconnect looks for one.
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [&] {
+        if (hook_calls.fetch_add(1) == 0) driver->connect();
+    });
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, {});
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 10s));
+    CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("SynScan connect - a connect task with a Disconnect recorded against it is dropped without a connect",
+          "[synscan][telescope][async][goto-safety]") {
+    std::atomic<int> commands{0};
+    alpacacore::test::FakeMountServer server([&commands](const std::string&) -> std::string {
+        commands.fetch_add(1);
+        return "";  // the echo is never answered: a connect fails after its response timeout
+    });
+    REQUIRE(server.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_driver(server.port(), clock, 500);
+    std::thread first([&] {
+        try {
+            driver->set_connected(true);
+        } catch (const std::exception&) {  // the failure under test setup, not under test
+        }
+    });
+    REQUIRE(wait_until([&] { return commands.load() > 0; }, 5s));  // inside the echo wait, holding the lock
+    // The task queues behind the first connect and has the Disconnect recorded against it.
+    driver->connect();
+    driver->disconnect();
+    first.join();
+    const int after_first = commands.load();
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 10s));
+    CHECK(commands.load() == after_first);
+    CHECK(driver->get_last_connect_error().empty());
+    CHECK_FALSE(driver->get_connected());
+}
+
+// The record is kept for the task's own tail when the connect it queued behind succeeds: a no-op connect must not
+// consume it, or the Disconnect is lost.
+TEST_CASE("SynScan connect - a Disconnect recorded against a queued connect is honoured once the first connect lands",
+          "[synscan][telescope][async][goto-safety]") {
+    alpacacore::test::Latch handshake;
+    alpacacore::test::FakeMountServer server([&handshake](const std::string& chunk) -> std::string {
+        if (chunk.empty()) return "0#";
+        switch (chunk[0]) {
+            case 'K':
+                return std::string(1, chunk.size() > 1 ? chunk[1] : 'K') + "#";
+            case 'V':
+                handshake.block();
+                return "042A00#";
+            case 'e':
+            case 'E':
+            case 'z':
+            case 'Z':
+                return "12AB0500,20000500#";
+            default:
+                return "0#";
+        }
+    });
+    REQUIRE(server.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_driver(server.port(), clock, 5000);
+    std::thread first([&] {
+        try {
+            driver->set_connected(true);
+        } catch (const std::exception&) {  // checked through get_connected() below
+        }
+    });
+    REQUIRE(handshake.wait_entered());
+    // The task queues behind the first connect, which then lands; the Disconnect is recorded against the task.
+    driver->connect();
+    driver->disconnect();
+    handshake.release();
+    first.join();
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, 10s));
     CHECK_FALSE(driver->get_connected());
 }
 

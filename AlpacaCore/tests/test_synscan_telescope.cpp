@@ -1536,8 +1536,8 @@ TEST_CASE("SynScan Telescope Driver - the optics, settle time, firmware and axis
 
 TEST_CASE("SynScan Telescope Driver - the name carries the model the handset reports", "[synscan][telescope][unit]") {
     const std::vector<std::pair<int, std::string>> models = {
-        {0, "EQ6 Pro"}, {1, "HEQ5 Pro"}, {2, "EQ5"},       {3, "EQ3"},       {4, "EQ8"},
-        {5, "AZ-EQ6"},  {6, "AZ-EQ5"},   {56, "HEQ5 Pro"}, {160, "AllView"}, {200, ""}};
+        {0, "EQ6 Pro"}, {1, "HEQ5 Pro"},  {2, "EQ5"},        {3, "EQ3"},        {4, "EQ8"},       {5, "AZ-EQ6"},
+        {6, "AZ-EQ5"},  {56, "HEQ5 Pro"}, {144, "DOB GOTO"}, {159, "DOB GOTO"}, {160, "AllView"}, {200, ""}};
     for (const auto& [model, name] : models) {
         INFO(model);
         HandsetRig rig(rig_options([&](HandsetRigOptions& o) { o.model = model; }));
