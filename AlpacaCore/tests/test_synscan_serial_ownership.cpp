@@ -15,6 +15,7 @@
 // a port another device holds is refused with the holder's name, and a port
 // another program retunes cannot hang a command or disconnect.
 
+#include <alpacacore/catalog/builtin_catalog.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/serial_io.h>
@@ -35,6 +36,7 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "concurrency_stress.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
 #include "fake_usb_serial_tree.h"
@@ -356,6 +358,83 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
     CHECK(found_raw->received() == "KBV");  // not through its non-candidate by-id link
 }
 
+namespace {
+
+const alpacacore::vendor::synscan::SynScanPortInfo* find_port(
+    const std::vector<alpacacore::vendor::synscan::SynScanPortInfo>& ports, const std::string& path) {
+    for (const auto& port : ports) {
+        if (port.port_path == path) return &port;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST_CASE("SynScan scan - a cooked line or stray bytes or an odd version reply still finds the handset",
+          "[synscan][wrapper][serial][scan]") {
+    namespace sc = alpacacore::vendor::synscan;
+    alpacacore::test::FakeUsbSerialTree tree;
+    auto cooked = probe_handset("042A00#");  // its line is left in canonical mode: the probe must make it raw
+    struct termios tty {};
+    REQUIRE(tcgetattr(cooked->keepalive_fd(), &tty) == 0);
+    tty.c_lflag |= ICANON;
+    REQUIRE(tcsetattr(cooked->keepalive_fd(), TCSANOW, &tty) == 0);
+    auto stray_before_echo = probe_handset("042A00#");
+    stray_before_echo->push("xy");
+    // The echo reply carries trailing bytes that belong to neither the echo nor the version.
+    alpacacore::test::PtyResponder stray_after_echo(
+        [](const std::string& chunk) {
+            if (chunk == "V") return std::string("042A00#");
+            return chunk == "KB" ? std::string("B#xy") : alpacacore::test::answer_handset_echo(chunk);
+        },
+        "SynScan handset");
+    auto line_break = probe_handset("04\r\n2A00#");  // CR LF inside the reply is kept, so it is not 7 hex digits
+    auto two_bytes = probe_handset("A#");            // too short for a version, long enough to be a handset
+    const std::string label = "usb-Prolific_USB_Serial_";
+    tree.add_by_id_link(label + "A-if00-port0", cooked->slave_path());
+    tree.add_by_id_link(label + "B-if00-port0", stray_before_echo->slave_path());
+    tree.add_by_id_link(label + "C-if00-port0", stray_after_echo.slave_path());
+    tree.add_by_id_link(label + "D-if00-port0", line_break->slave_path());
+    tree.add_by_id_link(label + "E-if00-port0", two_bytes->slave_path());
+    SynScanScanRoots roots(tree);
+
+    const auto ports = sc::enumerate_synscan_ports();
+
+    REQUIRE(ports.size() == 5);
+    for (const auto* handset : {cooked.get(), stray_before_echo.get(), &stray_after_echo}) {
+        const auto* port = find_port(ports, handset->slave_path());
+        REQUIRE(port != nullptr);
+        CHECK(port->firmware_version == "04.42.00");
+    }
+    for (const auto* handset : {line_break.get(), two_bytes.get()}) {
+        const auto* port = find_port(ports, handset->slave_path());
+        REQUIRE(port != nullptr);
+        CHECK(port->firmware_version == "unknown");
+    }
+}
+
+TEST_CASE("SynScan scan - raw nodes ttyUSB0 to ttyUSB9 are probed but ttyUSB10 is not and a silent one is not listed",
+          "[synscan][wrapper][serial][scan]") {
+    namespace sc = alpacacore::vendor::synscan;
+    alpacacore::test::FakeUsbSerialTree tree;
+    auto first = probe_handset("042A00#");
+    auto pulled = probe_handset("042A00#");  // pulled on the echo
+    pulled->unplug_on([](const std::string& chunk) { return !chunk.empty() && chunk[0] == 'K'; });
+    auto beyond = probe_handset("042A00#");
+    // No by-id links: only the raw-node scan can find these.
+    tree.add_linked_port("ttyUSB0", first->slave_path(), "067b", "Prolific Technology Inc.", "USB-Serial Controller");
+    tree.add_linked_port("ttyUSB1", pulled->slave_path(), "067b", "Prolific Technology Inc.", "USB-Serial Controller");
+    tree.add_linked_port("ttyUSB10", beyond->slave_path(), "067b", "Prolific Technology Inc.", "USB-Serial Controller");
+    SynScanScanRoots roots(tree);
+
+    const auto ports = sc::enumerate_synscan_ports();
+
+    REQUIRE(ports.size() == 1);
+    CHECK(ports[0].port_path == first->slave_path());
+    CHECK(ports[0].firmware_version == "04.42.00");
+    CHECK(beyond->received().empty());
+}
+
 TEST_CASE("SynScan auto-detect - resolves the mount at its index, refuses none and an index past the scan",
           "[synscan][wrapper][serial][scan]") {
     namespace sc = alpacacore::vendor::synscan;
@@ -398,4 +477,23 @@ TEST_CASE("SynScan auto factory - Connect scans for the configured mount index",
     CHECK(message.find("Mount index 1 out of range (found 1 mount(s))") != std::string::npos);
     CHECK(handset->received() == "KBV");
     CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("SynScan catalog - an empty connectionType scans for the handset", "[synscan][catalog][serial][scan]") {
+    namespace cat = alpacacore::catalog;
+    alpacacore::test::FakeUsbSerialTree tree;
+    SynScanScanRoots roots(tree);
+    auto handset = probe_handset("042A00#");
+    tree.add_by_id_link("usb-Prolific_USB-Serial-if00-port0", handset->slave_path());
+    cat::DeviceCatalog catalog;
+    cat::register_builtin_schemas(catalog);
+    cat::register_builtin_factories(catalog);
+    cat::DeviceConfig config;
+    config.set("connectionType", std::string{});
+
+    auto driver = catalog.create(cat::DeviceKey{"synscan", alpacacore::DeviceType::Telescope}, config, 0);
+
+    REQUIRE_NOTHROW(driver->set_connected(true));
+    CHECK(handset->received().substr(0, 3) == "KBV");
+    REQUIRE(alpacacore::test::settle_connected(*driver, false));
 }
