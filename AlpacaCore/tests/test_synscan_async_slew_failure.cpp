@@ -67,6 +67,10 @@ struct FakeSynScanState {
     // The handset's tracking mode ('t' reads it, 'T' writes it). A test sets it directly to stand in for the
     // keypad changing it outside the driver.
     std::atomic<int> tracking_mode{1};
+    // When >= 0, what 't' answers instead of the mode: a SynScan V4 handset (firmware 6.04) reads 0 just after the
+    // tracking restore of an RA stop and 1 while a Dec move runs (rig TRACE, 2026-12-05).
+    std::atomic<int> tracking_read_override{-1};
+    std::atomic<int> tracking_reads{0};
     std::atomic<int> goto_count{0};
     std::atomic<Clock::rep> goto_started{0};
     std::atomic<bool> goto_stopped{false};
@@ -208,8 +212,13 @@ alpacacore::test::FakeMountServer::Responder synscan_responder(const std::shared
                 return "#";
             case 'm':
                 return std::string(1, static_cast<char>(st->model_id.load())) + "#";
-            case 't':  // tracking mode read
-                return std::string(1, static_cast<char>(st->tracking_mode.load())) + "#";
+            case 't': {  // tracking mode read
+                st->tracking_reads.fetch_add(1);
+                const int override_mode = st->tracking_read_override.load();
+                return std::string(1,
+                                   static_cast<char>(override_mode >= 0 ? override_mode : st->tracking_mode.load())) +
+                       "#";
+            }
             case 'w':
                 return std::string(8, '\0') + "#";
             case 'W':
@@ -1167,6 +1176,54 @@ TEST_CASE("SynScan MoveAxis - stopping RA does not turn tracking back on after a
     driver->set_connected(false);
 }
 
+// The handset's 't' does not hold the mode while an axis settles or moves: just after the tracking restore of an RA
+// stop it reads 0, and while a Dec move runs it reads 1 (rig TRACE, SynScan V4 firmware 6.04, 2026-12-05). ConformU's
+// MoveAxis tracking check failed on both. The driver keeps the mode it commanded until the axes are still.
+TEST_CASE("SynScan MoveAxis - an RA start right after a stop keeps the restored mode, not the settling read",
+          "[synscan][telescope][moveaxis][tracking]") {
+    auto st = std::make_shared<FakeSynScanState>();
+    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE(driver->get_tracking());
+    driver->move_axis(0, 4.0);
+    driver->move_axis(0, 0.0);  // the stop restores tracking
+    const int writes_after_first_stop = st->command_count('T');
+    st->tracking_read_override = 0;  // the RA motor is not tracking again yet
+    driver->move_axis(0, -4.0);
+    driver->move_axis(0, 0.0);
+    st->tracking_read_override = -1;
+    CHECK(st->command_count('T') == writes_after_first_stop + 1);  // the second stop restored tracking too
+    CHECK(st->tracking_mode.load() != 0);
+    CHECK(driver->get_tracking());
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan MoveAxis - a Dec move does not publish the moving handset's tracking read",
+          "[synscan][telescope][moveaxis][tracking]") {
+    auto st = std::make_shared<FakeSynScanState>();
+    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_tracking(false);
+    REQUIRE_FALSE(driver->get_tracking());
+    st->tracking_read_override = 1;  // the handset reads 1 while the Dec motor slews
+    driver->move_axis(1, 4.0);
+    const int reads_at_start = st->tracking_reads.load();
+    // A full poll reads 't' every kSlowPollEvery ticks of 1 s.
+    REQUIRE(wait_until([&] { return st->tracking_reads.load() > reads_at_start; }, 8000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));  // the poll publishes after its read
+    CHECK_FALSE(driver->get_tracking());
+    driver->move_axis(1, 0.0);
+    st->tracking_read_override = -1;
+    CHECK_FALSE(driver->get_tracking());
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan PulseGuide - the end of an RA pulse does not turn tracking back on after a keypad change",
           "[synscan][telescope][pulseguiding][tracking]") {
     auto st = std::make_shared<FakeSynScanState>();
@@ -1268,8 +1325,9 @@ TEST_CASE("SynScan AbortSlew - a finished RA pulse no longer counts as running w
     REQUIRE(driver->get_tracking());
     driver->pulse_guide(2, 100);
     // No getter is read while waiting: only IsPulseGuiding clears the driver's pulse flag, and the pulse's end
-    // time (duration plus completion delay) has passed by now.
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    // time (duration plus completion delay) has passed by now. The wait also outlasts the 3 s the driver holds the
+    // mode its pulse-end restore wrote (kTrackingReadSettle): a keypad change inside that window is not seen.
+    std::this_thread::sleep_for(std::chrono::milliseconds(4500));
     st->tracking_mode = 0;
     const int writes_before = st->command_count('T');
     REQUIRE_NOTHROW(driver->abort_slew());
