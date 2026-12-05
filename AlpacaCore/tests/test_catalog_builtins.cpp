@@ -52,6 +52,7 @@
 #ifdef ALPACACORE_ENABLE_IOPTRON
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+#include <termios.h>
 
 #include "fake_ioptron_mount.h"
 #endif
@@ -4691,23 +4692,34 @@ TEST_CASE("Builtin catalog - iOptron telescope connects through its configured s
         CHECK(telescope->get_aperture_diameter() == 0.2);
         CHECK(telescope->get_focal_length() == 1.2);
         CHECK(telescope->get_site_elevation() == 256.0);
-        telescope->set_connected(false);
+        return device;
     };
 
-    SECTION("TCP uses the configured loopback address and port") {
-        alpacacore::test::FakeIoptronMount mount;
+    SECTION("TCP uses the configured loopback address, port and reply timeout") {
+        alpacacore::test::FakeIoptronMount mount("0012", 0.0);
         REQUIRE(mount.ok());
         config.set("connectionType", std::string{"network"});
         config.set("host", std::string{"127.0.0.1"});
         config.set("tcpPort", static_cast<std::int64_t>(mount.port()));
-        connect_and_check();
+        config.set("responseTimeoutMs", std::int64_t{2000});
+        mount.set_command_reply_delay(":MountInfo#", std::chrono::milliseconds(350));
+        auto device = connect_and_check();
+        // Connect can succeed without a model reply. The name proves the delayed exchange completed.
+        CHECK(device->get_name() == "iOptron HAE16 EQ");
+        device->set_connected(false);
     }
 
-    SECTION("serial opens the configured pseudo-terminal") {
+    SECTION("serial opens the configured pseudo-terminal at the configured baud rate") {
         alpacacore::test::PtyIoptronMount mount;
         config.set("connectionType", std::string{"serial"});
         config.set("portPath", mount.slave_path());
-        connect_and_check();
+        config.set("baudRate", std::int64_t{38400});
+        auto device = connect_and_check();
+        struct termios line{};
+        REQUIRE(::tcgetattr(mount.keepalive_fd(), &line) == 0);
+        CHECK(::cfgetispeed(&line) == B38400);
+        CHECK(::cfgetospeed(&line) == B38400);
+        device->set_connected(false);
     }
 }
 

@@ -771,6 +771,7 @@ public:
 
     FakeIoptronMount& model() { return model_; }
     std::string slave_path() const { return pty_.slave_path(); }
+    int keepalive_fd() const { return pty_.keepalive_fd(); }
 
     /// A USB unplug while the mount is idle: both pty ends close, so the driver's next write fails with EIO and its
     /// next read hangs up. Not reversible.
