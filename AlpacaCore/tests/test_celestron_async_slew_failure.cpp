@@ -2097,7 +2097,7 @@ TEST_CASE("Celestron Unpark - after a refused park GOTO, an Unpark during its fa
     driver->set_connected(false);
 }
 
-// #2409: the pass-through motor GOTO (MC_GOTO_FAST, used with no hand controller and for a forced flip) is acknowledged
+// #2409: the pass-through motor GOTO (MC_GOTO_FAST, used with no usable handset) is acknowledged
 // with '#' alone too; any other reply is not a confirmed GOTO.
 TEST_CASE("Celestron GOTO - a motor-controller GOTO reply other than # is not a confirmed GOTO",
           "[celestron][telescope][async][goto-safety]") {
