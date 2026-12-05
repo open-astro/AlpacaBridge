@@ -388,12 +388,15 @@ TEST_CASE("QHY Filter Wheel Driver - Connecting by an out-of-range index fails a
           "[qhy][filterwheel][unit]") {
     auto fake = make_fake();  // exactly one camera, index 0
     LockedQHYSDK sdk(fake);
-    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel_by_index(0, 3, sdk);
+    for (const int index : {-1, 1, 3}) {
+        CAPTURE(index);
+        auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel_by_index(0, index, sdk);
 
-    require_alpaca_error([&]() { driver->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
-    CHECK_FALSE(driver->get_connected());
-    CHECK(fake.physical_opens == 0);
-    CHECK(fake.underflow_closes == 0);
+        require_alpaca_error([&]() { driver->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(fake.physical_opens == 0);
+        CHECK(fake.underflow_closes == 0);
+    }
 }
 
 TEST_CASE("QHY Filter Wheel Driver - Connecting by index resolves the id and connects", "[qhy][filterwheel][unit]") {

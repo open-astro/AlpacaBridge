@@ -182,11 +182,14 @@ TEST_CASE("QHY Q-Focuser auto-detect - an index past the focusers found is Inval
     alpacacore::test::FakeUsbSerialTree tree;
     Fake focuser;
     add_qfocuser_port(tree, "ttyACM0", focuser);
-    std::string message;
-    CHECK(alpacacore::test::error_code_of(
-              [&]() { (void)alpacacore::vendor::qhy::resolve_qhy_focuser_by_index(-1, tree.roots()); }, &message) ==
-          alpacacore::AlpacaError::InvalidValue);
-    CHECK(message == "Focuser index -1 out of range (detected 1)");
+    for (const int index : {-1, 1, 2}) {
+        CAPTURE(index);
+        std::string message;
+        CHECK(alpacacore::test::error_code_of(
+                  [&]() { (void)alpacacore::vendor::qhy::resolve_qhy_focuser_by_index(index, tree.roots()); },
+                  &message) == alpacacore::AlpacaError::InvalidValue);
+        CHECK(message == "Focuser index " + std::to_string(index) + " out of range (detected 1)");
+    }
 }
 
 TEST_CASE("QHY Q-Focuser auto-detect - the by-index factory connects the focuser at its index",
