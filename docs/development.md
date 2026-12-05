@@ -217,8 +217,8 @@ Bisque and RemoteAlpaca run in shards, because one job cannot hold them (#3166).
 
 `.github/workflows/mutation-weekly.yml` ("Mutation testing (weekly)") runs every Saturday at 03:17 UTC,
 and on demand from the Actions tab (`workflow_dispatch`). It has one or more matrix rows per driver on an arm64 runner. Each row installs clang 18 and Mull 0.39.1 (`mull-18`) from the Mull project's Cloudsmith
-repository, builds `alpacacore_tests` with only that driver on and the Mull plugin in the compiler, runs
-`mull-runner-18` over the whole binary and uploads the report as the `mull-report-<vendor>` artifact (kept
+repository, builds the row's test executable with only that driver enabled and the Mull plugin in the
+compiler, runs `mull-runner-18` over the whole binary and uploads the report as the `mull-report-<vendor>` artifact (kept
 7 days; a shard's is `mull-report-<vendor>-<shard>`). A final `compare` job fails when any row did not
 succeed, and otherwise downloads the reports and runs `scripts/mutation_survivors.py` once per driver,
 with one `--report` per shard of that driver.
@@ -231,6 +231,10 @@ files, and for a large file the line spans (`<file>:<first>-<last>`), whose muta
 row writes them to a Mull `mutationRanges` file, so the build mutates only those lines. Every row builds
 the whole driver and runs the whole test executable. A source-file shard can instead set a
 `scope` regex for the compiler. A shard that needs a different executable can set `test_target`.
+The weekly comparison merges every shard and checks the combined report against the driver's baseline.
+When comparing a single shard locally, pass `--scope` to reject mutations outside the chosen regex and
+show baseline entries that disappeared within its scope. When changing shard boundaries, verify that
+the union of their mutation IDs matches an unsharded build and that no ID appears twice.
 
 - Together the ranges of a driver's rows must cover each source file once. The last range of a file ends
   past its last line (`2001-999999`), so lines added later stay covered. A line in no row's range is never
@@ -277,15 +281,6 @@ For each new survivor:
 Add a misreport or an equivalent mutant to the baseline with its reason. A failed build or a failed Mull
 run is not a survivor: read the step log.
 
-#### Splitting a large driver run
-
-Set each row's `scope` to a source path regex and give it a distinct `shard` suffix.
-The compiler instruments that scope, and each shard runs the entire test executable.
-Use the same driver baseline for all shards. The comparison checks that the report
-contains only in-scope mutations and reports baseline entries that disappeared within
-that scope. When adding or changing shards, verify that the union of their mutation
-IDs matches an unsharded build and that no ID appears twice.
-
 #### Pruning a baseline
 
 The summary lists a baseline entry that no longer survives (a new test kills it, or its line changed or
@@ -309,10 +304,6 @@ survivor on the same line.
 5. Check that the compare passes:
    `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --baseline scripts/mutation_baselines/<vendor>.json`
    (repeat `--report` for each shard's report).
-
-WandererAstro uses seven scopes for the Box and rotator protocol and driver
-sources, the cover and filter wheel sources, and the shared catalog files.
-All seven compare with `scripts/mutation_baselines/wandererastro.json`.
 
 #### Running it locally
 
