@@ -50,6 +50,7 @@
 #include "power_port_test_dir.h"
 
 #ifdef ALPACACORE_ENABLE_IOPTRON
+#include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 
 #include "fake_ioptron_mount.h"
@@ -4650,6 +4651,48 @@ TEST_CASE("Builtin catalog - iOptron telescope connects through its configured s
         alpacacore::test::PtyIoptronMount mount;
         config.set("connectionType", std::string{"serial"});
         config.set("portPath", mount.slave_path());
+        connect_and_check();
+    }
+}
+
+TEST_CASE("Builtin catalog - iOptron telescope discovers an omitted serial or network endpoint",
+          "[catalog][ioptron][unit]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config;
+    config.set("mountIndex", std::int64_t{1});
+    config.set("syncTimeOnConnect", false);
+    const struct ResetScanHooks {
+        ~ResetScanHooks() { ioptron::set_ioptron_scan_hooks_for_testing({}); }
+    } reset_scan_hooks;
+    auto connect_and_check = [&] {
+        auto telescope = catalog.create(kIoptronTelescopeKey, config, 3);
+        REQUIRE_NOTHROW(telescope->set_connected(true));
+        CHECK(telescope->get_connected());
+        telescope->set_connected(false);
+    };
+
+    SECTION("empty connection type selects the indexed serial discovery result") {
+        alpacacore::test::PtyIoptronMount mount;
+        ioptron::iOptronScanHooks hooks;
+        hooks.enumerate_ports = [path = mount.slave_path()] {
+            return std::vector<ioptron::iOptronPortInfo>{{"/dev/ttyUSB-nonexistent-ioptron", {}, "0012"},
+                                                         {path, {}, "0012"}};
+        };
+        ioptron::set_ioptron_scan_hooks_for_testing(std::move(hooks));
+        config.set("connectionType", std::string{});
+        connect_and_check();
+    }
+
+    SECTION("empty host selects the indexed network discovery result") {
+        alpacacore::test::FakeIoptronMount mount;
+        REQUIRE(mount.ok());
+        ioptron::iOptronScanHooks hooks;
+        hooks.enumerate_hosts = [port = mount.port()] {
+            return std::vector<ioptron::iOptronNetworkHostInfo>{{"127.0.0.1", 0, "0012"}, {"127.0.0.1", port, "0012"}};
+        };
+        ioptron::set_ioptron_scan_hooks_for_testing(std::move(hooks));
+        config.set("connectionType", std::string{"network"});
         connect_and_check();
     }
 }
