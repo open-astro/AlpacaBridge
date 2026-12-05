@@ -1952,6 +1952,70 @@ TEST_CASE("SynScan AbortSlew - returns before the stop is verified and Slewing w
     driver->set_connected(false);
 }
 
+// The handset clears its GOTO flag at the `M` but the mount keeps moving for a round (#3202 review): the poll
+// publishes slewing false, yet the stop is not verified. Slewing must not read false until the verify ends.
+TEST_CASE("SynScan AbortSlew - Slewing stays true while the stop is verified though the GOTO flag cleared (#3202)",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeSynScanState>();
+    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(st, server, clock);
+    // Past the 8 s start window, so only the poll and the driver's own state say whether the mount is slewing.
+    (void)advance_until(clock, [] { return false; }, std::chrono::seconds(1), 9);
+    st->drift_counts.store(2000);  // the position keeps moving through every stop: the verify cannot pass
+
+    REQUIRE_NOTHROW(driver->abort_slew());
+    SlewingRead read = SlewingRead::True;
+    for (int i = 0; i < 200 && read == SlewingRead::True; ++i) {
+        clock.wait_for_waiters(1, std::chrono::milliseconds(100));
+        clock.advance(std::chrono::milliseconds(250));
+        clock.wait_for_woken_settled(std::chrono::seconds(2));
+        read = read_slewing(*driver);
+    }
+    CHECK(read == SlewingRead::Threw);  // never False over a moving mount
+    driver->set_connected(false);
+}
+
+// The resend's `T` is read at its own turn and its failure is published (#1722, decision 0016 rule 6).
+TEST_CASE("SynScan AbortSlew - a resend whose tracking restore fails leaves Tracking false (#3202)",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeSynScanState>();
+    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(st, server, clock);
+    REQUIRE_NOTHROW(driver->set_tracking(true));
+    st->ignore_cancels.store(1);  // the first stop is lost; the resend lands
+
+    REQUIRE_NOTHROW(driver->abort_slew());
+    CHECK(driver->get_tracking());    // the first restore was answered
+    st->reject_tracking.store(true);  // the resend's `T` is dropped
+    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    st->reject_tracking.store(false);
+    CHECK_FALSE(driver->get_tracking());  // the RA stop ended tracking and its restore did not land
+    driver->set_connected(false);
+}
+
+// A Tracking=false written during the verify is the mode the resend keeps: no `T` goes out for the old mode.
+TEST_CASE("SynScan AbortSlew - a Tracking write during the verify is not undone by the resend (#3202)",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<FakeSynScanState>();
+    alpacacore::test::FakeMountServer server(synscan_responder(st));
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(st, server, clock);
+    REQUIRE_NOTHROW(driver->set_tracking(true));
+    st->ignore_cancels.store(1);
+
+    REQUIRE_NOTHROW(driver->abort_slew());
+    REQUIRE_NOTHROW(driver->set_tracking(false));
+    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    CHECK_FALSE(driver->get_tracking());
+    CHECK(st->tracking_mode.load() == 0);  // the handset is not tracking either
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan async - a GOTO the mount never starts fails with a stop and no repeat GOTO",
           "[synscan][telescope][async][slewfailure][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;

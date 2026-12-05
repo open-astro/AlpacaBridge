@@ -411,6 +411,14 @@ void advance_idle(alpacacore::test::FakeTaskClock& clock, std::chrono::milliseco
     clock.wait_for_woken_settled(std::chrono::seconds(2));
 }
 
+// AbortSlew returns once its stops are sent; steps virtual time until the slew slot has verified them and Slewing
+// reads false (#3202). Bounded at 200 steps.
+void advance_until_abort_verified(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver) {
+    for (int i = 0; i < 200 && driver.get_slewing(); ++i) {
+        advance_idle(clock, std::chrono::milliseconds(250));
+    }
+}
+
 // Runs a blocking driver call on its own thread and steps virtual time until it returns, then rethrows what it
 // threw. Bounded by 120 s of real time. `min_waiters` is step_virtual's.
 template <typename Fn>
@@ -958,8 +966,7 @@ TEST_CASE("SynScan GOTO landing - AbortSlew during a refinement pass stops it (#
     // on the socket.
     REQUIRE_NOTHROW(run_virtual_on_own_thread(clock, [&] { driver->abort_slew(); }));
     CHECK(clock.now() - abort_started < std::chrono::milliseconds(1500));  // not the move's remaining 4 s
-    CHECK_FALSE(driver->get_slewing());
-    advance_idle(clock, std::chrono::milliseconds(600));
+    advance_until_abort_verified(clock, *driver);
     CHECK_FALSE(driver->get_slewing());
     CHECK(st->nudge_count.load() == 1);  // the move was stopped at once, not after its 4 s
     CHECK(st->goto_count.load() == 1);
@@ -1117,7 +1124,7 @@ TEST_CASE("SynScan initiator supersede - AbortSlew during a long landing move wa
     // Stepped only while the abort's own thread waits on the clock (see run_virtual_on_own_thread()).
     REQUIRE_NOTHROW(run_virtual_on_own_thread(n.clock, [&] { n.driver->abort_slew(); }));
     CHECK(n.clock.now() - t0 < std::chrono::milliseconds(1500));
-    advance_idle(n.clock, std::chrono::milliseconds(600));
+    advance_until_abort_verified(n.clock, *n.driver);
     const auto wire = n.st->wire_log();
     std::string order;
     for (const auto& command : wire) order += command.empty() ? '?' : command[0];
@@ -1307,7 +1314,7 @@ void check_initiator_behind_queued_tracking_write(
     REQUIRE(wrote);
     CHECK_NOTHROW(write_done.get());
     CHECK_FALSE(initiator_error);
-    advance_idle(clock, std::chrono::milliseconds(600));
+    advance_until_abort_verified(clock, *driver);
 
     const auto wire = st->wire_log();
     std::string order;
