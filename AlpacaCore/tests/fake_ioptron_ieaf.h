@@ -101,13 +101,13 @@ public:
         hold_prefix_ = prefix;
         hold_prefix_ms_ = static_cast<int>(delay.count());
     }
-    /// One shot, then spent: the next command starting with @p prefix is answered with @p reply verbatim (no '#'
-    /// added) in place of its normal answer, and changes no state. For a reply shape the unit rarely sends: a
-    /// refused or garbled ack byte, or a reply too long for the wrapper's buffer.
-    void override_reply(const std::string& prefix, const std::string& reply) {
+    /// Answer the next @p count commands starting with @p prefix with @p reply verbatim, including its
+    /// own terminator, and leave the fake's device state untouched.
+    void override_reply(const std::string& prefix, const std::string& reply, int count = 1) {
         std::lock_guard<std::mutex> lock(mutex_);
         override_prefix_ = prefix;
         override_reply_ = reply;
+        override_remaining_ = count;
     }
     /// The slot :WP# reports once the wheel has settled.
     int wheel_slot() const { return wheel_slot_.load(); }
@@ -164,10 +164,10 @@ private:
                 prefix_hold_ms = hold_prefix_ms_;
                 hold_prefix_.clear();
             }
-            if (!override_prefix_.empty() && cmd.rfind(override_prefix_, 0) == 0) {
+            if (override_remaining_ > 0 && cmd.starts_with(override_prefix_)) {
                 override_hit = true;
                 overridden = override_reply_;
-                override_prefix_.clear();
+                --override_remaining_;
             }
         }
         if (silent_.load()) return;
@@ -236,6 +236,7 @@ private:
     int hold_prefix_ms_ = 0;
     std::string override_prefix_;  // override_reply(); guarded by mutex_
     std::string override_reply_;
+    int override_remaining_ = 0;
 
     std::atomic<int> position_{1000};
     std::atomic<int> model_{2};

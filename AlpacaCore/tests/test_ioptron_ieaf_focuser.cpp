@@ -190,6 +190,7 @@ TEST_CASE("iOptron iEAF Focuser Driver - connects and moves over the fake", "[io
     auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path());
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     CHECK(fake.connects() == 1);
+    CHECK(driver->get_device_firmware() == std::optional<std::string>{"100"});
     CHECK(driver->get_position() == 1000);
     CHECK(driver->get_max_step() == 99999);
     CHECK(driver->get_max_increment() == 99999);
@@ -789,6 +790,39 @@ TEST_CASE("iOptron iEAF protocol wrapper - a garbled handshake is retried and a 
     CHECK(alpacacore::test::error_code_of([] {
               (void)alpacacore::vendor::ioptron::create_ieaf_focuser_deferred(0, {});
           }) == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+}
+
+TEST_CASE("iOptron iEAF protocol wrapper - malformed identity replies exhaust the handshake retries",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.override_reply(":DeviceInfo#", "garbage#", 4);
+
+    alpacacore::vendor::ioptron::IeafProtocolWrapper focuser;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    CHECK_THROWS_WITH(focuser.connect(config), "iEAF handshake failed after 3 attempts");
+    CHECK(fake.connects() == 3);
+    CHECK_FALSE(focuser.is_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("iOptron iEAF protocol wrapper - status reports a reversed focuser and subzero Celsius temperature",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    alpacacore::vendor::ioptron::IeafProtocolWrapper focuser;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    focuser.connect(config);
+    REQUIRE(focuser.is_connected());
+
+    // Position 1234, moving, 268.90 K, direction zero.
+    fake.override_reply(":FI#", "+0012341268900#");
+    const auto status = focuser.get_status();
+    CHECK(status.position == 1234);
+    CHECK(status.moving);
+    CHECK(status.temperature_c == Catch::Approx(-4.25));
+    CHECK(status.reversed);
+    CHECK_FALSE(focuser.get_status().reversed);
 }
 
 TEST_CASE("iOptron iEAF Focuser Driver - a Disconnect recorded before the connect task runs keeps the focuser down",
