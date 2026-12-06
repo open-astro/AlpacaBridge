@@ -1061,17 +1061,60 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Disconnect clears the latched si
     CHECK_FALSE(wrapper.get_state().valid);
 }
 
+// Falsified by: the reader releasing the serial claim on an orderly stop before Disconnect clears the cache.
+TEST_CASE("WandererAstro Box Protocol Wrapper - Disconnect owns the serial claim while resetting state",
+          "[wandererastro][switch][unit][fake]") {
+    using namespace std::chrono_literals;
+    class ClaimObservingClock : public alpacacore::util::TaskClock {
+    public:
+        explicit ClaimObservingClock(std::string port) : port_(std::move(port)) {}
+
+        clock::time_point now() const override {
+            if (std::this_thread::get_id() == caller_) {
+                caller_observed_claim = alpacacore::util::is_serial_port_in_use(port_);
+            }
+            return clock::time_point{};
+        }
+
+        bool wait_for(std::unique_lock<std::mutex>& lock, std::condition_variable& cv, std::chrono::nanoseconds timeout,
+                      const std::function<bool()>& pred) override {
+            return clock_.wait_for(lock, cv, timeout, pred);
+        }
+
+        void sleep_for(std::chrono::nanoseconds duration) override { clock_.sleep_for(duration); }
+
+        mutable std::optional<bool> caller_observed_claim;
+
+    private:
+        const std::thread::id caller_ = std::this_thread::get_id();
+        const std::string port_;
+        alpacacore::test::FakeTaskClock clock_;
+    };
+
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, 20ms);
+    const std::string port = box.slave_path();
+    ClaimObservingClock clock(port);
+    wanderer::WandererBoxProtocolWrapper wrapper(clock);
+    REQUIRE(wrapper.connect(box_config(port)) == "ZXWBProV3");
+    REQUIRE(alpacacore::util::is_serial_port_in_use(port));
+    clock.caller_observed_claim.reset();
+    wrapper.disconnect();
+    CHECK(clock.caller_observed_claim == true);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+    CHECK_FALSE(wrapper.get_state().valid);
+}
+
 namespace {
 
 // Invoke the callback once when the reader gets the test marker. Tests arm it
 // after Connect, and retain the callback until the wrapper joins its reader.
-using BoxMarkerCallback = std::function<void(int)>;
+using BoxMarkerCallback = std::function<ssize_t(int)>;
 std::atomic<BoxMarkerCallback*> box_marker_callback{nullptr};
 
 ssize_t box_read_marker(int fd, void* buffer, std::size_t size) {
     const auto bytes = ::read(fd, buffer, size);
     if (bytes == 1 && *static_cast<char*>(buffer) == 'x') {
-        if (auto* callback = box_marker_callback.exchange(nullptr)) (*callback)(fd);
+        if (auto* callback = box_marker_callback.exchange(nullptr)) return (*callback)(fd);
     }
     return bytes;
 }
@@ -1104,6 +1147,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - a quiet read window ignores stal
     BoxMarkerCallback seed_errno = [&](int) {
         errno = EIO;
         read_with_stale_errno.store(true);
+        return 1;
     };
     ScopedBoxMarkerRead marker(seed_errno);
     alpacacore::test::FakeTaskClock clock;
@@ -1115,6 +1159,37 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - a quiet read window ignores stal
     REQUIRE(wait_until([&] { return read_with_stale_errno.load(); }, 2s));
     box.set_muted(true);
     REQUIRE(drain_after_mute(box, clock));
+    CHECK(wrapper.link_alive());
+    CHECK_FALSE(wrapper.link_fault().has_value());
+}
+
+// Falsified by: treating every read error like a hangup and skipping the retry backoff.
+TEST_CASE("WandererAstro Box Protocol Wrapper - non-loss read errors back off before retrying",
+          "[wandererastro][switch][unit][fake][link-lost]") {
+    using namespace std::chrono_literals;
+    using SteadyClock = std::chrono::steady_clock;
+    std::optional<SteadyClock::time_point> first_read;
+    std::atomic<std::chrono::milliseconds::rep> retry_delay_ms{-1};
+    BoxMarkerCallback inject_error = [&](int) {
+        const auto now = SteadyClock::now();
+        if (first_read) {
+            retry_delay_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(now - *first_read).count());
+        } else {
+            first_read = now;
+            box_marker_callback.store(&inject_error);
+        }
+        errno = EINVAL;
+        return -1;
+    };
+    ScopedBoxMarkerRead marker(inject_error);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, 20ms);
+    wanderer::WandererBoxProtocolWrapper wrapper(clock);
+    REQUIRE(wrapper.connect(box_config(box.slave_path())) == "ZXWBProV3");
+
+    box.set_frame("xx");  // Queue both bytes together so only the reader's backoff delays its retry.
+    REQUIRE(wait_until([&] { return retry_delay_ms.load() >= 0; }, 2s));
+    CHECK(retry_delay_ms.load() >= 45);
     CHECK(wrapper.link_alive());
     CHECK_FALSE(wrapper.link_fault().has_value());
 }
@@ -1133,6 +1208,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - a stale fault does not replace a
         alpacacore::test::replace_fd_on_tty(fd, port, O_RDONLY);
         write_code.store(alpacacore::test::worker_code_of([&] { wrapper.set_dc3_4(true); }));
         clock.advance(alpacacore::util::kLinkStalenessBound);
+        return 1;
     };
 
     REQUIRE(wrapper.connect(box_config(port)) == "ZXWBProV3");

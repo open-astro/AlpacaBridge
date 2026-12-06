@@ -13,8 +13,11 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
+#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/unique_id.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_box_protocol_wrapper.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_protocol_wrapper.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_rotator_driver.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_rotator_protocol_wrapper.h>
 #include <alpacacore/version.h>
@@ -25,6 +28,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -1153,6 +1158,45 @@ TEST_CASE("WandererRotator scan - lists rotators by-id and by raw node and skips
     CHECK_FALSE(util::is_serial_port_in_use(not_a_tty));
     CHECK(sibling.handshakes() == 1);  // the connected rotator's own handshake only
     connected->set_connected(false);
+}
+
+// Falsified by: continuing into USB descriptor lookup after raw node canonicalization fails.
+TEST_CASE("WandererAstro scan - skips raw nodes that no longer resolve", "[wandererastro][autodetect]") {
+    namespace fs = std::filesystem;
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const auto node = tree.dev() / "ttyUSB0";
+    const auto removed = tree.dev() / "unplugged";
+    const auto close_file = [](std::FILE* file) { std::fclose(file); };
+    const std::unique_ptr<std::FILE, decltype(close_file)> port(std::fopen(removed.c_str(), "w"), close_file);
+    REQUIRE(port);
+    REQUIRE(fs::remove(removed));
+    // An open, unlinked file gives Linux the same exists/canonical split as a node lost during enumeration.
+    fs::create_symlink("/proc/self/fd/" + std::to_string(::fileno(port.get())), node);
+    REQUIRE(util::path_exists(node));
+    std::error_code ec;
+    REQUIRE(fs::canonical(node, ec).empty());
+    REQUIRE(ec);
+
+    // Guard against probing an empty node path even if the sysfs root has a matching descriptor.
+    const auto empty_node = tree.roots().tty_class / "device";
+    fs::create_directory(empty_node);
+    std::ofstream(empty_node / "idVendor") << "1a86\n";
+    std::ofstream(empty_node / "product") << "USB Serial\n";
+    const alpacacore::test::wanderer::ScopedScanRoots box_roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
+    const alpacacore::test::wanderer::ScopedScanRoots cover_roots(wanderer::set_wanderer_cover_scan_roots_for_testing,
+                                                                  tree);
+    const alpacacore::test::wanderer::ScopedScanRoots rotator_roots(
+        wanderer::set_wanderer_rotator_scan_roots_for_testing, tree);
+    std::vector<std::string> probes;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.starts_with("Probing ")) probes.emplace_back(message);
+                                       });
+    CHECK(wanderer::enumerate_wandererbox_ports().empty());
+    CHECK(wanderer::enumerate_wanderer_ports().empty());
+    CHECK(wanderer::enumerate_wanderer_rotator_ports().empty());
+    CHECK(probes.empty());
 }
 
 TEST_CASE("WandererRotator scan - skips a handshake with malformed firmware", "[wandererastro][rotator][autodetect]") {
