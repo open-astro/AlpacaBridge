@@ -98,6 +98,8 @@ public:
     void set_markers(bool on) { markers_.store(on); }
     /// Send one "ERR:" warning line before every reply.
     void set_err_lines(bool on) { err_lines_.store(on); }
+    /// The next reply loses its first @p bytes on the wire (an ESATTO 2 reply seen with its head missing).
+    void garble_next_reply(int bytes) { garble_.store(bytes); }
     /// One shot: the reply to the next request handled is held (makes Connecting observable).
     void hold_next_reply(std::chrono::milliseconds delay) { hold_ms_.store(static_cast<int>(delay.count())); }
     /// While true every request is recorded and left unanswered, as a hung firmware with the port open.
@@ -213,6 +215,7 @@ private:
             reply = reply_locked(req);
         }
         if (markers_.load()) reply = "#GR!" + reply + "#GS!";
+        if (const int cut = garble_.exchange(0); cut > 0) reply.erase(0, std::min<std::size_t>(cut, reply.size() - 1));
         std::string out;
         if (err_lines_.load()) out += "ERR: fake firmware warning\r\n";
         out += reply + "\r\n";
@@ -389,6 +392,7 @@ private:
     std::atomic<int> hold_ms_{0};
     std::atomic<bool> silent_{false};
     std::atomic<bool> markers_{false};
+    std::atomic<int> garble_{0};
     std::atomic<bool> err_lines_{false};
     std::atomic<bool> arco_enabled_{true};
     std::atomic<bool> goto_refused_{false};

@@ -509,3 +509,24 @@ TEST_CASE("PrimaLuceLab Focuser Driver - no external probe is looked for on ever
     CHECK(fake.count("\"EXT_T\"") == 1);
     CHECK(fake.count("\"NTC_T\"") == 5);
 }
+
+// ESATTO 2 on the fork rig (2026-12-06): a status get came back with its first 65 bytes missing, the read failed and
+// DeviceState left IsMoving out (ConformU 0.127 s, "IsMoving was not included"). Falsified by:
+// primalucelab_protocol_wrapper.cpp exchange_get_locked() not asking a get again after a reply that is not JSON.
+TEST_CASE("PrimaLuceLab Focuser Driver - a garbled reply is asked again", "[primalucelab][focuser][unit]") {
+    FakeTaskClock clock;
+    for (const bool two_key : {true, false}) {
+        FakePrimaLuceLab fake;
+        fake.set_two_key_gets(two_key);
+        auto driver = connected_focuser(fake, clock);
+        next_poll(clock);
+        const int before = fake.count("\"ABS_POS_STEP\"");
+        fake.garble_next_reply(65);
+        const auto state = driver->get_device_state();
+        bool has_is_moving = false;
+        for (const auto& s : state) has_is_moving = has_is_moving || s.name == "IsMoving";
+        CHECK(has_is_moving);
+        CHECK(driver->get_position() == 1000);
+        CHECK(fake.count("\"ABS_POS_STEP\"") == before + 2);  // the garbled get, then the same get again
+    }
+}

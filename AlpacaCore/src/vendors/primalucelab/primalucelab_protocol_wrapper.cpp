@@ -426,7 +426,7 @@ public:
             const std::string req = request("get", node, inner);
             std::optional<std::string> reply;
             try {
-                reply = exchange_locked(req, kReplyTimeoutMs);
+                reply = exchange_get_locked(req, kReplyTimeoutMs);
             } catch (const AlpacaException& e) {
                 if (e.error_code() == AlpacaError::NotConnected || mode.load() == 1) throw;
                 reply.reset();  // a unit that ignores a two-key get: ask one key at a time from now on
@@ -577,9 +577,21 @@ private:
 #endif
     }
 
+    // A get answered with a line that is not JSON is asked once more: an ESATTO 2 answered a status get with the
+    // line's first 65 bytes missing (fork rig, 2026-12-06), and the same get 3 ms later came back whole. A get
+    // changes nothing on the unit, so asking it again is safe; a refusal ("Error:") is an answer, not a garble.
+    std::string exchange_get_locked(const std::string& req, int timeout_ms) {
+        std::string reply = exchange_locked(req, timeout_ms);
+        if (reply.find("Error:") == std::string::npos && !json::parse(reply)) {
+            ALPACA_LOG_WARN(kLog, "Garbled reply to " + req + ": " + reply + "; asking again");
+            reply = exchange_locked(req, timeout_ms);
+        }
+        return reply;
+    }
+
     json::Value get_locked(std::string_view node, std::string_view key, int timeout_ms) {
         const std::string req = request("get", node, get_inner(key));
-        const std::string reply = exchange_locked(req, timeout_ms);
+        const std::string reply = exchange_get_locked(req, timeout_ms);
         if (reply.find("Error:") != std::string::npos) {
             throw AlpacaException("PrimaLuceLab focuser refused " + req + ": " + reply, AlpacaError::DriverException);
         }
