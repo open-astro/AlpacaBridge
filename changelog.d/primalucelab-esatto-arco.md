@@ -6,3 +6,7 @@
 ### Added (tests)
 
 - **PrimaLuceLab cases** (AlpacaCore): `test_primalucelab_focuser.cpp` and `test_primalucelab_rotator.cpp` over a pty fake ESATTO with an ARCO on a fake clock (defaults, metadata, the vendor driver's connect checks, reply markers and firmware warning lines, braking, the move hold, the focuser's and the ARCO's settle windows, two-key status gets, garbled, dropped and late replies, Sync and Reverse, the shared session, a disabled ARCO port, cable pull and stale-fault link loss), the `[stress]` registration, the contract sweep tier 1 entries, tier 2 hosts and tier 3 recipes, the fake ConformU server rows and the configuration round trip in `test_routing`.
+
+### Fixed (tooling)
+
+- **arm64 test link stays in branch range** (AlpacaCore CMake): arm64 test builds compile with `-ffunction-sections -fdata-sections` and link `alpacacore_tests` with `--gc-sections`. The all-vendors, coverage-instrumented `alpacacore_tests` had grown past the +/-128 MiB reach of an arm64 direct call, so CI's link failed with `relocation truncated to fit: R_AARCH64_CALL26`; without its unused sections it is 2.5 MB smaller than before this change.
