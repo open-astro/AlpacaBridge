@@ -262,6 +262,24 @@ TEST_CASE("iOptron mount serial discards a queued reply before the next query",
     wrapper.disconnect();
 }
 
+// Falsified by: treating '#' as the end of the serial blind-command drain.
+TEST_CASE("iOptron mount serial drains a blind reply past a hash until the line is idle",
+          "[ioptron][telescope][serial][late-reply]") {
+    alpacacore::test::PtyIoptronMount mount("0036");
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(mount_serial(mount.slave_path())));
+
+    // Use a harmless read command to simulate a terminated reply followed by a stray
+    // acknowledgment. Inspect the queue before a later query can flush it.
+    mount.model().set_position_reply("1#1");
+    CHECK_NOTHROW(wrapper.send_command_blind(":GEP"));
+    CHECK(mount.model().count(":GEP#") == 1);
+    int queued = -1;
+    CHECK(::ioctl(mount.keepalive_fd(), FIONREAD, &queued) == 0);
+    CHECK(queued == 0);
+    wrapper.disconnect();
+}
+
 TEST_CASE("iOptron mount serial - a port another connected device holds is refused with its name",
           "[ioptron][serial][issue1202]") {
     alpacacore::test::PtyPair pty("ioptron-mount-refuse");
