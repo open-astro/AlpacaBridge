@@ -91,6 +91,21 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 426,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      2,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The clock-injected Lite factory writes the transport field, but the driver and wrapper never read it. The exact ARM64 replay exercised initial connection and reconnect using the original serial path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
     "at": 437,
     "mutator": "cxx_assign_const",
     "line": "config.type = FlatPanelConnectionType::Serial;",
@@ -103,6 +118,21 @@
     ],
     "classification": "equivalent",
     "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 504,
+    "mutator": "cxx_remove_void_call",
+    "line": "stop_background_operations();",
+    "identity": [
+      1,
+      9,
+      0,
+      37,
+      ""
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand on ARM64 fails the teardown test: the cover remains waiting while Connect is held and emits an open command after release. The original source passes both assertions."
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",

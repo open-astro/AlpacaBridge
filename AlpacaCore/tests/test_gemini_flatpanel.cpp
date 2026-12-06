@@ -1215,6 +1215,7 @@ TEST_CASE("Gemini Flat Panel Driver - explicit factories keep the port baud and 
           "[gemini][flatpanel][unit][fake]") {
     using alpacacore::test::GeminiPanelFirmware;
     const auto firmware = GENERATE(GeminiPanelFirmware::Lite, GeminiPanelFirmware::Rev2, GeminiPanelFirmware::Pro);
+    const bool injected_clock = GENERATE(false, true);
     alpacacore::test::TempLocationDir store;
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeGeminiFlatPanel fake(firmware);
@@ -1222,15 +1223,16 @@ TEST_CASE("Gemini Flat Panel Driver - explicit factories keep the port baud and 
     std::unique_ptr<alpacacore::CoverCalibratorDriver> driver;
     switch (firmware) {
         case GeminiPanelFirmware::Lite:
-            driver = gemini::create_gemini_flatpanel(0, port, 19200);
+            driver = injected_clock ? gemini::create_gemini_flatpanel(0, port, 19200, clock)
+                                    : gemini::create_gemini_flatpanel(0, port, 19200);
             break;
         case GeminiPanelFirmware::Rev2:
-            driver = GENERATE(false, true) ? gemini::create_gemini_flatpanel_v2(0, port, 19200, clock)
-                                           : gemini::create_gemini_flatpanel_v2(0, port, 19200);
+            driver = injected_clock ? gemini::create_gemini_flatpanel_v2(0, port, 19200, clock)
+                                    : gemini::create_gemini_flatpanel_v2(0, port, 19200);
             break;
         case GeminiPanelFirmware::Pro:
-            driver = GENERATE(false, true) ? gemini::create_gemini_flatpanel_pro(0, port, 19200, clock)
-                                           : gemini::create_gemini_flatpanel_pro(0, port, 19200);
+            driver = injected_clock ? gemini::create_gemini_flatpanel_pro(0, port, 19200, clock)
+                                    : gemini::create_gemini_flatpanel_pro(0, port, 19200);
             break;
     }
     driver->set_connected(true);
