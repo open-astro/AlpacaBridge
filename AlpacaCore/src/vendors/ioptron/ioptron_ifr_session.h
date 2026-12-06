@@ -115,7 +115,7 @@ private:
     util::ConnectionResolver<IfrConnectionConfig> resolver_;
     util::TaskClock& clock_;
     mutable util::LinkLostStamp link_lost_at_;
-    // Leaf: orders note_if_lost()'s stamp against close(); only link_lost_at_'s own lock is taken under it.
+    // Orders note_if_lost()'s stamp against close(); only link_lost_at_'s own mutex is taken under it, no I/O.
     mutable std::mutex stamp_mutex_;
     bool resolved_ = false;  // under the driver's transition_mutex_
     std::atomic<std::shared_ptr<IfrLink>> link_;

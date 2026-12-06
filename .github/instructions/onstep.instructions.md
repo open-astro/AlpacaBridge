@@ -133,6 +133,10 @@ standalone `OnStepProtocolWrapper` and calls `connect()`/`disconnect()` on it, a
   it lets go (a Disconnect, a relink or a failed connect), moves the link's loss and last-alive stamps into its own
   state before it releases the clock, so its next connect times the outage whichever link it then joins, as the
   process-wide stamps did. A driver object rebuilt during an outage (an edited device) starts with no stamps.
+  The focuser, rotator and switch each keep their own `util::LinkLostStamp` on their own task clock (#3251): an
+  operation, a Connect or the poll's `lose_shared_link()` stamps it, never a `Connected` read (decision 0016 rule 3).
+  `stamp_mutex_` is their vendor-local lock for it: `link_up()` takes it to stamp only a link still held and
+  `release_link()` takes it to drop the link; only the stamp's own mutex is taken under it, and no I/O runs under it.
 - **Focuser** (`onstep_focuser_driver.cpp`, OnStepX only): the config takes a focuser number 1-6 (default 1); the
   API field's 1-6 range refuses any other (the catalog clamps a saved value into it). Connect reads `:GVP#` (an OnStep) and `:GVN#` (refused below
   version 10: "The OnStep Focuser requires OnStepX firmware"), then `:F<n>T#` (else "OnStepX reports no focuser
