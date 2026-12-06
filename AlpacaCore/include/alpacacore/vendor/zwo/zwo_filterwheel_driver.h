@@ -17,6 +17,7 @@
 #include <alpacacore/vendor/zwo/zwo_efw_sdk.h>
 
 #include <memory>
+#include <functional>
 #include <optional>
 
 namespace alpacacore::vendor::zwo {
@@ -55,6 +56,10 @@ std::unique_ptr<FilterWheelDriver> create_zwo_efw_filterwheel(int device_number,
  */
 std::unique_ptr<FilterWheelDriver> create_zwo_efw_filterwheel_by_index(
     int device_number, int wheel_index, ZWOEFWSDK& sdk, util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam: @p hook runs in set_position() after the connection check and before the slot-count check, with no
+/// lock held, so a test can Disconnect in that window. `driver` must come from the factories above.
+void set_after_connection_check_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook);
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
