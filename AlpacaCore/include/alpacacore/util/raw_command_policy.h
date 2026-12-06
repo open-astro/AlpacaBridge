@@ -202,20 +202,20 @@ inline constexpr std::array<std::string_view, 2> kSkyWatcherExtendedInquiries = 
 // arguments, no terminator. The first byte fixes the whole length, so a string of any other length is refused,
 // which also refuses two commands in one string. The single-byte reads:
 // E e (RA/Dec), Z z (Az/Alt), t (tracking mode), w (location), h (time), V (version), m (model), J (alignment
-// complete), L (goto in progress), p (pier side). NexStar ref:44-49, 79, 171-173, 192-198; SynScan doc:35-52,
-// 152-154, 312-324, 347-349, 381-383, 393-401, 411-413. K + one byte is the echo (NexStar ref:194, SynScan doc:387).
+// complete), L (goto in progress), p (pier side). NexStar ref:41-46, 76, 168-170, 189-195; SynScan doc:35-52,
+// 152-154, 312-324, 347-349, 381-383, 393-401, 411-413. K + one byte is the echo (NexStar ref:191, SynScan doc:387).
 inline constexpr std::string_view kHandsetSingleByteReads = "EeZztwhVmJLp";
 
-// NexStar 'P' pass-through: P len dest cmd d1 d2 d3 resp_len (ref:238-251). A documented read sends no data (len 1,
+// NexStar 'P' pass-through: P len dest cmd d1 d2 d3 resp_len (ref:235-248). A documented read sends no data (len 1,
 // d1..d3 zero) and expects 1 to 4 reply bytes; a zero-data command can still move the mount (0x0B level start, 0x19
 // seek index) or change a setting (PEC record, cord wrap), so the command byte must be on the list for its device.
 inline bool nexstar_passthrough_read(unsigned char dest, unsigned char cmd) {
-    if (cmd == 0xFE) return true;  // GET_VER, shared by every device (ref:232, 316-319, 631)
+    if (cmd == 0xFE) return true;  // GET_VER, shared by every device (ref:229, 313-316, 607)
     constexpr std::array<unsigned char, 16> kMotor = {0x01, 0x0E, 0x12, 0x13, 0x15, 0x18, 0x21, 0x23,
-                                                      0x27, 0x3B, 0x3C, 0x40, 0x41, 0x47, 0xFC, 0xFE};  // ref:347-617
+                                                      0x27, 0x3B, 0x3C, 0x40, 0x41, 0x47, 0xFC, 0xFE};  // ref:337-593
     constexpr std::array<unsigned char, 11> kGps = {0x01, 0x02, 0x03, 0x04, 0x07, 0x08,
-                                                    0x33, 0x36, 0x37, 0xA0, 0x55};  // ref:644-670
-    constexpr std::array<unsigned char, 3> kRtc = {0x03, 0x04, 0x33};               // ref:717-721
+                                                    0x33, 0x36, 0x37, 0xA0, 0x55};  // ref:620-646
+    constexpr std::array<unsigned char, 3> kRtc = {0x03, 0x04, 0x33};               // ref:693-697
     const auto has = [cmd](const auto& set) { return std::find(set.begin(), set.end(), cmd) != set.end(); };
     if (dest == 0x10 || dest == 0x11) return has(kMotor);
     if (dest == 0xB0) return has(kGps);
