@@ -1344,7 +1344,7 @@ public:
             throw AlpacaException("Axis rate out of range", AlpacaError::InvalidValue);
         }
 
-        StateLock lock(lock_gate_);
+        StateLock lock = initiator_lock();
         check_connected();
         ensure_not_parked_locked("MoveAxis");
 
@@ -1782,7 +1782,7 @@ public:
     void find_home() override {
         bool zero_search = false;
         {
-            StateLock lock(lock_gate_);
+            StateLock lock = initiator_lock();
             check_connected();
 
             if (!get_can_find_home()) {
@@ -1839,7 +1839,7 @@ public:
     }
 
     void park() override {
-        StateLock lock(lock_gate_);
+        StateLock lock = initiator_lock();
         check_connected();
         
         refresh_status_cache_locked();
@@ -1898,8 +1898,11 @@ public:
         // (the dispatch body takes it), like every other reap site. Taking
         // the handoff lock can wait for a concurrent initiator's in-flight
         // dispatch transaction before the stop can be sent.
+        // Counted as a waiting initiator from before the reap: the stop check it joins holds a resend meanwhile.
+        InitiatorWaiting waiting(*this);
         reap_slew_dispatch();
         StateLock lock(lock_gate_);
+        waiting.release();
         // open-astro#728: a latched fault must not stop a client stopping the
         // mount. Skip the latch check and the cached slewing flag, neither of
         // which can be trusted on a faulted link, and send the stop; a sent stop
@@ -2097,7 +2100,7 @@ public:
         util::validate_ra_dec(ra, dec, "SlewToCoordinates");
         std::uint64_t generation = 0;
         {
-            StateLock lock(lock_gate_);
+            StateLock lock = initiator_lock();
             double phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
             double phys_dec = physical_dec_locked(dec, "SlewToCoordinates");
             check_equatorial_slew_allowed_locked("SlewToCoordinates");
@@ -2118,7 +2121,7 @@ public:
         std::uint64_t generation = 0;
         std::string previous_slew_error;
         {
-            StateLock lock(lock_gate_);
+            StateLock lock = initiator_lock();
             phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
             phys_dec = physical_dec_locked(dec, "SlewToCoordinatesAsync");
             previous_slew_error = last_slew_error_;
@@ -2207,7 +2210,7 @@ public:
         std::uint64_t generation = 0;
         std::string previous_slew_error;
         {
-            StateLock lock(lock_gate_);
+            StateLock lock = initiator_lock();
             check_connected();
             if (!site_info_valid_) {
                 ensure_site_info_cached_locked();
@@ -2260,7 +2263,7 @@ public:
         std::uint64_t generation = 0;
         validate_alt_az(altitude, azimuth, "SlewToAltAz");
         {
-            StateLock lock(lock_gate_);
+            StateLock lock = initiator_lock();
             check_connected();
             ensure_site_info_cached_locked();
             if (!site_info_valid_) {
@@ -2293,7 +2296,7 @@ public:
     }
     
     void unpark() override {
-        StateLock lock(lock_gate_);
+        StateLock lock = initiator_lock();
         check_connected();
 
         const Wire protocol = wire();
@@ -3504,6 +3507,35 @@ private:
         ~StopVerifyStarter() { driver.start_pending_stop_verify(); }
     };
 
+    // A motion initiator waiting for the operation lock (6.0 rig check, 2026-12-05): the stop check holds a resend
+    // due while one waits (StopVerifyHooks::resend_deferred), because an initiator supersedes the check only once it
+    // holds the lock. Without it a FindHome sent 0.8 s after AbortSlew waited out the resend's :Q#, :qR# and :qD#
+    // (1.84 s on USB, past ConformU's 1 s target). release() ends the wait once the lock is held; the destructor ends
+    // it on a throw.
+    class InitiatorWaiting {
+    public:
+        explicit InitiatorWaiting(const iOptronTelescopeDriver& driver) : count_(driver.motion_initiators_waiting_) {
+            count_.fetch_add(1);
+        }
+        InitiatorWaiting(const InitiatorWaiting&) = delete;
+        InitiatorWaiting& operator=(const InitiatorWaiting&) = delete;
+        ~InitiatorWaiting() { release(); }
+        void release() noexcept {
+            if (std::exchange(waiting_, false)) count_.fetch_sub(1);
+        }
+
+    private:
+        std::atomic<int>& count_;
+        bool waiting_ = true;
+    };
+
+    // The operation lock for a motion initiator (GOTO, MoveAxis, FindHome, Park, Unpark), counted as waiting until
+    // it is held (InitiatorWaiting).
+    StateLock initiator_lock() const {
+        InitiatorWaiting waiting(*this);
+        return StateLock(lock_gate_);
+    }
+
     // The body of the stop check (#2760, the shared util::run_verified_stop): the stop already went out, so the first
     // send_stop is skipped. Every 250 ms the mount's status and position are read; the stop is verified when the
     // status shows no motion and two position reads 500 ms apart agree within 30 arcsec, and sent again (:Q# with
@@ -3543,6 +3575,7 @@ private:
             const Position position = wire().get_position();
             return util::PositionReading{{position.ra_hours, position.dec_degrees}, clock_.now()};
         };
+        hooks.resend_deferred = [this] { return motion_initiators_waiting_.load() > 0; };
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) {
                 ALPACA_LOG_DEBUG("iOptron", "The stop is verified");
@@ -4569,6 +4602,8 @@ private:
     // lock, the generation under mutex_.
     mutable std::atomic<bool> stop_verify_pending_{false};
     mutable std::uint64_t stop_verify_for_generation_ = 0;
+    // Motion initiators waiting for the operation lock (InitiatorWaiting); the stop check holds a resend while any is.
+    mutable std::atomic<int> motion_initiators_waiting_{0};
     std::uint64_t slew_operation_generation_ = 0;
     static constexpr int kMaxSlewRefines = 3;
     mutable int slew_refine_count_ = 0;
