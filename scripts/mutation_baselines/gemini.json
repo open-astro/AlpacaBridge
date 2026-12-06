@@ -2491,21 +2491,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "mutator": "cxx_assign_const",
-    "line": "s.dew6.enabled = (parse_int_or(f[4], 0) != 0);",
-    "identity": [
-      1,
-      20,
-      0,
-      21,
-      "= true;"
-    ],
-    "at": 310,
-    "classification": "misreport",
-    "reason": "The exact source mutation fails the existing status frame parsing test's disabled DEW6 assertion on native arm64."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (ec) continue;",
     "identity": [
