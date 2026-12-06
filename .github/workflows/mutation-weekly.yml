@@ -22,7 +22,8 @@
 # vendors/<vendor>/, written to a Mull `mutationRanges` file. The ranges of a
 # driver's rows must cover each of its source lines once; the last range of a
 # file ends at a line number past its end, so added lines stay covered.
-# A shard can also select source files with a `scope` regex. The optional
+# A shard can also select source files with a `scope` regex, alone or with
+# `ranges` (a file split across shards). The optional
 # `test_target` selects a dedicated test executable for that shard.
 
 name: Mutation testing (weekly)
@@ -89,11 +90,29 @@ jobs:
             packages: ""
             mutant_timeout_ms: 190000
             minutes: 330
+          # Run 47633472569: 163 of 366 mutants in 340 minutes, 0.48 per minute; three shards of about 122, estimated at 4.2 to 4.4 hours.
           - vendor: gemini
-            shard: pdh-wire
+            shard: pdh-wire-1
             scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
             option: GEMINI
             packages: ""
+            ranges: "gemini_pdh_protocol_wrapper.cpp:1-316"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: pdh-wire-2
+            scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_pdh_protocol_wrapper.cpp:317-665"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: pdh-wire-3
+            scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_pdh_protocol_wrapper.cpp:666-999999"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
@@ -103,25 +122,55 @@ jobs:
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
+          # Run 47633472569: 174 of 295 mutants in 341 minutes, 0.51 per minute; two shards of about 148, estimated at 4.8 hours.
           - vendor: gemini
-            shard: flatpanel-wire
+            shard: flatpanel-wire-1
             scope: 'vendors/gemini/gemini_flatpanel_protocol_wrapper[.]cpp$'
             option: GEMINI
             packages: ""
+            ranges: "gemini_flatpanel_protocol_wrapper.cpp:1-347"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
-            shard: flatpanel-driver
+            shard: flatpanel-wire-2
+            scope: 'vendors/gemini/gemini_flatpanel_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_flatpanel_protocol_wrapper.cpp:348-999999"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          # Run 47633472569 (arm64, 360-minute kill): 215 of 271 mutants in 344 minutes, 0.63 per minute; two shards of about 135, estimated at 3.5 to 3.7 hours.
+          - vendor: gemini
+            shard: flatpanel-driver-1
             scope: 'vendors/gemini/gemini_flatpanel_driver[.]cpp$'
             option: GEMINI
             packages: ""
+            ranges: "gemini_flatpanel_driver.cpp:1-693"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
-            shard: focuser-wire
+            shard: flatpanel-driver-2
+            scope: 'vendors/gemini/gemini_flatpanel_driver[.]cpp$'
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_flatpanel_driver.cpp:694-999999"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          # Run 47633472569: 204 of 279 mutants in 342 minutes, 0.60 per minute; two shards of about 140, estimated at 3.9 hours.
+          - vendor: gemini
+            shard: focuser-wire-1
             scope: 'vendors/gemini/gemini_protocol_wrapper[.]cpp$'
             option: GEMINI
             packages: ""
+            ranges: "gemini_protocol_wrapper.cpp:1-427"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: focuser-wire-2
+            scope: 'vendors/gemini/gemini_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_protocol_wrapper.cpp:428-999999"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
@@ -143,9 +192,19 @@ jobs:
             packages: ""
             mutant_timeout_ms: 240000
             minutes: 120
+          # Run 47633472569: 986 of 1114 mutants in 355 minutes, 2.8 per minute; two shards of about 570 by file, estimated at 3.4 hours.
           - vendor: touptek
+            shard: camera
             option: TOUPTEK
             packages: ""
+            ranges: "touptek_camera_driver.cpp touptek_camera_listing.cpp touptek_switch_driver.cpp touptek_schema.cpp"
+            mutant_timeout_ms: 205000
+            minutes: 360
+          - vendor: touptek
+            shard: other
+            option: TOUPTEK
+            packages: ""
+            ranges: "toupcam_family_sdk.h touptek_catalog.cpp touptek_filterwheel_driver.cpp touptek_focuser_driver.cpp touptek_thermal_listing.cpp touptek_thermal_switch_driver.cpp touptek_sdk_wrapper.cpp touptek_fields.h"
             mutant_timeout_ms: 205000
             minutes: 360
           - vendor: playerone
@@ -200,18 +259,38 @@ jobs:
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
+          # Run 47633472569: 285 of 297 mutants in 348 minutes, 0.82 per minute; two shards of about 149, estimated at 3 hours.
           - vendor: wandererastro
-            shard: cover
+            shard: cover-1
             scope: 'vendors/wandererastro/wandererastro_(protocol_wrapper|covercalibrator_driver)[.]cpp$'
             option: WANDERERASTRO
             packages: ""
+            ranges: "wandererastro_protocol_wrapper.cpp:1-553"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: wandererastro
-            shard: wheel
+            shard: cover-2
+            scope: 'vendors/wandererastro/wandererastro_(protocol_wrapper|covercalibrator_driver)[.]cpp$'
+            option: WANDERERASTRO
+            packages: ""
+            ranges: "wandererastro_protocol_wrapper.cpp:554-999999 wandererastro_covercalibrator_driver.cpp"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          # Run 47633472569: 249 of 253 mutants in 349 minutes, 0.71 per minute; two shards of about 127, estimated at 3 hours.
+          - vendor: wandererastro
+            shard: wheel-1
             scope: 'vendors/wandererastro/wandererastro_filterwheel_(protocol_wrapper|driver)[.]cpp$'
             option: WANDERERASTRO
             packages: ""
+            ranges: "wandererastro_filterwheel_protocol_wrapper.cpp:1-554"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: wandererastro
+            shard: wheel-2
+            scope: 'vendors/wandererastro/wandererastro_filterwheel_(protocol_wrapper|driver)[.]cpp$'
+            option: WANDERERASTRO
+            packages: ""
+            ranges: "wandererastro_filterwheel_protocol_wrapper.cpp:555-999999 wandererastro_filterwheel_driver.cpp"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: wandererastro
@@ -253,11 +332,19 @@ jobs:
             ranges: "remotealpaca_camera_driver.cpp remotealpaca_covercalibrator_driver.cpp"
             mutant_timeout_ms: 240000
             minutes: 360
+          # Run 47633472569: 828 of 858 mutants in 353 minutes, 2.3 per minute; two shards of about 425, estimated at 3 hours.
           - vendor: remotealpaca
-            shard: 3
+            shard: 3a
             option: REMOTEALPACA
             packages: ""
-            ranges: "remote_alpaca_client.cpp remotealpaca_switch_driver.cpp remotealpaca_schema.cpp"
+            ranges: "remote_alpaca_client.cpp:1-453"
+            mutant_timeout_ms: 240000
+            minutes: 360
+          - vendor: remotealpaca
+            shard: 3b
+            option: REMOTEALPACA
+            packages: ""
+            ranges: "remote_alpaca_client.cpp:454-999999 remotealpaca_switch_driver.cpp remotealpaca_schema.cpp"
             mutant_timeout_ms: 240000
             minutes: 360
           - vendor: remotealpaca
@@ -281,11 +368,37 @@ jobs:
             packages: ""
             mutant_timeout_ms: 600000
             minutes: 360
+          # Run 47633472569: 184 of 512 mutants in 344 minutes, 0.53 per minute; four shards of about 128, estimated at 3.8 to 4.2 hours.
           - vendor: qhy
-            shard: camera
+            shard: camera-1
             scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
             option: QHY
             packages: ""
+            ranges: "qhy_camera_driver.cpp:1-740"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: camera-2
+            scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
+            option: QHY
+            packages: ""
+            ranges: "qhy_camera_driver.cpp:741-1324"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: camera-3
+            scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
+            option: QHY
+            packages: ""
+            ranges: "qhy_camera_driver.cpp:1325-1984"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: camera-4
+            scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
+            option: QHY
+            packages: ""
+            ranges: "qhy_camera_driver.cpp:1985-999999"
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
@@ -316,11 +429,21 @@ jobs:
             packages: ""
             mutant_timeout_ms: 600000
             minutes: 360
+          # Run 47633472569: 188 of 285 mutants in 344 minutes, 0.55 per minute; two shards of about 140, estimated at 4.3 hours.
           - vendor: qhy
-            shard: focuser-wire
+            shard: focuser-wire-1
             scope: 'vendors/qhy/qhy_qfocuser_protocol_wrapper[.]cpp$'
             option: QHY
             packages: ""
+            ranges: "qhy_qfocuser_protocol_wrapper.cpp:1-306"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: focuser-wire-2
+            scope: 'vendors/qhy/qhy_qfocuser_protocol_wrapper[.]cpp$'
+            option: QHY
+            packages: ""
+            ranges: "qhy_qfocuser_protocol_wrapper.cpp:307-999999"
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
