@@ -1264,7 +1264,7 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_ALTAIR(X) \
     CS_WANDERERASTRO(X) \
     CS_ASTROASIS(X) \
-    CS_DEEPSKYDAD(X)
+    CS_DEEPSKYDAD(X) \
     CS_PRIMALUCELAB(X)
 // clang-format on
 
