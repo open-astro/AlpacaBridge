@@ -401,6 +401,12 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - Position reads -1 while moving and
     CHECK(wheel.driver->get_position() == -1);
     CHECK(wheel.driver->get_position() == 4);  // no sleep: a moving frame is never held
     CHECK(wheel.fake.count(":WP#") == before + 3);
+
+    // Once slot 4 is reached, a different slot reported by the wheel must be
+    // visible without another SetPosition call.
+    wheel.fake.set_wheel_slot(1);
+    wheel.clock.advance(kPastTtl);
+    CHECK(wheel.driver->get_position() == 1);
 }
 
 // Decision 0016: a member that needs no device access never waits behind a Position refill.
