@@ -1288,8 +1288,15 @@ TEST_CASE("iOptron iEFW protocol wrapper - a refused ack is logged and an overlo
     wheel.connect(cfg);
 
     fake.override_reply(":WM", "0");  // a refused move: the ack is read, logged, and the move returns
-    REQUIRE_NOTHROW(wheel.move_to(3));
+    std::vector<std::string> warnings;
+    {
+        alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Warn,
+            [&](alpacacore::logging::LogLevel, std::string_view message) { warnings.emplace_back(message); });
+        REQUIRE_NOTHROW(wheel.move_to(3));
+    }
     CHECK(fake.count(":WM03#") == 1);
+    CHECK(std::find(warnings.begin(), warnings.end(), "iEFW unexpected ack byte: 0") != warnings.end());
 
     fake.override_reply(":WP#", std::string(40, '1'));  // no '#' within the wrapper's 32-byte buffer
     std::string message;
@@ -1303,6 +1310,33 @@ TEST_CASE("iOptron iEFW protocol wrapper - a refused ack is logged and an overlo
     CHECK(message == "Failed to parse iEFW offset: XYZ#");
     CHECK(wheel.link_alive());
     wheel.disconnect();
+}
+
+TEST_CASE("iOptron iEFW protocol wrapper - reconnect and explicit disconnect clear a lost link reason",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wheel;
+    alpacacore::vendor::ioptron::IefwConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    wheel.connect(config);
+
+    wheel.lose_link("first serial fault");
+    REQUIRE_FALSE(wheel.is_connected());
+    CHECK_FALSE(wheel.link_alive());
+    CHECK(wheel.link_fault() == "first serial fault");
+    wheel.lose_link("second serial fault");
+    CHECK(wheel.link_fault() == "first serial fault");
+
+    wheel.connect(config);
+    REQUIRE(wheel.is_connected());
+    CHECK(wheel.link_alive());
+    CHECK(wheel.link_fault().empty());
+
+    wheel.lose_link("fault before disconnect");
+    REQUIRE(wheel.link_fault() == "fault before disconnect");
+    wheel.disconnect();
+    CHECK(wheel.link_fault().empty());
 }
 
 TEST_CASE("iOptron iEFW protocol wrapper - transmits both valid two-digit slot boundaries",
@@ -1323,7 +1357,9 @@ TEST_CASE("iOptron iEFW protocol wrapper - transmits both valid two-digit slot b
     CHECK(wheel.get_stored_offset(99) == 0);
     REQUIRE_NOTHROW(wheel.set_stored_offset(0, -99999));
     REQUIRE_NOTHROW(wheel.set_stored_offset(99, 99999));
-    for (const char* command : {":WM00#", ":WM99#", ":WF00#", ":WF99#", ":WO00-99999#", ":WO99+99999#"}) {
+    REQUIRE_NOTHROW(wheel.set_stored_offset(0, 0));
+    for (const char* command :
+         {":WM00#", ":WM99#", ":WF00#", ":WF99#", ":WO00-99999#", ":WO99+99999#", ":WO00+00000#"}) {
         CAPTURE(command);
         CHECK(fake.count(command) == 1);
     }
