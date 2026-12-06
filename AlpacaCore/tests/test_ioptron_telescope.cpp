@@ -5978,6 +5978,10 @@ TEST_CASE("iOptron motion bound - a dead-man stop that the link loss refused is 
     FakeTaskClock clock;
     MovablePort port;
     PtyIoptronMount first;
+    // Reserve a distinct PTY before the first mount drops its master. The
+    // reconnect must open the replacement while the old slave is released.
+    PtyIoptronMount second;
+    REQUIRE(second.slave_path() != first.slave_path());
     first.model().set_system_status(1);
     port.point_at(first.slave_path());
     auto driver = link_driver(serial_endpoint(port.path()), clock);
@@ -5996,7 +6000,6 @@ TEST_CASE("iOptron motion bound - a dead-man stop that the link loss refused is 
     REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
     require_alpaca_error([&] { (void)driver->get_slewing(); }, AlpacaError::NotConnected);
 
-    PtyIoptronMount second;  // the mount, plugged back in
     port.point_at(second.slave_path());
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
