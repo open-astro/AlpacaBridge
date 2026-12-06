@@ -1669,6 +1669,40 @@ TEST_CASE("SynScan Telescope Driver - a refused pulse timer whose stop fails lea
     CHECK(d.get_slewing());               // the stop never went out: the axis may still be moving
 }
 
+TEST_CASE("SynScan Telescope Driver - a cancelled pulse whose stop lands logs no failure",
+          "[synscan][telescope][unit]") {
+    SynScanLogLines log;
+    HandsetRig rig;
+    rig.driver->pulse_guide(2, 2000);  // East, RA
+    rig.driver->move_axis(0, 0.0);     // cancels the pulse; its blind stop lands
+    CHECK(log.count("PulseGuide stop after a cancelled pulse failed") == 0);
+}
+
+TEST_CASE("SynScan Telescope Driver - a Dec pulse whose end stop fails is tried three times and ends its window",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    REQUIRE(d.get_tracking());
+    std::atomic<int> stops{0};
+    SendFault fault([&](const std::string& c) {
+        if (c != variable_rate(17, 6, 0)) return false;  // the Dec stop
+        ++stops;
+        return true;
+    });
+    d.pulse_guide(0, 2000);  // North: Dec
+    // Small steps: the stop gives up well inside the pulse's 1 s completion window, which the failure must end.
+    for (int i = 0; i < 4000 && !d.get_slewing(); ++i) {
+        rig.clock.wait_for_waiters(1, std::chrono::milliseconds(100));
+        rig.clock.advance(std::chrono::milliseconds(5));
+        rig.clock.wait_for_woken_settled(std::chrono::seconds(2));
+    }
+    REQUIRE(d.get_slewing());
+    CHECK(stops.load() == 3);
+    CHECK(d.get_tracking());  // no RA restore is owed for a Dec pulse
+    CHECK_FALSE(d.get_is_pulse_guiding());
+}
+
 TEST_CASE(
     "SynScan Telescope Driver - an RA pulse on an AZ-EQ mount of unknown geometry runs the guide rate, then "
     "stops and restores tracking",

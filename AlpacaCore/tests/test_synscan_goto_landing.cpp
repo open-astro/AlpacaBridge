@@ -718,6 +718,25 @@ TEST_CASE("SynScan GOTO landing - SlewToTarget refines the landing too (#880)", 
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan GOTO landing - SlewToTarget sends the target declination", "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    driver->set_target_right_ascension(kTargetRa);
+    driver->set_target_declination(kTargetDec);
+    REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_target(); }));
+
+    CHECK(st->goto_count.load() >= 1);
+    const double commanded_dec = st->commanded_dec[0].load() * 360.0 / (kCountsMask + 1.0);
+    CHECK(std::abs(commanded_dec - kTargetDec) < 0.01);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan GOTO landing - async slew keeps Slewing true until the refinement lands (#880)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;
@@ -2463,6 +2482,36 @@ TEST_CASE("SynScan PulseGuide - a refused RA pulse timer start drops the last kn
         advance_to_sawtooth_phase(clock, *st, phase);
         CAPTURE(phase);
         CHECK(ra_error_arcsec(*driver, true_ra_hours) < 3.0);
+    }
+    driver->set_connected(false);
+}
+
+// A read inside the handset tick's uncertainty can land one second of RA either side; the last known RA picks the side.
+// An RA pulse end moves that reference to the pulse estimate, so reads on both sides of the tick stay right.
+TEST_CASE("SynScan PulseGuide - an RA pulse end moves the readback reference to the pulse estimate (#1030)",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->sawtooth_epoch.store(st->now().time_since_epoch().count());
+    st->sawtooth.store(true);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); });
+
+    driver->pulse_guide(2, 500);  // East: 7.5 arcsec
+    wait_pulse_done(clock, *driver);
+    advance_idle(clock, std::chrono::milliseconds(4500));  // the pulse estimate's override is over
+    const double true_ra = st->ra_now() / (kCountsMask + 1.0) * 24.0;
+    const auto epoch = st->sawtooth_epoch.load();
+    for (const auto& [shift_ms, phase] : {std::pair{150, 0.96}, std::pair{-150, 0.04}}) {
+        st->sawtooth_epoch.store(epoch + Clock::duration(std::chrono::milliseconds(shift_ms)).count());
+        advance_to_sawtooth_phase(clock, *st, phase);
+        CAPTURE(phase);
+        CHECK(ra_error_arcsec(*driver, true_ra) < 5.0);
     }
     driver->set_connected(false);
 }

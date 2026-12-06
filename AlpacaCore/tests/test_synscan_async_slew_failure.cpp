@@ -3829,6 +3829,48 @@ TEST_CASE("SynScan hold window - an AbortSlew whose stop fails clears the window
     driver->set_connected(false);
 }
 
+// The cut-short pulse's own blind stop lands, so its axis is not left reported as moving even though the AbortSlew
+// that cut it short failed: the next pulse on that axis starts.
+TEST_CASE("SynScan hold window - a cancelled pulse whose stop lands leaves its axis free after a failed AbortSlew",
+          "[synscan][telescope][hold-window][pulseguiding][abort][send-fault]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, 300);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    driver->pulse_guide(0, 3000);  // North: Dec
+    SynScanSendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && c[0] == 'M'; });
+    fault.arm();
+    require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    fault.disarm();
+    CHECK_NOTHROW(driver->pulse_guide(0, 100));
+    driver->set_connected(false);
+}
+
+// The cut-short pulse's own blind stop fails too: its axis stays reported as moving, so a pulse on it is refused.
+TEST_CASE("SynScan hold window - a cancelled pulse whose stop fails leaves its axis reading as moving",
+          "[synscan][telescope][hold-window][pulseguiding][abort][send-fault]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, 300);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    driver->pulse_guide(0, 3000);  // North: Dec
+    SynScanSendFault fault(EHOSTUNREACH, is_rate_command);
+    fault.arm();
+    require_alpaca_error([&] { alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); }); },
+                         alpacacore::AlpacaError::DriverException);
+    fault.disarm();
+    require_alpaca_error([&] { driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::InvalidOperation);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan deadline - AbortSlew claims the timeout stop before sending or while its verifier sleeps",
           "[synscan][telescope][goto-safety]") {
     const bool before_stop = GENERATE(false, true);

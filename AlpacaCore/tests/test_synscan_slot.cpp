@@ -37,6 +37,7 @@
 #include "fake_mount_server.h"
 #include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
+#include "send_fault_guard.h"
 
 namespace {
 
@@ -292,4 +293,81 @@ TEST_CASE("SynScan slot - a refused Dec pulse timer start leaves tracking alone"
 
     CHECK(rig.st->command_count('T') == tracking_before);  // a Dec stop does not touch tracking
     CHECK(rig.driver->get_tracking());
+}
+
+TEST_CASE("SynScan slot - a refused goto start on an idle mount leaves Slewing and AtHome false",
+          "[synscan][telescope][async][slot]") {
+    Rig rig;
+    refuse_slot_threads(*rig.driver);
+    require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); },
+                         alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(rig.driver->get_slewing());  // the 8 s start hold is put back too
+    CHECK_FALSE(rig.driver->get_at_home());
+}
+
+TEST_CASE("SynScan slot - an async goto start sets the target and leaves AtHome false",
+          "[synscan][telescope][async][slot]") {
+    Rig rig;
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    CHECK(rig.driver->get_target_right_ascension() == 5.5);
+    CHECK(rig.driver->get_target_declination() == 20.0);
+    CHECK_FALSE(rig.driver->get_at_home());
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    CHECK_NOTHROW(rig.driver->slew_to_target_async());
+}
+
+// The body's GOTO turn comes after AbortSlew claimed the slot: no GOTO goes out.
+TEST_CASE("SynScan slot - an async goto overtaken before its wire turn sends no GOTO",
+          "[synscan][telescope][async][slot]") {
+    Rig rig;
+    alpacacore::test::Latch dispatch;
+    std::atomic<bool> goto_queued{false};
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*rig.driver, true);
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] {
+        if (!goto_queued.exchange(true)) {
+            dispatch.block();
+        } else {
+            dispatch.release();  // AbortSlew has claimed the operation
+        }
+    });
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(dispatch.wait_entered());
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->abort_slew(); });
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    rig.driver->set_connected(false);  // join the replaced worker before counting all its writes
+    CHECK(rig.st->goto_count.load() == 0);
+    CHECK(rig.st->command_count('M') == 1);
+}
+
+// A keypad slew's end drops the pulse estimate (the getters serve the mount again) while its override still runs. A
+// refused goto start that replaced nothing must put that state back, not revive the estimate.
+TEST_CASE("SynScan slot - a refused goto start does not revive a pulse estimate a keypad slew ended",
+          "[synscan][telescope][async][slot]") {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    Rig rig;
+    auto& driver = *rig.driver;
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(driver, true);
+    driver.set_guide_rate({0.0, 7.5 / 3600.0});
+    const double mount_dec = driver.get_declination();
+    driver.pulse_guide(0, 1000);  // North: the estimate is 7.5 arcsec up
+    REQUIRE(driver.get_declination() != mount_dec);
+
+    rig.st->report_slewing.store(true);
+    require_alpaca_error([&] { driver.pulse_guide(0, 100); }, alpacacore::AlpacaError::InvalidOperation);
+    rig.st->report_slewing.store(false);
+    {
+        // The slewing read now sees the keypad slew end and drops the estimate; the rate write fails, so no new one.
+        SendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && c[0] == 'P'; });
+        fault.arm();
+        require_alpaca_error([&] { driver.pulse_guide(0, 100); }, alpacacore::AlpacaError::DriverException);
+    }
+    CHECK(driver.get_declination() == mount_dec);
+    rig.clock.advance(2100ms);  // the first pulse and its completion delay are over; its override still runs
+    REQUIRE(rig.clock.wait_for_woken_settled(5s));
+    REQUIRE_FALSE(driver.get_is_pulse_guiding());
+
+    refuse_slot_threads(driver);
+    require_alpaca_error([&] { driver.slew_to_coordinates_async(5.5, 20.0); },
+                         alpacacore::AlpacaError::DriverException);
+    CHECK(driver.get_declination() == mount_dec);
 }
