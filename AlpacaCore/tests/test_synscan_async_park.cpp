@@ -571,6 +571,34 @@ TEST_CASE("SynScan SetPark - parked hour angle follows sidereal-time shifts", "[
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan SetPark - Park follows the injected sidereal wall clock", "[synscan][telescope][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
+        std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    // The wall time moves between SetPark and Park: six sidereal hours is 21541 s of wall time.
+    auto wall_seconds = std::make_shared<std::atomic<long long>>(1800000000);
+    alpacacore::vendor::synscan::set_sidereal_wall_clock_for_testing(*driver, [wall_seconds] {
+        return std::chrono::system_clock::time_point{std::chrono::seconds(wall_seconds->load())};
+    });
+
+    driver->set_park();  // mechanical position is RA=0, Dec=0 at longitude 0
+    wall_seconds->fetch_add(21541);
+    driver->park();
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+
+    const auto gotos = st->goto_snapshot();
+    REQUIRE(gotos.size() == 1);
+    INFO("Park GOTO six sidereal hours after SetPark: " << gotos.front());
+    CHECK(std::abs(goto_ra_hours(gotos.front()) - 6.0) < 0.01);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan SetPark - Alt-Az mount retains azimuth and altitude", "[synscan][telescope][park]") {
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);

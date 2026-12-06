@@ -793,6 +793,30 @@ TEST_CASE("SynScan host clock - a client UTCDate write after the host clock chan
     CHECK(rig.driver->get_utc_date() == client + std::chrono::seconds(1));
 }
 
+TEST_CASE("SynScan host clock - a re-sync waiting for motion writes nothing once the link is lost",
+          "[synscan][clock]") {
+    TrustGuard trust(true);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    rig.driver->move_axis(0, 0.5);
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::BecameTrusted, milliseconds(0)});
+    const auto body = log.wait_for_motion_waiter(kBound);
+    REQUIRE(body.has_value());
+    REQUIRE(rig.clock.wait_for_waiter_thread(*body, kBound));
+    rig.driver->move_axis(0, 0.0);  // the motion ends, so only the lost link can stop the write
+    const int writes = rig.handset.count('H');
+
+    REQUIRE(rig.server.drop_connections());
+    sc::poll_status_now_for_testing(*rig.driver);  // the read meets the closed socket
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.clock.advance(std::chrono::seconds(1));
+    CHECK(rig.done.wait(1, kBound) == std::optional<bool>(false));
+    CHECK(log.count(alpacacore::logging::LogLevel::Warn, "re-sync") == 0);  // no read or write was tried
+    CHECK(rig.handset.count('H') == writes);
+}
+
 TEST_CASE("SynScan host clock - a disconnect ends a re-sync waiting for motion without a write", "[synscan][clock]") {
     TrustGuard trust(true);
     LogCapture log;

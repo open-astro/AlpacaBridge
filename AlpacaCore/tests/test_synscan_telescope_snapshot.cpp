@@ -472,6 +472,7 @@ TEST_CASE("SynScan snapshot - past the staleness bound DeviceState is empty with
     rig.clock().advance(alpacacore::util::kLinkStalenessBound + seconds(1));
     rig.poll_now();
     CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(sc::SynScanProtocolWrapper::instance().is_connected());  // the loss from silence releases the port
     CHECK(driver->get_device_state().empty());
     CHECK_FALSE(has_entry(*driver, "TimeStamp"));
     try {
