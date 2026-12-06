@@ -1,5 +1,61 @@
 [
   {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 209,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(factory));",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_factories makes the iOptron devices available only when built\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 214,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(iguider));",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron registers iGuider and rejects an invalid capture path\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 223,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(ifr));",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron iFR exposes both device halves and validates their configuration\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 229,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({{\"ioptron\", DeviceType::Telescope}, io::ioptron_mount_usb_tokens(), {}});",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_factories makes the iOptron devices available only when built\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 230,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({{\"ioptron\", DeviceType::Focuser}, io::ieaf_usb_tokens(), {}});",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_factories makes the iOptron devices available only when built\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 231,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({{\"ioptron\", DeviceType::FilterWheel}, io::iefw_usb_tokens(), {}});",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_factories makes the iOptron devices available only when built\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 232,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({{\"ifr\", DeviceType::Focuser}, io::ifr_usb_tokens(), {}});",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron iFR exposes both device halves and validates their configuration\"."
+  },
+  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
     "at": 41,
     "mutator": "cxx_init_const",
@@ -253,5 +309,61 @@
     ],
     "classification": "misreport",
     "reason": "Removing the errno throw fails the ARM64 dequeue case expecting the QBUF failure when a dequeued frame cannot be returned."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 57,
+    "mutator": "cxx_remove_void_call",
+    "line": "result.warnings.push_back(\"saved config has connectionType \\\"\" + type +",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay omitting this warning fails the catalog case that checks both diagnostics for an unsupported saved connection type."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 61,
+    "mutator": "cxx_remove_void_call",
+    "line": "result.config.set(kIoptronConnectionType.key, type);",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay omitting the normalized connection type fails the catalog assertion that an unsupported saved value becomes serial."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 104,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 110,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Telescope, \"iOptron Mount\", kIoptronBuildOption, ioptron_telescope_fields(),",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 115,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::FilterWheel, \"iOptron iEFW Filter Wheel\", kIoptronBuildOption,",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 117,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Camera, \"iOptron iCAM Camera\", kIoptronCameraBuildOption, ioptron_camera_fields());",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 145,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(ifr));",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron iFR exposes both device halves and validates their configuration\"."
   }
 ]
