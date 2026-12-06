@@ -131,8 +131,8 @@ TEST_CASE("QHY Camera Driver - Defaults", "[qhy][camera][unit]") {
     REQUIRE(driver->get_device_type() == alpacacore::DeviceType::Camera);
     REQUIRE(driver->get_device_number() == 0);
     REQUIRE(driver->get_connected() == false);
-    // Name is "QHY Camera" when no camera is plugged in, or the SDK name when detected
-    CHECK(driver->get_name().find("QHY") != std::string::npos);
+    // Construction does not query the SDK, so the model is still unknown.
+    CHECK(driver->get_name() == "QHY Camera");
 }
 
 TEST_CASE("QHY Camera Driver - Device metadata", "[qhy][camera][unit]") {
@@ -221,10 +221,16 @@ TEST_CASE("QHY Camera Driver - State Machine Contracts", "[qhy][camera][unit]") 
 TEST_CASE("QHY Camera Driver - Connects over the SDK seam", "[qhy][camera][unit]") {
     auto fake = make_fake();
     LockedQHYSDK sdk(fake);
-    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    int polling_starts = 0;
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, [&](QHYWorker worker) {
+        if (worker == QHYWorker::Telemetry || worker == QHYWorker::TempControl) {
+            ++polling_starts;
+        }
+    });
 
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    CHECK(polling_starts == 0);  // this fake camera has no cooler
 
     // The connect sequence the wrapper documents: open, init, then chip info
     // and the readout-mode enumeration.
@@ -234,6 +240,10 @@ TEST_CASE("QHY Camera Driver - Connects over the SDK seam", "[qhy][camera][unit]
     CHECK(fake.call_count("get_num_readout_modes") == 1);
     CHECK(driver->get_camera_x_size() == 64);
     CHECK(driver->get_camera_y_size() == 48);
+    CHECK(driver->get_name() == "QHY FakeQHY600");
+    CHECK(driver->get_sensor_name() == "FakeQHY600");
+    CHECK(driver->get_num_x() == 64);
+    CHECK(driver->get_num_y() == 48);
     CHECK(driver->get_readout_modes().size() == 2);
 
     driver->set_connected(false);
@@ -241,6 +251,70 @@ TEST_CASE("QHY Camera Driver - Connects over the SDK seam", "[qhy][camera][unit]
     CHECK(fake.physical_closes == 1);
     CHECK(fake.ref_count("fake-qhy-0") == 0);
     CHECK(fake.underflow_closes == 0);
+}
+
+// Falsified by: replacing the connection state passed to either pending-disconnect gate with a constant.
+TEST_CASE("QHY Camera Driver - a Disconnect takes precedence over a held Connect", "[qhy][camera][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+
+    SECTION("synchronous Disconnect closes an already open camera before Connect resumes") {
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        driver->connect();
+        REQUIRE(held.wait_entered());
+        driver->set_connected(false);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(fake.physical_closes == 1);
+
+        held.release();
+        REQUIRE(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+        CHECK_FALSE(driver->get_connected());
+        CHECK(fake.physical_opens == 1);
+    }
+
+    SECTION("queued Disconnect keeps a previously disconnected camera from opening") {
+        driver->connect();
+        REQUIRE(held.wait_entered());
+        driver->disconnect();
+
+        held.release();
+        REQUIRE(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+        CHECK_FALSE(driver->get_connected());
+        CHECK(fake.physical_opens == 0);
+    }
+
+    SECTION("redundant Connect leaves a queued Disconnect for the task tail") {
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        driver->connect();
+        REQUIRE(held.wait_entered());
+        driver->disconnect();
+
+        held.release();
+        REQUIRE(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+        CHECK_FALSE(driver->get_connected());
+        CHECK(fake.physical_closes == 1);
+    }
+}
+
+// Falsified by: initializing the fallback bit depth to nine instead of eight.
+TEST_CASE("QHY Camera Driver - a camera without 16-bit control reports 8-bit MaxADU", "[qhy][camera][unit]") {
+    auto fake = make_fake();
+    fake.controls_available.erase(alpacacore::vendor::qhy::control::BITS16);
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_max_adu() == 255);
+    driver->set_connected(false);
 }
 
 TEST_CASE("QHY Camera Driver - A failed connect rolls back the ref-counted open", "[qhy][camera][unit]") {
@@ -419,6 +493,8 @@ TEST_CASE("QHY Camera Driver - Connecting by index resolves the id and connects"
     REQUIRE(driver->get_connected());
     CHECK(fake.physical_opens == 1);
     CHECK(fake.last_opened_id == "fake-qhy-0");
+    CHECK(driver->get_name() == "QHY FakeQHY600");
+    CHECK(fake.call_count("get_camera_model") == 0);
 
     driver->set_connected(false);
     CHECK(fake.physical_closes == 1);
@@ -2086,6 +2162,31 @@ TEST_CASE("QHY Camera Driver - control caches refresh on reconnect", "[qhy][came
     fake.controls_available.insert(control::BIN4X4);
     driver->set_connected(true);
     CHECK(read_cached_control(*driver, property) != previous);
+}
+
+// Falsified by: retaining the explicitly set gain or offset across disconnect.
+TEST_CASE("QHY Camera Driver - readout changes do not restore gain or offset from a previous connection",
+          "[qhy][camera][unit][control-cache]") {
+    using namespace alpacacore::vendor::qhy;
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->set_gain(30);
+    driver->set_offset(40);
+    driver->set_connected(false);
+
+    fake.params[control::GAIN] = 10;
+    fake.params[control::OFFSET] = 20;
+    driver->set_connected(true);
+    const auto writes_before_mode_change = fake.call_count("set_param");
+    driver->set_readout_mode(1);
+
+    CHECK(driver->get_readout_mode() == 1);
+    CHECK(fake.call_count("set_param") == writes_before_mode_change);
+    CHECK(driver->get_gain() == 10);
+    CHECK(driver->get_offset() == 20);
+    driver->set_connected(false);
 }
 
 TEST_CASE("QHY Camera Driver - disconnect clears state before waiting for configuration I/O",
@@ -4678,6 +4779,10 @@ TEST_CASE("QHY Camera Driver - a camera whose SDK id is empty starts no worker a
     clock.advance(seconds(3));
     CHECK(fake.call_count("control_temp") == 0);
     CHECK(fake.call_count("set_readout_mode") == 0);
+
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("close_camera") == 0);
 }
 
 TEST_CASE("QHY Camera Driver - a close that fails during Disconnect still disconnects", "[qhy][camera][unit]") {

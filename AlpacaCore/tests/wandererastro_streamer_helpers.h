@@ -18,7 +18,9 @@
 #include <sys/ioctl.h>
 
 #include <chrono>
+#include <string>
 #include <thread>
+#include <utility>
 
 #include "fake_serial_streamer.h"
 #include "fake_task_clock.h"
@@ -61,6 +63,18 @@ inline bool wait_for_frames(const FakeSerialStreamer& streamer, long long n,
         if (std::chrono::steady_clock::now() >= deadline) return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    return true;
+}
+
+// Hold older bytes in the slave input queue while changing what the fake will send next.
+inline bool stage_stale_frame(FakeSerialStreamer& streamer, std::string next_frame) {
+    if (!wait_for_frames(streamer, 2)) return false;
+    streamer.set_muted(true);
+    if (!streamer.wait_for_quiet(std::chrono::seconds(5))) return false;
+    int queued = 0;
+    if (ioctl(streamer.keepalive_fd(), FIONREAD, &queued) != 0 || queued <= 0) return false;
+    streamer.set_frame(std::move(next_frame));
+    streamer.set_muted(false);
     return true;
 }
 

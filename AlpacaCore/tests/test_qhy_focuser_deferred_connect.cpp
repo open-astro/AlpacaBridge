@@ -26,6 +26,7 @@
 #include <memory>
 #include <string>
 
+#include "../src/catalog/builtin_descriptors.h"
 #include "catch2_compat.h"
 #include "deferred_connect_cases.h"
 #include "driver_rig.h"
@@ -69,6 +70,28 @@ alpacacore::test::DeferredFactory<Info> make_driver() {
 }
 
 }  // namespace
+
+// Falsified by: qhy_catalog.cpp choosing the explicit port constructor for an empty port.
+TEST_CASE("QHY Q-Focuser catalog - an empty serial port resolves an indexed focuser at connect",
+          "[qhy][focuser][catalog]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    Fake focuser;
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_qhy_schema(catalog);
+    alpacacore::catalog::register_qhy_factory(catalog, tree.roots());
+
+    alpacacore::catalog::DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    auto driver = catalog.create({"qhy", alpacacore::DeviceType::Focuser}, config, 0);
+    REQUIRE(driver);
+    CHECK_FALSE(driver->get_connected());
+    add_qfocuser_port(tree, "ttyACM0", focuser, kGd32ById);
+
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(alpacacore::util::is_serial_port_in_use(focuser.slave_path()));
+    driver->set_connected(false);
+}
 
 TEST_CASE("QHY Q-Focuser auto-detect - a failed scan refuses the connect, not construction", "[qhy][focuser][unit]") {
     alpacacore::test::check_deferred_connect_refused<Info>(make_driver(), "nothing answered the auto-detect probe");
@@ -159,11 +182,14 @@ TEST_CASE("QHY Q-Focuser auto-detect - an index past the focusers found is Inval
     alpacacore::test::FakeUsbSerialTree tree;
     Fake focuser;
     add_qfocuser_port(tree, "ttyACM0", focuser);
-    std::string message;
-    CHECK(alpacacore::test::error_code_of(
-              [&]() { (void)alpacacore::vendor::qhy::resolve_qhy_focuser_by_index(-1, tree.roots()); }, &message) ==
-          alpacacore::AlpacaError::InvalidValue);
-    CHECK(message == "Focuser index -1 out of range (detected 1)");
+    for (const int index : {-1, 1, 2}) {
+        CAPTURE(index);
+        std::string message;
+        CHECK(alpacacore::test::error_code_of(
+                  [&]() { (void)alpacacore::vendor::qhy::resolve_qhy_focuser_by_index(index, tree.roots()); },
+                  &message) == alpacacore::AlpacaError::InvalidValue);
+        CHECK(message == "Focuser index " + std::to_string(index) + " out of range (detected 1)");
+    }
 }
 
 TEST_CASE("QHY Q-Focuser auto-detect - the by-index factory connects the focuser at its index",

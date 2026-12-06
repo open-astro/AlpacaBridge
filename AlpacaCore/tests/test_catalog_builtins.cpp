@@ -49,12 +49,36 @@
 #include "loopback_http_server.h"
 #include "power_port_test_dir.h"
 
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+#include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_box_protocol_wrapper.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_protocol_wrapper.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_protocol_wrapper.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_rotator_protocol_wrapper.h>
+
+#include "fake_serial_streamer.h"
+#include "fake_wandererastro_rotator.h"
+#include "wandererastro_serial_ownership_helpers.h"
+#endif
+
 #ifdef ALPACACORE_ENABLE_IOPTRON
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #include <termios.h>
 
 #include "fake_ioptron_mount.h"
+#endif
+
+#ifdef ALPACACORE_ENABLE_GEMINI
+#include <alpacacore/vendor/gemini/gemini_flatpanel_protocol_wrapper.h>
+#include <alpacacore/vendor/gemini/gemini_pdh_protocol_wrapper.h>
+#include <alpacacore/vendor/gemini/gemini_protocol_wrapper.h>
+
+#include "device_location_test_dir.h"
+#include "fake_gemini_flatpanel_lite.h"
+#include "fake_gemini_focuser.h"
+#include "fake_gemini_pdh.h"
+#include "fake_usb_serial_tree.h"
 #endif
 
 using namespace alpacacore;
@@ -2871,6 +2895,20 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the QHY devices av
 #endif
     }
 #ifdef ALPACACORE_ENABLE_QHY
+    const auto& identities = catalog.usb_serial_identities();
+    const auto focuser_identity =
+        std::find_if(identities.begin(), identities.end(), [](const auto& row) { return row.key == kQhyFocuserKey; });
+    REQUIRE(focuser_identity != identities.end());
+    CHECK_FALSE(focuser_identity->tokens.empty());
+    CHECK(focuser_identity->config.empty());
+
+    const auto wheel_identity =
+        std::find_if(identities.begin(), identities.end(), [](const auto& row) { return row.key == kQhyWheelKey; });
+    REQUIRE(wheel_identity != identities.end());
+    CHECK_FALSE(wheel_identity->tokens.empty());
+    const std::vector<std::pair<std::string, std::string>> cfw3_config{{"wheelType", "cfw3-usb"}};
+    CHECK(wheel_identity->config == cfw3_config);
+
     // Nothing here touches the SDK or a port: the CFW3 and Q-Focuser auto
     // paths resolve at connect (#659), the camera and integrated wheel open at connect.
     DeviceConfig camera;
@@ -2879,6 +2917,12 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the QHY devices av
     REQUIRE(camera_driver != nullptr);
     CHECK(camera_driver->get_device_type() == DeviceType::Camera);
     CHECK(camera_driver->get_device_number() == 3);
+    CHECK(camera_driver->get_unique_id() == "QHY_3");
+
+    DeviceConfig explicit_camera;
+    explicit_camera.set("cameraId", std::string{"QHY-TEST-1"});
+    CHECK(catalog.create(kQhyCameraKey, explicit_camera, 4)->get_unique_id() == "QHY_QHY-TEST-1");
+    CHECK(catalog.create(kQhyWheelKey, camera, 5)->get_unique_id() == "QHY_CFW_5");
 
     DeviceConfig integrated;
     integrated.set("cameraId", std::string{"QHY-TEST-1"});
@@ -2886,6 +2930,7 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the QHY devices av
     auto integrated_driver = catalog.create(kQhyWheelKey, integrated, 4);
     REQUIRE(integrated_driver != nullptr);
     CHECK(integrated_driver->get_device_type() == DeviceType::FilterWheel);
+    CHECK(integrated_driver->get_unique_id() == "QHY_CFW_QHY-TEST-1");
     {
         // The factory's pass-through: filterNames reaches the driver.
         const auto names = dynamic_cast<FilterWheelDriver&>(*integrated_driver).get_names();
@@ -3626,6 +3671,100 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the Gemini devices
 #endif
 }
 
+#ifdef ALPACACORE_ENABLE_GEMINI
+TEST_CASE("Builtin catalog - Gemini publishes the USB scan tokens for each device", "[catalog][gemini][unit]") {
+    namespace gemini = alpacacore::vendor::gemini;
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto& identities = catalog.usb_serial_identities();
+    const auto check_tokens = [&](const DeviceKey& key, const std::vector<std::string>& expected) {
+        CAPTURE(static_cast<int>(key.type));
+        const auto found = std::find_if(identities.begin(), identities.end(),
+                                        [&](const UsbSerialIdentity& row) { return row.key == key; });
+        REQUIRE(found != identities.end());
+        CHECK(found->tokens == expected);
+    };
+    check_tokens(kGeminiFocuserKey, gemini::gemini_focuser_usb_tokens());
+    check_tokens(kGeminiPanelKey, gemini::gemini_flatpanel_usb_tokens());
+    check_tokens(kGeminiSwitchKey, gemini::gemini_pdh_usb_tokens());
+}
+TEST_CASE("Builtin catalog - Gemini focuser connects to the configured serial path or index",
+          "[catalog][gemini][unit]") {
+    namespace gemini = alpacacore::vendor::gemini;
+    const int route = GENERATE(0, 1, 2);
+    CAPTURE(route);
+    alpacacore::test::FakeGeminiFocuser first;
+    alpacacore::test::FakeGeminiFocuser second;
+    alpacacore::test::FakeUsbSerialTree tree;
+    tree.add_by_id_link("usb-1a86_USB_Serial_A-if00-port0", first.slave_path());
+    if (route == 1) tree.add_by_id_link("usb-1a86_USB_Serial_B-if00-port0", second.slave_path());
+    gemini::set_gemini_focuser_scan_hooks_for_testing({tree.roots()});
+    struct ResetScan {
+        ~ResetScan() { gemini::set_gemini_focuser_scan_hooks_for_testing({}); }
+    } reset_scan;
+
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    config.set("focuserIndex", std::int64_t{route == 1 ? 1 : 0});
+    if (route == 2) config.set("portPath", second.slave_path());
+    auto driver = builtin_catalog().create(kGeminiFocuserKey, config, 0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(first.count(":08#") == (route == 0 ? 1 : 0));
+    CHECK(second.count(":08#") == (route == 0 ? 0 : 1));
+    driver->set_connected(false);
+}
+
+TEST_CASE("Builtin catalog - Gemini flat panel scans only when the serial path is empty", "[catalog][gemini][unit]") {
+    namespace gemini = alpacacore::vendor::gemini;
+    const bool explicit_port = GENERATE(false, true);
+    alpacacore::test::TempLocationDir store;
+    alpacacore::test::FakeGeminiFlatPanelLite scanned;
+    alpacacore::test::FakeGeminiFlatPanelLite configured;
+    gemini::GeminiFlatPanelScanHooks hooks;
+    hooks.enumerate = [&] { return std::vector<gemini::GeminiFlatPanelPortInfo>{{scanned.slave_path(), ""}}; };
+    gemini::set_gemini_flatpanel_scan_hooks_for_testing(std::move(hooks));
+    struct ResetScan {
+        ~ResetScan() { gemini::set_gemini_flatpanel_scan_hooks_for_testing({}); }
+    } reset_scan;
+
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    if (explicit_port) config.set("portPath", configured.slave_path());
+    auto driver = builtin_catalog().create(kGeminiPanelKey, config, 0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK((scanned.count(">H#") > 0) == !explicit_port);
+    CHECK((configured.count(">H#") > 0) == explicit_port);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Builtin catalog - Gemini PDH connects to the configured hub index", "[catalog][gemini][unit]") {
+    namespace gemini = alpacacore::vendor::gemini;
+    const int index = GENERATE(0, 1);
+    CAPTURE(index);
+    alpacacore::test::TempLocationDir store;
+    alpacacore::test::FakeGeminiPdh first;
+    alpacacore::test::FakeGeminiPdh second;
+    gemini::GeminiPdhScanHooks hooks;
+    hooks.enumerate = [&] {
+        return std::vector<gemini::GeminiPdhPortInfo>{{first.slave_path(), ""}, {second.slave_path(), ""}};
+    };
+    gemini::set_gemini_pdh_scan_hooks_for_testing(std::move(hooks));
+    struct ResetScan {
+        ~ResetScan() { gemini::set_gemini_pdh_scan_hooks_for_testing({}); }
+    } reset_scan;
+
+    DeviceConfig config;
+    config.set("hubIndex", std::int64_t{index});
+    auto driver = builtin_catalog().create(kGeminiSwitchKey, config, 0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK((first.count(">G#") > 0) == (index == 0));
+    CHECK((second.count(">G#") > 0) == (index == 1));
+    driver->set_connected(false);
+}
+#endif
+
 TEST_CASE("Builtin catalog - Gemini switch normalize refuses a bad switchType, a missing port or a negative hubIndex",
           "[catalog][gemini][unit]") {
     DeviceCatalog catalog;
@@ -3648,6 +3787,9 @@ TEST_CASE("Builtin catalog - Gemini switch normalize refuses a bad switchType, a
     const auto no_port_saved = catalog.normalize(kGeminiSwitchKey, no_port, Source::Persisted);
     CHECK_FALSE(no_port_saved.rejection.has_value());
     REQUIRE(no_port_saved.warnings.size() == 1);
+
+    no_port.set("portPath", std::string{"/dev/ttyUSB-gemini"});
+    CHECK_FALSE(catalog.normalize(kGeminiSwitchKey, no_port, Source::Api).rejection.has_value());
 
     DeviceConfig negative;
     negative.set("hubIndex", std::int64_t{-1});
@@ -3763,12 +3905,18 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the WandererAstro 
 #endif
     }
 #ifdef ALPACACORE_ENABLE_WANDERERASTRO
+    const auto& identities = catalog.usb_serial_identities();
     const std::pair<DeviceKey, DeviceType> keys[] = {{kWandererCoverKey, DeviceType::CoverCalibrator},
                                                      {kWandererRotatorKey, DeviceType::Rotator},
                                                      {kWandererWheelKey, DeviceType::FilterWheel},
                                                      {kWandererBoxKey, DeviceType::Switch}};
     for (const auto& [key, type] : keys) {
         // Nothing here opens a port: the by-index paths resolve at connect (#659).
+        const auto identity = std::find_if(identities.begin(), identities.end(),
+                                           [&](const UsbSerialIdentity& row) { return row.key == key; });
+        REQUIRE(identity != identities.end());
+        CHECK(std::find(identity->tokens.begin(), identity->tokens.end(), "CH340") != identity->tokens.end());
+
         auto auto_mode = catalog.create(key, DeviceConfig{}, 3);
         REQUIRE(auto_mode != nullptr);
         CHECK(auto_mode->get_device_type() == type);
@@ -3791,16 +3939,147 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the WandererAstro 
     }
 
     DeviceConfig names;
-    names.set("filterNames", std::vector<std::string>{"L", "R", "G", "B", "Ha", "OIII", "SII", "Dark"});
+    const std::vector<std::string> filters{"L", "R", "G", "B", "Ha", "OIII", "SII", "Dark"};
+    names.set("filterNames", filters);
     auto wheel = catalog.create(kWandererWheelKey, names, 6);
     REQUIRE(wheel != nullptr);
     CHECK(wheel->get_device_type() == DeviceType::FilterWheel);
+    CHECK(dynamic_cast<FilterWheelDriver&>(*wheel).get_names() == filters);
 
     DeviceConfig bad_type;
     bad_type.set("switchType", std::string{"not-a-backend"});
     require_alpaca_error([&] { (void)catalog.create(kWandererBoxKey, bad_type, 7); }, AlpacaError::InvalidValue);
 #endif
 }
+
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+// Falsified by: wandererastro_catalog.cpp is_serial ignoring an explicitly chosen serial port.
+TEST_CASE("Builtin catalog - WandererAstro serial factories connect on the configured ports",
+          "[catalog][wandererastro][unit][fake]") {
+    using alpacacore::test::FakeSerialStreamer;
+    using alpacacore::test::wanderer::ScopedScanRoots;
+    namespace wanderer = alpacacore::vendor::wandererastro;
+    // If the factory accidentally auto-detects, its scan stays in this empty tree.
+    const alpacacore::test::FakeUsbSerialTree tree;
+    const ScopedScanRoots cover_roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
+    const ScopedScanRoots rotator_roots(wanderer::set_wanderer_rotator_scan_roots_for_testing, tree);
+    const ScopedScanRoots wheel_roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing, tree);
+    const ScopedScanRoots box_roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto check_port = [&](const DeviceKey& key, const std::string& port) {
+        CAPTURE(key.type, port);
+        DeviceConfig serial;
+        serial.set("connectionType", std::string{"serial"});
+        serial.set("portPath", port);
+        auto driver = catalog.create(key, serial, 0);
+        REQUIRE(driver);
+        driver->set_connected(true);
+        CHECK(driver->get_connected());
+        driver->set_connected(false);
+    };
+
+    SECTION("cover") {
+        FakeSerialStreamer cover("WandererCoverV4ProA20240301A10.0A270.0A10.0A12.5A0A0A0\n",
+                                 std::chrono::milliseconds(20));
+        check_port(kWandererCoverKey, cover.slave_path());
+    }
+    SECTION("rotator") {
+        alpacacore::test::FakeWandererRotator rotator;
+        check_port(kWandererRotatorKey, rotator.slave_path());
+    }
+    SECTION("filter wheel") {
+        FakeSerialStreamer wheel("WSFW368A20260124A3ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n", std::chrono::milliseconds(20));
+        check_port(kWandererWheelKey, wheel.slave_path());
+    }
+    SECTION("box") {
+        FakeSerialStreamer box(
+            "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n",
+            std::chrono::milliseconds(20));
+        check_port(kWandererBoxKey, box.slave_path());
+    }
+}
+
+// Falsified by: wandererastro_catalog.cpp cover factory passing index zero instead of configured index.
+TEST_CASE("Builtin catalog - WandererAstro auto factories keep the selected index",
+          "[catalog][wandererastro][unit][fake]") {
+    using alpacacore::test::FakeSerialStreamer;
+    using alpacacore::test::wanderer::ScopedScanRoots;
+    namespace wanderer = alpacacore::vendor::wandererastro;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const ScopedScanRoots cover_roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
+    const ScopedScanRoots rotator_roots(wanderer::set_wanderer_rotator_scan_roots_for_testing, tree);
+    const ScopedScanRoots wheel_roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing, tree);
+    const ScopedScanRoots box_roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto check_index = [&](const DeviceKey& key, std::string_view field, const auto& first, const auto& second) {
+        tree.add_linked_port("ttyUSB0", first.slave_path(), "1a86", "", "USB Serial", "usb-CH340-first");
+        tree.add_linked_port("ttyUSB1", second.slave_path(), "1a86", "", "USB Serial", "usb-CH340-second");
+
+        const auto check_selected = [&](const DeviceConfig& config, const std::string& selected,
+                                        const std::string& unused) {
+            auto driver = catalog.create(key, config, 0);
+            REQUIRE(driver);
+            driver->set_connected(true);
+            CHECK(driver->get_connected());
+            CHECK(alpacacore::util::is_serial_port_in_use(selected));
+            CHECK_FALSE(alpacacore::util::is_serial_port_in_use(unused));
+            driver->set_connected(false);
+        };
+
+        check_selected(DeviceConfig{}, first.slave_path(), second.slave_path());
+
+        DeviceConfig config;
+        config.set(std::string(field), std::int64_t{-1});
+        require_alpaca_error([&] { (void)catalog.create(key, config, 0); }, AlpacaError::InvalidValue);
+        config.set(std::string(field), std::int64_t{1});
+        check_selected(config, second.slave_path(), first.slave_path());
+    };
+
+    SECTION("cover") {
+        const std::string frame = "WandererCoverV4ProA20240301A10.0A270.0A10.0A12.5A0A0A0\n";
+        FakeSerialStreamer first(frame, std::chrono::milliseconds(20));
+        FakeSerialStreamer second(frame, std::chrono::milliseconds(20));
+        check_index(kWandererCoverKey, "coverIndex", first, second);
+    }
+    SECTION("rotator") {
+        alpacacore::test::FakeWandererRotator first;
+        alpacacore::test::FakeWandererRotator second;
+        check_index(kWandererRotatorKey, "rotatorIndex", first, second);
+    }
+    SECTION("filter wheel") {
+        const std::string frame = "WSFW368A20260124A3ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n";
+        FakeSerialStreamer first(frame, std::chrono::milliseconds(20));
+        FakeSerialStreamer second(frame, std::chrono::milliseconds(20));
+        check_index(kWandererWheelKey, "wandererFilterwheelIndex", first, second);
+    }
+    SECTION("box") {
+        const std::string frame =
+            "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n";
+        FakeSerialStreamer first(frame, std::chrono::milliseconds(20));
+        FakeSerialStreamer second(frame, std::chrono::milliseconds(20));
+        check_index(kWandererBoxKey, "boxIndex", first, second);
+    }
+}
+#endif
+
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+TEST_CASE("Builtin catalog - WandererAstro publishes each device USB scan identity", "[catalog][wandererastro][unit]") {
+    namespace wanderer = alpacacore::vendor::wandererastro;
+    const auto catalog = builtin_catalog();
+    const auto& identities = catalog.usb_serial_identities();
+    const auto check_tokens = [&](const DeviceKey& key, const std::vector<std::string>& expected) {
+        CAPTURE(static_cast<int>(key.type));
+        const auto entry = std::find_if(identities.begin(), identities.end(),
+                                        [&](const UsbSerialIdentity& row) { return row.key == key; });
+        REQUIRE(entry != identities.end());
+        CHECK(entry->tokens == expected);
+    };
+    check_tokens(kWandererCoverKey, wanderer::wanderer_cover_usb_tokens());
+    check_tokens(kWandererWheelKey, wanderer::wanderer_filterwheel_usb_tokens());
+    check_tokens(kWandererRotatorKey, wanderer::wanderer_rotator_usb_tokens());
+    check_tokens(kWandererBoxKey, wanderer::wandererbox_usb_tokens());
+}
+#endif
 
 TEST_CASE("Builtin catalog - WandererAstro normalize refuses a missing port, a negative index or a bad switchType",
           "[catalog][wandererastro][unit]") {
@@ -3824,6 +4103,9 @@ TEST_CASE("Builtin catalog - WandererAstro normalize refuses a missing port, a n
         const auto no_port_saved = catalog.normalize(key, no_port, Source::Persisted);
         CHECK_FALSE(no_port_saved.rejection.has_value());
         REQUIRE(no_port_saved.warnings.size() == 1);
+
+        no_port.set("portPath", std::string{"/dev/ttyUSB-wanderer"});
+        CHECK_FALSE(catalog.normalize(key, no_port, Source::Api).rejection.has_value());
 
         DeviceConfig negative;
         negative.set(index_key, std::int64_t{-1});

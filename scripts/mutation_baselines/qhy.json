@@ -1,0 +1,392 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 180,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (it == handles.end() || !it->second.handle) {",
+    "classification": "equivalent",
+    "reason": "A stored handle is created only from a non-null SDK open result. The map is locked during lookup and removes entries at last close; forcing its handle-present test true after a successful lookup changes no result."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 203,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t year = 0, month = 0, day = 0, subday = 0;",
+    "classification": "equivalent",
+    "reason": "The four version fields are read only on SDK success, which writes all four outputs before the version string is built."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 203,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t year = 0, month = 0, day = 0, subday = 0;",
+    "classification": "equivalent",
+    "reason": "The four version fields are read only on SDK success, which writes all four outputs before the version string is built."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 203,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t year = 0, month = 0, day = 0, subday = 0;",
+    "classification": "equivalent",
+    "reason": "The four version fields are read only on SDK success, which writes all four outputs before the version string is built."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 203,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t year = 0, month = 0, day = 0, subday = 0;",
+    "classification": "equivalent",
+    "reason": "The four version fields are read only on SDK success, which writes all four outputs before the version string is built."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 290,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (it != pimpl_->handles.end() && it->second.open_count > 0) {",
+    "classification": "equivalent",
+    "reason": "The count starts at one, and close decrements only values above one. The last owner erases the entry under the same lock, so an entry with count zero cannot reach the comparison."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 393,
+    "mutator": "cxx_init_const",
+    "line": "double chipw = 0.0, chiph = 0.0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 393,
+    "mutator": "cxx_init_const",
+    "line": "double chipw = 0.0, chiph = 0.0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 394,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t imagew = 0, imageh = 0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 394,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t imagew = 0, imageh = 0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 395,
+    "mutator": "cxx_init_const",
+    "line": "double pixelw = 0.0, pixelh = 0.0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 395,
+    "mutator": "cxx_init_const",
+    "line": "double pixelw = 0.0, pixelh = 0.0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 396,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t bpp = 0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the wrapper returns immediately. On success GetQHYCCDChipInfo supplies the outputs before any of these locals are read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 582,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (it == pimpl_->handles.end() || !it->second.handle) {",
+    "classification": "equivalent",
+    "reason": "After a successful lookup under the map lock the stored SDK handle is always non-null. The missing-entry branch still returns before touching the handle."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_sdk_wrapper.cpp",
+    "at": 690,
+    "mutator": "cxx_init_const",
+    "line": "uint32_t num = 0;",
+    "classification": "equivalent",
+    "reason": "On SDK error the function returns the constant 1. On success the SDK writes num before the fallback expression reads it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 45,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_if_refused(qhy_camera_refusal(config));",
+    "identity": [
+      1,
+      9,
+      0,
+      53,
+      "(void)(qhy_camera_refusal(config))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay evaluated qhy_camera_refusal but omitted throw_if_refused. The existing builtin catalog test failed because creating a camera without an ID or index returned instead of throwing InvalidValue."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 50,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(camera));",
+    "identity": [
+      1,
+      5,
+      0,
+      35,
+      "((void)(catalog), (void)(std::move(camera)))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay omitted registration of the camera factory. The existing builtin catalog test failed because the QHY camera factory was unavailable."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 81,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(wheel));",
+    "identity": [
+      1,
+      5,
+      0,
+      34,
+      "((void)(catalog), (void)(std::move(wheel)))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay omitted registration of the filter wheel factory. The existing builtin catalog test failed when checking the integrated wheel registration."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 101,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(focuser));",
+    "identity": [
+      1,
+      5,
+      0,
+      36,
+      "((void)(catalog), (void)(std::move(focuser)))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay omitted registration of the focuser factory. The existing builtin catalog test failed because the QHY focuser factory was unavailable."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 105,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({DeviceKey{\"qhy\", DeviceType::Focuser}, vendor::qhy::qfocuser_usb_tokens(), {}});",
+    "identity": [
+      1,
+      5,
+      0,
+      117,
+      "((void)(catalog), (void)(DeviceKey{\"qhy\", DeviceType::Focuser}), (void)(vendor::qhy::qfocuser_usb_tokens()))"
+    ],
+    "classification": "misreport",
+    "reason": "The ARM64 replay omitted USB identity registration. The builtin catalog test failed because the Q-Focuser serial identity was missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_schema.cpp",
+    "at": 55,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "identity": [
+      1,
+      5,
+      0,
+      35,
+      "((void)(catalog), (void)(std::move(schema)))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 source replay omitted the schema registration call. The builtin catalog QHY schema test failed because the expected schema was missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_schema.cpp",
+    "at": 61,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Camera, \"QHY Camera\", qhy_camera_fields(), refuse_with(qhy_camera_refusal));",
+    "identity": [
+      1,
+      5,
+      0,
+      112,
+      "((void)(catalog), (void)(DeviceType::Camera), (void)(\"QHY Camera\"), (void)(qhy_camera_fields()), (void)(refuse_with(qhy_camera_refusal)))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 source replay omitted the schema registration call. The builtin catalog QHY schema test failed because the expected schema was missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_schema.cpp",
+    "at": 62,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::FilterWheel, \"QHY Filter Wheel\", qhy_filterwheel_fields(),",
+    "identity": [
+      1,
+      5,
+      1,
+      53,
+      "((void)(catalog), (void)(DeviceType::FilterWheel), (void)(\"QHY Filter Wheel\"), (void)(qhy_filterwheel_fields()), (void)(refuse_with(qhy_filterwheel_refusal)))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 source replay omitted the schema registration call. The builtin catalog QHY schema test failed because the expected schema was missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_schema.cpp",
+    "at": 64,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Focuser, \"QHY Q-Focuser\", qhy_focuser_fields());",
+    "identity": [
+      1,
+      5,
+      0,
+      84,
+      "((void)(catalog), (void)(DeviceType::Focuser), (void)(\"QHY Q-Focuser\"), (void)(qhy_focuser_fields()))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 source replay omitted the schema registration call. The builtin catalog QHY schema test failed because the expected schema was missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 57,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (const auto refusal = qhy_filterwheel_refusal(config); refusal && *refusal != kQhyCfw3SerialPortRequired) {",
+    "identity": [
+      1,
+      67,
+      0,
+      74,
+      "((void)(refusal), true)"
+    ],
+    "classification": "misreport",
+    "reason": "The existing builtin catalog test creates a valid wheel with no refusal. With the same checked libstdc++ flags, the original passes and the exact ARM64 mutant aborts when it dereferences the empty optional. The unchecked Mull build does not diagnose that invalid access."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 198,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (pending_target_.has_value()) return -1;",
+    "identity": [
+      1,
+      13,
+      0,
+      40,
+      "((void)(pending_target_), false)"
+    ],
+    "classification": "equivalent",
+    "reason": "While pending_target_ is set, set_position has cleared both position_cache_ and move_failure_ under the same mutex. Publication or rollback clears pending_target_ in that same locked step. Position therefore still returns -1 through value_or; the direct ARM64 in-transit replay passed."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 289,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.set_names(names);",
+    "identity": [
+      1,
+      9,
+      0,
+      32,
+      "((void)(slots_), (void)(names))"
+    ],
+    "classification": "misreport",
+    "reason": "The direct removal fails the existing Names and focus offsets configurable while disconnected case on ARM64 when the name readback stays empty."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 279,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.set_offsets(offsets);",
+    "identity": [
+      1,
+      9,
+      0,
+      36,
+      "((void)(slots_), (void)(offsets))"
+    ],
+    "classification": "misreport",
+    "reason": "The direct removal fails the existing Names and focus offsets configurable while disconnected case on ARM64 when the offset readback stays empty."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 302,
+    "mutator": "cxx_remove_void_call",
+    "line": "move_op_.set_spawn_for_testing(std::move(spawn));",
+    "identity": [
+      1,
+      9,
+      0,
+      57,
+      "((void)(move_op_), (void)(std::move(spawn)))"
+    ],
+    "classification": "misreport",
+    "reason": "The direct removal fails the existing a refused move thread keeps Position at the slot it was case on ARM64 because the test spawn refusal is not installed."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 79,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      1,
+      13,
+      0,
+      30,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "The destructor joins the connection task before the guard. If the raw flag is false, SetConnected(false) sees an idle task and an already disconnected device and returns without touching the protocol."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 372,
+    "mutator": "cxx_remove_void_call",
+    "line": "pending_target_.reset();",
+    "identity": [
+      5,
+      9,
+      0,
+      32,
+      "(void)(pending_target_)"
+    ],
+    "classification": "equivalent",
+    "reason": "The initiator lock excludes new moves while teardown cancels and joins. Each started body clears the pending target on arrival or failure, and a failed start clears it in the caller. Connected is already false by the time teardown handles the slot."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 171,
+    "mutator": "cxx_remove_void_call",
+    "line": "pending_target_.reset();",
+    "identity": [
+      1,
+      17,
+      0,
+      40,
+      "(void)(pending_target_)"
+    ],
+    "classification": "equivalent",
+    "reason": "The transition lock serializes Connect and teardown. A fresh driver has no pending target, and a reconnect runs after teardown has joined the old move and cleared its target. Position becomes readable only after the new connection is published."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 370,
+    "mutator": "cxx_remove_void_call",
+    "line": "position_cache_.reset();",
+    "identity": [
+      2,
+      9,
+      0,
+      32,
+      "(void)(position_cache_)"
+    ],
+    "classification": "equivalent",
+    "reason": "Teardown clears Connected before cancelling the move. Readers and move initiators recheck Connected under the state lock. The next successful Connect publishes its own position before permitting either path to see the cache."
+  }
+]

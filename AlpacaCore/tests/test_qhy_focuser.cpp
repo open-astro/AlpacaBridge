@@ -304,6 +304,38 @@ TEST_CASE("QHY Q-Focuser Driver - Hold settings skipped on USB power", "[qhy][fo
     driver->set_connected(false);
 }
 
+TEST_CASE("QHY Q-Focuser Driver - Hold settings require voltage above 11.5 V", "[qhy][focuser][unit]") {
+    const int voltage_tenths = GENERATE(115, 116);
+    CAPTURE(voltage_tenths);
+    alpacacore::test::FakeQhyQFocuser fake;
+    fake.set_voltage_tenths(voltage_tenths);
+    alpacacore::vendor::qhy::QFocuserSettings settings;
+    settings.hold_force = true;
+    auto driver = alpacacore::vendor::qhy::create_qhy_focuser(0, fake.slave_path(), settings);
+    driver->set_connected(true);
+
+    const int expected_writes = voltage_tenths == 115 ? 0 : 1;
+    CHECK(fake.count("\"cmd_id\":16") == expected_writes);
+    CHECK(fake.count("\"cmd_id\":12") == expected_writes);
+}
+
+TEST_CASE("QHY Q-Focuser Driver - A repeated Connect keeps the firmware from a healthy session",
+          "[qhy][focuser][unit]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    fake.set_reply(1, R"({"idx":1,"id":"test-focuser","version":20231207})");
+    auto driver = alpacacore::vendor::qhy::create_qhy_focuser(0, fake.slave_path());
+    driver->set_connected(true);
+
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_device_firmware() == "20231207");
+    REQUIRE(fake.connects() == 1);
+
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_device_firmware() == "20231207");
+    CHECK(fake.connects() == 1);
+}
+
 // #2032: with nothing in the probe socket the firmware reports about -111 C, which is a sentinel, not a reading.
 TEST_CASE(
     "QHY Q-Focuser Driver - No external probe: Temperature is PropertyNotImplemented and the board sensor still "
@@ -777,6 +809,20 @@ TEST_CASE("QHY Q-Focuser Driver - a setting the unit leaves unanswered refuses t
     CHECK(message.find("timed out waiting for reply to {\"cmd_id\":7") != std::string::npos);
     CHECK_FALSE(driver->get_connected());
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("QHY Q-Focuser Driver - destruction joins a completed Connect and releases the serial port",
+          "[qhy][focuser][unit]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    const auto port = fake.slave_path();
+    {
+        auto driver = alpacacore::vendor::qhy::create_qhy_focuser(0, port);
+        driver->connect();
+        REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+        REQUIRE(driver->get_connected());
+        REQUIRE(alpacacore::util::is_serial_port_in_use(port));
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
 }
 
 TEST_CASE("QHY Q-Focuser Driver - destroying a connected driver whose disconnect throws does not throw",

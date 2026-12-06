@@ -318,7 +318,11 @@ TEST_CASE("QHY Filter Wheel Driver - A move reports -1 in transit then settles",
     fake.cfw_position_script = {1, 2, 3};
     CHECK(driver->get_position() == -1);
     CHECK(driver->get_position() == -1);
+    REQUIRE(driver->get_position() == 3);
+    const int reads_at_target = fake.call_count("get_cfw_position");
+    fake.cfw_position_script = {4};
     CHECK(driver->get_position() == 3);
+    CHECK(fake.call_count("get_cfw_position") == reads_at_target);
 
     driver->set_connected(false);
     CHECK(fake.underflow_closes == 0);
@@ -336,6 +340,10 @@ TEST_CASE("QHY Filter Wheel Driver - A slot above the protocol ceiling issues no
     // are not degraded to live reads for a move that never happened.
     require_alpaca_error([&]() { driver->set_position(10); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(fake.call_count("move_cfw") == 0);
+
+    REQUIRE_NOTHROW(driver->set_position(9));
+    CHECK(fake.last_cfw_target == 9);
+    CHECK(driver->get_position() == 9);
 }
 
 TEST_CASE("QHY Filter Wheel Driver - Shares one physical handle with the paired camera", "[qhy][filterwheel][unit]") {
@@ -380,12 +388,15 @@ TEST_CASE("QHY Filter Wheel Driver - Connecting by an out-of-range index fails a
           "[qhy][filterwheel][unit]") {
     auto fake = make_fake();  // exactly one camera, index 0
     LockedQHYSDK sdk(fake);
-    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel_by_index(0, 3, sdk);
+    for (const int index : {-1, 1, 3}) {
+        CAPTURE(index);
+        auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel_by_index(0, index, sdk);
 
-    require_alpaca_error([&]() { driver->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
-    CHECK_FALSE(driver->get_connected());
-    CHECK(fake.physical_opens == 0);
-    CHECK(fake.underflow_closes == 0);
+        require_alpaca_error([&]() { driver->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(fake.physical_opens == 0);
+        CHECK(fake.underflow_closes == 0);
+    }
 }
 
 TEST_CASE("QHY Filter Wheel Driver - Connecting by index resolves the id and connects", "[qhy][filterwheel][unit]") {
@@ -406,18 +417,22 @@ TEST_CASE("QHY Filter Wheel Driver - Connecting by index resolves the id and con
 // pending_target_ when move_cfw throws.
 TEST_CASE("QHY Filter Wheel Driver - A failed move leaves Position on live reads", "[qhy][filterwheel][unit]") {
     auto fake = make_fake();
+    fake.cfw_position_script = {2};
     LockedQHYSDK sdk(fake);
     auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
     driver->set_connected(true);
-    const int before = driver->get_position();
+    REQUIRE(driver->get_position() == 2);
 
     fake.throw_from.insert("move_cfw");
     require_alpaca_error([&] { driver->set_position(3); }, alpacacore::AlpacaError::DriverException);
     fake.throw_from.clear();
 
+    fake.cfw_position_script = {1};
+    const int reads = fake.call_count("get_cfw_position");
     for (int i = 0; i < 5; ++i) {
-        CHECK(driver->get_position() == before);
+        CHECK(driver->get_position() == 1);
     }
+    CHECK(fake.call_count("get_cfw_position") == reads + 1);
     driver->set_connected(false);
 }
 
@@ -433,20 +448,43 @@ TEST_CASE("QHY Filter Wheel Driver - A wheel settling on a non-target slot repor
 
     driver->set_position(3);
     // Transit readings change every poll, so they stay -1 however long the move runs.
-    fake.cfw_position_script = {4, 5, 6, 0, 1, 2};
+    fake.cfw_position_script = {4, 5, 6, 1, 2, 0, 0, 0};
     for (int i = 0; i < 6; ++i) {
         clock.advance(std::chrono::seconds(1));
         CHECK(driver->get_position() == -1);
     }
-    // Rest at slot 2: still -1 until the settle time has passed.
+    // The last read is the first sighting of slot 0. The third at two seconds settles it.
+    clock.advance(std::chrono::seconds(1));
+    CHECK(driver->get_position() == -1);
+    clock.advance(std::chrono::seconds(1));
+    REQUIRE(driver->get_position() == 0);
+    const int reads_at_rest = fake.call_count("get_cfw_position");
+    CHECK(driver->get_position() == 0);
+    CHECK(fake.call_count("get_cfw_position") == reads_at_rest);
+    driver->set_connected(false);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - A replacement move starts a new settling window", "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    driver->set_connected(true);
+
+    driver->set_position(3);
+    fake.cfw_position_script = {0, 0};
     CHECK(driver->get_position() == -1);
     clock.advance(std::chrono::seconds(1));
     CHECK(driver->get_position() == -1);
-    clock.advance(std::chrono::seconds(2));
-    CHECK(driver->get_position() == 2);
-    // The pending state ended: later reads are served from the settled slot.
-    CHECK(driver->get_position() == 2);
-    driver->set_connected(false);
+
+    driver->set_position(4);
+    fake.cfw_position_script = {0, 0, 0};
+    clock.advance(std::chrono::seconds(1));
+    CHECK(driver->get_position() == -1);
+    clock.advance(std::chrono::seconds(1));
+    CHECK(driver->get_position() == -1);
+    clock.advance(std::chrono::seconds(1));
+    CHECK(driver->get_position() == 0);
 }
 
 // Falsified by: qhy_filterwheel_driver.cpp get_position() dropping the deadline check, so a pulled cable reads -1
@@ -471,6 +509,20 @@ TEST_CASE("QHY Filter Wheel Driver - A move still reading -1 at its deadline fai
     CHECK(fake.call_count("get_cfw_position") == reads);
     CHECK(driver->get_connected());
     driver->set_connected(false);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - slot zero at the move deadline still reports motion", "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    driver->set_connected(true);
+
+    driver->set_position(3);
+    fake.cfw_position_script = {0, 3};
+    clock.advance(std::chrono::seconds(15));
+    CHECK(driver->get_position() == -1);
+    CHECK(driver->get_position() == 3);
 }
 
 // Falsified by: qhy_filterwheel_driver.cpp set_position() not clearing move_failure_, so a good move still raises.
@@ -1028,13 +1080,15 @@ TEST_CASE("QHY Filter Wheel Driver - a slot past the wheel's count is InvalidVal
 
 TEST_CASE("QHY Filter Wheel Driver - a wheel still moving at connect reads Position live", "[qhy][filterwheel][unit]") {
     auto fake = make_fake();
-    fake.cfw_position_script = {-1, 3};  // the warm-up read finds it between slots
+    fake.cfw_position_script = {-1, 0, 4};  // the warm-up read finds it between slots
     LockedQHYSDK sdk(fake);
     auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
     driver->set_connected(true);
     REQUIRE(fake.call_count("get_cfw_position") == 1);
 
-    CHECK(driver->get_position() == 3);  // no cache to serve: a live read
+    REQUIRE(driver->get_position() == 0);  // no cache to serve: a live read
+    CHECK(fake.call_count("get_cfw_position") == 2);
+    CHECK(driver->get_position() == 0);  // the live read of slot 0 now serves from cache
     CHECK(fake.call_count("get_cfw_position") == 2);
     driver->set_connected(false);
 }
@@ -1054,6 +1108,21 @@ TEST_CASE("QHY Filter Wheel Driver - a close that fails after a loss still drops
     CHECK(driver->get_link_fault().find("0xfffffffd") != std::string::npos);
     fake.throw_from.clear();
     driver->set_connected(false);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - destruction joins a completed Connect and releases the camera reference",
+          "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    {
+        auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+        driver->connect();
+        REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+        REQUIRE(driver->get_connected());
+        REQUIRE(fake.ref_count("fake-qhy-0") == 1);
+    }
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+    CHECK(fake.physical_closes == 1);
 }
 
 TEST_CASE("QHY Filter Wheel Driver - destroying a connected wheel whose close throws does not throw",

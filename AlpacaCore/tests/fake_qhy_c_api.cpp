@@ -125,6 +125,9 @@ uint32_t InitQHYCCDResource(void) {
 
 uint32_t ReleaseQHYCCDResource(void) {
     resource().calls.emplace_back("ReleaseQHYCCDResource");
+    for (const auto& camera : qhy().cameras) {
+        if (camera.open) resource().released_with_open_camera = true;
+    }
     resource().up = false;
     return kOk;
 }

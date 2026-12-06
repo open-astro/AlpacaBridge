@@ -213,6 +213,24 @@ TEST_CASE("QHY C API wrapper - a failed InitQHYCCDResource refuses every camera 
     fq::reset();
 }
 
+TEST_CASE("QHY C API wrapper - process exit closes cameras before releasing the SDK", "[qhy][qhy-c-api]") {
+    if (!in_fresh_process()) {
+        REQUIRE(run_alone(Catch::getResultCapture().getCurrentTestName()) == 0);
+        return;
+    }
+    fq::reset();
+    auto& camera = add_camera("QHY600M-exit", "QHY600M");
+    // Register before first use of the singleton so the check runs after its destructor.
+    REQUIRE(std::atexit([] {
+                if (fq::resource().up || fq::resource().released_with_open_camera ||
+                    fq::qhy().count("CloseQHYCCD") != 1) {
+                    std::_Exit(EXIT_FAILURE);
+                }
+            }) == 0);
+    sdk().open_camera(camera.id);
+    CHECK(camera.open);
+}
+
 // ---- Enumeration and lifecycle ---------------------------------------------------------------------------------
 
 TEST_CASE("QHY C API wrapper - enumeration lists each scanned camera with its model, and a model lookup by id",
@@ -222,7 +240,16 @@ TEST_CASE("QHY C API wrapper - enumeration lists each scanned camera with its mo
     auto& no_model = add_camera("QHY183C-b2", "");
     no_model.has_model = false;
     add_camera("QHY600M-c3", "QHY600M").listed = false;  // pulled: the scan no longer sees it
+    const Open open("QHY268M-a1");
+    bool reports_one_handle = false;
+    CaseLogSink sink(
+        alpacacore::logging::LogLevel::Debug, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Debug && message.ends_with(" ms; logical handle entries=1")) {
+                reports_one_handle = true;
+            }
+        });
     const auto cameras = sdk().enumerate_cameras();
+    CHECK(reports_one_handle);
     REQUIRE(cameras.size() == 2);
     CHECK(cameras[0].camera_id == "QHY268M-a1");
     CHECK(cameras[0].model == "QHY268M");
@@ -235,7 +262,6 @@ TEST_CASE("QHY C API wrapper - enumeration lists each scanned camera with its mo
     CHECK_FALSE(sdk().get_camera_model("QHY183C-b2", model));
     CHECK_FALSE(sdk().get_camera_model("QHY600M-c3", model));
     CHECK(model == "unchanged");
-    fq::reset();
 }
 
 TEST_CASE("QHY C API wrapper - an open is shared by count, and only the last close closes the camera",
@@ -319,6 +345,11 @@ TEST_CASE("QHY C API wrapper - an open waits out a cooler OFF and an exposure do
     }
     CHECK_FALSE(camera.open);
     CHECK(fq::qhy().count("OpenQHYCCD") == 1);
+    sdk().register_exposure_worker("QHY533M-1", nullptr);
+    {
+        Open open("QHY533M-1");
+        CHECK(camera.open);
+    }
     fq::reset();
 }
 
@@ -602,6 +633,8 @@ TEST_CASE("QHY C API wrapper - a wheel order is one ASCII digit and its status r
     CHECK(sdk().get_cfw_position("QHYminiCam8M-1") == 0);
     camera.cfw_status = "N";  // still turning
     CHECK(sdk().get_cfw_position("QHYminiCam8M-1") == -1);
+    camera.cfw_status = "9";
+    CHECK(sdk().get_cfw_position("QHYminiCam8M-1") == 9);
     camera.cfw_status = ":";  // the character after '9'
     CHECK(sdk().get_cfw_position("QHYminiCam8M-1") == -1);
     camera.cfw_status = "5";
