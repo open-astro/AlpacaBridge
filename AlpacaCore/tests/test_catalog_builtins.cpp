@@ -5145,7 +5145,7 @@ TEST_CASE("Builtin catalog - iOptron telescope connects through its configured s
         config.set("portPath", mount.slave_path());
         config.set("baudRate", std::int64_t{38400});
         auto device = connect_and_check();
-        struct termios line{};
+        struct termios line {};
         REQUIRE(::tcgetattr(mount.keepalive_fd(), &line) == 0);
         CHECK(::cfgetispeed(&line) == B38400);
         CHECK(::cfgetospeed(&line) == B38400);
