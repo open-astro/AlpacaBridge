@@ -40,15 +40,17 @@ on:
 
 permissions: {}
 
-# One run per branch: a newer run on the same branch cancels the older one.
+# Main only, one run at a time: a newer run on main cancels the older one. A run on
+# any other ref gets its own group (so it cannot cancel main's run) and every job
+# skips it.
 concurrency:
-  group: mutation-weekly-${{ github.ref }}
+  group: mutation-weekly-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   mull:
     name: Mull on ${{ matrix.vendor }} ${{ matrix.shard }}
-    if: github.repository == 'open-astro/AlpacaBridge'
+    if: github.repository == 'open-astro/AlpacaBridge' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04-arm
     # Estimated at about 40 minutes for WeeWX on the runner's 4 cores (16
     # minutes on 10 x86_64 workers); the bound leaves room for slow runners
@@ -448,7 +450,7 @@ jobs:
     name: Compare the survivors with the baselines
     needs: mull
     # always(): a failed row must still reach the check that reports it.
-    if: ${{ always() && github.repository == 'open-astro/AlpacaBridge' }}
+    if: ${{ always() && github.repository == 'open-astro/AlpacaBridge' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
