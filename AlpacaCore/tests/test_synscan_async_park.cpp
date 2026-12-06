@@ -1279,6 +1279,29 @@ TEST_CASE("SynScan case B - already at park target still parks", "[park][synscan
     driver->set_connected(false);
 }
 
+// The 8 s start hold keeps the Park polling as slewing while a handset that never reports the park GOTO says idle: the
+// Park ends no sooner than the hold, not at the end of its 2 s start grace.
+TEST_CASE("SynScan Park - a handset that never reports the park GOTO keeps the Park going until the 8 s hold ends",
+          "[park][synscan]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const auto wall = std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)};
+    alpacacore::vendor::synscan::set_sidereal_wall_clock_for_testing(*driver, [wall] { return wall; });
+    driver->set_park();
+    st->no_motion.store(true);
+    const auto start = clock.now();
+    driver->park();
+    REQUIRE(advance_until(clock, [&] { return clock.now() - start >= std::chrono::seconds(5); }));
+    CHECK_FALSE(alpacacore::test::park_done(*driver));
+    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
+    CHECK(clock.now() - start >= std::chrono::seconds(8));
+    driver->set_connected(false);
+}
+
 // The mount is held 3 h of RA from where SetPark stored the park position, and the status poll has read it (a stale
 // or unread origin never allows the far-miss repeat, #2763).
 void move_mount_away(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,

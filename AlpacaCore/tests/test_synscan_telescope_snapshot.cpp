@@ -821,6 +821,27 @@ TEST_CASE("SynScan snapshot - an unread site refuses SiteLatitude and SiteLongit
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan snapshot - a poll retry of the site read that fails leaves the site unread",
+          "[synscan][telescope][snapshot]") {
+    TcpRig rig(300, false);
+    const auto& st = rig.fake().st;
+    auto* const driver = &rig.driver();
+    st->w_silent = true;
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    const int w_before = st->w_count.load();
+    rig.clock().advance(seconds(3));  // past the site retry delay
+    for (int tick = 0; tick < 4; ++tick) {
+        rig.poll_now();  // a full sample, which retries the site, comes every fourth tick
+    }
+    CHECK(st->w_count.load() > w_before);
+    require_alpaca_error([&] { (void)driver->get_site_latitude(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver->get_site_longitude(); }, alpacacore::AlpacaError::ValueNotSet);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan snapshot - a connect whose site read failed sends no second w in the same connect",
           "[synscan][telescope][snapshot]") {
     TcpRig rig(300, false);

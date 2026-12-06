@@ -1317,6 +1317,131 @@ TEST_CASE("SynScan idle stops - still sent when the tracking read times out", "[
     }
 }
 
+// The first mode read of a session that fails still leaves the cache the polled mode: the idle stop restores it.
+TEST_CASE("SynScan idle stops - a first tracking read that fails restores the mode the connect poll read",
+          "[synscan][telescope][tracking]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, endpoint(server.port(), 300), alpacacore::vendor::synscan::SynScanVersion::V4);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    st->reject_tracking_read = true;
+    const int writes_before = st->command_count('T');
+
+    REQUIRE_NOTHROW(driver->abort_slew());
+
+    REQUIRE(st->command_count('T') == writes_before + 1);
+    const auto commands = st->command_snapshot();
+    const auto last_t = std::find_if(commands.rbegin(), commands.rend(),
+                                     [](const std::string& c) { return !c.empty() && c[0] == 'T'; });
+    REQUIRE(last_t != commands.rend());
+    CHECK(static_cast<int>(static_cast<unsigned char>((*last_t)[1])) == 1);
+    driver->set_connected(false);
+}
+
+// A polled mode 0 (tracking off) seeds the cache too: the previous session's mode must not be restored over it.
+TEST_CASE("SynScan idle stops - a first tracking read that fails keeps a tracking-off mode the connect poll read",
+          "[synscan][telescope][tracking]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, endpoint(server.port(), 300), alpacacore::vendor::synscan::SynScanVersion::V4);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE_NOTHROW(driver->abort_slew());  // the first session's cache: mode 1, read from the handset
+    driver->set_connected(false);
+    st->tracking_mode = 0;  // the keypad turns tracking off between the sessions
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    st->reject_tracking_read = true;
+    const int writes_before = st->command_count('T');
+
+    REQUIRE_NOTHROW(driver->abort_slew());
+
+    CHECK(st->command_count('T') == writes_before);
+    CHECK(st->tracking_mode.load() == 0);
+    driver->set_connected(false);
+}
+
+// The first refresh of a session reads the handset even while the handset slews (a keypad GOTO): seeding the cache
+// from the polled frame would take the keypad's change of mode away.
+TEST_CASE("SynScan Tracking - the first mode read of a session asks the handset while it slews",
+          "[synscan][telescope][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    st->tracking_mode = 2;      // the keypad changed the mode after the connect poll read 1
+    st->report_slewing = true;  // and started a GOTO
+    const int reads_before = st->command_count('t');
+
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));  // its Tracking check refreshes the mode
+
+    CHECK(st->command_count('t') == reads_before + 1);
+    driver->set_connected(false);
+}
+
+// A slew body that was superseded and has not returned yet is still the slot's body: a refresh answers from the
+// driver and sends no `t` read, which would queue behind the body's own exchange.
+TEST_CASE("SynScan Tracking - a refresh while a superseded slew body has not returned sends no mode read",
+          "[synscan][telescope][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    alpacacore::test::Latch body_held;
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            body_held.block();  // the body has not started: it has sent nothing and is not done
+            body();
+        });
+    });
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));  // reads the mode: the cache is valid
+    REQUIRE(body_held.wait_entered());
+    REQUIRE_NOTHROW(driver->move_axis(1, 1.0));  // takes the mount from the GOTO: its claim ends
+    const int reads_before = st->command_count('t');
+
+    REQUIRE_NOTHROW(driver->move_axis(0, 0.5));  // refreshes the mode before it moves RA
+
+    CHECK(st->command_count('t') == reads_before);
+    body_held.release();
+    REQUIRE_NOTHROW(driver->move_axis(0, 0.0));
+    REQUIRE_NOTHROW(driver->move_axis(1, 0.0));
+    driver->set_connected(false);
+}
+
+// A keypad slew that ends takes the Sync's estimate of the position with it: the next position served is the handset's.
+TEST_CASE("SynScan PulseGuide - a keypad slew that ends drops the position estimate a Sync left",
+          "[synscan][telescope][pulseguiding]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    const double ra = driver->get_right_ascension();
+    const double dec = driver->get_declination();
+    REQUIRE_NOTHROW(driver->sync_to_coordinates(ra + 0.2, dec));  // 3 degrees: inside the Sync bound
+    REQUIRE(driver->get_right_ascension() == Catch::Approx(ra + 0.2));
+
+    st->report_slewing = true;  // a keypad slew: the PulseGuide gate reads it
+    require_alpaca_error([&] { driver->pulse_guide(2, 500); }, alpacacore::AlpacaError::InvalidOperation);
+    st->report_slewing = false;                                         // and its end
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);  // the frame is the handset's position again
+    REQUIRE_NOTHROW(driver->pulse_guide(2, 500));
+
+    CHECK(driver->get_right_ascension() == Catch::Approx(ra).margin(0.05));
+    REQUIRE(advance_until(clock, [&] { return !driver->get_is_pulse_guiding(); }));
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan stops - restore the mode the handset held when the motion started",
           "[synscan][telescope][tracking]") {
     // The keypad moved tracking from 1 to 2 before the motion; the stop restores 2, not the cached 1.
@@ -5135,9 +5260,11 @@ TEST_CASE("SynScan disconnect - stop verification and the Park sample leave the 
 // hook lifts the wrapper interrupt, which would end that read): the next exchange must stay unsent.
 TEST_CASE("SynScan disconnect - a status sample abandoned by a closing Disconnect leaves the next exchange unsent",
           "[synscan][telescope][goto-safety][send-fault]") {
-    // The slewing read is followed by the position read; the altaz read by the pier read.
+    // The slewing read is followed by the position read; the altaz read by the pier read, the pier by the tracking
+    // read.
     const auto [held, next] =
-        GENERATE(std::pair<std::string, std::string>{"L", "e"}, std::pair<std::string, std::string>{"z", "p"});
+        GENERATE(std::pair<std::string, std::string>{"L", "e"}, std::pair<std::string, std::string>{"z", "p"},
+                 std::pair<std::string, std::string>{"p", "t"});
     CAPTURE(held, next);
     alpacacore::test::FakeTaskClock clock;
     auto handset = make_handset(clock);
