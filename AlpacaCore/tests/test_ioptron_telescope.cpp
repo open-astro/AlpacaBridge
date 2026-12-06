@@ -4844,6 +4844,31 @@ TEST_CASE("iOptron mount wrapper only removes acknowledgment bytes before a sign
     protocol.disconnect();
 }
 
+// Falsified by: disconnect leaving the lost-link reason in the protocol wrapper.
+TEST_CASE("iOptron mount wrapper clears its transport fault on explicit disconnect",
+          "[ioptron][telescope][unit][fake][link-loss]") {
+    FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    auto& protocol = io::iOptronProtocolWrapper::instance();
+    const auto endpoint = loopback_endpoint(mount.port());
+    REQUIRE(protocol.connect(endpoint));
+
+    protocol.lose_link("status remained stale");
+    CHECK_FALSE(protocol.is_connected());
+    CHECK_FALSE(protocol.link_alive());
+    CHECK(protocol.link_fault() == "status remained stale");
+    protocol.lose_link("later status check");
+    CHECK(protocol.link_fault() == "status remained stale");
+
+    protocol.disconnect();
+    CHECK(protocol.link_fault().empty());
+    CHECK_FALSE(protocol.link_alive());
+    REQUIRE(protocol.connect(endpoint));
+    CHECK(protocol.link_alive());
+    CHECK(protocol.link_fault().empty());
+    protocol.disconnect();
+}
+
 TEST_CASE("iOptron mount wrapper refuses missing endpoints and preserves the first connected mount",
           "[ioptron][telescope][unit][fake]") {
     auto& protocol = io::iOptronProtocolWrapper::instance();

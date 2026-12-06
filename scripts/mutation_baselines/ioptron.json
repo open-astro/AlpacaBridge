@@ -1372,6 +1372,21 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
+    "at": 843,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_fault(\"\");",
+    "classification": "misreport",
+    "reason": "The explicit disconnect regression fails on ARM64 when this exact call is removed with GCC or Clang 18: the stale link fault remains visible after disconnect and reconnect.",
+    "identity": [
+      1,
+      9,
+      0,
+      22,
+      "(void)(\"\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
     "at": 1674,
     "mutator": "cxx_remove_void_call",
     "line": "send_command_blind(\":MP1#\");",
