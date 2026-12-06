@@ -107,7 +107,7 @@ that the ARCO cannot rotate reliably on USB power.
 
 - Both units sit behind a Silicon Labs CP2102N bridge whose USB descriptor names no PrimaLuceLab product; the
   model comes only from the JSON identity reply. The SESTO SENSO 3 SC identifies as `SESTOSENSO3SC`, firmware
-  1.0.3; the ESATTO 2" as `ESATTO2`, firmware 3.05.28.
+  1.0.3; the SESTO SENSO 3 as `SESTOSENSO3`, firmware 1.0.9; the ESATTO 2" as `ESATTO2`, firmware 3.05.28.
 - Without its 12 V supply the SESTO SENSO 3 SC answers a CAL_MAXPOS get with `"ERROR":"12V_PowerSupply_Error"`.
 - The ESATTO 2" once sent a reply with its first 65 bytes missing, once left a status get unanswered during a
   move, and once stopped answering altogether until its 12 V was power-cycled. A get answered late by any unit
