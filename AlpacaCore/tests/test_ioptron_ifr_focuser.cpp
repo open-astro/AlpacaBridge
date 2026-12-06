@@ -450,20 +450,41 @@ TEST_CASE("iOptron iFR - the focuser and the rotator share one session", "[ioptr
 }
 
 TEST_CASE("iOptron iFR - a pulled cable loses the link for both devices", "[ioptron][ifr][focuser][link-lost]") {
+    const bool rotator_detects_loss = GENERATE(false, true);
+    CAPTURE(rotator_detects_loss);
     FakeIoptronIfr fake;
     FakeTaskClock clock;
     auto focuser = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
     auto rotator = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
+    const int not_connected = static_cast<int>(AlpacaError::NotConnected);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)focuser->get_step_size(); }, &message) == not_connected);
+    CHECK(message == "Focuser not connected");
+    CHECK(alpacacore::test::error_code_of([&] { (void)rotator->get_step_size(); }, &message) == not_connected);
+    CHECK(message == "Rotator not connected");
+
     focuser->set_connected(true);
     rotator->set_connected(true);
+    CHECK(focuser->get_position() == 1000);
+    CHECK(rotator->get_position() == Catch::Approx(35.0));
 
     fake.unplug();
-    require_alpaca_error([&] { focuser->move(2000); }, AlpacaError::NotConnected);
+    if (rotator_detects_loss) {
+        require_alpaca_error([&] { rotator->move_absolute(90.0); }, AlpacaError::NotConnected);
+    } else {
+        require_alpaca_error([&] { focuser->move(2000); }, AlpacaError::NotConnected);
+    }
     CHECK(focuser->get_connected() == false);
     CHECK(rotator->get_connected() == false);  // the same session
     CHECK_FALSE(focuser->get_link_fault().empty());
     CHECK(focuser->get_link_fault() == rotator->get_link_fault());
+    // The other axis still holds its last frame within the cache TTL.
+    require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)rotator->get_position(); }, AlpacaError::NotConnected);
+    CHECK(alpacacore::test::error_code_of([&] { (void)focuser->get_step_size(); }, &message) == not_connected);
+    CHECK(message == "iFR link lost; Connect again once the unit is back");
+    CHECK(alpacacore::test::error_code_of([&] { (void)rotator->get_step_size(); }, &message) == not_connected);
+    CHECK(message == "iFR link lost; Connect again once the unit is back");
     CHECK(focuser->get_device_state().empty());
     CHECK_FALSE(focuser->get_device_firmware().has_value());
     CHECK_FALSE(rotator->get_device_firmware().has_value());
