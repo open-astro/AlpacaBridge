@@ -630,7 +630,8 @@ TEST_CASE("SynScan Telescope Driver - UTCDate requires a mount sample or success
     driver->set_connected(false);
 }
 
-TEST_CASE("SynScan Telescope Driver - UTCDate adds back the handset zone and DST", "[synscan][telescope][unit][utcdate]") {
+TEST_CASE("SynScan Telescope Driver - UTCDate adds back the handset zone and DST",
+          "[synscan][telescope][unit][utcdate]") {
     // 22:05:09 on 29 Nov 2026 at UTC-5 with DST on: UTC is 4 h later.
     alpacacore::test::FakeMountServer server([&](const std::string& command) -> std::string {
         if (command == "h") return std::string{22, 5, 9, 11, 29, 26, static_cast<char>(251), 1} + "#";

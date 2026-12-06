@@ -1058,7 +1058,7 @@ TEST_CASE("SynScan GOTO landing - an AbortSlew with tracking off keeps the sawto
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     use_fast_guide_rate(*driver);
     run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); });
-    st->tracking_mode.store(0);  // tracking stopped at the keypad: AbortSlew reads it and has no mode to restore
+    st->tracking_mode.store(0);     // tracking stopped at the keypad: AbortSlew reads it and has no mode to restore
     st->ignore_nudges.store(true);  // the RA stop must not make the fake drift: the anchor is judged to 0.5"
     REQUIRE_NOTHROW(driver->abort_slew());
 
