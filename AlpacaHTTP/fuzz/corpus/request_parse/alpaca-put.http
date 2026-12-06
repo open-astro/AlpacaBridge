@@ -1,0 +1,6 @@
+PUT /api/v1/telescope/0/connected HTTP/1.1
+Host: localhost
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 25
+
+Connected=true&ClientID=1

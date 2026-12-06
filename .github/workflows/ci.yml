@@ -584,6 +584,34 @@ jobs:
       - name: Require full per-file line coverage
         run: python3 -I scripts/coverage_ratchet.py --pr coverage/combined-raw.json --require-full
 
+  fuzz-request-replay:
+    name: Replay HTTP request fuzz corpus (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libclang-rt-dev cmake ninja-build g++ pkg-config \
+            libsystemd-dev nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
+
+      - name: Build the instrumented request parser
+        run: |
+          cmake -G Ninja -S AlpacaHTTP -B AlpacaHTTP/build-fuzz \
+            -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DALPACAHTTP_BUILD_FUZZERS=ON -DALPACAHTTP_BUILD_TESTS=OFF \
+            -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_BUILD_TESTS=OFF
+          cmake --build AlpacaHTTP/build-fuzz --target fuzz_request_parse
+
+      - name: Replay checked-in inputs
+        run: AlpacaHTTP/build-fuzz/fuzz_request_parse -runs=0 AlpacaHTTP/fuzz/corpus/request_parse
+
   sanitizers:
     name: Sanitizers (ASan + UBSan, arm64)
     needs: build-reach
