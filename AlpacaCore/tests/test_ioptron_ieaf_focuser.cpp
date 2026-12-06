@@ -888,6 +888,20 @@ TEST_CASE("iOptron iEAF protocol wrapper - a garbled handshake is retried and a 
           }) == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
 }
 
+// Falsified by: letting serial discovery make a third attempt after two incomplete replies.
+TEST_CASE("iOptron iEAF discovery stops after two incomplete identities",
+          "[ioptron][focuser][unit][fake]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.override_reply(":DeviceInfo#", "+1234502#", 2);  // a third request would get a valid reply
+
+    alpacacore::vendor::ioptron::IeafDeviceInfo info;
+    info.position = 42;
+    CHECK_FALSE(alpacacore::vendor::ioptron::probe_ieaf_port(fake.slave_path(), info));
+    CHECK(fake.connects() == 2);
+    CHECK(info.position == 42);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
 TEST_CASE("iOptron iEAF protocol wrapper - malformed identity replies exhaust the handshake retries",
           "[ioptron][focuser][unit]") {
     alpacacore::test::FakeIoptronIeaf fake;

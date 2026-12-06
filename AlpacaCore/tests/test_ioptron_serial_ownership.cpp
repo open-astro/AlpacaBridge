@@ -241,6 +241,25 @@ TEST_CASE("iOptron serial discovery discards stale model bytes before probing", 
     CHECK(ioptron::probe_ioptron_serial_port(mount.slave_path()) == "0025");
 }
 
+// Falsified by: skipping the iEAF probe's receive flush and accepting an earlier identity.
+TEST_CASE("iOptron iEAF discovery discards an old identity already queued on the serial port",
+          "[ioptron][focuser][serial]") {
+    FakeIoptronSerial mount("", 2);
+    constexpr char stale_identity[] = "+01234020999#";
+    constexpr int stale_length = sizeof(stale_identity) - 1;
+    REQUIRE(::write(mount.master_fd(), stale_identity, stale_length) == stale_length);
+    REQUIRE(alpacacore::test::wait_until([&] {
+        int queued = 0;
+        return ::ioctl(mount.keepalive_fd(), FIONREAD, &queued) == 0 && queued == stale_length;
+    }));
+
+    ioptron::IeafDeviceInfo info;
+    REQUIRE(ioptron::probe_ieaf_port(mount.slave_path(), info));
+    CHECK(info.position == 0);
+    CHECK(info.model == 2);
+    CHECK(info.firmware == 100);
+}
+
 // Falsified by: skipping the receive flush before a regular serial status request.
 TEST_CASE("iOptron mount serial discards a queued reply before the next query",
           "[ioptron][telescope][serial][late-reply]") {
