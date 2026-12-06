@@ -365,6 +365,111 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 311,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_fault(\"\");",
+    "classification": "misreport",
+    "reason": "The exact removal fails an existing ARM64 test: the stale fault is still visible after the explicit disconnect.",
+    "identity": [
+      2,
+      9,
+      0,
+      22,
+      "(void)(\"\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 340,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(cmd);",
+    "classification": "misreport",
+    "reason": "The exact removal fails an existing ARM64 test: the requested position never reaches the fake focuser.",
+    "identity": [
+      1,
+      9,
+      0,
+      39,
+      "(void)(cmd)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 346,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(\":FQ#\");",
+    "classification": "misreport",
+    "reason": "The exact removal fails an existing ARM64 test: the command ledger has no :FQ# after Halt.",
+    "identity": [
+      1,
+      9,
+      0,
+      42,
+      "(void)(\":FQ#\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 356,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(\":FZ#\");",
+    "classification": "misreport",
+    "reason": "The exact removal fails an existing ARM64 test: the command ledger has no :FZ# and position stays at the old value.",
+    "identity": [
+      1,
+      9,
+      0,
+      42,
+      "(void)(\":FZ#\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 432,
+    "mutator": "cxx_remove_void_call",
+    "line": "fail_link_locked(\"iEAF serial link lost (errno \" + std::to_string(err) + \")\");",
+    "classification": "misreport",
+    "reason": "The exact removal fails an existing ARM64 test: a lost fd produces DriverException instead of NotConnected and does not latch the loss.",
+    "identity": [
+      1,
+      17,
+      0,
+      94,
+      "(void)(\"iEAF serial link lost (errno \" + std::to_string(err) + \")\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 451,
+    "mutator": "cxx_remove_void_call",
+    "line": "fail_link_locked(\"iEAF serial link lost (errno \" + std::to_string(r.err) + \")\");",
+    "classification": "misreport",
+    "reason": "The exact removal fails an existing ARM64 test: the read hangup produces a timeout instead of NotConnected and does not latch the loss.",
+    "identity": [
+      1,
+      17,
+      0,
+      96,
+      "(void)(\"iEAF serial link lost (errno \" + std::to_string(r.err) + \")\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 494,
+    "mutator": "cxx_remove_void_call",
+    "line": "fail_link_locked(\"iEAF serial link lost (errno \" + std::to_string(r.err) + \")\");",
+    "classification": "misreport",
+    "reason": "The exact removal fails an existing ARM64 test: the move returns as though it received no acknowledgment, leaving the link loss unpublished.",
+    "identity": [
+      2,
+      13,
+      0,
+      92,
+      "(void)(\"iEAF serial link lost (errno \" + std::to_string(r.err) + \")\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
     "at": 302,
     "mutator": "cxx_remove_void_call",
     "line": "set_fault(\"\");",
