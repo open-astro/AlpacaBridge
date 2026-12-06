@@ -45,6 +45,7 @@
 #include "fake_ioptron_ieaf.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
+#include "ioptron_refill_clock.h"
 
 namespace {
 
@@ -276,20 +277,7 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - two Position reads inside the TTL 
 
 TEST_CASE("iOptron wheel Position refuses a disconnect between entering the cache and reading the port",
           "[ioptron][filterwheel][unit][position-cache]") {
-    struct RefillClock final : alpacacore::util::TaskClock {
-        alpacacore::test::FakeTaskClock inner;
-        mutable alpacacore::test::Latch refill;
-        mutable std::atomic<bool> hold{false};
-        clock::time_point now() const override {
-            if (hold.exchange(false)) refill.block();
-            return inner.now();
-        }
-        bool wait_for(std::unique_lock<std::mutex>& lock, std::condition_variable& cv, std::chrono::nanoseconds time,
-                      const std::function<bool()>& pred) override {
-            return inner.wait_for(lock, cv, time, pred);
-        }
-        void sleep_for(std::chrono::nanoseconds time) override { inner.sleep_for(time); }
-    } clock;
+    alpacacore::test::RefillClock clock;
     alpacacore::test::FakeIoptronIeaf fake;
     fake.set_model(99);
     auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw15", clock);

@@ -27,6 +27,7 @@
 #include <cmath>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -39,6 +40,7 @@
 #include "fake_ioptron_ieaf.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
+#include "ioptron_refill_clock.h"
 
 namespace {
 
@@ -1235,4 +1237,39 @@ TEST_CASE("iOptron iEAF - a lost link is stamped once on the task clock and the 
     CHECK_FALSE(driver->get_connected());
     require_alpaca_error([&] { (void)driver->get_position(); }, kNotConnected);
     CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
+}
+
+// Falsified by: stamping a lost focuser after Disconnect has cleared its connection flag.
+TEST_CASE("iOptron iEAF - Halt during teardown cannot stamp the old loss",
+          "[ioptron][focuser][unit][fake][link-lost]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    alpacacore::test::RefillClock clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    auto driver = ioptron::create_ieaf_focuser(0, fake.slave_path(), "ieaf", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    clock.inner.advance(std::chrono::seconds(1));
+    clock.hold = true;
+    auto read = std::async(std::launch::async,
+                           [&] { return alpacacore::test::worker_code_of([&] { (void)driver->get_position(); }); });
+    REQUIRE(clock.refill.wait_entered());
+
+    fake.unplug();
+    require_alpaca_error([&] { driver->halt(); }, kNotConnected);
+    REQUIRE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    CHECK(alpacacore::test::wait_until(
+        [&] {
+            std::string message;
+            const auto code = alpacacore::test::error_code_of([&] { (void)driver->get_step_size(); }, &message);
+            return code == kNotConnected && message == "Focuser not connected";
+        },
+        std::chrono::seconds(1)));
+    CHECK(disconnect.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+    CHECK_FALSE(driver->get_link_fault().empty());
+    require_alpaca_error([&] { driver->halt(); }, kNotConnected);
+    CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
+    clock.refill.release();
+    CHECK(read.get() == kNotConnected);
+    disconnect.get();
 }
