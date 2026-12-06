@@ -305,6 +305,111 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 173,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({path, name, true});",
+    "classification": "misreport",
+    "reason": "Removing the sibling candidate fails the existing ARM64 scan case because the connected wheel disappears from the results.",
+    "identity": [
+      1,
+      17,
+      0,
+      57,
+      "((void)(candidates), (void)(path), (void)(name), (void)(true))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 176,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({path, name, false});",
+    "classification": "misreport",
+    "reason": "Removing candidates for free ports fails the existing ARM64 by-id and raw scan case because no free wheels are discovered.",
+    "identity": [
+      1,
+      17,
+      0,
+      58,
+      "((void)(candidates), (void)(path), (void)(name), (void)(false))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 210,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_candidate(resolved, \"\");",
+    "classification": "misreport",
+    "reason": "Removing the raw candidate fails the existing ARM64 by-id and raw scan case because the raw-only wheel disappears.",
+    "identity": [
+      1,
+      9,
+      0,
+      36,
+      "((void)(add_candidate), (void)(resolved), (void)(\"\"))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 234,
+    "mutator": "cxx_remove_void_call",
+    "line": "results.push_back({c.path, c.name, IefwDeviceInfo{}});",
+    "classification": "misreport",
+    "reason": "Removing the result for a held sibling fails the existing ARM64 scan case because the held wheel is not counted.",
+    "identity": [
+      1,
+      13,
+      0,
+      66,
+      "((void)(results), (void)(c.path), (void)(c.name), (void)(IefwDeviceInfo{}))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 241,
+    "mutator": "cxx_remove_void_call",
+    "line": "results.push_back({c.path, c.name, info});",
+    "classification": "misreport",
+    "reason": "Removing the successful probe result fails the existing ARM64 scan case because neither wheel is returned.",
+    "identity": [
+      1,
+      9,
+      0,
+      50,
+      "((void)(results), (void)(c.path), (void)(c.name), (void)(info))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 267,
+    "mutator": "cxx_init_const",
+    "line": "for (int attempt = 0; attempt < HANDSHAKE_RETRIES && !success; ++attempt) {",
+    "classification": "misreport",
+    "reason": "Starting at the second attempt fails the existing ARM64 malformed-handshake case because only two requests reach the wire.",
+    "identity": [
+      1,
+      28,
+      0,
+      29,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 267,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int attempt = 0; attempt < HANDSHAKE_RETRIES && !success; ++attempt) {",
+    "classification": "misreport",
+    "reason": "Allowing a fourth attempt fails the existing ARM64 malformed-handshake case because four requests reach the wire.",
+    "identity": [
+      1,
+      39,
+      0,
+      40,
+      "<="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
     "at": 301,
     "mutator": "cxx_remove_void_call",
     "line": "set_fault(\"\");",
