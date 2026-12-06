@@ -642,25 +642,7 @@ TEST_CASE("Gemini protocol wrapper - connect leaves input queued on another tty"
     REQUIRE(tcsetattr(unrelated.keepalive_fd(), TCSANOW, &mode) == 0);
 
     // Give the unrelated tty the exact descriptor used by the source mutations.
-    const int original_flags = fcntl(fd, F_GETFD);
-    const int saved_fd = original_flags >= 0 ? fcntl(fd, F_DUPFD_CLOEXEC, 43) : -1;
-    REQUIRE((original_flags >= 0 ? saved_fd >= 0 : errno == EBADF));
-    struct RestoreFd {
-        int target;
-        int backup;
-        int flags;
-
-        ~RestoreFd() {
-            if (backup >= 0) {
-                (void)dup2(backup, target);
-                (void)fcntl(target, F_SETFD, flags);
-                close(backup);
-            } else {
-                close(target);
-            }
-        }
-    } restore{fd, saved_fd, original_flags};
-    REQUIRE(dup2(unrelated.keepalive_fd(), fd) == fd);
+    const alpacacore::test::ScopedTestFdAlias alias(fd, unrelated.keepalive_fd());
 
     const std::string queued = "unrelated reply";
     const std::atomic<bool> stop{false};
