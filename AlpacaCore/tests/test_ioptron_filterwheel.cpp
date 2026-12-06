@@ -1046,7 +1046,17 @@ TEST_CASE("iOptron iEFW - an unknown model code connects with the configured slo
     alpacacore::test::FakeIoptronIeaf fake;
     fake.set_model(97);
     auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw18", clock);
-    driver->set_connected(true);
+    std::vector<std::string> warnings;
+    {
+        alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Warn,
+            [&](alpacacore::logging::LogLevel, std::string_view message) { warnings.emplace_back(message); });
+        driver->set_connected(true);
+    }
+    CHECK(
+        std::find(warnings.begin(), warnings.end(),
+                  "Filter wheel reports an unlisted model code 97; connecting as iOptron Filter Wheel, unvalidated") !=
+        warnings.end());
     CHECK(driver->get_connected());
     CHECK(driver->get_name() == "iOptron Filter Wheel");
     CHECK(driver->get_names().size() == 8);
@@ -1305,20 +1315,23 @@ TEST_CASE("iOptron iEFW protocol wrapper - a refused ack is logged and an overlo
     alpacacore::vendor::ioptron::IefwProtocolWrapper wheel;
     alpacacore::vendor::ioptron::IefwConnectionConfig cfg;
     cfg.serial_port = fake.slave_path();
-    wheel.connect(cfg);
 
-    fake.override_reply(":WM", "0");  // a refused move: the ack is read, logged, and the move returns
     std::vector<std::string> warnings;
     {
         alpacacore::test::CaseLogSink sink(
             alpacacore::logging::LogLevel::Warn,
             [&](alpacacore::logging::LogLevel, std::string_view message) { warnings.emplace_back(message); });
+        wheel.connect(cfg);
+        CHECK(warnings.empty());
+        fake.override_reply(":WM", "0");  // a refused move: the ack is read, logged, and the move returns
         REQUIRE_NOTHROW(wheel.move_to(3));
     }
     CHECK(fake.count(":WM03#") == 1);
     CHECK(std::find(warnings.begin(), warnings.end(), "iEFW unexpected ack byte: 0") != warnings.end());
 
-    fake.override_reply(":WP#", std::string(40, '1'));  // no '#' within the wrapper's 32-byte buffer
+    fake.override_reply(":WP#", std::string(31, '0') + '#');  // the terminator fits in the 32-byte limit
+    CHECK(wheel.get_position() == 0);
+    fake.override_reply(":WP#", std::string(32, '0') + '#');  // the terminator is now one byte past the limit
     std::string message;
     CHECK(alpacacore::test::error_code_of([&] { (void)wheel.get_position(); }, &message) ==
           static_cast<int>(alpacacore::AlpacaError::DriverException));
