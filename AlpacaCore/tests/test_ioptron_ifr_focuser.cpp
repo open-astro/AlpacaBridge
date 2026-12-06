@@ -1360,5 +1360,7 @@ TEST_CASE("iOptron iFR focuser - a lost link is stamped once on the task clock a
     CHECK_FALSE(ifr::consume_ifr_focuser_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(false);
     rotator->set_connected(false);
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(ifr::consume_ifr_focuser_link_lost_at_for_testing(*driver).has_value());
     ifr::reset_ifr_link_registry_for_testing();
 }
