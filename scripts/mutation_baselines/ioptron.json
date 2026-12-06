@@ -2589,5 +2589,20 @@
       46,
       "(void)(session)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
+    "at": 3715,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "count_.fetch_add(1);",
+    "classification": "misreport",
+    "reason": "Exact ARM64 replay removing the increment sent another stop before FindHome and failed the existing AbortSlew resend case in all ten runs.",
+    "identity": [
+      1,
+      13,
+      0,
+      32,
+      "((void)(count_), (void)(1), 0)"
+    ]
   }
 ]
