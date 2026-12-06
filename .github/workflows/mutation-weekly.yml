@@ -275,6 +275,7 @@ jobs:
             shard: cover-2
             scope: 'vendors/wandererastro/wandererastro_(protocol_wrapper|covercalibrator_driver)[.]cpp$'
             option: WANDERERASTRO
+            libstdcxx_assertions: true
             packages: ""
             ranges: "wandererastro_protocol_wrapper.cpp:554-999999 wandererastro_covercalibrator_driver.cpp"
             mutant_timeout_ms: 480000
@@ -293,6 +294,7 @@ jobs:
             shard: wheel-2
             scope: 'vendors/wandererastro/wandererastro_filterwheel_(protocol_wrapper|driver)[.]cpp$'
             option: WANDERERASTRO
+            libstdcxx_assertions: true
             packages: ""
             ranges: "wandererastro_filterwheel_protocol_wrapper.cpp:555-999999 wandererastro_filterwheel_driver.cpp"
             mutant_timeout_ms: 480000
