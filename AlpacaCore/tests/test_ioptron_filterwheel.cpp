@@ -79,9 +79,12 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - Device metadata", "[ioptron][filte
 }
 
 TEST_CASE("iOptron iEFW Filter Wheel Driver - Not connected throws", "[ioptron][filterwheel][unit]") {
-    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(1, "/dev/ttyUSB0");
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(1, "/dev/ttyUSB0", "iefw15", clock);
 
+    const auto cache_reads = clock.now_calls();
     require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(clock.now_calls() == cache_reads);  // refuse before entering the status cache
     require_alpaca_error([&]() { driver->set_position(0); }, alpacacore::AlpacaError::NotConnected);
     // Never opened the port, so the sync disconnect path is a no-op.
     REQUIRE_NOTHROW(driver->set_connected(false));
@@ -556,7 +559,7 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a move racing a Disconnect is NotC
 
 // Since #1723 the unplugged :WM write also loses the link, so the read after it is refused twice over: by the
 // connection check before the cache, and by the invalidate in set_position()'s outer catch. The invalidate alone
-// now guards a write that fails with the link up (ETIMEDOUT on a stalled adapter), which the pty fake cannot produce.
+// now guards a write that fails with the link up, exercised with a substituted descriptor in the failed-move test.
 // Falsified by: ioptron_filterwheel_driver.cpp set_position() without status_cache_.invalidate() in the outer catch
 // together with ensure_connected() without its link_alive() check (the read after the refused move is served from
 // the frame cached before it and returns 3); either one alone is not caught.
@@ -568,8 +571,10 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a refused move invalidates the cac
 
     wheel.fake.unplug();  // the :WM write fails
     require_alpaca_error([&] { wheel.driver->set_position(4); }, alpacacore::AlpacaError::NotConnected);
+    const auto cache_reads = wheel.clock.now_calls();
     require_alpaca_error([&] { (void)wheel.driver->get_position(); },
                          static_cast<int>(alpacacore::AlpacaError::NotConnected));  // not the cached frame
+    CHECK(wheel.clock.now_calls() == cache_reads);
 }
 
 // A wheel that drops off the bus between the command and its reply: the wrapper reports the hangup and the
@@ -1584,6 +1589,22 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a repeated Connect is a no-op and 
     CHECK(wheel.fake.count(":WM") == 0);
 }
 
+// Falsified by: ioptron_filterwheel_driver.cpp treating a repeated Disconnect as a connection transition.
+TEST_CASE("iOptron iEFW Filter Wheel Driver - only an actual disconnect is logged", "[ioptron][filterwheel][unit]") {
+    ConnectedIefw wheel;
+    int disconnects = 0;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                     [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                         if (message == "iEFW filter wheel disconnected") {
+                                             ++disconnects;
+                                         }
+                                     });
+    wheel.driver->set_connected(false);
+    CHECK(disconnects == 1);
+    wheel.driver->set_connected(false);
+    CHECK(disconnects == 1);
+}
+
 TEST_CASE("iOptron iEFW Filter Wheel Driver - a frame still showing the old slot after a move reads -1",
           "[ioptron][filterwheel][unit]") {
     ConnectedIefw wheel;
@@ -1594,13 +1615,19 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a frame still showing the old slot
     CHECK(wheel.driver->get_position() == 3);  // the -1 frame was not held: the next read sees the arrival
 }
 
-TEST_CASE("iOptron iEFW Filter Wheel Driver - a Disconnect recorded before the connect task runs keeps the wheel down",
+// Falsified by: ioptron_filterwheel_driver.cpp treating a connected wheel as down in the synchronous disconnect gate.
+TEST_CASE("iOptron iEFW Filter Wheel Driver - a Disconnect before the connect task runs takes effect immediately",
           "[ioptron][filterwheel][unit]") {
+    const bool initially_connected = GENERATE(false, true);
+    CAPTURE(initially_connected);
     alpacacore::test::FakeIoptronIeaf fake;
     fake.set_model(99);
     auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path());
+    if (initially_connected) {
+        driver->set_connected(true);
+    }
     // Hold the connect task at its entry log line, before it reaches set_connected(true), so the synchronous
-    // disconnect below runs while the task is in flight and finds the device down (no thread-start race).
+    // disconnect cannot rely on the connect task to release the serial port.
     alpacacore::test::Latch held;
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
@@ -1608,11 +1635,13 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a Disconnect recorded before the c
                                        });
     driver->connect();
     REQUIRE(held.wait_entered());
-    driver->set_connected(false);  // recorded for the task in flight, nothing to tear down
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
     held.release();
     CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
     CHECK_FALSE(driver->get_connected());
-    CHECK(fake.commands().empty());  // the task consumed the disconnect and never opened the port
+    CHECK(fake.connects() == (initially_connected ? 1 : 0));
 }
 
 TEST_CASE("iOptron iEFW protocol wrapper - a write that fails without losing the port throws DriverException",
@@ -1640,10 +1669,11 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a failed replacement move preserve
           "[ioptron][filterwheel][unit]") {
     const bool moving = GENERATE(false, true);
     CAPTURE(moving);
+    alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeIoptronIeaf fake;
     fake.set_model(99);
     fake.set_wheel_slot(2);
-    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path());
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw15", clock);
     const auto before = alpacacore::test::fds_open_on(fake.slave_path());
     driver->set_connected(true);
     if (moving) {
@@ -1665,5 +1695,8 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a failed replacement move preserve
     REQUIRE(dup3(backup.fd, fd, O_CLOEXEC) == fd);
 
     CHECK(fake.count(":WM01#") == 0);
-    CHECK(driver->get_position() == (moving ? 3 : 2));
+    if (!moving) {
+        fake.set_wheel_slot(4);  // the failed write invalidated the cached stationary position
+    }
+    CHECK(driver->get_position() == (moving ? 3 : 4));
 }
