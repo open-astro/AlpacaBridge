@@ -467,7 +467,7 @@ function deviceFormStub(source) {
 // index.html ties the two: each key the helper reports for a mapped control
 // (manual, readOnly, configKey, ...) must come out of app.js the same.
 test('readFormFields in app.js reports what the formFields helper reports for every mapped control', () => {
-    const helperOnly = ['name', 'tag', 'markupDefault'];
+    const helperOnly = ['tag', 'markupDefault'];
     const controls = deviceFormStub(html);
     const document = {
         querySelectorAll(selector) {
