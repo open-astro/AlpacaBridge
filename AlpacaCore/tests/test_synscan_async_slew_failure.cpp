@@ -2722,6 +2722,96 @@ TEST_CASE("SynScan - site, time and Sync writes are refused while the mount move
     CHECK_NOTHROW(rig.driver->sync_to_coordinates(ra, dec));
 }
 
+// A GOTO body that has failed leaves no driver-side motion state, but it has not returned yet: the live body alone
+// refuses a site or time write (the exit seam holds it there).
+TEST_CASE("SynScan - site and time writes are refused while a failed GOTO body has not yet returned",
+          "[synscan][telescope][goto-safety]") {
+    std::promise<void> release;  // declared first: it outlives the driver the hook below is set on
+    std::atomic<bool> in_exit{false};
+    MoveAxisBoundRig rig;
+    struct ReleaseOnExit {
+        std::promise<void>& release;
+        alpacacore::TelescopeDriver& driver;
+        ~ReleaseOnExit() {
+            release.set_value();
+            sc_bound::set_slew_body_exit_hook_for_testing(driver, {});
+        }
+    } release_on_exit{release, *rig.driver};
+    // Held for as long as the case needs: the checks below run in real time on a loaded runner.
+    sc_bound::set_slew_body_exit_hook_for_testing(*rig.driver, [&, gate = release.get_future().share()] {
+        in_exit.store(true);
+        gate.wait_for(std::chrono::seconds(30));
+    });
+    rig.st->reject_goto.store(true);  // the body fails at once: no GOTO is on, and its slot has not returned
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    REQUIRE(wait_until([&] { return in_exit.load(); }, 5s));
+    const std::size_t sent = rig.st->command_snapshot().size();
+    require_alpaca_error([&] { rig.driver->set_site_latitude(10.0); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { rig.driver->set_utc_date(std::chrono::system_clock::now()); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    const auto after = rig.st->command_snapshot();
+    for (std::size_t i = sent; i < after.size(); ++i) {
+        INFO("command " << after[i]);
+        CHECK(std::string("WH").find(after[i][0]) == std::string::npos);
+    }
+}
+
+// A Tracking write made during an RA MoveAxis is the mode the bound's stop restores.
+TEST_CASE("SynScan MoveAxis - a Tracking write made during an RA jog is what the cap stop restores",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    rig.st->tracking_mode.store(1);
+    rig.start_move(0);
+    REQUIRE_NOTHROW(rig.driver->set_tracking(true));
+    CHECK(rig.st->tracking_mode.load() == 2);
+    rig.advance(std::chrono::seconds(61));
+    CHECK(rig.st->tracking_mode.load() == 2);  // the cap's rate-0 stop zeroes it, the restore writes the 2 back
+}
+
+// The turn's own check, at the moment the write is due: the shared wrapper stays open for a second driver, so only the
+// write's connection check keeps it from the other driver's mount.
+TEST_CASE("SynScan - a Tracking or site write is refused when its driver disconnects before the write's turn",
+          "[synscan][telescope][goto-safety]") {
+    const bool site = GENERATE(false, true);
+    alpacacore::test::FakeTaskClock clock;
+    auto first = make_handset(clock);
+    auto second = make_handset(clock);
+    alpacacore::test::FakeMountServer first_server{first->responder()};
+    alpacacore::test::FakeMountServer second_server{second->responder()};
+    REQUIRE(first_server.ok());
+    REQUIRE(second_server.ok());
+    auto driver = make_driver(first_server.port(), clock);
+    auto other = make_driver(second_server.port(), clock);
+    struct Cleanup {
+        alpacacore::TelescopeDriver& driver;
+        alpacacore::TelescopeDriver& other;
+        ~Cleanup() {
+            sc_bound::set_wire_turn_wait_hook_for_testing(driver, nullptr);
+            other.set_connected(false);
+            driver.set_connected(false);
+        }
+    } cleanup{*driver, *other};
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    sc_bound::set_status_poll_paused_for_testing(*driver, true);
+    std::atomic<bool> fired{false};
+    std::atomic<int> writes_to_other{-1};
+    sc_bound::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (fired.exchange(true)) return;
+        driver->set_connected(false);
+        other->set_connected(true);
+        sc_bound::set_status_poll_paused_for_testing(*other, true);
+        writes_to_other.store(static_cast<int>(second->command_snapshot().size()));
+    });
+    if (site) {
+        require_alpaca_error([&] { driver->set_site_latitude(10.0); }, alpacacore::AlpacaError::NotConnected);
+    } else {
+        require_alpaca_error([&] { driver->set_tracking(true); }, alpacacore::AlpacaError::NotConnected);
+    }
+    REQUIRE(fired.load());
+    REQUIRE(other->get_connected());
+    CHECK(second->command_snapshot().size() == static_cast<std::size_t>(writes_to_other.load()));  // nothing was sent
+}
+
 // #2586 (the maintainer ruled on 2026-11-22): AbortSlew cancels the GOTO or Park body and does not join it. Once
 // AbortSlew has returned, Slewing reads false and nothing moves, so the site, time and Sync writes are accepted while
 // that body is still winding down; the body sends nothing more. The exit seam holds the cancelled body just before the

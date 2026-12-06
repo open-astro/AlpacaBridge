@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -1534,6 +1535,27 @@ TEST_CASE("SynScan Telescope Driver - the optics, settle time, firmware and axis
     CHECK(ranges[0].second > 0.0);
 }
 
+TEST_CASE("SynScan Telescope Driver - a focal length of zero is accepted", "[synscan][telescope][unit]") {
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.connect = false; }));
+    REQUIRE_NOTHROW(rig.driver->set_focal_length(0.0));
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->get_focal_length() == 0.0);
+}
+
+TEST_CASE("SynScan Telescope Driver - DestinationSideOfPier follows the hour angle at a known site",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) {
+        o.latitude = 40.0;
+        o.longitude = 10.0;
+    }));
+    const auto wall = std::chrono::system_clock::time_point(std::chrono::seconds(1'800'000'000));
+    alpacacore::vendor::synscan::set_sidereal_wall_clock_for_testing(*rig.driver, [wall] { return wall; });
+    const double lst = rig.driver->get_sidereal_time();
+    const auto wrap = [](double hours) { return hours - 24.0 * std::floor(hours / 24.0); };
+    CHECK(rig.driver->get_destination_side_of_pier(wrap(lst - 3.0), 10.0) == 0);  // hour angle +3 h: east
+    CHECK(rig.driver->get_destination_side_of_pier(wrap(lst + 3.0), 10.0) == 1);  // hour angle -3 h: west
+}
+
 TEST_CASE("SynScan Telescope Driver - the name carries the model the handset reports", "[synscan][telescope][unit]") {
     const std::vector<std::pair<int, std::string>> models = {
         {0, "EQ6 Pro"}, {1, "HEQ5 Pro"},  {2, "EQ5"},        {3, "EQ3"},        {4, "EQ8"},       {5, "AZ-EQ6"},
@@ -1616,6 +1638,23 @@ TEST_CASE("SynScan Telescope Driver - a site write with no site known reads the 
     CHECK(rig.handset.command_count('W') == 1);
     CHECK(rig.driver->get_site_latitude() == -33.5);
     CHECK(rig.driver->get_site_longitude() == 0.0);
+}
+
+// The cached getters come from the argument, so only the bytes on the wire show what was sent.
+TEST_CASE("SynScan Telescope Driver - a site write sends the written coordinate and keeps the other",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;  // the handset's own site is 0/0, which the first write keeps
+    const auto last_w = [&] {
+        const auto commands = rig.handset.command_snapshot();
+        const auto it = std::find_if(commands.rbegin(), commands.rend(),
+                                     [](const std::string& c) { return !c.empty() && c[0] == 'W'; });
+        REQUIRE(it != commands.rend());
+        return *it;
+    };
+    rig.driver->set_site_latitude(-33.5);
+    CHECK(last_w() == std::string{'W', 33, 30, 0, 1, 0, 0, 0, 0});
+    rig.driver->set_site_longitude(-70.5);
+    CHECK(last_w() == std::string{'W', 33, 30, 0, 1, 70, 30, 0, 1});
 }
 
 TEST_CASE("SynScan Telescope Driver - a refused pulse timer whose stop fails leaves the axis reading as moving",
