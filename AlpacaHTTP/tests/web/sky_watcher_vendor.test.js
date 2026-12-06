@@ -256,7 +256,7 @@ function submitHandler(scope) {
     const start = app.indexOf(marker);
     assert.ok(start >= 0, 'app.js has no device-form submit handler');
     const handler = app.slice(start + marker.length, app.indexOf('\n});\n', start) + 2);
-    const helpers = ['normalizeDeviceType', 'readOptionalNumber', 'applyOpticsMm', 'applyMotionLimits']
+    const helpers = ['normalizeDeviceType', 'readOptionalNumber', 'applyOpticsMm']
         .map(wholeFunction).join('');
     return new Function('scope', `with (scope) { ${helpers} return (${handler}); }`)(scope);
 }
@@ -290,6 +290,7 @@ test('an edit that switches the Sky-Watcher connection submits the new key with 
     };
     const elements = { 'form-message': { style: {} } };
     const handler = submitHandler({
+        ...require('./catalog_form_fields.js').submitCatalogScope(),
         document: { getElementById: (id) => elements[id] ?? null }, FormData, fetch, API_BASE: '',
         MM_PER_METER: 1000, showFieldError: (field, text) => assert.fail(`field error: ${text}`),
         clearFieldErrors: () => {},
@@ -301,4 +302,22 @@ test('an edit that switches the Sky-Watcher connection submits the new key with 
     assert.deepEqual(posts[0].body, { deviceType: 'telescope', deviceNumber: 0, vendor: 'synscan', keepSecrets: true });
     assert.equal(posts[1].body.vendor, 'skywatcher');
     assert.equal(posts[1].body.uniqueId, dataset.originalUniqueId);
+});
+
+test('an edit with a missing catalog descriptor reports the error before removing the saved device', async () => {
+    const errors = [];
+    const posts = [];
+    const fields = { deviceType: 'telescope', deviceNumber: '0', vendor: 'skywatcher' };
+    const handler = submitHandler({
+        catalogData: [],
+        FormData: class { get(name) { return fields[name] ?? null; } },
+        clearFieldErrors: () => {},
+        showFieldError: (field, message) => errors.push([field, message]),
+        fetch: (...args) => posts.push(args),
+    });
+    await handler.call({ dataset: { editing: 'true', originalDeviceNumber: '0' } }, { preventDefault() {} });
+    assert.deepEqual(posts, []);
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0][0], 'vendor');
+    assert.match(errors[0][1], /catalog/i);
 });
