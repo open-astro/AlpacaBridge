@@ -1,4 +1,9 @@
-2025.04.30(3.10.1)
+2026.12.04(3.11.0)
+- Add support for Neptune 676C SQR and Neptune 676M SQR (IMX676 Series).
+- On Linux and Mac,Optimize the libusb buffer queue to increase data transfer speed.
+- Fixed a bug in the Python Wrapper where the isAuto parameter of the SetConfig function was always 0 on ARM32 Linux.
+
+2026.04.30(3.10.1)
 - Fix a issue of Uranus and Xena 585M cameras that when in HDR sensor mode, set hardware bin to 2, there are horizontal stripes on the image.
 
 2025.12.26(3.10.0)
