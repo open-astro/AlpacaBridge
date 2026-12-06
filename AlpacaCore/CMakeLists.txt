@@ -38,6 +38,16 @@ option(ALPACACORE_ENABLE_BISQUE "Enable Bisque/Paramount (TheSkyX) telescope sup
 option(ALPACACORE_ENABLE_TOUPTEK "Enable ToupTek vendor support" OFF)
 option(ALPACACORE_ENABLE_ALTAIR "Enable Altair Astro camera support (requires ALPACACORE_ENABLE_TOUPTEK)" OFF)
 option(ALPACACORE_ENABLE_PLAYERONE "Enable Player One vendor support" OFF)
+
+# arm64 test builds put every function and object in its own section, so alpacacore_tests can drop the unused ones
+# at link time (tests/CMakeLists.txt). The all-vendors, coverage-instrumented alpacacore_tests carries about 136 MB of
+# .text on arm64, past the +/-128 MiB reach of a direct call (R_AARCH64_CALL26); adding the PrimaLuceLab tests made
+# CI's link fail with "relocation truncated to fit" while upstream main still linked. With unused sections gone the
+# binary is 2.5 MB smaller than main's. Directory-scoped, before the vendor libraries, so it reaches all of them; the
+# .deb builds with tests off and is not changed.
+if(ALPACACORE_BUILD_TESTS AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    add_compile_options(-ffunction-sections -fdata-sections)
+endif()
 option(ALPACACORE_ENABLE_WANDERERASTRO "Enable WandererAstro CoverCalibrator vendor support" OFF)
 option(ALPACACORE_ENABLE_ASTROASIS "Enable Astroasis Oasis Focuser vendor support" OFF)
 option(ALPACACORE_ENABLE_DEEPSKYDAD "Enable Deep Sky Dad flat panel (CoverCalibrator) vendor support" OFF)

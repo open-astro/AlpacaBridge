@@ -426,6 +426,10 @@ endif()
 # Create test executable
 add_executable(alpacacore_tests ${TEST_SOURCES})
 target_link_libraries(alpacacore_tests PRIVATE alpacacore alpacacore_builtins ${CATCH2_MAIN_TARGET})
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    # Drop the sections nothing calls, so the coverage build stays inside the arm64 branch range (AlpacaCore/CMakeLists.txt).
+    target_link_options(alpacacore_tests PRIVATE -Wl,--gc-sections)
+endif()
 if(TARGET alpacacore_zwo)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_zwo)
     # The registry in contract_sweep.h is guarded by this macro; the vendor
