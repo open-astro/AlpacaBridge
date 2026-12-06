@@ -66,3 +66,5 @@ playerone	switch	fake_playerone_sdk.h	run	6	AlpacaCore/conformu/Player One/Fake/
 gemini	covercalibrator	fake_gemini_flatpanel_rev2.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel_rev2-Linux-arm64.txt	-
 gemini	covercalibrator	fake_gemini_flatpanel_lite.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel_lite-Linux-arm64.txt	-
 deepskydad	covercalibrator	fake_deepskydad_flatpanel.h	run	6	AlpacaCore/conformu/DeepSkyDad/Fake/Fake-covercalibrator-fake_deepskydad_flatpanel-Linux-arm64.txt	-
+primalucelab	focuser	fake_primalucelab.h	pending	6	-	not run yet: the fake rows are added with the driver, and the first arm64 ConformU run of FakePrimaLuceLab is recorded after the rig run on an ESATTO 2" LP with an ARCO 2"
+primalucelab	rotator	fake_primalucelab.h	pending	6	-	not run yet: the fake rows are added with the driver, and the first arm64 ConformU run of FakePrimaLuceLab is recorded after the rig run on an ESATTO 2" LP with an ARCO 2"

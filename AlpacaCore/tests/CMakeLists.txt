@@ -311,6 +311,12 @@ endif()
 if(TARGET alpacacore_deepskydad)
     list(APPEND TEST_SOURCES test_deepskydad_covercalibrator.cpp test_deepskydad_concurrency_stress.cpp)
 endif()
+if(TARGET alpacacore_primalucelab)
+    # ESATTO / SESTO SENSO 3 focuser and the ARCO rotator: two devices over one shared serial session. Only the
+    # [stress] registration (the TSan job runs alpacacore_tests "[stress]") and the builtin-catalog case are here;
+    # the driver, link and JSON cases run in alpacacore_primalucelab_tests below.
+    list(APPEND TEST_SOURCES test_primalucelab_catalog.cpp test_primalucelab_concurrency_stress.cpp)
+endif()
 if(TARGET alpacacore_astroasis)
     list(APPEND TEST_SOURCES test_astroasis_focuser.cpp test_astroasis_concurrency_stress.cpp)
     # Auto-detect resolves at connect time (issue #659).
@@ -421,6 +427,10 @@ endif()
 # Create test executable
 add_executable(alpacacore_tests ${TEST_SOURCES})
 target_link_libraries(alpacacore_tests PRIVATE alpacacore alpacacore_builtins ${CATCH2_MAIN_TARGET})
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    # Drop the sections nothing calls, so the coverage build stays inside the arm64 branch range (AlpacaCore/CMakeLists.txt).
+    target_link_options(alpacacore_tests PRIVATE -Wl,--gc-sections)
+endif()
 if(TARGET alpacacore_zwo)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_zwo)
     # The registry in contract_sweep.h is guarded by this macro; the vendor
@@ -502,6 +512,10 @@ if(TARGET alpacacore_deepskydad)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_deepskydad)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_DEEPSKYDAD)
 endif()
+if(TARGET alpacacore_primalucelab)
+    target_link_libraries(alpacacore_tests PRIVATE alpacacore_primalucelab)
+    target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_PRIMALUCELAB)
+endif()
 if(TARGET alpacacore_astroasis)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_astroasis)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_ASTROASIS)
@@ -539,6 +553,20 @@ if(TARGET alpacacore_ioptron)
     target_link_options(alpacacore_iguider_v4l2_tests PRIVATE
         "LINKER:--wrap=open,--wrap=ioctl,--wrap=close,--wrap=mmap,--wrap=munmap,--wrap=poll")
     catch_discover_tests(alpacacore_iguider_v4l2_tests)
+endif()
+
+# The PrimaLuceLab driver, link and JSON cases in their own executable. The all-vendors, coverage-instrumented
+# alpacacore_tests is at the +/-128 MiB reach of an arm64 direct call (R_AARCH64_CALL26): with these cases in it,
+# CI's arm64 link failed with "relocation truncated to fit". They need only alpacacore and the vendor library, so
+# they link nothing else; ctest runs them with the rest, and coverage reads them from the same tree.
+if(TARGET alpacacore_primalucelab)
+    add_executable(alpacacore_primalucelab_tests
+        test_primalucelab_focuser.cpp test_primalucelab_rotator.cpp test_primalucelab_link.cpp
+        test_primalucelab_json.cpp)
+    target_link_libraries(alpacacore_primalucelab_tests PRIVATE alpacacore alpacacore_primalucelab
+        ${CATCH2_MAIN_TARGET})
+    target_compile_definitions(alpacacore_primalucelab_tests PRIVATE ALPACACORE_ENABLE_PRIMALUCELAB)
+    catch_discover_tests(alpacacore_primalucelab_tests)
 endif()
 
 # A vendor's SDK wrappers over a fake of its C library (testing instructions, #2878): the wrapper sources and SDK

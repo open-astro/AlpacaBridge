@@ -27,6 +27,7 @@ One folder per vendor, one subfolder per tested model. See [SUPPORTED-DRIVERS.md
 - **iOptron** - HEM27, HAE43, HAE29C, HAE16 telescopes; iCAM178M, iCAM462C, iCAM464C cameras; iEFW-15, iEFW-18 filter wheels; iEAF, iAFS2 focusers; iMate PowerBox switch
 - **OnStep** - TeSeek HM-17 telescope
 - **Player One** - Ceres 462M, Uranus-C PRO, Mars-C II cameras; PW8 filter wheel; Uranus-C PRO thermal switch
+- **PrimaLuceLab** - ESATTO 2" LP, ESATTO 2", SESTO SENSO 3 and SESTO SENSO 3 SC focusers; ARCO 2 rotator (plugged into the ESATTO, sharing its USB link)
 - **QHY** - QHY268C, miniCam8M cameras; miniCam8M CFW filter wheel
 - **Remote Alpaca** - no hardware report. A fake report for the ObservingConditions proxied device over a scripted upstream (`Remote Alpaca/Fake/`), and reports of proxied devices run against the ASCOM Alpaca Simulators (OmniSim) through this server (`Remote Alpaca/OmniSim/OmniSim-<deviceType>-Linux-arm64.txt`); a simulator is not hardware
 - **Sky-Watcher** - two drivers share `Sky-Watcher/`. Direct motor controller (EQMOD): Wave 100i telescope (USB and Wi-Fi reports); EQM-35 Pro telescope (built-in USB; site coordinates rounded to whole degrees). SynScan V3/V4 hand controller (serial): HEQ5 PRO and EQM-35 Pro telescopes; site coordinates rounded to whole degrees

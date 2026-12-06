@@ -44,6 +44,11 @@
 
 #include "fake_wandererastro_rotator.h"
 #endif
+#ifdef FAKE_CONFORMU_PRIMALUCELAB
+#include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
+
+#include "conformu_focuser_factories.h"  // primalucelab_unit(): the focuser and its ARCO share one unit
+#endif
 
 namespace alpacacore::test::conformu {
 
@@ -88,6 +93,12 @@ inline FakeWandererRotator& wandererastro_rotator() {
 }
 inline std::unique_ptr<RotatorDriver> make_wandererastro_rotator(int device_number) {
     return vendor::wandererastro::create_wandererastro_rotator(device_number, wandererastro_rotator().slave_path());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_PRIMALUCELAB
+inline std::unique_ptr<RotatorDriver> make_primalucelab_rotator(int device_number) {
+    return vendor::primalucelab::create_primalucelab_rotator(device_number, primalucelab_unit().slave_path());
 }
 #endif
 

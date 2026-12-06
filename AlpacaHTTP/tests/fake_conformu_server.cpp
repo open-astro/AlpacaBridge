@@ -198,6 +198,16 @@ const std::vector<ConformuHost> kHosts = {
      "FakeIoptronIfr (simulated iFR over a pseudo-terminal)", [] { return !cu::ioptron_ifr().slave_path().empty(); },
      driver_of(cu::make_ifr_focuser)},
 #endif
+#ifdef FAKE_CONFORMU_PRIMALUCELAB
+    {"primalucelab", "focuser", "fake_primalucelab.h", alpacacore::DeviceType::Focuser, "primalucelab-fake",
+     "PrimaLuceLab ESATTO focuser (fake, test only)", "ALPACACORE_ENABLE_PRIMALUCELAB",
+     "FakePrimaLuceLab (simulated ESATTO with an ARCO over a pseudo-terminal)",
+     [] { return !cu::primalucelab_unit().slave_path().empty(); }, driver_of(cu::make_primalucelab_focuser)},
+    {"primalucelab", "rotator", "fake_primalucelab.h", alpacacore::DeviceType::Rotator, "primalucelab-fake",
+     "PrimaLuceLab ARCO rotator (fake, test only)", "ALPACACORE_ENABLE_PRIMALUCELAB",
+     "FakePrimaLuceLab (simulated ESATTO with an ARCO over a pseudo-terminal)",
+     [] { return !cu::primalucelab_unit().slave_path().empty(); }, driver_of(cu::make_primalucelab_rotator)},
+#endif
 #ifdef FAKE_CONFORMU_ASTROASIS
     {"astroasis", "focuser", "fake_astroasis_hid.h", alpacacore::DeviceType::Focuser, "astroasis-fake",
      "Astroasis Oasis focuser (fake HID, test only)", "ALPACACORE_ENABLE_ASTROASIS",
