@@ -245,6 +245,36 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_focuser_driver.cpp",
+    "at": 60,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "The existing ARM64 destruction-during-connect stress case aborts when the exact variant removes the join before driver members are destroyed.",
+    "identity": [
+      1,
+      9,
+      0,
+      30,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_focuser_driver.cpp",
+    "at": 61,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "The destructor has joined the worker. Forcing a disconnect when the raw flag is false reaches the idempotency return before touching the port or logging. The exact ARM64 replay passed.",
+    "identity": [
+      1,
+      13,
+      0,
+      30,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_focuser_driver.cpp",
     "at": 124,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
@@ -663,6 +693,66 @@
       0,
       92,
       "(void)(\"iEFW serial link lost (errno \" + std::to_string(r.err) + \")\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_focuser_driver.cpp",
+    "at": 108,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected ? connected_.load() && session_.alive() : !connected_.load()) return;",
+    "classification": "equivalent",
+    "reason": "A transition observes the connection flag and its held session under the same lock. When the flag is false the session was never published or has been released, so alive() is also false. The exact ARM64 replay passed.",
+    "identity": [
+      1,
+      25,
+      0,
+      42,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_focuser_driver.cpp",
+    "at": 105,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) return;",
+    "classification": "equivalent",
+    "reason": "For a disconnected device the in-flight gate still records the same pending intent, and the new return falls through to the disconnected return under the same lock. When connected the argument is unchanged. Only trace text differs. The exact ARM64 replay passed.",
+    "identity": [
+      1,
+      66,
+      0,
+      83,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
+    "at": 128,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected ? connected_.load() && session_.alive() : !connected_.load()) return;",
+    "classification": "equivalent",
+    "reason": "A transition observes the connection flag and its held session under the same lock. When the flag is false the session was never published or has been released, so alive() is also false. The exact ARM64 replay passed.",
+    "identity": [
+      1,
+      25,
+      0,
+      42,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
+    "at": 126,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) return;",
+    "classification": "equivalent",
+    "reason": "For a disconnected device the in-flight gate still records the same pending intent, and the new return falls through to the disconnected return under the same lock. When connected the argument is unchanged. Only trace text differs. The exact ARM64 replay passed.",
+    "identity": [
+      1,
+      66,
+      0,
+      83,
+      "((void)(connected_), true)"
     ]
   },
   {
