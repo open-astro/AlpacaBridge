@@ -29,6 +29,7 @@
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -224,6 +225,19 @@ TEST_CASE("iOptron serial discovery releases the probe claim when the model requ
     CHECK_FALSE(is_serial_port_in_use(mount.slave_path()));
     CHECK(ioptron::probe_ioptron_serial_port(mount.slave_path()) == "0025");
     CHECK(mount.model().count(":MountInfo#") == 1);
+}
+
+TEST_CASE("iOptron serial discovery discards stale model bytes before probing", "[ioptron][telescope][serial]") {
+    FakeIoptronSerial mount("0025", 0);
+    constexpr char stale_model[] = "0036";
+    constexpr int stale_length = sizeof(stale_model) - 1;
+    REQUIRE(::write(mount.master_fd(), stale_model, stale_length) == stale_length);
+    REQUIRE(alpacacore::test::wait_until([&] {
+        int queued = 0;
+        return ::ioctl(mount.keepalive_fd(), FIONREAD, &queued) == 0 && queued == stale_length;
+    }));
+
+    CHECK(ioptron::probe_ioptron_serial_port(mount.slave_path()) == "0025");
 }
 
 TEST_CASE("iOptron mount serial - a port another connected device holds is refused with its name",
