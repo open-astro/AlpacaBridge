@@ -895,6 +895,39 @@ TEST_CASE("iOptron iGuider Camera Driver - Disconnect clears a read fault report
     CHECK(rig.fake.open_handles() == 0);
 }
 
+TEST_CASE("iOptron iGuider Camera Driver - a held Connect honors either Disconnect entry point",
+          "[ioptron][iguider][camera][unit]") {
+    const bool synchronous_disconnect = GENERATE(false, true);
+    const bool started_connected = GENERATE(false, true);
+    CAPTURE(synchronous_disconnect, started_connected);
+    alpacacore::test::Latch held_connect;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") {
+                                               held_connect.block();
+                                           }
+                                       });
+    Rig rig;
+    auto& c = *rig.camera;
+    if (started_connected) c.set_connected(true);
+    REQUIRE(c.get_connected() == started_connected);
+
+    c.connect();
+    REQUIRE(held_connect.wait_entered());
+    if (synchronous_disconnect) {
+        c.set_connected(false);
+        CHECK_FALSE(c.get_connected());
+    } else {
+        c.disconnect();
+    }
+    held_connect.release();
+
+    REQUIRE(wait_until([&] { return !c.get_connecting(); }));
+    CHECK_FALSE(c.get_connected());
+    CHECK(rig.fake.opens == (started_connected ? 1 : 0));
+    CHECK(rig.fake.open_handles() == 0);
+}
+
 TEST_CASE("iOptron iGuider Camera Driver - A failed connect closes the camera", "[ioptron][iguider][camera][unit]") {
     SECTION("no iGuider attached") {
         Rig rig;
