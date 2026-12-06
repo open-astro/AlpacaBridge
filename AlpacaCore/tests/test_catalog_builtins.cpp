@@ -32,7 +32,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
 #include <optional>
 #include <span>
@@ -4999,6 +5001,57 @@ TEST_CASE("Builtin catalog - iOptron iEAF connects through the configured serial
     REQUIRE(focuser->get_connected());
     CHECK(hardware.connects() == 1);
     CHECK(focuser->get_position() == 4521);
+}
+
+TEST_CASE("Builtin catalog - iOptron iEAF defers an empty serial path to discovery", "[catalog][ioptron][unit]") {
+    // The iEAF factory uses the system's scan roots. Run this empty-bus case
+    // only when discovery has no USB serial node to probe.
+    std::error_code error;
+    const std::filesystem::path by_id = "/dev/serial/by-id";
+    if ((std::filesystem::exists(by_id, error) && !std::filesystem::is_empty(by_id, error)) || error) {
+        WARN("An empty by-id directory is required for this discovery test");
+        return;
+    }
+    for (int i = 0; i < 10; ++i) {
+        if (std::filesystem::exists("/dev/ttyUSB" + std::to_string(i), error) || error) {
+            WARN("An empty raw USB serial bus is required for this discovery test");
+            return;
+        }
+    }
+
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+
+    const DeviceCatalog catalog = builtin_catalog();
+    auto device = catalog.create(kIoptronFocuserKey, config, 4);
+    REQUIRE(device != nullptr);
+    CHECK_FALSE(device->get_connected());
+    CHECK(alpacacore::test::alpaca_error_message([&] { device->set_connected(true); }, AlpacaError::NotConnected) ==
+          "No iOptron iEAF focuser found on any serial port.");
+}
+
+TEST_CASE("Builtin catalog - iOptron keeps default optics for zero measurements", "[catalog][ioptron][unit]") {
+    const ScopedIoptronCatalogScan no_discovery;
+    alpacacore::test::PtyIoptronMount mount;
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    config.set("portPath", mount.slave_path());
+    config.set("syncTimeOnConnect", false);
+    // Signed zero is valid input, but an unset optical measurement retains
+    // the driver's default positive zero when exposed to an Alpaca client.
+    config.set("apertureDiameter", -0.0);
+    config.set("focalLength", -0.0);
+
+    const DeviceCatalog catalog = builtin_catalog();
+    auto device = catalog.create(kIoptronTelescopeKey, config, 3);
+    auto* telescope = dynamic_cast<TelescopeDriver*>(device.get());
+    REQUIRE(telescope != nullptr);
+    telescope->set_connected(true);
+    REQUIRE(telescope->get_connected());
+    CHECK(telescope->get_aperture_diameter() == 0.0);
+    CHECK_FALSE(std::signbit(telescope->get_aperture_diameter()));
+    CHECK(telescope->get_focal_length() == 0.0);
+    CHECK_FALSE(std::signbit(telescope->get_focal_length()));
 }
 
 TEST_CASE("Builtin catalog - iOptron telescope connects through its configured serial or TCP endpoint",
