@@ -681,7 +681,7 @@ TEST_CASE("iEFW Link - a cable pulled during a Position read loses the link at o
     auto driver = make_replug_wheel(port);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    REQUIRE(driver->get_device_firmware().has_value());
+    REQUIRE(driver->get_device_firmware().value_or("") == "FAKEFW000001");
     const std::string old_pts = fake.slave_path();
     REQUIRE(alpacacore::util::is_serial_port_in_use(old_pts));
 
@@ -1187,8 +1187,10 @@ TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and sk
     alpacacore::test::FakeUsbSerialTree tree;
     alpacacore::test::FakeIoptronIeaf by_id_wheel;
     by_id_wheel.set_model(99);
+    by_id_wheel.set_position(3);
     alpacacore::test::FakeIoptronIeaf raw_wheel;
     raw_wheel.set_model(98);
+    raw_wheel.set_position(6);
     alpacacore::test::FakeIoptronIeaf focuser;                   // model 2: the same handshake, refused
     alpacacore::test::FakeIoptronIeaf other;                     // an FTDI adapter: never opened
     add_iefw_port(tree, "ttyUSB3", by_id_wheel, kProlificById);  // also a raw node: probed once
@@ -1206,9 +1208,11 @@ TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and sk
     CHECK(ports[0].device_id == kProlificById);
     CHECK(ports[0].info.model == 99);
     CHECK(ports[0].info.firmware == 100);
+    CHECK(ports[0].info.position == 3);
     CHECK(ports[1].port_path == canonical_path(raw_wheel.slave_path()));
     CHECK(ports[1].device_id.empty());
     CHECK(ports[1].info.model == 98);
+    CHECK(ports[1].info.position == 6);
     CHECK(by_id_wheel.connects() == 1);
     CHECK(focuser.connects() >= 1);  // probed, then refused on its model code
     CHECK(other.commands().empty());
