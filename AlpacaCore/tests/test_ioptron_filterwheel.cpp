@@ -310,11 +310,14 @@ TEST_CASE("iOptron wheel Position refuses a disconnect between entering the cach
 // old slot instead of the target 4).
 TEST_CASE("iOptron iEFW Filter Wheel Driver - a Position read after set_position goes to the wire",
           "[ioptron][filterwheel][unit][position-cache]") {
+    const int initial_slot = GENERATE(0, 3);
+    CAPTURE(initial_slot);
     ConnectedIefw wheel;
-    wheel.fake.set_wheel_slot(3);
+    wheel.fake.set_wheel_slot(initial_slot);
     const int before = wheel.fake.count(":WP#");
-    CHECK(wheel.driver->get_position() == 3);
-    CHECK(wheel.driver->get_position() == 3);
+    CHECK(wheel.driver->get_position() == initial_slot);
+    CHECK(wheel.driver->get_position() == initial_slot);
+    CHECK(wheel.fake.count(":WP#") == before + 1);
 
     wheel.driver->set_position(4);
     CHECK(wheel.driver->get_position() == 4);
@@ -1072,6 +1075,29 @@ TEST_CASE("iOptron iEFW - a code naming a focuser is refused (#2204)", "[ioptron
     auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw15", clock);
     CHECK_THROWS_AS(driver->set_connected(true), alpacacore::AlpacaException);
     CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("iOptron iEFW - an empty firmware reply falls back only to a positive handshake build",
+          "[ioptron][filterwheel][unit]") {
+    const int build = GENERATE(0, 1234);
+    CAPTURE(build);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    fake.set_firmware_build(build);
+    fake.override_reply(":FW1#", "#");
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw15", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    const auto firmware = driver->get_device_firmware();
+    if (build == 0) {
+        CHECK_FALSE(firmware.has_value());
+    } else {
+        CHECK(firmware == std::optional<std::string>("1234"));
+    }
+    CHECK(fake.count(":FW1#") == 1);
+    driver->set_connected(false);
 }
 
 // #1991: the slot count is known from a connect until the next Disconnect; while it is unknown names and offsets

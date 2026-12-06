@@ -64,6 +64,66 @@
     "reason": "An exact ARM64 source replay removing this registration fails the existing iFR catalog case because the Rotator USB identity is missing."
   },
   {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 301,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.set_offsets(offsets);",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the pre-connect metadata case: configured offsets are never stored.",
+    "identity": [
+      1,
+      9,
+      0,
+      36,
+      "((void)(slots_), (void)(offsets))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 311,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.set_names(names);",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the pre-connect metadata case: configured filter names are never stored.",
+    "identity": [
+      1,
+      9,
+      0,
+      32,
+      "((void)(slots_), (void)(names))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 341,
+    "mutator": "cxx_remove_void_call",
+    "line": "protocol_.lose_link(\"iEFW Position fault stood for \" + std::to_string(util::kLinkStalenessBound.count()) +",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the stale-fault move case: the driver leaves the unusable link connected.",
+    "identity": [
+      1,
+      9,
+      1,
+      63,
+      "((void)(protocol_), (void)(\"iEFW Position fault stood for \" + std::to_string(util::kLinkStalenessBound.count()) +\n                            \" s with no good reply: \" + fault))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 432,
+    "mutator": "cxx_remove_void_call",
+    "line": "slots_.seed_offsets(std::move(stored));",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the offset seeding case: the wheel's stored offsets never reach FocusOffsets.",
+    "identity": [
+      1,
+      9,
+      0,
+      47,
+      "((void)(slots_), (void)(std::move(stored)))"
+    ]
+  },
+  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
     "at": 49,
     "mutator": "cxx_init_const",

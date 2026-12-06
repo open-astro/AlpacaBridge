@@ -90,6 +90,7 @@ public:
 
     int position() const { return position_.load(); }
     void set_position(int p) { position_.store(p); }
+    void set_firmware_build(int build) { firmware_build_.store(build); }
     /// One shot, then spent: the reply to the next command handled, whichever it is (even one the fake then stays
     /// silent on) is held for @p delay. A connect waiting on that reply stays open that long; used by the contract
     /// sweep to make Connecting observable.
@@ -180,7 +181,8 @@ private:
             alpacacore::test::connect_hold(std::chrono::milliseconds(hold_ms));  // connect_hold_gate.h
         if (prefix_hold_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(prefix_hold_ms));
         if (cmd == ":DeviceInfo#") {
-            std::snprintf(reply, sizeof(reply), "%+06d%02d%04d#", position_.load(), model_.load(), 100);
+            std::snprintf(reply, sizeof(reply), "%+06d%02d%04d#", position_.load(), model_.load(),
+                          firmware_build_.load());
         } else if (cmd == ":FI#") {
             // Temperature 20.00 C = 29315 (Kelvin x 100); dir 1 = not reversed.
             // Sign plus zero-padded digits, as the real unit sends ("+013211..."): the
@@ -240,6 +242,7 @@ private:
 
     std::atomic<int> position_{1000};
     std::atomic<int> model_{2};
+    std::atomic<int> firmware_build_{100};
     std::array<std::atomic<int>, 8> stored_offsets_{};
     std::atomic<int> wheel_slot_{0};
     std::atomic<int> wheel_target_{0};
