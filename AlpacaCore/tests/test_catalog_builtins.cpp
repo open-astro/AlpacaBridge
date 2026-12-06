@@ -66,6 +66,7 @@
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #include <termios.h>
 
+#include "fake_ioptron_ieaf.h"
 #include "fake_ioptron_mount.h"
 #endif
 
@@ -4979,6 +4980,25 @@ TEST_CASE("Builtin catalog - iOptron iFR exposes both device halves and validate
     DeviceConfig bad_model;
     bad_model.set("model", std::string{"ifr9"});
     require_alpaca_error([&] { (void)catalog.create(key, bad_model, 2); }, AlpacaError::InvalidValue);
+}
+
+TEST_CASE("Builtin catalog - iOptron iEAF connects through the configured serial path", "[catalog][ioptron][unit]") {
+    alpacacore::test::FakeIoptronIeaf hardware;
+    hardware.set_position(4521);
+
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    config.set("portPath", hardware.slave_path());
+
+    const DeviceCatalog catalog = builtin_catalog();
+    auto device = catalog.create(kIoptronFocuserKey, config, 4);
+    auto* focuser = dynamic_cast<FocuserDriver*>(device.get());
+    REQUIRE(focuser != nullptr);
+    REQUIRE(hardware.connects() == 0);
+    REQUIRE_NOTHROW(focuser->set_connected(true));
+    REQUIRE(focuser->get_connected());
+    CHECK(hardware.connects() == 1);
+    CHECK(focuser->get_position() == 4521);
 }
 
 TEST_CASE("Builtin catalog - iOptron telescope connects through its configured serial or TCP endpoint",
