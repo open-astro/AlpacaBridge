@@ -35,6 +35,7 @@
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/serial_port_registry.h>
@@ -242,7 +243,7 @@ public:
           before_write_publish_(std::move(before_write_publish)),
           state_(
               clock_, state_poll_generation_, poll_config(), [this] { return probe(); },
-              [this] { protocol_.disconnect(); }) {
+              [this] { release_lost_link(); }) {
         for (std::size_t id = 0; id < kSwitches.size(); ++id) switch_names_[id] = kSwitches[id].name;
     }
 
@@ -304,6 +305,7 @@ public:
                 // Stale connection over a lost link: start from a clean driver.
                 teardown_locked();
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             // Auto-detect resolves here, at connect, never in the factory; a configured port is used as given. A
             // Manual entry with no port (empty or "auto") refuses without scanning or opening anything, as the
             // Gemini PDH switch does.
@@ -957,6 +959,18 @@ private:
         }
     }
 
+public:
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
+private:
+    // The poll's on_lost(), once per loss: the stamp (decision 0009 rule 3, the task clock) and the transport release.
+    void release_lost_link() {
+        link_lost_at_.note(clock_.now());
+        protocol_.disconnect();
+    }
+
     // The single fault text (decision 0009, point 5): the wrapper's loss reason for a pulled cable, else the
     // latched poll fault, kept after the link is lost so the management listing says why.
     std::string get_link_fault() const override {
@@ -1185,6 +1199,8 @@ private:
     bool link_lost() const { return state_.link_lost() || !protocol_.link_alive(); }
 
     util::TaskClock& clock_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    util::LinkLostStamp link_lost_at_;
     int device_number_;
     std::string port_path_;
     bool manual_;
@@ -1238,6 +1254,10 @@ std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_numb
                                                                  CelestronDewHeaterConnection connection) {
     return std::make_unique<CelestronDewHeaterSwitchDriver>(device_number, port_path, util::default_task_clock(),
                                                             connection == CelestronDewHeaterConnection::Manual);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<CelestronDewHeaterSwitchDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::celestron

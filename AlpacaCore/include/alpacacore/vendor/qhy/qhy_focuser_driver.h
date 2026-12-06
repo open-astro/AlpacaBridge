@@ -18,6 +18,7 @@
 #include <alpacacore/vendor/qhy/qhy_qfocuser_protocol_wrapper.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::qhy {
@@ -55,6 +56,10 @@ std::unique_ptr<FocuserDriver> create_qhy_focuser(int device_number, const std::
 /// FakeTaskClock so a poll tick is an advance(), not a sleep).
 std::unique_ptr<FocuserDriver> create_qhy_focuser(int device_number, const std::string& serial_port,
                                                   const QFocuserSettings& settings, util::TaskClock& clock);
+
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the Q-Focuser factories (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
 
 /// Port resolved at connect time by `resolver` (#659); the by-index factory
 /// below wraps it, tests inject a fake's pty path.

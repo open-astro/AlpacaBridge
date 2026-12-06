@@ -209,6 +209,10 @@ public:
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
+    }
+
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
         const bool live = connected_.load() && protocol_.link_alive();
@@ -668,6 +672,10 @@ std::unique_ptr<SwitchDriver> create_gemini_pdh_switch_by_index(int device_numbe
     PdhConnectionConfig config;
     config.auto_detect_index = hub_index;
     return std::make_unique<GeminiPdhSwitchDriver>(device_number, std::move(config), clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<GeminiPdhSwitchDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::gemini

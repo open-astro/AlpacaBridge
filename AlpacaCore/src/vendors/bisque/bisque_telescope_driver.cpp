@@ -317,6 +317,7 @@ public:
             // The handshake and the first sample run under transition_mutex_ alone: every exchange takes the
             // wrapper's per-link lock, and no getter waits behind the wire (decision 0016).
             lock.unlock();
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             if (!protocol.connect(connection_info_, connect_cancel())) {
                 if (const std::string cancelled = connect_cancel_message("Bisque mount"); !cancelled.empty()) {
                     throw AlpacaException(cancelled);
@@ -2926,6 +2927,16 @@ private:
 
     GuideRate guide_rate_{};
 
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect. Declared before
+    // polled_, whose on_lost() writes it.
+    util::LinkLostStamp link_lost_at_;
+
+public:
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
+private:
     // Last: destroyed first, so its poll body joins while every member the probe touches is alive. Loss closes the
     // transport on the poll thread (decision 0009 point 4: no autonomous reconnect).
     mutable util::PolledState<PolledFrame> polled_{
@@ -2933,7 +2944,10 @@ private:
         poll_generation_,
         {kStatusPollPeriod, kPositionLinkFailureThreshold, kSnapshotMaxAge, "Bisque mount"},
         [this] { return probe(); },
-        [] { BisqueProtocolWrapper::instance().disconnect(); }};
+        [this] {
+            link_lost_at_.note(clock_.now());  // once per loss, on the task clock (decision 0009 rule 3)
+            BisqueProtocolWrapper::instance().disconnect();
+        }};
 };
 
 std::unique_ptr<TelescopeDriver> create_bisque_telescope(int device_number, const ConnectionInfo& connection_info,
@@ -3009,6 +3023,10 @@ void set_abort_verify_hook_for_testing(TelescopeDriver& driver, std::function<vo
     if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
         bisque->set_abort_verify_hook_for_testing(std::move(hook));
     }
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<BisqueTelescopeDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {

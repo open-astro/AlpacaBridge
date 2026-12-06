@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
@@ -374,7 +375,7 @@ std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports() {
 
 class WandererRotatorProtocolWrapper::Impl {
 public:
-    Impl() = default;
+    explicit Impl(util::TaskClock& clock) : clock_(clock) {}
 
     ~Impl() { disconnect(); }
 
@@ -421,6 +422,7 @@ public:
             loss_reason_.clear();
         }
         link_lost_.store(false);
+        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
         connected_ = true;
         ALPACA_LOG_INFO("WandererAstro", "Connected to " + handshake->model + " (firmware " +
                                              std::to_string(handshake->firmware) + ") on " + config_.serial_port);
@@ -457,6 +459,8 @@ public:
     }
 
     bool link_alive() const { return !link_lost_.load(); }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return link_lost_at_.consume(); }
 
     std::string link_fault() const {
         std::lock_guard<std::mutex> lock(state_mutex_);
@@ -603,6 +607,8 @@ private:
             loss_reason_ = reason;
         }
         link_lost_.store(true);
+        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
+        link_lost_at_.note(clock_.now());
         ALPACA_LOG_ERROR("WandererAstro",
                          "WandererRotator link lost on " + config_.serial_port + ": " + reason + " (port released)");
     }
@@ -828,6 +834,8 @@ private:
     // moves, so an idle pull is found by the next command.
     std::string loss_reason_;
     std::atomic<bool> link_lost_{false};
+    util::TaskClock& clock_;            // the loss stamp only; outlives the wrapper
+    util::LinkLostStamp link_lost_at_;  // decision 0009 rule 3; consumed by the next connect()
 
     // In-flight move bookkeeping (guarded by state_mutex_).
     double move_start_angle_ = 0.0;
@@ -846,7 +854,8 @@ private:
 
 // --- WandererRotatorProtocolWrapper public interface forwarding ---
 
-WandererRotatorProtocolWrapper::WandererRotatorProtocolWrapper() : impl_(std::make_unique<Impl>()) {}
+WandererRotatorProtocolWrapper::WandererRotatorProtocolWrapper(util::TaskClock& clock)
+    : impl_(std::make_unique<Impl>(clock)) {}
 
 WandererRotatorProtocolWrapper::~WandererRotatorProtocolWrapper() = default;
 
@@ -859,6 +868,10 @@ void WandererRotatorProtocolWrapper::disconnect() { impl_->disconnect(); }
 bool WandererRotatorProtocolWrapper::is_connected() const { return impl_->is_connected(); }
 
 bool WandererRotatorProtocolWrapper::link_alive() const { return impl_->link_alive(); }
+
+std::optional<util::TaskClock::clock::time_point> WandererRotatorProtocolWrapper::consume_link_lost_at() {
+    return impl_->consume_link_lost_at();
+}
 
 std::string WandererRotatorProtocolWrapper::link_fault() const { return impl_->link_fault(); }
 

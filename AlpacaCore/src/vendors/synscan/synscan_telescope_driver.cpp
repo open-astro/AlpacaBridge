@@ -484,6 +484,7 @@ public:
         host_clock_gate_.drop_owed();
         host_clock_gate_.begin_connect();
         auto& protocol = SynScanProtocolWrapper::instance();
+        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
         try {
             connect_session(protocol);
         } catch (...) {
@@ -5449,13 +5450,26 @@ private:
     mutable std::array<util::AsyncOperation, 2> move_axis_cap_{
         {{"SynScan MoveAxis cap 0", move_axis_cap_generation_[0], clock_},
          {"SynScan MoveAxis cap 1", move_axis_cap_generation_[1], clock_}}};
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect. Declared before
+    // polled_, whose on_lost() writes it.
+    util::LinkLostStamp link_lost_at_;
+
+public:
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
+private:
     // Last: destroyed first, so its poll body joins while every member the probe touches is alive.
     mutable util::PolledState<PolledFrame> polled_{
         clock_,
         poll_generation_,
         {kStatusPollPeriod, kPositionLinkFailureThreshold, kSnapshotMaxAge, "SynScan mount"},
         [this] { return probe(); },
-        [] { SynScanProtocolWrapper::instance().disconnect(); }};
+        [this] {
+            link_lost_at_.note(clock_.now());  // once per loss, on the task clock (decision 0009 rule 3)
+            SynScanProtocolWrapper::instance().disconnect();
+        }};
     // The host clock re-sync body (open-astro#2419). Started under transition_mutex_ (on_host_clock_changed(),
     // set_connected()'s exit) and reaped under it (disconnect, relink, the destructor), so its reapers never overlap
     // (docs/failures/0011). Declared after polled_, so it joins first: its body reads the poll's loss latch.
@@ -5604,6 +5618,10 @@ ConnectionInfo resolve_synscan_serial_auto(int mount_index) {
     conn.type = ConnectionType::Serial;
     conn.port_path = port.port_path;
     return conn;
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<SynScanTelescopeDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 std::unique_ptr<TelescopeDriver> create_synscan_telescope_auto(

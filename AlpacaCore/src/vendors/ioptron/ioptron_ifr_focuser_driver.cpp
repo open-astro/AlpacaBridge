@@ -57,7 +57,7 @@ public:
           clock_(clock),
           device_number_(device_number),
           model_(ifr_model_for(model)),
-          session_(std::move(config), std::move(resolver)),
+          session_(std::move(config), std::move(resolver), clock),
           status_cache_(kCacheLabel, kStatusTtl, 3, "iOptron", clock) {}
 
     ~IfrFocuserDriver() override {
@@ -67,6 +67,9 @@ public:
     }
 
     int get_device_number() const override { return device_number_; }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return session_.consume_link_lost_at();
+    }
     std::string get_name() const override {
         return unlisted_model_.load() ? "iOptron Focuser" : std::string("iOptron ") + model_.label + " Focuser";
     }
@@ -113,6 +116,7 @@ public:
             return;
         }
         teardown_locked();
+        (void)session_.consume_link_lost_at();  // the relink consumes the loss stamp (decision 0009 rule 3)
         std::shared_ptr<IfrLink> link = session_.open();
         unlisted_model_.store(!is_ifr_model(link->info().model));
         try {
@@ -185,6 +189,7 @@ public:
     double get_temperature() const override { return read_status().temperature_c; }
 
     void halt() override {
+        const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         lose_link_if_fault_stale(*link);
         {
@@ -205,6 +210,7 @@ public:
     }
 
     void move(int position) override {
+        const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         ensure_link_healthy(*link);
         // A target outside 0..MaxStep goes to that limit: ConformU moves below 0 and above MaxStep and expects the
@@ -253,6 +259,7 @@ private:
     }
 
     IfrFocuserStatus read_status() const {
+        const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         try {
             return status_cache_.get([&link] { return link->focuser_status(); });
@@ -366,6 +373,10 @@ IfrConnectionConfig resolve_ifr_by_index(int index, const catalog::AttachedDevic
 std::unique_ptr<FocuserDriver> create_ifr_focuser_by_index(int device_number, int index, const std::string& model,
                                                            util::TaskClock& clock) {
     return create_ifr_focuser_deferred(device_number, [index] { return resolve_ifr_by_index(index); }, model, clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_ifr_focuser_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<IfrFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::ioptron

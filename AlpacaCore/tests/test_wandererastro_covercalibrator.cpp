@@ -1405,3 +1405,39 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - A normal disconnect retains th
     CHECK(*claimed_at_reset);
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
 }
+
+// Falsified by: wandererastro_protocol_wrapper.cpp:452 delete the link_lost_at_.note(clock_.now()) call (no stamp at the
+// loss); wandererastro_protocol_wrapper.cpp:304 delete the link_lost_at_.consume() call (the relink keeps the stamp).
+TEST_CASE(
+    "WandererAstro CoverCalibrator Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+    "[wandererastro][covercalibrator][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(300));
+    alpacacore::test::FakeSerialStreamer replugged(kReplugCoverFrame, std::chrono::milliseconds(300));
+    alpacacore::test::FakeSerialStreamer replugged_again(kReplugCoverFrame, std::chrono::milliseconds(300));
+    alpacacore::test::ReplugPort port(cover);
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, port.path.string(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+
+    const auto lost_at = clock.now();
+    cover.sever_link();
+    REQUIRE(wait_until_cover([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    clock.advance(std::chrono::minutes(5));
+    require_alpaca_error([&]() { driver->open_cover(); }, alpacacore::AlpacaError::NotConnected);  // a second failure
+    CHECK(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver) == lost_at);
+
+    // A loss that stands unconsumed is cleared by the relink's Connect.
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    replugged.sever_link();
+    REQUIRE(wait_until_cover([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    port.replug(replugged_again);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+}

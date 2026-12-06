@@ -127,6 +127,11 @@ enum class ClockResyncStep : std::uint8_t {
 /// Runs at each step of a re-sync body; null clears it.
 void set_clock_resync_hook_for_testing(TelescopeDriver& driver, std::function<void(ClockResyncStep)> hook);
 
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the NexStar factories (anything else throws std::bad_cast). Not named like the CGX seam, which takes the
+/// same type in this namespace.
+std::optional<util::TaskClock::clock::time_point> consume_nexstar_link_lost_at_for_testing(TelescopeDriver& driver);
+
 /// Endpoint resolved at connect time by `connection_resolver` (#659); the
 /// auto-detect factory below wraps it, tests inject a fake's endpoint.
 std::unique_ptr<TelescopeDriver> create_celestron_telescope_deferred(

@@ -1782,6 +1782,45 @@ TEST_CASE("Celestron PolledState - a fault standing for the staleness bound drop
     CHECK_FALSE(driver.get_connected());
 }
 
+// Falsified by: celestron_telescope_driver.cpp: delete the link_lost_at_.note(clock_.now()) call in release_lost_link()
+// (no stamp at the loss), and the link_lost_at_.consume() call in set_connected() before connect_session() (the stamp
+// outlives the relink).
+TEST_CASE("Celestron NexStar - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[celestron][telescope][snapshot][polledstate][link-lost]") {
+    PolledMountRig rig;
+    REQUIRE(rig.connect());
+    auto& driver = rig.driver();
+    rig.pause(true);
+    CHECK_FALSE(cel::consume_nexstar_link_lost_at_for_testing(driver).has_value());  // a young link has no stamp
+
+    const auto lose = [&] {
+        rig.fake().st->mute = true;
+        for (int i = 0; i < 3; ++i) rig.poll_now();
+        rig.clock().advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
+        const auto lost_at = rig.clock().now();
+        rig.poll_now();
+        REQUIRE_FALSE(driver.get_connected());
+        return lost_at;
+    };
+
+    // The loss is stamped; the Connect that relinks consumes it.
+    lose();
+    rig.clock().advance(std::chrono::seconds(5));
+    rig.poll_now();
+    rig.fake().st->mute = false;
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    rig.pause(true);
+    CHECK_FALSE(cel::consume_nexstar_link_lost_at_for_testing(driver).has_value());
+
+    // The first detection wins: a later poll while lost does not move the stamp.
+    const auto lost_at = lose();
+    rig.clock().advance(std::chrono::seconds(5));
+    rig.poll_now();
+    CHECK(cel::consume_nexstar_link_lost_at_for_testing(driver) == lost_at);
+    CHECK_FALSE(cel::consume_nexstar_link_lost_at_for_testing(driver).has_value());
+}
+
 TEST_CASE("Celestron PolledState - a sync and a slew end read back the written state before the next poll",
           "[celestron][telescope][snapshot][polledstate]") {
     PolledMountRig rig;

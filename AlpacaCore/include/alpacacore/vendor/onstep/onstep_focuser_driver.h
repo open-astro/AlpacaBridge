@@ -18,6 +18,7 @@
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
 
 #include <memory>
+#include <optional>
 
 namespace alpacacore::vendor::onstep {
 
@@ -38,6 +39,10 @@ std::unique_ptr<FocuserDriver> create_onstep_focuser_deferred(int device_number,
 // Auto-detect: the telescope's serial scan, at connect time, with the same mount index, so the focuser finds the
 // controller the telescope uses (a port a connected OnStep device holds keeps its place in the scan).
 std::unique_ptr<FocuserDriver> create_onstep_focuser_auto(int device_number, int mount_index, int focuser_number);
+
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
 
 /// Test seams of the state poll. `driver` must come from the factories above; anything else is ignored.
 /// While paused the poll waits its ticks but sends nothing.

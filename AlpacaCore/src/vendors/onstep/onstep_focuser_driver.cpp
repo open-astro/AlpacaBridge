@@ -152,6 +152,7 @@ public:
             if (connected_.load()) {
                 teardown_locked();  // a lost link: start from a clean driver
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             open_locked();
             ALPACA_LOG_INFO(kLogTag, "OnStep focuser " + std::to_string(focuser_number_) + " connected");
         } else {
@@ -317,6 +318,10 @@ public:
     }
 
     // Test seams.
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
     void set_poll_paused_for_testing(bool paused) { state_.pause_for_testing(paused); }
     void poll_now_for_testing() { state_.poll_now_for_testing(); }
 
@@ -440,7 +445,11 @@ private:
 
     // Lets go of the shared link; the port closes when no other OnStep device holds it. Never under mutex_.
     void release_link() {
-        std::shared_ptr<OnStepProtocolWrapper> link = link_.exchange(nullptr);
+        std::shared_ptr<OnStepProtocolWrapper> link;
+        {
+            std::lock_guard<std::mutex> lock(stamp_mutex_);
+            link = link_.exchange(nullptr);
+        }
         link.reset();
     }
 
@@ -448,6 +457,7 @@ private:
     // util::kLinkStalenessBound takes the link down for every device on the controller, as a telescope's stale
     // fault does. One controller, one link: the telescope's next exchange then reads the loss.
     void lose_shared_link() {
+        link_lost_at_.note(clock_.now());  // a stale poll found it: stamped once, on the task clock (rule 3)
         if (const auto link = link_.load()) {
             link->declare_link_lost(
                 "OnStepX focuser " + std::to_string(focuser_number_) + " has had no reply for " +
@@ -456,9 +466,17 @@ private:
         }
     }
 
+    // A held link that reads dead while this driver is connected is its loss (a removed node, a TCP hangup, a fd error,
+    // another device's declaration, the poll's latch); the first sight stamps it (decision 0009 rule 3).
     bool link_up() const {
         const auto link = link_.load();
-        return link && link->link_alive() && !state_.link_lost();
+        const bool up = link && link->link_alive() && !state_.link_lost();
+        if (!up && link && connected_.load()) {
+            // Stamp only a link still held: release_link() drops it under the same lock before the relink consumes.
+            std::lock_guard<std::mutex> lock(stamp_mutex_);
+            if (link_.load() == link) link_lost_at_.note(clock_.now());
+        }
+        return up;
     }
 
     void ensure_connected() const {
@@ -545,6 +563,8 @@ private:
     }
 
     util::TaskClock& clock_;
+    // Decision 0009 rule 3: when this driver's link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     const int device_number_;
     const int focuser_number_;
     ConnectionInfo connection_info_;
@@ -568,6 +588,8 @@ private:
     bool temperature_probe_ = false;          // :F<n>t# read a temperature at connect; under mutex_
     bool temp_comp_available_ = false;        // and :F<n>c# answered 0 or 1; under mutex_
     mutable std::mutex firmware_mutex_;
+    // Leaf: orders link_up()'s stamp against release_link(); only link_lost_at_'s own lock is taken under it.
+    mutable std::mutex stamp_mutex_;
     std::string firmware_;
 
     // The poll's tick count, for the slow reads. Touched by the poll thread, or the connect with the poll stopped.
@@ -597,6 +619,10 @@ std::unique_ptr<FocuserDriver> create_onstep_focuser_auto(int device_number, int
     // The serial scan runs at connect time (#659), not here.
     return create_onstep_focuser_deferred(
         device_number, [mount_index] { return resolve_onstep_serial_auto(mount_index); }, focuser_number);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<OnStepFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 void set_onstep_focuser_poll_paused_for_testing(FocuserDriver& driver, bool paused) {
