@@ -2860,14 +2860,19 @@ TEST_CASE("SynScan - site, time and Sync writes are refused while the mount move
     } else {
         rig.start_move(0);
     }
-    const int requests = rig.st->requests.load();
+    // Only the write commands are counted: a GOTO body or the MoveAxis cap may still exchange status reads meanwhile.
+    const auto writes = [&] {
+        return rig.st->command_count('W') + rig.st->command_count('H') + rig.st->command_count('s') +
+               rig.st->command_count('S');
+    };
+    const int writes_before = writes();
     require_alpaca_error([&] { rig.driver->set_site_latitude(10.0); }, alpacacore::AlpacaError::InvalidOperation);
     require_alpaca_error([&] { rig.driver->set_site_longitude(10.0); }, alpacacore::AlpacaError::InvalidOperation);
     require_alpaca_error([&] { rig.driver->set_utc_date(std::chrono::system_clock::now()); },
                          alpacacore::AlpacaError::InvalidOperation);
     require_alpaca_error([&] { rig.driver->sync_to_coordinates(5.5, 20.0); },
                          alpacacore::AlpacaError::InvalidOperation);
-    CHECK(rig.st->requests.load() == requests);
+    CHECK(writes() == writes_before);
 
     // AbortSlew verifies its stop on the task clock (#2412), after it returns (#3202).
     REQUIRE_NOTHROW(alpacacore::test::abort_slew_stepping(rig.clock, *rig.driver));
