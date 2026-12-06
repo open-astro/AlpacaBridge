@@ -1712,6 +1712,8 @@ namespace {
 
 // Stop just one request's steady-clock condition wait while the fake hub's
 // reader processes its responses normally. No other thread registers a pause.
+// The connect thread's first timed condition wait must be in request().
+// Boot delays use sleep_for and do not consume this pause.
 struct PdhRequestWaitPause {
     static inline thread_local PdhRequestWaitPause* next = nullptr;
     alpacacore::test::Latch latch;
