@@ -355,6 +355,9 @@ TEST_CASE("iOptron iGuider Camera Driver - Unsupported methods", "[ioptron][igui
 TEST_CASE("iOptron iGuider Camera Driver - Connect streams 1280x960 at the shortest exposure",
           "[ioptron][iguider][camera][unit]") {
     Rig rig;
+    const int handle = GENERATE(0, 7);
+    CAPTURE(handle);
+    rig.fake.device_handle = handle;
     auto& c = *rig.camera;
     c.set_connected(true);
 

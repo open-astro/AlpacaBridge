@@ -61,7 +61,6 @@ public:
     using Control = vendor::ioptron::IGuiderControl;
     static constexpr int kWidth = 1280;
     static constexpr int kHeight = 960;
-    static constexpr int kHandle = 7;
 
     static std::uint8_t pixel_value(int x, int y) { return static_cast<std::uint8_t>((x + 3 * y) % 251); }
     /// What pixel (0, 0) reads for a frame taken at exposure tick @p ticks.
@@ -71,6 +70,7 @@ public:
 
     // ---- Knobs (set before connecting unless noted) ------------------------
 
+    int device_handle = 7;
     std::vector<vendor::ioptron::IGuiderDeviceInfo> devices{
         {"/dev/video0", "iOptron iGuider External: iOptr", "usb-0000:01:02.0-1"}};
     /// Seam calls (by name) that throw DriverException.
@@ -145,11 +145,11 @@ public:
         if (open_) fail("open of " + path + " failed: Device or resource busy");
         open_ = true;
         ++opens;
-        return kHandle;
+        return device_handle;
     }
 
     void close(int handle) override {
-        if (handle != kHandle || !open_) return;  // unknown handles are ignored, as by the wrapper
+        if (handle != device_handle || !open_) return;  // unknown handles are ignored, as by the wrapper
         if (close_delay.count() > 0) std::this_thread::sleep_for(close_delay);
         streaming_ = false;
         open_ = false;
@@ -235,7 +235,7 @@ private:
     }
 
     void check(int handle) const {
-        if (handle != kHandle || !open_) fail("handle is not open");
+        if (handle != device_handle || !open_) fail("handle is not open");
     }
 };
 
