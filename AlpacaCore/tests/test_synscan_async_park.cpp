@@ -1485,9 +1485,12 @@ TEST_CASE("SynScan Park - AbortSlew during the target verification leaves no Par
 
 TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or during verification",
           "[park][synscan][send-fault]") {
-    enum class Takeover { BeforeStop, DuringStop, DuringVerification };
-    const auto takeover = GENERATE(Takeover::BeforeStop, Takeover::DuringStop, Takeover::DuringVerification);
-    const bool during_verification = takeover == Takeover::DuringVerification;
+    // DuringLastSample holds the third status read, the one that would complete the verification.
+    enum class Takeover { BeforeStop, DuringStop, DuringVerification, DuringLastSample };
+    const auto takeover =
+        GENERATE(Takeover::BeforeStop, Takeover::DuringStop, Takeover::DuringVerification, Takeover::DuringLastSample);
+    const bool during_verification = takeover == Takeover::DuringVerification || takeover == Takeover::DuringLastSample;
+    std::atomic<int> status_reads{0};
     alpacacore::test::FakeTaskClock clock;
     auto handset = make_handset(clock);
     alpacacore::test::FakeMountServer server(handset->responder());
@@ -1498,10 +1501,16 @@ TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or 
     std::atomic<bool> abort_claimed{false};
     std::atomic<int> park_cancels{0};
     std::atomic<bool> stale_park_error{false};
-    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
+    std::atomic<bool> park_failure_logged{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
                                              [&](alpacacore::logging::LogLevel, std::string_view message) {
                                                  if (message.starts_with("stop after park failure failed:")) {
                                                      stale_park_error.store(true);
+                                                 }
+                                                 // The park's own failure, which the abort that took over must not
+                                                 // record.
+                                                 if (message.starts_with("Park: stopping tracking failed")) {
+                                                     park_failure_logged.store(true);
                                                  }
                                              });
     SynScanSendFault fault(EHOSTUNREACH, [&](const std::string& command) {
@@ -1517,7 +1526,10 @@ TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or 
                 return true;  // this stop reports a send error after AbortSlew takes ownership
             }
         }
-        if (during_verification && park_cancels.load() && command == "L") stop_stage.block();
+        if (during_verification && park_cancels.load() && command == "L" &&
+            ++status_reads == (takeover == Takeover::DuringLastSample ? 3 : 1)) {
+            stop_stage.block();
+        }
         return false;
     });
     auto driver = mk(server.port(), clock);
@@ -1541,7 +1553,21 @@ TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or 
     if (during_verification) {
         REQUIRE(wait_until([&] { return park_cancels.load() > 0; }, 5s));
         REQUIRE(park_body.parked(clock));
-        clock.advance(1s);  // the stop verifier waits for the next motor sample
+        if (takeover == Takeover::DuringLastSample) {
+            // Samples every 250 ms: the first records the position, the third is 500 ms on and verifies it.
+            REQUIRE(wait_until(
+                [&] {
+                    if (status_reads.load() >= 3) return true;
+                    if (park_body.parked(clock)) {
+                        clock.advance(250ms);
+                        clock.wait_for_woken_settled(2s);
+                    }
+                    return status_reads.load() >= 3;
+                },
+                10s));
+        } else {
+            clock.advance(1s);  // the stop verifier waits for the next motor sample
+        }
     }
     REQUIRE(stop_stage.wait_entered());
     alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
@@ -1550,6 +1576,7 @@ TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or 
     REQUIRE(park_body.finish(clock));
     CHECK(park_cancels.load() == (takeover == Takeover::BeforeStop ? 0 : 1));
     CHECK_FALSE(stale_park_error.load());
+    CHECK_FALSE(park_failure_logged.load());
     CHECK_FALSE(driver->get_at_park());
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);

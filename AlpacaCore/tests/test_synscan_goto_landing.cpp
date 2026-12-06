@@ -100,6 +100,8 @@ struct LandingOffsetHandset {
     // The handset acknowledges and reports a GOTO in progress but never moves (refused), or ends it this fraction of
     // the way to the aim (stopped by a limit); 1.0 is a normal GOTO (#2763).
     std::atomic<bool> refuse_goto{false};
+    // A GOTO is counted and acknowledged but never reported in progress and never moves the mount.
+    std::atomic<bool> unstarted{false};
     std::atomic<double> goto_fraction{1.0};
     // The once-a-second RA readback sawtooth (#1030), phased from `sawtooth_epoch`.
     std::atomic<bool> sawtooth{false};
@@ -256,6 +258,10 @@ alpacacore::test::FakeMountServer::Responder responder(const std::shared_ptr<Lan
                     st->dec_raw.store(dec);
                     return "#";
                 }
+                if (st->unstarted.load()) {
+                    st->goto_count.fetch_add(1);
+                    return "#";
+                }
                 const int ordinal = st->goto_count.fetch_add(1) + 1;
                 if (const int after_goto = st->hold_e_after_goto.load()) {
                     st->hold_e_at.store(st->position_reads.load() + after_goto);
@@ -306,6 +312,7 @@ alpacacore::test::FakeMountServer::Responder responder(const std::shared_ptr<Lan
             }
             case 'L':
                 st->status_reads.fetch_add(1);
+                if (st->unstarted.load()) return "0#";
                 if (st->goto_status_unread.fetch_sub(1) > 0 && !st->goto_stopped.load()) return "1#";
                 return st->goto_in_progress() ? "1#" : "0#";
             case 'M':
@@ -1129,6 +1136,52 @@ TEST_CASE("SynScan GOTO landing - a Park tracking stop drops the sawtooth anchor
     alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
     const double handset_ra = st->ra_now() * 24.0 / 16777216.0;
     CHECK(std::abs(driver->get_right_ascension() - handset_ra) * 15.0 * 3600.0 > kRawPhase09Arcsec);
+    driver->set_connected(false);
+}
+
+// An unconfirmed GOTO is stopped and its tracking restored, and the RA stop moved the mount by an unknown amount: the
+// anchor of the landing before it is dropped, so it cannot pull the next read a second off a mount that moved a second.
+TEST_CASE("SynScan GOTO landing - the tracking restore of an unconfirmed GOTO drops the sawtooth anchor (#1030)",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts.store(0);
+    st->sawtooth_epoch.store(st->now().time_since_epoch().count());
+    st->sawtooth.store(true);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+
+    REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }));
+    CHECK(ra_error_at_phase_09(clock, *driver, *st) < 3.0);
+    st->unstarted.store(true);
+    driver->slew_to_coordinates_async(kTargetRa + 0.5, kTargetDec);
+    const auto real_deadline = Clock::now() + kRealLimit;
+    while (st->goto_count.load() < 2 && Clock::now() < real_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(st->goto_count.load() == 2);
+    const auto slewing = [&] {
+        try {
+            return driver->get_slewing();
+        } catch (const alpacacore::AlpacaException&) {  // the kept "never started" error: the slew is over
+            return false;
+        }
+    };
+    while (slewing() && Clock::now() < real_deadline) {
+        step_virtual(clock);
+    }
+    REQUIRE_FALSE(slewing());
+    // The stop left the mount one second of RA from where the landing anchored it.
+    st->ra_raw.store((st->ra_now() + static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa))) & kCountsMask);
+    advance_idle(clock, std::chrono::milliseconds(2100));
+    advance_to_sawtooth_phase(clock, *st, 0.5);
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    const double handset_ra = st->ra_now() * 24.0 / 16777216.0;
+    CHECK(std::abs(driver->get_right_ascension() - handset_ra) * 15.0 * 3600.0 < 3.0);
     driver->set_connected(false);
 }
 

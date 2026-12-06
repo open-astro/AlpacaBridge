@@ -155,6 +155,8 @@ public:
     /// through any stop (#2412). A precise ('e') read moves it 24-bit counts (about 77 arcsec per 1000); a 16-bit ('E')
     /// read moves it 16-bit counts (about 79 arcsec per 4). drift_reads counts the reads that drifted.
     std::atomic<int> drift_counts{0};
+    /// The same for Dec: each `e` read moves it this many counts (the RA stays put unless drift_counts is set).
+    std::atomic<int> drift_dec_counts{0};
     std::atomic<int> drift_reads{0};
     /// The next N precise GOTOs land kMissCounts RA counts past their aim.
     std::atomic<int> miss_gotos{0};
@@ -350,17 +352,20 @@ private:
             case 'Z': {
                 if (silent_position.load() && goto_seen.load()) return "";
                 if ((chunk[0] == 'z' || chunk[0] == 'Z') && silent_altaz.load() && goto_seen.load()) return "";
-                if ((chunk[0] == 'e' || chunk[0] == 'E') && drift_counts.load() != 0) {
+                if ((chunk[0] == 'e' || chunk[0] == 'E') &&
+                    (drift_counts.load() != 0 || drift_dec_counts.load() != 0)) {
                     char moving[32];
                     const auto reads = static_cast<unsigned>(drift_reads.fetch_add(1) + 1);
                     const auto counts = static_cast<unsigned>(drift_counts.load());
+                    const auto dec_counts = static_cast<unsigned>(drift_dec_counts.load());
                     if (chunk[0] == 'E') {
                         // 16-bit: the driver reads the last four digits before the comma and the first four after it.
-                        std::snprintf(moving, sizeof(moving), "0000%04X,20000000#",
-                                      (0x0500u + reads * counts) & 0xFFFFu);
+                        std::snprintf(moving, sizeof(moving), "0000%04X,%04X0000#",
+                                      (0x0500u + reads * counts) & 0xFFFFu, (0x2000u + reads * dec_counts) & 0xFFFFu);
                     } else {
-                        std::snprintf(moving, sizeof(moving), "%06X00,20000500#",
-                                      (0x12AB05u + reads * counts) & 0xFFFFFFu);
+                        std::snprintf(moving, sizeof(moving), "%06X00,%06X00#",
+                                      (0x12AB05u + reads * counts) & 0xFFFFFFu,
+                                      (0x200005u + reads * dec_counts) & 0xFFFFFFu);
                     }
                     return moving;
                 }
