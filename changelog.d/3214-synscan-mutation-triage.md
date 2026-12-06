@@ -1,0 +1,3 @@
+### Added (tests)
+
+- **SynScan tests from a Mull mutation triage** (tests, docs, issue #3214, refs #2959): new SynScan telescope, protocol wrapper and catalog cases kill the mutants that a Mull run on the SynScan driver showed as real test gaps (the wrapper's reads, retries and disconnect, the site and time payloads, Park and its repeat rules, PulseGuide estimates and restores, the MoveAxis cap stop, unstarted and timed-out GOTO stops, the landing checks, relink stops and the host clock re-sync). Each case was proved failing with its mutant applied by hand and passing on clean code. `scripts/mutation_baselines/synscan.json` holds the triaged survivors. SynScan has no weekly mutation row, because its run is far longer than the 360 minute job limit (#3166).
