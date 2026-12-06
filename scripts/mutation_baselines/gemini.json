@@ -91,22 +91,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 423,
-    "mutator": "cxx_assign_const",
-    "line": "config.type = FlatPanelConnectionType::Serial;",
-    "identity": [
-      2,
-      17,
-      0,
-      18,
-      "= 1;"
-    ],
-    "classification": "equivalent",
-    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 1267,
+    "at": 437,
     "mutator": "cxx_assign_const",
     "line": "config.type = FlatPanelConnectionType::Serial;",
     "identity": [
@@ -121,7 +106,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 1276,
+    "at": 1285,
     "mutator": "cxx_assign_const",
     "line": "config.type = FlatPanelConnectionType::Serial;",
     "identity": [
@@ -136,7 +121,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 1285,
+    "at": 1294,
     "mutator": "cxx_assign_const",
     "line": "config.type = FlatPanelConnectionType::Serial;",
     "identity": [
@@ -151,7 +136,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 1294,
+    "at": 1303,
     "mutator": "cxx_assign_const",
     "line": "config.type = FlatPanelConnectionType::Serial;",
     "identity": [
@@ -166,7 +151,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 1303,
+    "at": 1312,
     "mutator": "cxx_assign_const",
     "line": "config.type = FlatPanelConnectionType::Serial;",
     "identity": [
@@ -181,11 +166,26 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 1313,
+    "at": 1321,
     "mutator": "cxx_assign_const",
     "line": "config.type = FlatPanelConnectionType::Serial;",
     "identity": [
       8,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1331,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      9,
       17,
       0,
       18,
