@@ -13,6 +13,7 @@
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/gemini/gemini_focuser_driver.h>
 #include <alpacacore/vendor/gemini/gemini_protocol_wrapper.h>
@@ -659,6 +660,45 @@ TEST_CASE("Gemini protocol wrapper - connect leaves input queued on another tty"
     REQUIRE(wrapper.connect(config) == 311);
     REQUIRE(ioctl(fd, FIONREAD, &ready) == 0);
     CHECK(ready == static_cast<int>(queued.size()));
+}
+
+TEST_CASE("Gemini protocol wrapper - connect discards Celsius chatter before the speed command",
+          "[gemini][focuser][unit][fake]") {
+    alpacacore::test::FakeGeminiFocuser fake;
+    static alpacacore::test::FakeGeminiFocuser* focuser;
+    static bool queued_chatter;
+    focuser = &fake;
+    queued_chatter = false;
+    struct RestoreWrite {
+        alpacacore::util::TtyWriteFn previous;
+        ~RestoreWrite() { alpacacore::util::tty_write_syscall_for_testing().store(previous); }
+    } restore{alpacacore::util::tty_write_syscall_for_testing().exchange(
+        [](int fd, const void* bytes, std::size_t size) -> ssize_t {
+            const auto written = ::write(fd, bytes, size);
+            if (written == 4 && std::string_view(static_cast<const char*>(bytes), size) == ":16#") {
+                const std::string chatter = "Celsius ack";
+                focuser->push_unsolicited(chatter);
+                queued_chatter = alpacacore::test::wait_until([&] {
+                    int waiting = 0;
+                    return ioctl(fd, FIONREAD, &waiting) == 0 && waiting == static_cast<int>(chatter.size());
+                });
+            }
+            return written;
+        })};
+
+    int pending_before_speed = -1;
+    using Level = alpacacore::logging::LogLevel;
+    alpacacore::test::CaseLogSink sink(Level::Trace, [&](Level level, std::string_view message) {
+        if (level == Level::Trace && message == "Command (blind): :1502#") {
+            (void)ioctl(fake.keepalive_fd(), FIONREAD, &pending_before_speed);
+        }
+    });
+    gemini::GeminiProtocolWrapper wrapper;
+    gemini::ConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    REQUIRE(wrapper.connect(config) == 311);
+    REQUIRE(queued_chatter);
+    CHECK(pending_before_speed == 0);
 }
 
 TEST_CASE("Gemini protocol wrapper - a write that fails without losing the port throws DriverException",
