@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -1217,6 +1218,7 @@ TEST_CASE("SynScan sync slew - uncontended slew returns normally", "[synscan][te
     CHECK_FALSE(driver->get_slewing());
     CHECK(driver->get_target_right_ascension() == Catch::Approx(5.0));
     CHECK(driver->get_target_declination() == Catch::Approx(20.0));
+    CHECK_FALSE(driver->get_at_home());
     driver->set_connected(false);
 }
 
@@ -1807,6 +1809,7 @@ TEST_CASE("SynScan - an alt-az park the mount does not reach fails and one it re
         REQUIRE(park_body.finish(clock));
         if (moves) {
             CHECK(driver->get_at_park());
+            CHECK_FALSE(driver->get_at_home());
         } else {
             alpacacore::test::require_alpaca_error([&] { (void)driver->get_slewing(); },
                                                    alpacacore::AlpacaError::DriverException);
@@ -1814,6 +1817,47 @@ TEST_CASE("SynScan - an alt-az park the mount does not reach fails and one it re
         }
         driver->set_connected(false);
     }
+}
+
+// The 8 s start hold of an alt-az Park runs from its GOTO, not from the Park call: a body that starts late sends its
+// GOTO into a window armed afresh, and the handset is not asked whether it is done before that window ends.
+TEST_CASE("SynScan Park - an alt-az park body that starts late holds Slewing for 8 s from its GOTO",
+          "[park][synscan][telescope]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->model_id.store(128);  // AZ GOTO
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_park();
+    std::promise<void> may_start;
+    const std::shared_future<void> start = may_start.get_future().share();
+    std::atomic<std::thread::id> body{};
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> fn) {
+        return std::thread([&, fn = std::move(fn)] {
+            body = std::this_thread::get_id();
+            start.wait();
+            fn();
+        });
+    });
+    driver->park();
+    clock.advance(6s);
+    may_start.set_value();
+    REQUIRE(wait_until([&] { return st->goto_count.load() == 1; }, 5s));
+    const int polls = st->slew_status_polls.load();
+    for (int i = 0; i < 28; ++i) {  // 7 s after the GOTO, inside its 8 s window
+        if (clock.wait_for_waiter_thread(body.load(), 200ms)) {
+            clock.advance(250ms);
+            clock.wait_for_woken_settled(2s);
+        }
+    }
+    CHECK(st->slew_status_polls.load() == polls);
+    CHECK_FALSE(driver->get_at_park());
+    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
+    CHECK(driver->get_at_park());
+    driver->set_connected(false);
 }
 
 // The repeat is judged against how far the Park started from its target: 49 arcmin of azimuth is a miss the one repeat
