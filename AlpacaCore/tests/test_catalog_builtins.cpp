@@ -4901,7 +4901,7 @@ TEST_CASE("Builtin catalog - iOptron PowerBox applies overrides only to its thre
     if (override_count > 0) {
         std::vector<DeviceConfig> overrides(override_count);
         for (std::size_t i = 0; i < overrides.size(); ++i) {
-            overrides[i].set("name", "Override " + std::to_string(i));
+            if (i != 1) overrides[i].set("name", "Override " + std::to_string(i));
         }
         config.set("ports", std::move(overrides));
     }
@@ -4912,7 +4912,7 @@ TEST_CASE("Builtin catalog - iOptron PowerBox applies overrides only to its thre
     REQUIRE(power_box->get_max_switch() == 3);
     CHECK_FALSE(power_box->get_connected());
     CHECK(power_box->get_switch_name(0) == (override_count > 0 ? "Override 0" : "DC3 (always on)"));
-    CHECK(power_box->get_switch_name(1) == (override_count > 1 ? "Override 1" : "DC1"));
+    CHECK(power_box->get_switch_name(1) == "DC1");
     CHECK(power_box->get_switch_name(2) == (override_count > 2 ? "Override 2" : "DC2"));
 }
 #endif
@@ -5137,6 +5137,14 @@ TEST_CASE("Builtin catalog - iOptron telescope normalize keeps the arm's refusal
     const auto serial_saved = catalog.normalize(kIoptronTelescopeKey, serial, Source::Persisted);
     CHECK_FALSE(serial_saved.rejection.has_value());
     CHECK(serial_saved.warnings == std::vector<std::string>{"Serial port path is required"});
+
+    serial.set("portPath", std::string{"/dev/ttyUSB10"});
+    for (const Source source : {Source::Api, Source::Persisted}) {
+        const auto configured = catalog.normalize(kIoptronTelescopeKey, serial, source);
+        CHECK_FALSE(configured.rejection.has_value());
+        CHECK(configured.warnings.empty());
+        CHECK(string_at(configured.config, "portPath") == "/dev/ttyUSB10");
+    }
 
     // The site range is checked first, per field, with the router's wording.
     DeviceConfig site;
