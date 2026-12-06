@@ -1006,3 +1006,90 @@ TEST_CASE("SynScan host clock - a done hook that throws does not escape the re-s
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
     CHECK(rig.handset.count('H') == 3);
 }
+
+TEST_CASE("SynScan host clock - a re-sync after a client UTCDate write still writes the host clock",
+          "[synscan][clock]") {
+    TrustGuard trust(true);
+    Rig rig(true);
+    rig.connect();
+    REQUIRE(rig.handset.count('H') == 1);
+    CHECK(sc::clock_resync_starts_for_testing(*rig.driver) == 0);
+
+    rig.driver->set_utc_date(std::chrono::sys_days{std::chrono::year{2001} / 1 / 2});  // before the change
+    REQUIRE(rig.handset.count('H') == 2);
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(2000)});
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
+    CHECK(rig.handset.count('H') == 3);
+    CHECK(near_host_now(rig.driver->get_utc_date()));
+    CHECK(sc::clock_resync_starts_for_testing(*rig.driver) == 1);
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(2000)});
+    REQUIRE(rig.done.wait(2, kBound) == std::optional<bool>(true));
+    CHECK(sc::clock_resync_starts_for_testing(*rig.driver) == 2);
+}
+
+TEST_CASE("SynScan host clock - a re-sync waits for an RA PulseGuide to end", "[synscan][clock]") {
+    TrustGuard trust(true);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    REQUIRE(rig.handset.count('H') == 1);
+    rig.driver->pulse_guide(3, 30000);  // West: the RA axis
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(3000)});
+    const auto body = log.wait_for_motion_waiter(kBound);
+    REQUIRE(body.has_value());
+    REQUIRE(rig.clock.wait_for_waiter_thread(*body, kBound));
+    CHECK(rig.handset.count('H') == 1);
+    CHECK(rig.done.size() == 0);
+
+    rig.driver->abort_slew();  // ends the pulse
+    rig.clock.advance(std::chrono::seconds(1));
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
+    CHECK(rig.handset.count('H') == 2);
+}
+
+// The pulse's stop body outlives the IsPulseGuiding window when its stop exchange is slow, and still owes the axis a
+// command: the re-sync waits for the body, not only for the window.
+TEST_CASE("SynScan host clock - a re-sync waits for a pulse stop body that outlives its window", "[synscan][clock]") {
+    TrustGuard trust(true);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    REQUIRE(rig.handset.count('H') == 1);
+    auto gate = std::make_shared<std::promise<void>>();
+    struct OpenGate {  // before the rig is destroyed, so its teardown can join the held body
+        std::shared_ptr<std::promise<void>> gate;
+        bool opened = false;
+        void open() {
+            if (!std::exchange(opened, true)) gate->set_value();
+        }
+        ~OpenGate() { open(); }
+    } open_gate{gate};
+    sc::set_pulse_spawn_for_testing(*rig.driver, [future = gate->get_future().share()](std::function<void()> body) {
+        return std::thread([future, body = std::move(body)] {
+            future.wait();
+            body();
+        });
+    });
+    rig.driver->pulse_guide(0, 500);
+    rig.clock.advance(std::chrono::seconds(3));  // past the 500 ms pulse and its 1.5 s completion delay
+    REQUIRE_FALSE(rig.driver->get_is_pulse_guiding());
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(3000)});
+    const auto waiter = log.wait_for_motion_waiter(kBound);
+    REQUIRE(waiter.has_value());
+    REQUIRE(rig.clock.wait_for_waiter_thread(*waiter, kBound));
+    CHECK(rig.handset.count('H') == 1);
+    CHECK(rig.done.size() == 0);
+
+    open_gate.open();
+    const auto real_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (rig.done.size() == 0 && std::chrono::steady_clock::now() < real_deadline) {
+        rig.clock.advance(std::chrono::seconds(1));
+        (void)rig.clock.wait_for_woken_settled(milliseconds(200));
+    }
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
+    CHECK(rig.handset.count('H') == 2);
+}

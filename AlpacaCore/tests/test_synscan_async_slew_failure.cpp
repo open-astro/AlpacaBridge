@@ -20,6 +20,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/motion_guards.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 
@@ -5982,4 +5983,93 @@ TEST_CASE("SynScan destructor - a slew body cancelled during its start-grace sta
     release.set_value();
     destroyer.join();
     CHECK(position_reads_after.load() == 0);
+}
+
+// The settle time follows the last landing pass and is slept with the driver unlocked: a newer motion command that
+// takes the mount during it ends the slew as superseded.
+TEST_CASE("SynScan SlewToCoordinates - a blocking slew overtaken during its settle time ends as superseded",
+          "[synscan][telescope][goto-safety]") {
+    BlockingSlewRig rig;
+    rig.driver->set_slew_settle_time(20);
+    rig.start(5.5, 20.0);
+    REQUIRE(rig.run_until([&] { return rig.sent().find('e') != std::string::npos; }));  // the slew end
+    // Steps of 5 s wake every sleep of the landing and none of the 20 s settle: the step that wakes nothing is in it.
+    std::string before;
+    do {
+        REQUIRE(rig.parked(5s));
+        before = rig.sent();
+        rig.step(5s);
+    } while (rig.sent() != before && !rig.done.load());
+    REQUIRE_FALSE(rig.done.load());
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 0.0));  // a Dec stop takes the claim
+    rig.step(20s);
+    rig.run_until_done();
+    CHECK(rig.code.load() == alpacacore::AlpacaError::InvalidOperation);
+}
+
+// The far miss names its distance: the arcseconds between the target and where the still mount reads.
+TEST_CASE("SynScan V3 - a blocking GOTO that comes to rest far from its target reports the miss in arcsec",
+          "[synscan][telescope][goto-safety]") {
+    BlockingSlewRig rig(true);
+    rig.st->land_on_goto.store(false);
+    rig.start(5.5, 20.0);
+    rig.run_until_done();
+    REQUIRE(rig.code.load() == alpacacore::AlpacaError::DriverException);
+    double reported = -1.0;
+    REQUIRE(std::sscanf(rig.message.c_str(), "GOTO ended %lf arcsec from the target", &reported) == 1);
+    const double expected = alpacacore::util::axis_miss_arcsec(
+        {rig.driver->get_right_ascension(), rig.driver->get_declination()}, {5.5, 20.0});
+    REQUIRE(expected > alpacacore::util::kLandingFarMissArcsec);
+    CHECK(reported == Catch::Approx(expected).epsilon(0.01));
+}
+
+// The landing gate's position reads end at once for a slew a newer slew took over, whatever they found.
+TEST_CASE("SynScan V3 - a blocking slew overtaken during a landing read does not judge what it read",
+          "[synscan][telescope][goto-safety]") {
+    BlockingSlewRig rig(true);
+    rig.st->land_on_goto.store(false);  // the mount stays far from the target, so a second still read is a far miss
+    alpacacore::test::Latch held;
+    std::atomic<int> reads{0};
+    rig.before_send = [&](const std::string& cmd) {
+        if (cmd == "E" && ++reads == 3) held.block();  // the slew-end read, then the landing's second read
+    };
+    rig.start(5.5, 20.0);
+    REQUIRE(rig.run_until([&] { return reads.load() >= 3; }));
+    REQUIRE(held.wait_entered());
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(2.5, 10.0));
+    held.release();
+    rig.run_until_done();
+    CHECK(rig.code.load() == alpacacore::AlpacaError::InvalidOperation);
+}
+
+// A V3 landing that finds the link lost ends at once as NotConnected; the position read's own failure is swallowed.
+TEST_CASE("SynScan V3 - a blocking slew ends at once when its landing read finds the link lost",
+          "[synscan][telescope][goto-safety]") {
+    BlockingSlewRig rig(true);
+    rig.st->land_on_goto.store(false);
+    rig.st->set_position("00003AAA,0E390000#");  // RA 5.5 h and Dec 20 deg in 16 bits: the GOTO ends on target
+    rig.start(5.5, 20.0);
+    REQUIRE(rig.run_until([&] { return count_of(rig.sent(), 'E') >= 2; }));
+    REQUIRE(rig.parked(5s));  // asleep between two landing reads
+    REQUIRE(rig.server.drop_connections());
+    rig.step(250ms);  // the wake reads over the dead link, and no step follows
+    const bool ended = wait_until([&] { return rig.done.load(); }, 2s);
+    CHECK(ended);
+    rig.run_until_done();
+    CHECK(rig.code.load() == alpacacore::AlpacaError::NotConnected);
+}
+
+// A Disconnect while the landing waits between two reads: the wake answers NotConnected, not the supersede error.
+TEST_CASE("SynScan V3 - a Disconnect during the landing wait ends a blocking slew as NotConnected",
+          "[synscan][telescope][goto-safety]") {
+    BlockingSlewRig rig(true);
+    rig.st->land_on_goto.store(false);
+    rig.st->set_position("00003AAA,0E390000#");
+    rig.start(5.5, 20.0);
+    REQUIRE(rig.run_until([&] { return count_of(rig.sent(), 'E') >= 2; }));
+    REQUIRE(rig.parked(5s));
+    rig.driver->set_connected(false);
+    rig.step(250ms);
+    rig.run_until_done();
+    CHECK(rig.code.load() == alpacacore::AlpacaError::NotConnected);
 }
