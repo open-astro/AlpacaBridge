@@ -135,6 +135,13 @@ public:
         }
         teardown_locked();
         std::shared_ptr<PrimaLuceLink> link = session_.open();
+        {
+            // The unit now on the port, even if the rest of the connect fails (the focuser driver's rule).
+            std::lock_guard<std::mutex> lock(identity_mutex_);
+            host_ = link->info().model.label;
+            port_ = link->port();
+            serial_.clear();
+        }
         std::string arco_serial;
         try {
             // INDI enables a disabled ARCO port and warns it needs calibrating; this driver writes nothing to the
@@ -159,8 +166,6 @@ public:
         const double saved_offset = util::RotatorSyncOffsetStore::load(get_unique_id());
         {
             std::lock_guard<std::mutex> lock(identity_mutex_);
-            host_ = link->info().model.label;
-            port_ = link->port();
             serial_ = arco_serial;
         }
         {

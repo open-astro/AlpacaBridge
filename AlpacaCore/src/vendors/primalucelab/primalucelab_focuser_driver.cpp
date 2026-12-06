@@ -132,6 +132,15 @@ public:
         }
         teardown_locked();
         std::shared_ptr<PrimaLuceLink> link = session_.open();
+        {
+            // The unit now on the port, even if the rest of the connect fails: Name and Description never name
+            // the unit that was there before (a SESTO SENSO 3 SC refused its travel and the ESATTO 2 it replaced
+            // was still named, fork rig 2026-12-06).
+            std::lock_guard<std::mutex> lock(identity_mutex_);
+            modname_ = link->info().submodel.empty() ? link->info().modname : link->info().submodel;
+            serial_ = link->info().serial;
+            port_ = link->port();
+        }
         std::int32_t max_step = 0;
         try {
             // The travel from the unit's last calibration: the vendor driver's MaxStep and MaxIncrement.
@@ -150,12 +159,6 @@ public:
             link.reset();
             session_.close();
             throw;
-        }
-        {
-            std::lock_guard<std::mutex> lock(identity_mutex_);
-            modname_ = link->info().submodel.empty() ? link->info().modname : link->info().submodel;
-            serial_ = link->info().serial;
-            port_ = link->port();
         }
         max_step_.store(max_step);
         step_size_.store(primalucelab_step_size_microns(link->info().modname).value_or(0.0));

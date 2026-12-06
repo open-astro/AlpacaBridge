@@ -551,3 +551,32 @@ TEST_CASE("PrimaLuceLab Focuser Driver - an unanswered get is asked again", "[pr
         CHECK(driver->get_connected());
     }
 }
+
+// SESTO SENSO 3 SC on the fork rig (2026-12-06): a get answered after the 400 ms first wait was asked again, both
+// answers came, and the second was read as the next get's answer (CAL_MAXPOS answered with SWVERS). Falsified by:
+// primalucelab_protocol_wrapper.cpp exchange_or_silence_locked() returning a reply that answers another request.
+TEST_CASE("PrimaLuceLab Focuser Driver - a late reply to an earlier request is skipped", "[primalucelab][focuser][unit]") {
+    FakeTaskClock clock;
+    FakePrimaLuceLab fake;
+    auto driver = connected_focuser(fake, clock);
+    clock.advance(std::chrono::seconds(3));
+    fake.hold_next_reply(std::chrono::milliseconds(600));  // past the 400 ms first wait: asked twice, answered twice
+    CHECK(driver->get_temperature() == Catch::Approx(18.25));
+    next_poll(clock);
+    CHECK_NOTHROW(driver->get_position());
+    CHECK(driver->get_position() == 1000);
+    CHECK(driver->get_is_moving() == false);
+}
+
+// Falsified by: set_connected() publishing the new unit's identity only after a connect succeeds.
+TEST_CASE("PrimaLuceLab Focuser Driver - a failed connect still names the unit it found",
+          "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    fake.set_max_position(0);
+    fake.set_modname("SESTOSENSO3");
+    fake.set_firmware("1.0.3");
+    FakeTaskClock clock;
+    auto driver = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
+    CHECK_THROWS(driver->set_connected(true));
+    CHECK(driver->get_name().find("SESTO") != std::string::npos);
+}

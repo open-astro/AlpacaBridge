@@ -109,6 +109,32 @@ std::string request(std::string_view verb, std::string_view node, const std::str
 
 std::string get_inner(std::string_view key) { return "{" + json::quote(key) + ":\"\"}"; }
 
+// Some member @p asked names is in @p got, under the same path while both sides are objects ({"MOT1":{"GOTO":5}}
+// answered by {"MOT1":{"GOTO":"done"}}; {"MOVE_ABS":{"STEP":5}} by {"MOVE_ABS":"done"}). One key of a two-key get
+// counts: a unit that answers only the first is answering this request (get_pair() falls back on it).
+bool names_match(const json::Value& asked, const json::Value& got) {
+    for (const auto& [key, value] : asked.members()) {
+        const json::Value* g = got.find(key);
+        if (!g) continue;
+        if (!value.is_object() || !g->is_object() || value.members().empty() || names_match(value, *g)) return true;
+    }
+    return false;
+}
+
+// A reply that answers another request: the late answer to a request already asked again (a SESTO SENSO 3 SC
+// answered SWVERS twice and the second answer was read as CAL_MAXPOS's, fork rig 2026-12-06). A reply that names
+// what @p req asked for, or carries an error, is an answer; one that is not a "res" at all is left to the caller.
+bool answers_another_request(const std::string& req, const json::Value& reply) {
+    const auto asked_doc = json::parse(req);
+    const json::Value* rq = asked_doc ? asked_doc->find("req") : nullptr;
+    const json::Value* rs = reply.find("res");
+    if (!rq || !rs || rq->members().size() != 1) return false;
+    const auto& [verb, asked] = rq->members().front();
+    if (reply.find_deep("ERROR") || reply.contains_string("Error")) return false;
+    const json::Value* got = rs->find(verb);
+    return !got || !names_match(asked, *got);
+}
+
 std::string number_text(double v) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%.4f", v);
@@ -570,6 +596,10 @@ private:
                         continue;
                     }
                     ALPACA_LOG_TRACE(kLog, "Reply: " + text);
+                    if (const auto doc = json::parse(text); doc && answers_another_request(req, *doc)) {
+                        ALPACA_LOG_DEBUG(kLog, "Skipped a late reply to an earlier request: " + text);
+                        continue;
+                    }
                     return text;
                 }
                 case util::ReadOutcome::Overflow:
@@ -617,7 +647,10 @@ private:
         const json::Value* value = scope ? scope->find(key) : nullptr;
         if (!value) {
             const json::Value* err = scope ? scope->find("ERROR") : nullptr;
-            const std::string why = err && err->as_text() ? *err->as_text() : "unexpected reply " + reply;
+            std::string why = err && err->as_text() ? *err->as_text() : "unexpected reply " + reply;
+            if (why.find("12V") != std::string::npos) {
+                why = "the unit reports no 12 V power (" + why + "); plug in its 12 V supply, then Connect again";
+            }
             throw AlpacaException("PrimaLuceLab focuser did not report " + std::string(key) + ": " + why,
                                   AlpacaError::DriverException);
         }
