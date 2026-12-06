@@ -2375,13 +2375,13 @@ public:
             std::string stop_error;
             std::string restore_error;
             int restore_mode = 0;
-            if (!send_in_turn(
-                    lock,
-                    [&] {
-                        restore_mode = tracking_mode_cached_;
-                        return owns();
-                    },
-                    [&] { stop_and_restore_tracking_wire(restore_mode, stop_error, restore_error); })) {
+            // Named, not inline: GCC's gcov reports an argument lambda's opening line as never run.
+            const auto owns_at_turn = [&] {
+                restore_mode = tracking_mode_cached_;
+                return owns();
+            };
+            if (!send_in_turn(lock, owns_at_turn,
+                              [&] { stop_and_restore_tracking_wire(restore_mode, stop_error, restore_error); })) {
                 return;
             }
             if (!stop_error.empty()) {
