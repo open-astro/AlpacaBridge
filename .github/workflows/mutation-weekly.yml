@@ -40,9 +40,10 @@ on:
 
 permissions: {}
 
+# One run per branch: a newer run on the same branch cancels the older one.
 concurrency:
-  group: mutation-weekly
-  cancel-in-progress: false
+  group: mutation-weekly-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   mull:
