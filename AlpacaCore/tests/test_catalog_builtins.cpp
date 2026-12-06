@@ -4917,6 +4917,31 @@ TEST_CASE("Builtin catalog - iOptron PowerBox applies overrides only to its thre
     CHECK(power_box->get_switch_name(1) == "DC1");
     CHECK(power_box->get_switch_name(2) == (override_count > 2 ? "Override 2" : "DC2"));
 }
+
+TEST_CASE("Builtin catalog - iOptron PowerBox leave policy ignores a saved output", "[catalog][ioptron][unit]") {
+    // An incorrect startup policy would try the configured chip. Exercise
+    // that refusal only when the chip path cannot reach a real GPIO bank.
+    std::error_code error;
+    if (std::filesystem::exists("/dev/gpiochip1", error) || error) {
+        WARN("This startup-policy test requires an absent GPIO chip");
+        return;
+    }
+
+    alpacacore::test::TempPowerPortDir dir;
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config;
+    config.set("gpioChip", std::string{"/dev/gpiochip1"});
+    config.set("powerOnState", std::string{"leave"});
+    auto driver = catalog.create(kIoptronSwitchKey, config, 10);
+    REQUIRE(util::PowerPortStateStore::save(driver->get_unique_id(), 1, 100.0));
+
+    std::vector<std::string> output;
+    const alpacacore::test::CaseLogSink sink(logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with("Could not apply the power-on state:")) output.emplace_back(message);
+    });
+    driver->apply_power_on_state(true);
+    CHECK(output.empty());
+}
 #endif
 
 #ifdef ALPACACORE_ENABLE_IOPTRON
