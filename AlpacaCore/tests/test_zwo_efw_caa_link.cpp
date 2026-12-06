@@ -745,3 +745,58 @@ TEST_CASE("ZWO CAA link - a Connect scan whose close of another rotator fails st
     CHECK(rig.sdk.close_calls == 2);
     CHECK(rig.sdk.holders(6) == 0);
 }
+
+// ---- The loss stamp (decision 0009 rule 3) ----
+
+// Falsified by: zwo_filterwheel_driver.cpp call_locked() not calling link_lost_at_.note() (no stamp), or
+// set_connected() not consuming the stamp on Connect (the last check finds the second loss's stamp).
+TEST_CASE("ZWO EFW link - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[zwo][filterwheel][unit][link]") {
+    using alpacacore::vendor::zwo::consume_link_lost_at_for_testing;
+    Wheel rig;
+    CHECK_FALSE(consume_link_lost_at_for_testing(*rig.driver).has_value());
+
+    rig.sdk.remove();
+    rig.clock.advance(kPastTtl);
+    const auto lost_at = rig.clock.now();
+    require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);  // the loss
+    rig.clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);
+    CHECK(consume_link_lost_at_for_testing(*rig.driver) == lost_at);  // the second failure did not move it
+
+    rig.sdk.replug(6);
+    rig.driver->set_connected(true);
+    rig.sdk.remove();
+    rig.clock.advance(kPastTtl);
+    require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);  // a second loss, stamped
+    rig.sdk.replug(8);
+    rig.driver->set_connected(true);
+    CHECK_FALSE(consume_link_lost_at_for_testing(*rig.driver).has_value());  // the Connect consumed it
+    rig.driver->set_connected(false);
+}
+
+// Falsified by: zwo_rotator_driver.cpp call_locked() not calling link_lost_at_.note() (no stamp), or set_connected()
+// not consuming the stamp on Connect (the last check finds the second loss's stamp).
+TEST_CASE("ZWO CAA link - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[zwo][rotator][unit][link]") {
+    using alpacacore::vendor::zwo::consume_link_lost_at_for_testing;
+    Rotator rig;
+    CHECK_FALSE(consume_link_lost_at_for_testing(*rig.driver).has_value());
+
+    rig.sdk.remove();
+    rig.clock.advance(std::chrono::seconds(1));
+    const auto lost_at = rig.clock.now();
+    require_alpaca_error([&] { rig.driver->move_absolute(90.0); }, NotConnected);  // the loss
+    rig.clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { rig.driver->move_absolute(90.0); }, NotConnected);
+    CHECK(consume_link_lost_at_for_testing(*rig.driver) == lost_at);  // the second failure did not move it
+
+    rig.sdk.replug(8);
+    rig.driver->set_connected(true);
+    rig.sdk.remove();
+    require_alpaca_error([&] { rig.driver->move_absolute(90.0); }, NotConnected);  // a second loss, stamped
+    rig.sdk.replug(9);
+    rig.driver->set_connected(true);
+    CHECK_FALSE(consume_link_lost_at_for_testing(*rig.driver).has_value());  // the Connect consumed it
+    rig.driver->set_connected(false);
+}

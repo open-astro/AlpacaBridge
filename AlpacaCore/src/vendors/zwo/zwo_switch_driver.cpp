@@ -139,6 +139,7 @@ public:
           sdk_(sdk),
           // The TTL and the fault stamp read the injected clock (decision 0005), so a test ages both with advance().
           status_cache_("ZWO dew heater", kStatusTtl, 3, "ZWO", clock),
+          clock_(clock),
           device_number_(device_number),
           camera_id_(camera_id),
           camera_index_(camera_index),
@@ -219,6 +220,10 @@ public:
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake
         // below runs under it and the I/O lock, never under mutex_ (decision 0016).
@@ -254,6 +259,7 @@ public:
                 std::lock_guard<std::mutex> lock(mutex_);
                 lost_reason_.clear();
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             {
                 std::lock_guard<std::mutex> io(io_mutex_);
                 std::vector<ZwoDewHeaterCamera> listing;
@@ -506,7 +512,7 @@ private:
     // closed the dead handle). Connected reads false from here, the next Connect lists and opens afresh, and nothing
     // reopens on its own; the camera binding is forgotten by the Disconnect or Connect that follows. Caller holds
     // io_mutex_, so a Connect or Disconnect cannot interleave; one that already published disconnected wins. No loss
-    // stamp: a heater times no motion (#521).
+    // stamp is still taken (decision 0009 rule 3, every transport), though a heater times no motion by it (#521).
     enum class HeaterLoss : std::uint8_t { Removed, Stale };
 
     // Both loss paths hold io_mutex_. Commit the verdict under the same state lock that Disconnect uses to
@@ -526,6 +532,8 @@ private:
             }
             connected_.store(false);
         }
+        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
+        link_lost_at_.note(clock_.now());
         if (loss == HeaterLoss::Removed) {
             open_link_ = 0;  // the shared open table already retired this camera
             ALPACA_LOG_WARN("ZWO", label + " lost (" + printable(std::string(detail)) + ")");
@@ -695,6 +703,9 @@ private:
 
     ZWODewHeaterSdk& sdk_;
     mutable util::TtlStatusCache<DewStatus> status_cache_;
+    util::TaskClock& clock_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     int device_number_;
     std::optional<int> camera_id_;
     std::optional<int> camera_index_;
@@ -747,6 +758,13 @@ std::unique_ptr<SwitchDriver> create_zwo_dew_heater_switch_by_index(int device_n
 
 std::vector<util::ThermalCameraCandidate> list_zwo_dew_heater_cameras() {
     return candidates_of(list_dew_heater_cameras(production_sdk(), nullptr));
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
+    if (auto* d = dynamic_cast<ZWODewHeaterSwitchDriver*>(&driver)) {
+        return d->consume_link_lost_at_for_testing();
+    }
+    return std::nullopt;
 }
 
 } // namespace alpacacore::vendor::zwo

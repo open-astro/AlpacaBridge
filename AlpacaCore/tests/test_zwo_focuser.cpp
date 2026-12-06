@@ -1364,3 +1364,33 @@ TEST_CASE("ZWO EAF Focuser Driver - a Connect scan whose close of another unit f
     CHECK(rig.driver->get_position() == 500);
     CHECK(rig.sdk.last_read_id == 3);
 }
+
+// Falsified by: zwo_focuser_driver.cpp call_locked() not calling link_lost_at_.note() (no stamp), or set_connected()
+// not consuming the stamp on Connect (the last case finds the second loss's stamp).
+TEST_CASE("ZWO EAF Focuser Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[zwo][focuser][unit][fake-sdk][link]") {
+    using alpacacore::vendor::zwo::consume_link_lost_at_for_testing;
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    FakeEAFSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_eaf_focuser(0, sdk.id, sdk, std::nullopt, clock);
+    driver->set_connected(true);
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // a Connect stamps nothing
+
+    sdk.remove();
+    wait_past_status_ttl(clock);
+    const auto lost_at = clock.now();
+    CHECK_THROWS(driver->get_position());  // the loss
+    clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(consume_link_lost_at_for_testing(*driver) == lost_at);  // the second failure did not move it
+
+    sdk.replug(9);
+    driver->set_connected(true);
+    sdk.remove();
+    wait_past_status_ttl(clock);
+    CHECK_THROWS(driver->get_position());  // a second loss, stamped
+    sdk.replug(11);
+    driver->set_connected(true);
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
+    driver->set_connected(false);
+}
