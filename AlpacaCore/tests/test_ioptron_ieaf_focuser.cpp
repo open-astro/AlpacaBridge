@@ -264,8 +264,7 @@ TEST_CASE("iOptron iEAF Focuser Driver - Move and Halt invalidate cached status"
 }
 
 // Falsified by: ioptron_ieaf_focuser_driver.cpp publishing a zero build or retaining firmware on disconnect.
-TEST_CASE("iOptron iEAF Focuser Driver - only a live nonzero firmware build is published",
-          "[ioptron][focuser][unit]") {
+TEST_CASE("iOptron iEAF Focuser Driver - only a live nonzero firmware build is published", "[ioptron][focuser][unit]") {
     const int build = GENERATE(0, 4321);
     CAPTURE(build);
     alpacacore::test::FakeIoptronIeaf fake;
@@ -679,12 +678,11 @@ TEST_CASE("iOptron iEAF identity preserves reported fields and warns only for an
     CHECK(probe.firmware == 1077);
 
     std::vector<std::string> model_warnings;
-    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
-                                           [&](auto, std::string_view message) {
-                                               if (message.starts_with("Focuser reports an unlisted model code")) {
-                                                   model_warnings.emplace_back(message);
-                                               }
-                                           });
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with("Focuser reports an unlisted model code")) {
+            model_warnings.emplace_back(message);
+        }
+    });
     alpacacore::vendor::ioptron::IeafProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::IeafConnectionConfig config;
     config.serial_port = fake.slave_path();
@@ -698,7 +696,8 @@ TEST_CASE("iOptron iEAF identity preserves reported fields and warns only for an
     CHECK(unlisted.model == 7);
     CHECK(unlisted.firmware == 1077);
     CHECK(model_warnings ==
-          std::vector<std::string>{"Focuser reports an unlisted model code 7; connecting as iOptron Focuser, unvalidated"});
+          std::vector<std::string>{
+              "Focuser reports an unlisted model code 7; connecting as iOptron Focuser, unvalidated"});
     wrapper.disconnect();
 }
 
@@ -759,8 +758,7 @@ TEST_CASE("iOptron iEAF scan - finds focusers by by-id name and raw node and cou
 }
 
 // Falsified by: scanning ttyUSB10 or treating a raw node with no USB descriptor as a candidate.
-TEST_CASE("iOptron iEAF scan requires raw descriptors and stops after ttyUSB9",
-          "[ioptron][focuser][unit][fake]") {
+TEST_CASE("iOptron iEAF scan requires raw descriptors and stops after ttyUSB9", "[ioptron][focuser][unit][fake]") {
     alpacacore::test::FakeUsbSerialTree tree;
     alpacacore::test::FakeIoptronIeaf last_supported;
     alpacacore::test::FakeIoptronIeaf beyond_limit;
@@ -778,8 +776,7 @@ TEST_CASE("iOptron iEAF scan requires raw descriptors and stops after ttyUSB9",
 }
 
 // Falsified by: queuing a probe after canonicalizing a by-id link or raw node fails.
-TEST_CASE("iOptron iEAF scan skips nodes that disappear before canonicalization",
-          "[ioptron][focuser][unit][fake]") {
+TEST_CASE("iOptron iEAF scan skips nodes that disappear before canonicalization", "[ioptron][focuser][unit][fake]") {
     const bool by_id = GENERATE(false, true);
     CAPTURE(by_id);
     alpacacore::test::FakeUsbSerialTree tree;
@@ -804,24 +801,22 @@ TEST_CASE("iOptron iEAF scan skips nodes that disappear before canonicalization"
     tree.add_linked_port("unused", "/", "067b", "Prolific", "USB-Serial");
 
     bool probed = false;
-    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
-                                           [&](auto, std::string_view message) {
-                                               if (message.starts_with("Probing ")) probed = true;
-                                           });
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.starts_with("Probing ")) probed = true;
+    });
     CHECK(alpacacore::vendor::ioptron::enumerate_ieaf_ports(tree.roots()).empty());
     CHECK_FALSE(probed);
 }
 
 // Falsified by: sizing the per-candidate identity or result vector to 42 instead of the candidate count.
-TEST_CASE("iOptron iEAF scan retains the result after 42 connected siblings",
-          "[ioptron][focuser][unit][fake]") {
+TEST_CASE("iOptron iEAF scan retains the result after 42 connected siblings", "[ioptron][focuser][unit][fake]") {
     alpacacore::test::FakeUsbSerialTree tree;
     std::vector<alpacacore::util::SerialPortClaim> claims;
     for (int i = 0; i < 42; ++i) {
         const auto suffix = std::to_string(i);
         const auto path = tree.add_port("held" + suffix, "067b", "Prolific", "USB-Serial", "usb-Prolific-" + suffix);
-        claims.push_back(alpacacore::util::SerialPortClaim::acquire(
-            path, alpacacore::util::SerialClaimKind::Link, "iOptron focuser"));
+        claims.push_back(alpacacore::util::SerialPortClaim::acquire(path, alpacacore::util::SerialClaimKind::Link,
+                                                                    "iOptron focuser"));
         REQUIRE(claims.back().held());
     }
     alpacacore::test::FakeIoptronIeaf last;
@@ -968,8 +963,7 @@ TEST_CASE("iOptron iEAF protocol wrapper - a garbled handshake is retried and a 
 }
 
 // Falsified by: letting serial discovery make a third attempt after two incomplete replies.
-TEST_CASE("iOptron iEAF discovery stops after two incomplete identities",
-          "[ioptron][focuser][unit][fake]") {
+TEST_CASE("iOptron iEAF discovery stops after two incomplete identities", "[ioptron][focuser][unit][fake]") {
     alpacacore::test::FakeIoptronIeaf fake;
     fake.override_reply(":DeviceInfo#", "+1234502#", 2);  // a third request would get a valid reply
 
@@ -982,8 +976,7 @@ TEST_CASE("iOptron iEAF discovery stops after two incomplete identities",
 }
 
 // Falsified by: letting the discovery probe read byte 33 of a device identity.
-TEST_CASE("iOptron iEAF discovery keeps the 32-byte identity limit",
-          "[ioptron][focuser][unit][fake]") {
+TEST_CASE("iOptron iEAF discovery keeps the 32-byte identity limit", "[ioptron][focuser][unit][fake]") {
     const bool past_limit = GENERATE(false, true);
     CAPTURE(past_limit);
     alpacacore::test::FakeIoptronIeaf fake;
@@ -1017,8 +1010,7 @@ TEST_CASE("iOptron iEAF protocol wrapper - malformed identity replies exhaust th
 }
 
 // Falsified by: ioptron_ieaf_protocol_wrapper.cpp allowing a three-second handshake read or reversing the retry delay.
-TEST_CASE("iOptron iEAF protocol wrapper - a delayed identity reply triggers a retry",
-          "[ioptron][focuser][unit]") {
+TEST_CASE("iOptron iEAF protocol wrapper - a delayed identity reply triggers a retry", "[ioptron][focuser][unit]") {
     const bool delayed = GENERATE(false, true);
     CAPTURE(delayed);
     alpacacore::test::FakeIoptronIeaf fake;
@@ -1047,8 +1039,7 @@ TEST_CASE("iOptron iEAF protocol wrapper - a delayed identity reply triggers a r
 }
 
 // Falsified by: dropping the five-millisecond settling delay before reading iEAF replies.
-TEST_CASE("iOptron iEAF protocol wrapper preserves the command settling delay",
-          "[ioptron][focuser][unit][fake]") {
+TEST_CASE("iOptron iEAF protocol wrapper preserves the command settling delay", "[ioptron][focuser][unit][fake]") {
     alpacacore::test::FakeIoptronIeaf fake;
     fake.set_position(4321);
     alpacacore::vendor::ioptron::IeafProtocolWrapper focuser;
@@ -1076,7 +1067,7 @@ TEST_CASE("iOptron iEAF protocol wrapper - a status terminator must fit inside t
     fake.override_reply(":FI#", std::string(32, '0') + '#');
 
     CHECK(alpacacore::test::alpaca_error_message([&] { (void)focuser.get_status(); },
-                                                alpacacore::AlpacaError::DriverException) == "iEAF response too long");
+                                                 alpacacore::AlpacaError::DriverException) == "iEAF response too long");
     CHECK(focuser.get_status().position == 1000);
 }
 
@@ -1151,8 +1142,7 @@ TEST_CASE("iOptron iEAF Focuser Driver - a no-op Connect still honors a queued a
 }
 
 // Falsified by: ioptron_ieaf_protocol_wrapper.cpp dropping the receive flush before a query or a blind command.
-TEST_CASE("iOptron iEAF protocol wrapper - discards stale input before the next command",
-          "[ioptron][focuser][unit]") {
+TEST_CASE("iOptron iEAF protocol wrapper - discards stale input before the next command", "[ioptron][focuser][unit]") {
     alpacacore::test::FakeIoptronIeaf fake;
     fake.set_position(1234);
     alpacacore::vendor::ioptron::IeafProtocolWrapper wrapper;
@@ -1162,9 +1152,7 @@ TEST_CASE("iOptron iEAF protocol wrapper - discards stale input before the next 
 
     fake.override_reply(":FQ#", "19#");  // one ack byte followed by a stale frame
     wrapper.halt();
-    SECTION("Status query") {
-        CHECK(wrapper.get_status().position == 1234);
-    }
+    SECTION("Status query") { CHECK(wrapper.get_status().position == 1234); }
     SECTION("Blind command") {
         std::vector<std::string> warnings;
         const alpacacore::test::CaseLogSink sink(

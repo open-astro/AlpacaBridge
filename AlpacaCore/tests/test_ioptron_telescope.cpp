@@ -1610,8 +1610,7 @@ TEST_CASE("iOptron Telescope Driver - UTCDate stays unset until time is establis
 }
 
 // Falsified by: treating the reply's digit check as true when the UTC digits are valid but the timezone is malformed.
-TEST_CASE("iOptron mount UTC parser rejects a nonnumeric timezone field",
-          "[ioptron][telescope][unit][utcdate]") {
+TEST_CASE("iOptron mount UTC parser rejects a nonnumeric timezone field", "[ioptron][telescope][unit][utcdate]") {
     using alpacacore::vendor::ioptron::iOptronProtocolWrapper;
     const auto j2000 = std::chrono::system_clock::time_point{std::chrono::seconds(946728000)};
     CHECK(iOptronProtocolWrapper::parse_utc_time("+00000000000000000") == j2000);
@@ -7410,12 +7409,12 @@ TEST_CASE("iOptron altitude limit - the warning belongs to the current session",
     mount.set_altitude_limit_reply("-20#");
     std::optional<bool> connected_during_time_sample;
     {
-        const alpacacore::test::CaseLogSink sink(
-            alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view message) {
-                if (message.starts_with("CMD :GUT# RESP ")) {
-                    connected_during_time_sample = driver->get_connected();
-                }
-            });
+        const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                                 [&](auto, std::string_view message) {
+                                                     if (message.starts_with("CMD :GUT# RESP ")) {
+                                                         connected_during_time_sample = driver->get_connected();
+                                                     }
+                                                 });
         driver->set_connected(true);
     }
     CHECK(connected_during_time_sample == std::optional<bool>(false));

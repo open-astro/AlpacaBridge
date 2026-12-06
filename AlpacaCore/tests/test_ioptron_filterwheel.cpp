@@ -1117,8 +1117,8 @@ TEST_CASE("iOptron iEFW - a recognized hardware model supplies the slot count de
     REQUIRE(driver->get_connected());
     CHECK(driver->get_names().size() == (reports_eight_slots ? 8 : 5));
     CHECK(driver->get_name() == (reports_eight_slots ? "iOptron iEFW-15" : "iOptron iEFW-18"));
-    const std::string expected_message = reports_eight_slots ? "iEFW-15 filter wheel connected (8 slots)"
-                                                             : "iEFW-18 filter wheel connected (5 slots)";
+    const std::string expected_message =
+        reports_eight_slots ? "iEFW-15 filter wheel connected (8 slots)" : "iEFW-18 filter wheel connected (5 slots)";
     CHECK(std::find(messages.begin(), messages.end(), expected_message) != messages.end());
     driver->set_connected(false);
 }
@@ -1366,7 +1366,7 @@ TEST_CASE("iOptron iEFW identity retry sends the exact request after settling an
     const auto retry_start = std::chrono::steady_clock::now();
     constexpr std::string_view malformed_and_stale = "ERR#000003981234#";
     REQUIRE(alpacacore::test::pty_write_bounded(serial.master_fd(), malformed_and_stale.data(),
-                                               malformed_and_stale.size(), stop) == malformed_and_stale.size());
+                                                malformed_and_stale.size(), stop) == malformed_and_stale.size());
 
     const auto second = receive();
     REQUIRE(second.outcome == util::ReadOutcome::Idle);
@@ -1401,13 +1401,12 @@ TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and sk
     tree.add_by_id_link(std::string(unplugged),
                         (tree.dev() / "ttyUSB9").string());  // unplugged mid-scan: a dangling link
     bool probed_unplugged = false;
-    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
-                                            [&](alpacacore::logging::LogLevel, std::string_view message) {
-                                                if (message.starts_with("Probing ") &&
-                                                    message.find(unplugged) != std::string_view::npos) {
-                                                    probed_unplugged = true;
-                                                }
-                                            });
+    const alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.starts_with("Probing ") && message.find(unplugged) != std::string_view::npos) {
+                probed_unplugged = true;
+            }
+        });
 
     const auto ports = alpacacore::vendor::ioptron::enumerate_iefw_ports(tree.roots());
 
@@ -1473,11 +1472,11 @@ TEST_CASE("iOptron iEFW scan - a vanished raw node never becomes a probe candida
 
     bool probed = false;
     const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
-                                            [&](alpacacore::logging::LogLevel, std::string_view message) {
-                                                if (message.starts_with("Probing ")) {
-                                                    probed = true;
-                                                }
-                                            });
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message.starts_with("Probing ")) {
+                                                     probed = true;
+                                                 }
+                                             });
     CHECK(alpacacore::vendor::ioptron::enumerate_iefw_ports(tree.roots()).empty());
     CHECK_FALSE(probed);
 }
@@ -1489,10 +1488,10 @@ TEST_CASE("iOptron iEFW scan - probes the wheel after 42 held ports", "[ioptron]
     // Held siblings are counted without opening them. Keep them distinct so the last probe uses index 42.
     for (int i = 0; i < 42; ++i) {
         const auto suffix = std::to_string(i);
-        const auto path = tree.add_port("held" + suffix, "067b", "Prolific", "USB-Serial",
-                                        std::string(kProlificById) + "-" + suffix);
-        claims.push_back(alpacacore::util::SerialPortClaim::acquire(
-            path, alpacacore::util::SerialClaimKind::Link, "iOptron filter wheel"));
+        const auto path =
+            tree.add_port("held" + suffix, "067b", "Prolific", "USB-Serial", std::string(kProlificById) + "-" + suffix);
+        claims.push_back(alpacacore::util::SerialPortClaim::acquire(path, alpacacore::util::SerialClaimKind::Link,
+                                                                    "iOptron filter wheel"));
         REQUIRE(claims.back().held());
     }
     alpacacore::test::FakeIoptronIeaf wheel;
@@ -1651,9 +1650,7 @@ TEST_CASE("iOptron iEFW protocol wrapper - discards stale input before the next 
     fake.override_reply(":WM03#", "19#");  // one ack byte followed by a stale position reply
     wheel.move_to(3);
 
-    SECTION("Position query") {
-        CHECK(wheel.get_position() == 2);
-    }
+    SECTION("Position query") { CHECK(wheel.get_position() == 2); }
     SECTION("Acknowledged move") {
         std::vector<std::string> warnings;
         const alpacacore::test::CaseLogSink sink(
@@ -1666,8 +1663,7 @@ TEST_CASE("iOptron iEFW protocol wrapper - discards stale input before the next 
 }
 
 // Falsified by: ioptron_iefw_protocol_wrapper.cpp flushing a different serial descriptor at connect.
-TEST_CASE("iOptron iEFW protocol wrapper - connecting preserves input on another tty",
-          "[ioptron][filterwheel][unit]") {
+TEST_CASE("iOptron iEFW protocol wrapper - connecting preserves input on another tty", "[ioptron][filterwheel][unit]") {
     const int fd = GENERATE(0, 42);
     alpacacore::test::PtyPair unrelated("iEFW unrelated tty");
     const int original_flags = fcntl(fd, F_GETFD);
@@ -1755,8 +1751,7 @@ TEST_CASE("iOptron iEFW protocol wrapper - reconnect and explicit disconnect cle
     CHECK(wheel.link_fault().empty());
 }
 
-TEST_CASE("iOptron iEFW protocol wrapper - firmware excludes the reply terminator",
-          "[ioptron][filterwheel][unit]") {
+TEST_CASE("iOptron iEFW protocol wrapper - firmware excludes the reply terminator", "[ioptron][filterwheel][unit]") {
     alpacacore::test::FakeIoptronIeaf fake;
     fake.set_model(99);
     fake.override_reply(":FW1#", "210101220202#");
@@ -1863,11 +1858,11 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - only an actual disconnect is logge
     ConnectedIefw wheel;
     int disconnects = 0;
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
-                                     [&](alpacacore::logging::LogLevel, std::string_view message) {
-                                         if (message == "iEFW filter wheel disconnected") {
-                                             ++disconnects;
-                                         }
-                                     });
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "iEFW filter wheel disconnected") {
+                                               ++disconnects;
+                                           }
+                                       });
     wheel.driver->set_connected(false);
     CHECK(disconnects == 1);
     wheel.driver->set_connected(false);

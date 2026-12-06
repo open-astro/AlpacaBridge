@@ -99,8 +99,7 @@ TEST_CASE("iOptron iFR session - a cable pull while reading a frame or acknowled
 }
 
 // Falsified by: reporting the second loss instead of retaining the reason that closed the link.
-TEST_CASE("iOptron iFR session retains the first loss reason",
-          "[ioptron][ifr][unit][link-lost]") {
+TEST_CASE("iOptron iFR session retains the first loss reason", "[ioptron][ifr][unit][link-lost]") {
     FakeIoptronIfr fake;
     auto link = ifr::IfrLink::acquire({fake.slave_path()});
     CHECK_FALSE(link->lose_link_if([] { return false; }, "transient status error"));
@@ -110,10 +109,12 @@ TEST_CASE("iOptron iFR session retains the first loss reason",
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
 
     bool checked_again = false;
-    CHECK(link->lose_link_if([&] {
-        checked_again = true;
-        return true;
-    }, "second status fault"));
+    CHECK(link->lose_link_if(
+        [&] {
+            checked_again = true;
+            return true;
+        },
+        "second status fault"));
     CHECK_FALSE(checked_again);
     CHECK(link->link_fault() == "first status fault");
     require_alpaca_error([&] { (void)link->focuser_status(); }, AlpacaError::NotConnected);
@@ -163,8 +164,7 @@ TEST_CASE("iOptron iFR Focuser Driver - Device metadata", "[ioptron][ifr][focuse
     CHECK_FALSE(driver->get_device_firmware().has_value());
 }
 
-TEST_CASE("iOptron iFR Focuser Driver - focuser capabilities require a connection",
-          "[ioptron][ifr][focuser][unit]") {
+TEST_CASE("iOptron iFR Focuser Driver - focuser capabilities require a connection", "[ioptron][ifr][focuser][unit]") {
     auto driver = ifr::create_ifr_focuser(0, "/dev/ttyUSB0");
 
     require_alpaca_error([&] { (void)driver->get_max_step(); }, AlpacaError::NotConnected);
@@ -205,12 +205,11 @@ TEST_CASE("iOptron iFR exposes separate firmware builds only for a complete repl
     CHECK_FALSE(rotator->get_device_firmware().has_value());
 
     std::vector<std::string> model_warnings;
-    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
-                                           [&](auto, std::string_view message) {
-                                               if (message.starts_with("iFR reports an unlisted model code")) {
-                                                   model_warnings.emplace_back(message);
-                                               }
-                                           });
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with("iFR reports an unlisted model code")) {
+            model_warnings.emplace_back(message);
+        }
+    });
     focuser->set_connected(true);
     REQUIRE(focuser->get_connected());
     CHECK_FALSE(rotator->get_device_firmware().has_value());
@@ -385,12 +384,11 @@ TEST_CASE("iOptron iFR warns on both axes when the configured size differs from 
     auto focuser = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
     auto rotator = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
     std::vector<std::string> warnings;
-    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
-                                           [&](auto, std::string_view message) {
-                                               if (message.starts_with("iFR configured as the")) {
-                                                   warnings.emplace_back(message);
-                                               }
-                                           });
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with("iFR configured as the")) {
+            warnings.emplace_back(message);
+        }
+    });
     focuser->set_connected(true);
     REQUIRE(focuser->get_connected());
     CHECK(warnings.size() == (mismatch ? 1 : 0));
@@ -698,10 +696,9 @@ TEST_CASE("iOptron iFR - Disconnect hides Connected and firmware before releasin
     alpacacore::test::Latch refill;
     const std::string_view warning =
         rotator ? "iOptron iFR rotator status read failed:" : "iOptron iFR focuser status read failed:";
-    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
-                                           [&](auto, std::string_view message) {
-                                               if (message.starts_with(warning)) refill.block();
-                                           });
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with(warning)) refill.block();
+    });
     auto read = std::async(std::launch::async, [&] {
         return alpacacore::test::error_code_of([&] {
             if (rotator) {
@@ -715,8 +712,7 @@ TEST_CASE("iOptron iFR - Disconnect hides Connected and firmware before releasin
     auto disconnect = std::async(std::launch::async, [&] { driver.set_connected(false); });
     // Each property can reveal the start of teardown if the other property is broken.
     CHECK(alpacacore::test::wait_until(
-        [&] { return !driver.get_connected() || !driver.get_device_firmware().has_value(); },
-        std::chrono::seconds(1)));
+        [&] { return !driver.get_connected() || !driver.get_device_firmware().has_value(); }, std::chrono::seconds(1)));
     CHECK(disconnect.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
     CHECK_FALSE(driver.get_connected());
     CHECK_FALSE(driver.get_device_firmware().has_value());
@@ -916,8 +912,7 @@ TEST_CASE("iOptron iFR scan - resolve by index picks the port and refuses an ind
 }
 
 // Falsified by: scanning ttyUSB10 or treating a raw node with no USB descriptor as an iFR candidate.
-TEST_CASE("iOptron iFR scan requires raw descriptors and stops after ttyUSB9",
-          "[ioptron][ifr][unit][fake]") {
+TEST_CASE("iOptron iFR scan requires raw descriptors and stops after ttyUSB9", "[ioptron][ifr][unit][fake]") {
     alpacacore::test::FakeUsbSerialTree tree;
     FakeIoptronIfr last_supported;
     FakeIoptronIfr beyond_limit;
@@ -935,15 +930,14 @@ TEST_CASE("iOptron iFR scan requires raw descriptors and stops after ttyUSB9",
 }
 
 // Falsified by: storing probe results in a fixed-size vector instead of one entry per candidate.
-TEST_CASE("iOptron iFR scan retains the result after 42 connected siblings",
-          "[ioptron][ifr][unit][fake]") {
+TEST_CASE("iOptron iFR scan retains the result after 42 connected siblings", "[ioptron][ifr][unit][fake]") {
     alpacacore::test::FakeUsbSerialTree tree;
     std::vector<alpacacore::util::SerialPortClaim> claims;
     for (int i = 0; i < 42; ++i) {
         const auto suffix = std::to_string(i);
         const auto path = tree.add_port("held" + suffix, "067b", "Prolific", "USB-Serial", "usb-Prolific-" + suffix);
-        claims.push_back(alpacacore::util::SerialPortClaim::acquire(
-            path, alpacacore::util::SerialClaimKind::Link, "iOptron iFR"));
+        claims.push_back(
+            alpacacore::util::SerialPortClaim::acquire(path, alpacacore::util::SerialClaimKind::Link, "iOptron iFR"));
         REQUIRE(claims.back().held());
     }
     FakeIoptronIfr last;
@@ -959,8 +953,7 @@ TEST_CASE("iOptron iFR scan retains the result after 42 connected siblings",
 }
 
 // Falsified by: ignoring a canonicalization error and adding the failed path to the probe queue.
-TEST_CASE("iOptron iFR skips serial paths that vanish during discovery",
-          "[ioptron][ifr][unit][fake]") {
+TEST_CASE("iOptron iFR skips serial paths that vanish during discovery", "[ioptron][ifr][unit][fake]") {
     const bool by_id = GENERATE(false, true);
     CAPTURE(by_id);
     alpacacore::test::FakeUsbSerialTree tree;
@@ -985,10 +978,9 @@ TEST_CASE("iOptron iFR skips serial paths that vanish during discovery",
     tree.add_linked_port("unused", "/", "067b", "Prolific", "USB-Serial");
 
     bool probed = false;
-    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
-                                           [&](auto, std::string_view message) {
-                                               if (message.starts_with("Probing ")) probed = true;
-                                           });
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.starts_with("Probing ")) probed = true;
+    });
     CHECK(ifr::enumerate_ifr_ports(tree.roots()).empty());
     CHECK_FALSE(probed);
 }
@@ -1014,8 +1006,8 @@ TEST_CASE("iOptron iFR shares serial aliases and reports the path of a missing e
     CHECK(fake.handshakes() == 1);
 
     const auto missing = (tree.dev() / "removed-ifr-port").string();
-    const auto message = alpacacore::test::alpaca_error_message(
-        [&] { (void)ifr::IfrLink::acquire({missing}); }, AlpacaError::NotConnected);
+    const auto message = alpacacore::test::alpaca_error_message([&] { (void)ifr::IfrLink::acquire({missing}); },
+                                                                AlpacaError::NotConnected);
     CHECK(message.find(missing) != std::string::npos);
 
     ifr::reset_ifr_link_registry_for_testing();
@@ -1024,8 +1016,7 @@ TEST_CASE("iOptron iFR shares serial aliases and reports the path of a missing e
 }
 
 // Falsified by: sending a nonzero step for a negative angle that clamps to zero.
-TEST_CASE("iOptron iFR serial moves clamp negative positions to the zero wire step",
-          "[ioptron][ifr][unit][fake]") {
+TEST_CASE("iOptron iFR serial moves clamp negative positions to the zero wire step", "[ioptron][ifr][unit][fake]") {
     FakeIoptronIfr fake;
     const auto link = ifr::IfrLink::acquire({fake.slave_path()});
     (void)link->rotator_move(-0.1);
@@ -1047,8 +1038,8 @@ TEST_CASE("iOptron iFR rescans a vanished serial port and preserves a present po
     const auto first_port = first.slave_path();
     int resolutions = 0;
     auto driver = ifr::create_ifr_focuser_deferred(
-        0, [&] { return ifr::IfrConnectionConfig{++resolutions == 1 ? first_port : replacement.slave_path()}; },
-        "ifr3", clock);
+        0, [&] { return ifr::IfrConnectionConfig{++resolutions == 1 ? first_port : replacement.slave_path()}; }, "ifr3",
+        clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     CHECK(resolutions == 1);
@@ -1107,28 +1098,41 @@ TEST_CASE("iOptron iFR session - a malformed field in either fixed-width status 
     SECTION("Focuser position, movement, temperature, and direction") {
         const auto field = GENERATE(6, 7, 12, 13);
         CAPTURE(field);
-        std::string frame = "+001000" "1" "29858" "1#";
+        std::string frame =
+            "+001000"
+            "1"
+            "29858"
+            "1#";
         frame[static_cast<std::size_t>(field)] = 'x';
         fake.override_reply(":FI#", frame);
-        const auto error = alpacacore::test::alpaca_error_message(
-            [&] { (void)link->focuser_status(); }, AlpacaError::DriverException);
+        const auto error =
+            alpacacore::test::alpaca_error_message([&] { (void)link->focuser_status(); }, AlpacaError::DriverException);
         CHECK(error.starts_with("Failed to parse iFR focuser status"));
         const auto recovered = link->focuser_status();
         CHECK(recovered.position == 1000);
         CHECK(recovered.direction == 0);
     }
     SECTION("A sign takes the entire direction field") {
-        fake.override_reply(":FI#", "+001000" "1" "29858" "-#");
+        fake.override_reply(":FI#",
+                            "+001000"
+                            "1"
+                            "29858"
+                            "-#");
         require_alpaca_error([&] { (void)link->focuser_status(); }, AlpacaError::DriverException);
     }
     SECTION("Rotator offset, movement, angle, direction, and size") {
         const auto field = GENERATE(9, 10, 19, 20, 22);
         CAPTURE(field);
-        std::string frame = "+000000000" "0" "012600000" "1" "30#";
+        std::string frame =
+            "+000000000"
+            "0"
+            "012600000"
+            "1"
+            "30#";
         frame[static_cast<std::size_t>(field)] = 'x';
         fake.override_reply(":RI#", frame);
-        const auto error = alpacacore::test::alpaca_error_message(
-            [&] { (void)link->rotator_status(); }, AlpacaError::DriverException);
+        const auto error =
+            alpacacore::test::alpaca_error_message([&] { (void)link->rotator_status(); }, AlpacaError::DriverException);
         CHECK(error.starts_with("Failed to parse iFR rotator status"));
         const auto recovered = link->rotator_status();
         CHECK(recovered.position_deg == Catch::Approx(35.0));
@@ -1145,9 +1149,7 @@ TEST_CASE("iOptron iFR session - status queries and acknowledgements discard sta
     fake.override_reply(":FQ#", "19#");
     REQUIRE(link->focuser_halt() == ifr::IfrAck::Accepted);
 
-    SECTION("Status query") {
-        CHECK(link->focuser_status().position == 1000);
-    }
+    SECTION("Status query") { CHECK(link->focuser_status().position == 1000); }
     SECTION("Acknowledged write") {
         CHECK(link->focuser_halt() == ifr::IfrAck::Accepted);
         CHECK(fake.count(":FQ#") == 2);
@@ -1176,8 +1178,7 @@ TEST_CASE("iOptron iFR probe - retries an invalid identity field and discards st
 }
 
 // Falsified by: going beyond the probe or live connection's retry budget when identities are malformed.
-TEST_CASE("iOptron iFR stops discovery and connection at their identity retry limits",
-          "[ioptron][ifr][unit][fake]") {
+TEST_CASE("iOptron iFR stops discovery and connection at their identity retry limits", "[ioptron][ifr][unit][fake]") {
     const bool probe = GENERATE(false, true);
     CAPTURE(probe);
     FakeIoptronIfr fake;

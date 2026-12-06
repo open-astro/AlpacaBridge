@@ -181,9 +181,8 @@ TEST_CASE("iOptron iFR Rotator Driver - arrival clears the hold at the angular s
         double reported_position;
         bool arrived;
     };
-    constexpr std::array cases{Scenario{0.0, 359.99, true}, Scenario{359.99, 0.0, true},
-                               Scenario{0.0, 0.02, true}, Scenario{45.0, 44.99, true},
-                               Scenario{20.0, 200.0, false}, Scenario{200.0, 20.0, false}};
+    constexpr std::array cases{Scenario{0.0, 359.99, true}, Scenario{359.99, 0.0, true},  Scenario{0.0, 0.02, true},
+                               Scenario{45.0, 44.99, true}, Scenario{20.0, 200.0, false}, Scenario{200.0, 20.0, false}};
     const auto scenario = GENERATE(0, 1, 2, 3, 4, 5);
     CAPTURE(scenario);
     const auto& sample = cases[scenario];
@@ -371,8 +370,9 @@ TEST_CASE("iOptron iFR Rotator Driver - a refused Reverse or move or Sync is a D
 
     std::vector<std::string> warnings;
     {
-        const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
-                                               [&](auto, std::string_view warning) { warnings.emplace_back(warning); });
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Warn,
+            [&](auto, std::string_view warning) { warnings.emplace_back(warning); });
         REQUIRE_NOTHROW(d->halt());
         CHECK(warnings.empty());
         fake.override_reply(":RQ#", "0");  // a refused stop is logged; Halt itself succeeds
@@ -399,7 +399,7 @@ TEST_CASE("iOptron iFR Rotator Driver - a reversed Sync refused its direction ch
 
     std::vector<std::string> errors;
     const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
-                                           [&](auto, std::string_view error) { errors.emplace_back(error); });
+                                             [&](auto, std::string_view error) { errors.emplace_back(error); });
     fake.override_reply(":RY", "0");
     CHECK(alpacacore::test::error_code_of([&] { d->sync(20.0); }, &message) ==
           static_cast<int>(AlpacaError::DriverException));

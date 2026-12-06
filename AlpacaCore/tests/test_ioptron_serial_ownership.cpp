@@ -316,7 +316,8 @@ TEST_CASE("iOptron iFR discovery retries a failed write or a full unterminated r
     alpacacore::test::FakeIoptronIfr fake;
     if (!fail_first) fake.override_reply(":DeviceInfo#", std::string(32, '0'));
     ioptron::IfrDeviceInfo info;
-    const auto delay = probe_retry_delay([&] { REQUIRE(ioptron::probe_ifr_port(fake.slave_path(), info)); }, fail_first);
+    const auto delay =
+        probe_retry_delay([&] { REQUIRE(ioptron::probe_ifr_port(fake.slave_path(), info)); }, fail_first);
     CHECK(delay >= std::chrono::milliseconds(750));
     CHECK(delay < std::chrono::milliseconds(2500));  // the 32-byte cap ends the read before its 2-second timeout
     CHECK(fake.handshakes() == (fail_first ? 1 : 2));
@@ -364,8 +365,7 @@ void check_preserves_input_on_other_tty(int fd, const std::function<void()>& con
 }  // namespace
 
 // Falsified by: flushing a different descriptor when the iEAF serial link is opened.
-TEST_CASE("iOptron iEAF serial connect preserves queued input on another tty",
-          "[ioptron][focuser][serial][fake]") {
+TEST_CASE("iOptron iEAF serial connect preserves queued input on another tty", "[ioptron][focuser][serial][fake]") {
     const int fd = GENERATE(0, 42);
     CAPTURE(fd);
     alpacacore::test::FakeIoptronIeaf fake;
@@ -910,8 +910,7 @@ TEST_CASE("iOptron mount protocol - custom tracking accepts and encodes both end
     CHECK(mount.count(":RR19000#") == 1);
 }
 
-TEST_CASE("iOptron mount protocol - Park finalizes only a confirmed zero-distance park",
-          "[ioptron][telescope][unit]") {
+TEST_CASE("iOptron mount protocol - Park finalizes only a confirmed zero-distance park", "[ioptron][telescope][unit]") {
     struct ParkCase {
         const char* name;
         double altitude;
@@ -920,9 +919,18 @@ TEST_CASE("iOptron mount protocol - Park finalizes only a confirmed zero-distanc
         bool workaround;
         bool finalize;
     };
-    constexpr auto park_at_10_20 = "03600000" "007200000" "#";
-    constexpr auto park_at_10_0 = "03600000" "000000000" "#";
-    constexpr auto park_at_0_0 = "00000000" "000000000" "#";
+    constexpr auto park_at_10_20 =
+        "03600000"
+        "007200000"
+        "#";
+    constexpr auto park_at_10_0 =
+        "03600000"
+        "000000000"
+        "#";
+    constexpr auto park_at_0_0 =
+        "00000000"
+        "000000000"
+        "#";
     const ParkCase cases[] = {
         {"same nonzero position", 10.0, 20.0, park_at_10_20, true, true},
         {"azimuth wraps through north", 10.0, 359.995, park_at_10_0, true, true},
