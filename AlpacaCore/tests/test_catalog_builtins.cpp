@@ -64,6 +64,7 @@
 #endif
 
 #ifdef ALPACACORE_ENABLE_IOPTRON
+#include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #include <termios.h>
@@ -5028,20 +5029,30 @@ TEST_CASE("Builtin catalog - iOptron iEAF connects through the configured serial
     CHECK(focuser->get_position() == 4521);
 }
 
-TEST_CASE("Builtin catalog - iOptron iEAF defers an empty serial path to discovery", "[catalog][ioptron][unit]") {
-    // The iEAF factory uses the system's scan roots. Run this empty-bus case
-    // only when discovery has no USB serial node to probe.
+namespace {
+
+// These factories use the system's scan roots. Empty-bus cases only run
+// when discovery has no USB serial node to probe.
+bool ioptron_discovery_bus_is_empty() {
     std::error_code error;
     const std::filesystem::path by_id = "/dev/serial/by-id";
     if ((std::filesystem::exists(by_id, error) && !std::filesystem::is_empty(by_id, error)) || error) {
-        WARN("An empty by-id directory is required for this discovery test");
-        return;
+        return false;
     }
     for (int i = 0; i < 10; ++i) {
         if (std::filesystem::exists("/dev/ttyUSB" + std::to_string(i), error) || error) {
-            WARN("An empty raw USB serial bus is required for this discovery test");
-            return;
+            return false;
         }
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("Builtin catalog - iOptron iEAF defers an empty serial path to discovery", "[catalog][ioptron][unit]") {
+    if (!ioptron_discovery_bus_is_empty()) {
+        WARN("An empty USB serial bus is required for this discovery test");
+        return;
     }
 
     DeviceConfig config;
@@ -5053,6 +5064,20 @@ TEST_CASE("Builtin catalog - iOptron iEAF defers an empty serial path to discove
     CHECK_FALSE(device->get_connected());
     CHECK(alpacacore::test::alpaca_error_message([&] { device->set_connected(true); }, AlpacaError::NotConnected) ==
           "No iOptron iEAF focuser found on any serial port.");
+}
+
+// Falsified by: ioptron_filterwheel_driver.cpp treating an empty path as a serial device.
+TEST_CASE("iOptron iEFW Filter Wheel Driver - an empty serial path falls back to discovery",
+          "[catalog][ioptron][filterwheel][unit]") {
+    if (!ioptron_discovery_bus_is_empty()) {
+        WARN("An empty USB serial bus is required for this discovery test");
+        return;
+    }
+
+    auto wheel = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, "");
+    CHECK(alpacacore::test::alpaca_error_message([&] { wheel->set_connected(true); }, AlpacaError::NotConnected) ==
+          "No iOptron iEFW filter wheel found on any serial port.");
+    CHECK_FALSE(wheel->get_connected());
 }
 
 TEST_CASE("Builtin catalog - iOptron keeps default optics for zero measurements", "[catalog][ioptron][unit]") {

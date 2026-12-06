@@ -1344,6 +1344,28 @@ TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and sk
     CHECK(other.commands().empty());
 }
 
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp scanning ttyUSB10 or probing a raw node without a USB descriptor.
+TEST_CASE("iOptron iEFW scan - raw nodes require a descriptor and stop at ttyUSB9", "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    alpacacore::test::FakeIoptronIeaf last_supported;
+    alpacacore::test::FakeIoptronIeaf beyond_limit;
+    alpacacore::test::FakeIoptronIeaf missing_descriptor;
+    last_supported.set_model(99);
+    beyond_limit.set_model(98);
+    missing_descriptor.set_model(99);
+    add_iefw_port(tree, "ttyUSB9", last_supported);
+    add_iefw_port(tree, "ttyUSB10", beyond_limit);
+    std::filesystem::create_symlink(missing_descriptor.slave_path(), tree.dev() / "ttyUSB0");
+
+    const auto ports = alpacacore::vendor::ioptron::enumerate_iefw_ports(tree.roots());
+
+    REQUIRE(ports.size() == 1);
+    CHECK(ports.front().port_path == canonical_path(last_supported.slave_path()));
+    CHECK(last_supported.connects() == 1);
+    CHECK(beyond_limit.commands().empty());
+    CHECK(missing_descriptor.commands().empty());
+}
+
 TEST_CASE("iOptron iEFW scan - a held port and a plain file are skipped and a sibling wheel's port is counted unprobed",
           "[ioptron][filterwheel][unit]") {
     alpacacore::test::FakeUsbSerialTree tree;
