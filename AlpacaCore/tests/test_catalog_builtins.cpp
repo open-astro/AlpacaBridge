@@ -4609,6 +4609,31 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
 #endif
 }
 
+#ifdef ALPACACORE_IOPTRON_POWERBOX
+TEST_CASE("Builtin catalog - iOptron PowerBox applies overrides only to its three ports", "[catalog][ioptron][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const std::size_t override_count = GENERATE(0, 1, 4);
+    CAPTURE(override_count);
+    DeviceConfig config;
+    if (override_count > 0) {
+        std::vector<DeviceConfig> overrides(override_count);
+        for (std::size_t i = 0; i < overrides.size(); ++i) {
+            overrides[i].set("name", "Override " + std::to_string(i));
+        }
+        config.set("ports", std::move(overrides));
+    }
+
+    auto device = catalog.create(kIoptronSwitchKey, config, 10);
+    const auto* power_box = dynamic_cast<SwitchDriver*>(device.get());
+    REQUIRE(power_box != nullptr);
+    REQUIRE(power_box->get_max_switch() == 3);
+    CHECK_FALSE(power_box->get_connected());
+    CHECK(power_box->get_switch_name(0) == (override_count > 0 ? "Override 0" : "DC3 (always on)"));
+    CHECK(power_box->get_switch_name(1) == (override_count > 1 ? "Override 1" : "DC1"));
+    CHECK(power_box->get_switch_name(2) == (override_count > 2 ? "Override 2" : "DC2"));
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_IOPTRON
 TEST_CASE("Builtin catalog - iOptron registers iGuider and rejects an invalid capture path",
           "[catalog][ioptron][unit]") {
@@ -4785,7 +4810,11 @@ TEST_CASE("Builtin catalog - iOptron telescope normalize keeps the arm's refusal
     const auto saved = catalog.normalize(kIoptronTelescopeKey, bad_type, Source::Persisted);
     CHECK_FALSE(saved.rejection.has_value());
     CHECK(string_at(saved.config, "connectionType") == "serial");
-    REQUIRE_FALSE(saved.warnings.empty());
+    CHECK(saved.warnings ==
+          std::vector<std::string>{R"(saved config has connectionType "carrier-pigeon", which is not one this driver )"
+                                   R"(knows; treating it as "serial" so the connect fails on the port path instead of )"
+                                   "auto-probing",
+                                   "Serial port path is required"});
 
     // "", auto and network pass with no endpoint: an empty network host sweeps the subnet at connect.
     for (const char* type : {"", "auto", "network"}) {
