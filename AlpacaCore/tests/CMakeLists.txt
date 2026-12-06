@@ -442,6 +442,8 @@ endif()
 if(TARGET alpacacore_ioptron)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_ioptron)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_IOPTRON)
+    # The iGuider test pauses image conversion after the worker snapshots the exposure token.
+    target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_Znwm")
 endif()
 if(TARGET alpacacore_onstep)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_onstep)

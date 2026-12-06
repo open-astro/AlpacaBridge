@@ -26,6 +26,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -57,6 +58,8 @@ using alpacacore::test::require_alpaca_error;
 
 using alpacacore::test::wait_until;
 
+thread_local alpacacore::test::Latch* pending_image_allocation = nullptr;
+
 // The fake behind the locked decorator, and a driver over them. The camera is
 // declared last, so it is destroyed (and its stream worker joined) first.
 struct Rig {
@@ -84,6 +87,15 @@ alpacacore::ImageArray expose(alpacacore::CameraDriver& camera, double seconds) 
 }
 
 }  // namespace
+
+extern "C" void* __real__Znwm(std::size_t size);
+extern "C" void* __wrap__Znwm(std::size_t size) {
+    constexpr std::size_t frame_bytes = FakeIGuiderV4L2::kWidth * FakeIGuiderV4L2::kHeight * sizeof(std::int32_t);
+    if (size == frame_bytes && pending_image_allocation != nullptr) {
+        std::exchange(pending_image_allocation, nullptr)->block();
+    }
+    return __real__Znwm(size);
+}
 
 // ---- Required cases ----------------------------------------------------------
 
@@ -807,6 +819,44 @@ TEST_CASE("iOptron iGuider Camera Driver - unchanged controls still require the 
     REQUIRE(after_second_sample.wait_entered());
     CHECK(c.get_image_ready());
     after_second_sample.release();
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - a replaced exposure rejects an in-flight image conversion",
+          "[ioptron][iguider][camera][unit]") {
+    const bool expired = GENERATE(false, true);
+    CAPTURE(expired);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::Latch converting_old_image;
+    alpacacore::test::Latch next_frame;
+    bool arm_allocation = true;
+    Rig rig("", clock);
+    rig.fake.before_frame_return = [&](std::int32_t ticks) {
+        if (!arm_allocation) {
+            next_frame.block();
+        } else if (ticks == 78) {
+            // The frame conversion allocates its output after reading the exposure token.
+            arm_allocation = false;
+            pending_image_allocation = &converting_old_image;
+        }
+    };
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    c.start_exposure(1.2, true);
+    REQUIRE(converting_old_image.wait_entered());
+
+    if (expired) {
+        clock.advance(std::chrono::seconds(16));
+        REQUIRE(c.get_camera_state() == CameraState::Idle);
+    } else {
+        c.abort_exposure();
+    }
+    c.start_exposure(2.2, true);
+    converting_old_image.release();
+
+    REQUIRE(next_frame.wait_entered());
+    CHECK_FALSE(c.get_image_ready());
+    CHECK(c.get_camera_state() == CameraState::Exposing);
+    next_frame.release();
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - An unplugged camera is a lost link", "[ioptron][iguider][camera][unit]") {
