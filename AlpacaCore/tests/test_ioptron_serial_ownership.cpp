@@ -26,6 +26,7 @@
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_focuser_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_iefw_protocol_wrapper.h>
+#include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #include <poll.h>
@@ -292,12 +293,10 @@ TEST_CASE("iOptron iEAF discovery retries after its first identity request canno
     CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
 }
 
-// Falsified by: flushing a different descriptor when the iEAF serial link is opened.
-TEST_CASE("iOptron iEAF serial connect preserves queued input on another tty",
-          "[ioptron][focuser][serial][fake]") {
-    const int fd = GENERATE(0, 42);
-    CAPTURE(fd);
-    alpacacore::test::PtyPair unrelated("iEAF unrelated tty");
+namespace {
+
+void check_preserves_input_on_other_tty(int fd, const std::function<void()>& connect) {
+    alpacacore::test::PtyPair unrelated("unrelated tty");
     const int original_flags = fcntl(fd, F_GETFD);
     const int saved_fd = original_flags >= 0 ? fcntl(fd, F_DUPFD_CLOEXEC, 43) : -1;
     REQUIRE((original_flags >= 0 ? saved_fd >= 0 : errno == EBADF));
@@ -326,15 +325,41 @@ TEST_CASE("iOptron iEAF serial connect preserves queued input on another tty",
     int ready = 0;
     REQUIRE(alpacacore::test::wait_until([&] { return ioctl(fd, FIONREAD, &ready) == 0 && ready == queued_size; }));
 
+    connect();
+    REQUIRE(ioctl(fd, FIONREAD, &ready) == 0);
+    CHECK(ready == queued_size);
+}
+
+}  // namespace
+
+// Falsified by: flushing a different descriptor when the iEAF serial link is opened.
+TEST_CASE("iOptron iEAF serial connect preserves queued input on another tty",
+          "[ioptron][focuser][serial][fake]") {
+    const int fd = GENERATE(0, 42);
+    CAPTURE(fd);
     alpacacore::test::FakeIoptronIeaf fake;
-    ioptron::IeafConnectionConfig config;
-    config.serial_port = fake.slave_path();
-    {
+    check_preserves_input_on_other_tty(fd, [&] {
         ioptron::IeafProtocolWrapper wrapper;
+        ioptron::IeafConnectionConfig config;
+        config.serial_port = fake.slave_path();
         REQUIRE(wrapper.connect(config).model == 2);
-        REQUIRE(ioctl(fd, FIONREAD, &ready) == 0);
-        CHECK(ready == queued_size);
-    }
+    });
+    CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
+}
+
+// Falsified by: leaving the port at its previous baud or flushing a descriptor other than the iFR link.
+TEST_CASE("iOptron iFR serial connect configures its port and preserves input on another tty",
+          "[ioptron][ifr][serial][fake]") {
+    const int fd = GENERATE(0, 42);
+    CAPTURE(fd);
+    FakeIoptronSerial fake("", 5);
+    set_line_speed(fake.keepalive_fd(), B9600);
+    check_preserves_input_on_other_tty(fd, [&] {
+        const auto link = ioptron::IfrLink::acquire({fake.slave_path()});
+        REQUIRE(link->info().model == 5);
+        CHECK(line_speed(fake.keepalive_fd()) == B115200);
+        CHECK(is_serial_port_in_use(fake.slave_path()));
+    });
     CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
 }
 

@@ -98,6 +98,45 @@ TEST_CASE("iOptron iFR session - a cable pull while reading a frame or acknowled
     CHECK(link->link_fault().find("iFR serial link lost") != std::string::npos);
 }
 
+// Falsified by: reporting the second loss instead of retaining the reason that closed the link.
+TEST_CASE("iOptron iFR session retains the first loss reason",
+          "[ioptron][ifr][unit][link-lost]") {
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    CHECK_FALSE(link->lose_link_if([] { return false; }, "transient status error"));
+    REQUIRE(link->link_alive());
+    REQUIRE(link->lose_link_if([] { return true; }, "first status fault"));
+    CHECK_FALSE(link->link_alive());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+
+    bool checked_again = false;
+    CHECK(link->lose_link_if([&] {
+        checked_again = true;
+        return true;
+    }, "second status fault"));
+    CHECK_FALSE(checked_again);
+    CHECK(link->link_fault() == "first status fault");
+    require_alpaca_error([&] { (void)link->focuser_status(); }, AlpacaError::NotConnected);
+}
+
+// Falsified by: treating an unplug during the optional firmware read as a missing firmware value.
+TEST_CASE("iOptron iFR session fails to open if the cable is pulled during firmware read",
+          "[ioptron][ifr][unit][link-lost]") {
+    FakeIoptronIfr fake;
+    fake.override_reply(":FW1#", "");
+    std::string message;
+    auto connection = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] { (void)ifr::IfrLink::acquire({fake.slave_path()}); }, &message);
+    });
+    const bool waiting = alpacacore::test::wait_until([&] { return fake.count(":FW1#") == 1; });
+    fake.unplug();
+    const int code = connection.get();
+    REQUIRE(waiting);
+    CHECK(code == static_cast<int>(AlpacaError::NotConnected));
+    CHECK(message.find("iFR serial link lost (errno ") != std::string::npos);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
 TEST_CASE("iOptron iFR Focuser Driver - Defaults", "[ioptron][ifr][focuser][unit]") {
     auto driver = ifr::create_ifr_focuser(0, "/dev/ttyUSB0");
 
@@ -517,6 +556,7 @@ TEST_CASE("iOptron iFR - EBADF on a command write loses the link for both device
     CHECK_FALSE(rotator->get_connected());
     CHECK(focuser->get_link_fault() == "iFR serial link lost (errno 9)");
     CHECK(rotator->get_link_fault() == focuser->get_link_fault());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
     focuser->set_connected(false);
     CHECK(focuser->get_link_fault().empty());  // decision 0009 rule 5
 }
@@ -953,7 +993,13 @@ TEST_CASE("iOptron iFR session - a malformed field in either fixed-width status 
         const auto error = alpacacore::test::alpaca_error_message(
             [&] { (void)link->focuser_status(); }, AlpacaError::DriverException);
         CHECK(error.starts_with("Failed to parse iFR focuser status"));
-        CHECK(link->focuser_status().position == 1000);
+        const auto recovered = link->focuser_status();
+        CHECK(recovered.position == 1000);
+        CHECK(recovered.direction == 0);
+    }
+    SECTION("A sign takes the entire direction field") {
+        fake.override_reply(":FI#", "+001000" "1" "29858" "-#");
+        require_alpaca_error([&] { (void)link->focuser_status(); }, AlpacaError::DriverException);
     }
     SECTION("Rotator offset, movement, angle, direction, and size") {
         const auto field = GENERATE(9, 10, 19, 20, 22);
@@ -964,7 +1010,9 @@ TEST_CASE("iOptron iFR session - a malformed field in either fixed-width status 
         const auto error = alpacacore::test::alpaca_error_message(
             [&] { (void)link->rotator_status(); }, AlpacaError::DriverException);
         CHECK(error.starts_with("Failed to parse iFR rotator status"));
-        CHECK(link->rotator_status().position_deg == Catch::Approx(35.0));
+        const auto recovered = link->rotator_status();
+        CHECK(recovered.position_deg == Catch::Approx(35.0));
+        CHECK(recovered.size_tenths == 30);
     }
     CHECK(link->link_alive());
 }
@@ -989,12 +1037,16 @@ TEST_CASE("iOptron iFR session - status queries and acknowledgements discard sta
 // Falsified by: ioptron_ifr_protocol_wrapper.cpp accepting a malformed identity or keeping its trailing reply.
 TEST_CASE("iOptron iFR probe - retries an invalid identity field and discards stale reply data",
           "[ioptron][ifr][unit]") {
-    const auto field = GENERATE(5, 7, 11);
+    const auto field = GENERATE(-1, 5, 7, 11);
     CAPTURE(field);
     FakeIoptronIfr fake;
     std::string malformed = "000000050100#";
-    malformed[static_cast<std::size_t>(field)] = 'x';
-    fake.override_reply(":DeviceInfo#", malformed + "000000055678#");
+    if (field < 0) {
+        fake.override_reply(":DeviceInfo#", "");
+    } else {
+        malformed[static_cast<std::size_t>(field)] = 'x';
+        fake.override_reply(":DeviceInfo#", malformed + "000000055678#");
+    }
 
     ifr::IfrDeviceInfo info{};
     REQUIRE(ifr::probe_ifr_port(fake.slave_path(), info));

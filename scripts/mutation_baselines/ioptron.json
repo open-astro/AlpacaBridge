@@ -1266,6 +1266,126 @@
     ]
   },
   {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 254,
+    "mutator": "cxx_remove_void_call",
+    "line": "close_locked();",
+    "classification": "equivalent",
+    "reason": "The SerialLink field closes the handle and releases its claim on destruction. Exact ARM64 replay verifies the last session holder releases the port.",
+    "identity": [
+      1,
+      9,
+      0,
+      23,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 265,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "tcflush(link_.fd(), TCIOFLUSH);",
+    "classification": "equivalent",
+    "reason": "Dropping only the flush immediately after opening does not affect any received data. The locked handshake query flushes the current port before its first send and each later read. Wrong-descriptor variants have separate identities and fail the unrelated-tty test.",
+    "identity": [
+      1,
+      9,
+      0,
+      39,
+      "((void)(link_.fd()), (void)(TCIOFLUSH), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 265,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "tcflush(link_.fd(), TCIOFLUSH);",
+    "classification": "equivalent",
+    "reason": "Dropping only the flush immediately after opening does not affect any received data. The locked handshake query flushes the current port before its first send and each later read. Wrong-descriptor variants have separate identities and fail the unrelated-tty test.",
+    "identity": [
+      1,
+      9,
+      0,
+      39,
+      "((void)(link_.fd()), (void)(TCIOFLUSH), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 379,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (lost_.load() || !link_open_locked()) {",
+    "classification": "equivalent",
+    "reason": "The I/O mutex serializes public commands with every path that latches loss and closes the fd. If a command sees a latched loss, the fd is already closed and the remaining open-link check refuses it.",
+    "identity": [
+      1,
+      13,
+      0,
+      25,
+      "((void)(lost_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 397,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (opened_ && !lost_.load()) {",
+    "classification": "equivalent",
+    "reason": "A command holding the I/O mutex checks the link before I/O, and a lost link is closed under that mutex before another command can start. The first transport failure reaching this path has not yet latched a fault.",
+    "identity": [
+      1,
+      25,
+      0,
+      37,
+      "((void)(lost_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 410,
+    "mutator": "cxx_remove_void_call",
+    "line": "fail_link_locked(\"iFR serial link lost (errno \" + std::to_string(err) + \")\");",
+    "classification": "misreport",
+    "reason": "The exact source removal produces DriverException instead of NotConnected on EBADF and fails to publish loss to both axes.",
+    "identity": [
+      1,
+      17,
+      0,
+      93,
+      "(void)(\"iFR serial link lost (errno \" + std::to_string(err) + \")\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 434,
+    "mutator": "cxx_remove_void_call",
+    "line": "fail_link_locked(\"iFR serial link lost (errno \" + std::to_string(r.err) + \")\");",
+    "classification": "misreport",
+    "reason": "The exact source removal treats a reply hangup as a timeout instead of NotConnected and fails the link-loss check.",
+    "identity": [
+      1,
+      17,
+      0,
+      95,
+      "(void)(\"iFR serial link lost (errno \" + std::to_string(r.err) + \")\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 458,
+    "mutator": "cxx_remove_void_call",
+    "line": "fail_link_locked(\"iFR serial link lost (errno \" + std::to_string(r.err) + \")\");",
+    "classification": "misreport",
+    "reason": "The exact source removal treats a hangup during the acknowledgement as silence instead of NotConnected.",
+    "identity": [
+      2,
+      13,
+      0,
+      91,
+      "(void)(\"iFR serial link lost (errno \" + std::to_string(r.err) + \")\")"
+    ]
+  },
+  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
     "at": 149,
     "mutator": "cxx_remove_void_call",
