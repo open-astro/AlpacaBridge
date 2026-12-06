@@ -656,6 +656,13 @@ jobs:
             mutant_timeout_ms: 3600000
             minutes: 360
           - vendor: ioptron
+            shard: catalog
+            scope: 'vendors/ioptron/ioptron_(catalog|schema|fields|camera_fields)[.](cpp|h)$'
+            option: IOPTRON
+            packages: ""
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: ioptron
             shard: iguider-v4l2
             scope: 'vendors/ioptron/ioptron_iguider_v4l2_wrapper[.]cpp$'
             option: IOPTRON
@@ -768,8 +775,8 @@ jobs:
             vendor_options+=("-DALPACACORE_ENABLE_TOUPTEK=ON")
           fi
           cxx_flags="-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
-          # The V4L2 tests also reject frame indices outside the mapped buffers.
-          if [ "${TEST_TARGET}" = alpacacore_iguider_v4l2_tests ]; then
+          # Make out-of-range iOptron buffer and container access fail in the mutation build.
+          if [ "${OPTION}" = IOPTRON ]; then
             cxx_flags+=" -D_GLIBCXX_ASSERTIONS"
           fi
           CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \

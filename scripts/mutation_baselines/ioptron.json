@@ -56,6 +56,14 @@
     "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron iFR exposes both device halves and validates their configuration\"."
   },
   {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 233,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({{\"ifr\", DeviceType::Rotator}, io::ifr_usb_tokens(), {}});",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing iFR catalog case because the Rotator USB identity is missing."
+  },
+  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
     "at": 41,
     "mutator": "cxx_init_const",
@@ -341,6 +349,22 @@
     "line": "add_schema(catalog, DeviceType::Telescope, \"iOptron Mount\", kIoptronBuildOption, ioptron_telescope_fields(),",
     "classification": "misreport",
     "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 112,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Switch, \"iOptron iMate PowerBox\", kIoptronBuildOption, ioptron_switch_fields(),",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing iOptron schema case because the Switch schema is missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 114,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Focuser, \"iOptron iEAF Focuser\", kIoptronBuildOption, ioptron_focuser_fields());",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing iOptron schema case because the Focuser schema is missing."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
