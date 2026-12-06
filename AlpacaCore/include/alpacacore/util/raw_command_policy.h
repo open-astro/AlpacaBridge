@@ -124,50 +124,50 @@ inline constexpr std::array<std::string_view, 40> kZwoAmReads = {
 //   https://github.com/hjd1964/OnStep/blob/285e196a1bf48ea8064904d237d8887052fe0d51/Command.ino
 //   https://github.com/hjd1964/OnStep/blob/285e196a1bf48ea8064904d237d8887052fe0d51/Features.ino
 // Every :G read is listed whole, never as a prefix. Three gets have side effects and are left off: :GX09# resets and
-// :GX0E# advances the alignment-upload star index (ref:338, 343; C4:886, 891), and on 4.x :GXFA# resets its
-// worst-loop-time counter (C4:1052). :GXAa,p# (axis a, parameter p >= 1, ref:760) is left off too: the reference does
+// :GX0E# advances the alignment-upload star index (ref:348, 353; C4:886, 891), and on 4.x :GXFA# resets its
+// worst-loop-time counter (C4:1052). :GXAa,p# (axis a, parameter p >= 1, ref:784) is left off too: the reference does
 // not bound p. Focuser :F* and rotator :r* commands are refused through the telescope: their read and write forms
 // share prefixes (:FA# reads, :FA1# selects a focuser).
 inline constexpr std::array<std::string_view, 205> kOnStepGets = {
-    "GA",     "GAH",    "GB",     "Ga",     "GaH",    "Gal",  // altitude, baud: ref:144,191-192,280-281; C4:478-494
-    "GC",     "Gc",     "GD",     "GDH",    "GDe",            // date, Dec: ref:145-146,193-194; C4:497-536
-    "Gd",     "GdH",    "Gde",    "GE",     "GG",             // target Dec, error: ref:88,147,278-279; C4:540-577
-    "Gg",     "GgH",    "Gh",     "GL",     "GLH",    "GLa",  // site, horizon, time: ref:148-151,430; C4:583-609
-    "GM",     "GN",     "GO",     "GP",     "Gm",     "Go",   // sites, pier: ref:152-155,431,454; C4:614-633
-    "GR",     "GRH",    "GRa",    "Gr",     "GrH",    "Gra",  // RA, target RA: ref:195-196,276-277; C4:637-670
-    "GS",     "GSH",    "GSa",    "GT",     "Gt",     "GtH",  // sidereal, rate, site: ref:156-159,197; C4:674-698
-    "GU",     "Gu",     "Gv",     "GW",     "Gw",             // status, elevation: ref:160,455-458; C4:708-842
-    "GVC",    "GVD",    "GVH",    "GVM",    "GVN",    "GVP",  "GVT",  // firmware: ref:124-130; C4:822-830
-    "GZ",     "GZH",    "Gz",     "GzH",                              // azimuth: ref:198-199,282-283; C4:1089
-    "GX00",   "GX01",   "GX02",   "GX03",   "GX04",   "GX05",         // alignment model: ref:325-330; C4:867
-    "GX06",   "GX07",   "GX08",   "GX0a",   "GX0b",   "GX0c",         // alignment model: ref:331-336; C4:867
-    "GX0d",   "GX0A",   "GX0B",   "GX0C",   "GX0D",                   // uploaded star: ref:337-342; C4:887-890
-    "GX40",   "GX41",   "GX42",   "GX43",   "GX44",   "GX45",         // axis angles, encoders: ref:202-207; C4:895
-    "GX49",   "GX80",   "GX81",   "GX89",                             // rate, UT1: ref:161-163; C4:901-905
-    "GX90",   "GX91",   "GX92",   "GX93",   "GX94",   "GX95",  // guiding, slew, pier: ref:358-361,380,549; C4:913
-    "GX96",   "GX97",   "GX98",   "GX99",   "GX9A",   "GX9B",  // pier, rotator: ref:131-132,362-364,695; C4:913
-    "GX9C",   "GX9D",   "GX9E",   "GX9F",                      // ambient (9D 4.x only): ref:133-135; C4:913
+    "GA",     "GAH",    "GB",     "Ga",     "GaH",    "Gal",  // altitude, baud: ref:147,194-195,283-284; C4:478-494
+    "GC",     "Gc",     "GD",     "GDH",    "GDe",            // date, Dec: ref:148-149,196-197; C4:497-536
+    "Gd",     "GdH",    "Gde",    "GE",     "GG",             // target Dec, error: ref:91,150,281-282; C4:540-577
+    "Gg",     "GgH",    "Gh",     "GL",     "GLH",    "GLa",  // site, horizon, time: ref:151-154,448; C4:583-609
+    "GM",     "GN",     "GO",     "GP",     "Gm",     "Go",   // sites, pier: ref:155-158,449,472; C4:614-633
+    "GR",     "GRH",    "GRa",    "Gr",     "GrH",    "Gra",  // RA, target RA: ref:198-199,279-280; C4:637-670
+    "GS",     "GSH",    "GSa",    "GT",     "Gt",     "GtH",  // sidereal, rate, site: ref:159-162,200; C4:674-698
+    "GU",     "Gu",     "Gv",     "GW",     "Gw",             // status, elevation: ref:163,473-476; C4:708-842
+    "GVC",    "GVD",    "GVH",    "GVM",    "GVN",    "GVP",  "GVT",  // firmware: ref:127-133; C4:822-830
+    "GZ",     "GZH",    "Gz",     "GzH",                              // azimuth: ref:201-202,285-286; C4:1089
+    "GX00",   "GX01",   "GX02",   "GX03",   "GX04",   "GX05",         // alignment model: ref:335-340; C4:867
+    "GX06",   "GX07",   "GX08",   "GX0a",   "GX0b",   "GX0c",         // alignment model: ref:341-346; C4:867
+    "GX0d",   "GX0A",   "GX0B",   "GX0C",   "GX0D",                   // uploaded star: ref:347-352; C4:887-890
+    "GX40",   "GX41",   "GX42",   "GX43",   "GX44",   "GX45",         // axis angles, encoders: ref:205-210; C4:895
+    "GX49",   "GX80",   "GX81",   "GX89",                             // rate, UT1: ref:164-166; C4:901-905
+    "GX90",   "GX91",   "GX92",   "GX93",   "GX94",   "GX95",  // guiding, slew, pier: ref:368-371,390,573; C4:913
+    "GX96",   "GX97",   "GX98",   "GX99",   "GX9A",   "GX9B",  // pier, rotator: ref:134-135,372-374,719; C4:913
+    "GX9C",   "GX9D",   "GX9E",   "GX9F",                      // ambient (9D 4.x only): ref:136-138; C4:913
     "GXA1",   "GXA2",   "GXA3",   "GXA4",   "GXA5",   "GXA6",  // 4.x axis settings: C4:947
-    "GXA1,0", "GXA2,0", "GXA3,0", "GXA4,0", "GXA5,0",          // axis parameter count: ref:762
-    "GXA6,0", "GXA7,0", "GXA8,0", "GXA9,0",                    // axis parameter count: ref:762
-    "GXA1,M", "GXA2,M", "GXA3,M", "GXA4,M", "GXA5,M",          // motor name: ref:761
-    "GXA6,M", "GXA7,M", "GXA8,M", "GXA9,M",                    // motor name: ref:761
-    "GXE1",   "GXE2",   "GXE3",   "GXE4",   "GXE5",   "GXE6",  // settings: ref:208-209,550; C4:1000
-    "GXE7",   "GXE8",   "GXE9",   "GXEA",   "GXEB",   "GXEC",  // limits: ref:432-433,436-437,551-552; C4:1000
-    "GXED",   "GXEE",   "GXEF",   "GXEG",   "GXEH",   "GXEI",  // limits, mode: ref:210-212,438-440; C4:1000
-    "GXEJ",   "GXEM",   "GXEe",   "GXEw",                      // limits, mount: ref:213,434-435,441; C4:1000
-    "GXF0",   "GXF1",   "GXF2",   "GXF3",   "GXF4",   "GXF6",  // debug, step rate: ref:214-215; C4:1040
+    "GXA1,0", "GXA2,0", "GXA3,0", "GXA4,0", "GXA5,0",          // axis parameter count: ref:786
+    "GXA6,0", "GXA7,0", "GXA8,0", "GXA9,0",                    // axis parameter count: ref:786
+    "GXA1,M", "GXA2,M", "GXA3,M", "GXA4,M", "GXA5,M",          // motor name: ref:785
+    "GXA6,M", "GXA7,M", "GXA8,M", "GXA9,M",                    // motor name: ref:785
+    "GXE1",   "GXE2",   "GXE3",   "GXE4",   "GXE5",   "GXE6",  // settings: ref:211-212,574; C4:1000
+    "GXE7",   "GXE8",   "GXE9",   "GXEA",   "GXEB",   "GXEC",  // limits: ref:450-451,454-455,575-576; C4:1000
+    "GXED",   "GXEE",   "GXEF",   "GXEG",   "GXEH",   "GXEI",  // limits, mode: ref:213-215,456-458; C4:1000
+    "GXEJ",   "GXEM",   "GXEe",   "GXEw",                      // limits, mount: ref:216,452-453,459; C4:1000
+    "GXF0",   "GXF1",   "GXF2",   "GXF3",   "GXF4",   "GXF6",  // debug, step rate: ref:217-218; C4:1040
     "GXF7",   "GXF8",   "GXF9",   "GXFB",   "GXFC",            // debug: C4:1040
-    "GXFE",   "GXFF",   "GXFG",                                // debug, index: ref:217-218; C4:1040
-    "GXS1",   "GXS2",   "GXS3",   "GXS4",   "GXS5",   "GXS6",  // servo: ref:763
-    "GXS7",   "GXS8",   "GXS9",   "GXTD",   "GXTR",            // servo, rate offsets: ref:200-201,763
-    "GXSG1",  "GXSG2",  "GXSG3",  "GXSG4",  "GXSG5",           // StallGuard: ref:226
-    "GXSG6",  "GXSG7",  "GXSG8",  "GXSG9",                     // StallGuard: ref:226
-    "GXU1",   "GXU2",   "GXU3",   "GXU4",   "GXU5",   "GXU6",  // driver status: ref:648,696,764; C4:965
-    "GXU7",   "GXU8",   "GXU9",                                // driver status: ref:648,764
-    "GXX1",   "GXX2",   "GXX3",   "GXX4",   "GXX5",   "GXX6",  // features: ref:729; C4:1077, F4:61
-    "GXX7",   "GXX8",   "GXY0",   "GXY1",   "GXY2",   "GXY3",  // features: ref:722-729; C4:1077-1080, F4:61-88
-    "GXY4",   "GXY5",   "GXY6",   "GXY7",   "GXY8",            // features: ref:723; C4:1080, F4:88
+    "GXFE",   "GXFF",   "GXFG",                                // debug, index: ref:220-221; C4:1040
+    "GXS1",   "GXS2",   "GXS3",   "GXS4",   "GXS5",   "GXS6",  // servo: ref:787
+    "GXS7",   "GXS8",   "GXS9",   "GXTD",   "GXTR",            // servo, rate offsets: ref:203-204,787
+    "GXSG1",  "GXSG2",  "GXSG3",  "GXSG4",  "GXSG5",           // StallGuard: ref:229
+    "GXSG6",  "GXSG7",  "GXSG8",  "GXSG9",                     // StallGuard: ref:229
+    "GXU1",   "GXU2",   "GXU3",   "GXU4",   "GXU5",   "GXU6",  // driver status: ref:672,720,788; C4:965
+    "GXU7",   "GXU8",   "GXU9",                                // driver status: ref:672,788
+    "GXX1",   "GXX2",   "GXX3",   "GXX4",   "GXX5",   "GXX6",  // features: ref:753; C4:1077, F4:61
+    "GXX7",   "GXX8",   "GXY0",   "GXY1",   "GXY2",   "GXY3",  // features: ref:746-753; C4:1077-1080, F4:61-88
+    "GXY4",   "GXY5",   "GXY6",   "GXY7",   "GXY8",            // features: ref:747; C4:1080, F4:88
 };
 // The size above is written by hand: too few initializers would pad the list with empty entries, so refuse that.
 static_assert(std::none_of(kOnStepGets.begin(), kOnStepGets.end(), [](std::string_view s) { return s.empty(); }),
@@ -202,20 +202,20 @@ inline constexpr std::array<std::string_view, 2> kSkyWatcherExtendedInquiries = 
 // arguments, no terminator. The first byte fixes the whole length, so a string of any other length is refused,
 // which also refuses two commands in one string. The single-byte reads:
 // E e (RA/Dec), Z z (Az/Alt), t (tracking mode), w (location), h (time), V (version), m (model), J (alignment
-// complete), L (goto in progress), p (pier side). NexStar ref:41-46, 76, 168-170, 189-195; SynScan doc:35-52,
-// 152-154, 312-324, 347-349, 381-383, 393-401, 411-413. K + one byte is the echo (NexStar ref:191, SynScan doc:387).
+// complete), L (goto in progress), p (pier side). NexStar ref:44-49, 79, 171-173, 192-198; SynScan doc:35-52,
+// 152-154, 312-324, 347-349, 381-383, 393-401, 411-413. K + one byte is the echo (NexStar ref:194, SynScan doc:387).
 inline constexpr std::string_view kHandsetSingleByteReads = "EeZztwhVmJLp";
 
-// NexStar 'P' pass-through: P len dest cmd d1 d2 d3 resp_len (ref:235-248). A documented read sends no data (len 1,
+// NexStar 'P' pass-through: P len dest cmd d1 d2 d3 resp_len (ref:238-251). A documented read sends no data (len 1,
 // d1..d3 zero) and expects 1 to 4 reply bytes; a zero-data command can still move the mount (0x0B level start, 0x19
 // seek index) or change a setting (PEC record, cord wrap), so the command byte must be on the list for its device.
 inline bool nexstar_passthrough_read(unsigned char dest, unsigned char cmd) {
-    if (cmd == 0xFE) return true;  // GET_VER, shared by every device (ref:229, 313-316, 607)
+    if (cmd == 0xFE) return true;  // GET_VER, shared by every device (ref:232, 316-319, 631)
     constexpr std::array<unsigned char, 16> kMotor = {0x01, 0x0E, 0x12, 0x13, 0x15, 0x18, 0x21, 0x23,
-                                                      0x27, 0x3B, 0x3C, 0x40, 0x41, 0x47, 0xFC, 0xFE};  // ref:337-593
+                                                      0x27, 0x3B, 0x3C, 0x40, 0x41, 0x47, 0xFC, 0xFE};  // ref:347-617
     constexpr std::array<unsigned char, 11> kGps = {0x01, 0x02, 0x03, 0x04, 0x07, 0x08,
-                                                    0x33, 0x36, 0x37, 0xA0, 0x55};  // ref:620-646
-    constexpr std::array<unsigned char, 3> kRtc = {0x03, 0x04, 0x33};               // ref:693-697
+                                                    0x33, 0x36, 0x37, 0xA0, 0x55};  // ref:644-670
+    constexpr std::array<unsigned char, 3> kRtc = {0x03, 0x04, 0x33};               // ref:717-721
     const auto has = [cmd](const auto& set) { return std::find(set.begin(), set.end(), cmd) != set.end(); };
     if (dest == 0x10 || dest == 0x11) return has(kMotor);
     if (dest == 0xB0) return has(kGps);
