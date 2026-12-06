@@ -114,6 +114,8 @@ struct LandingOffsetHandset {
     std::atomic<int> hold_e_after_goto{0};
     std::atomic<bool> hold_e{false};
     std::atomic<bool> e_held{false};
+    // The held `e` reply and the driver's one retry answer garbage once the hold ends: a read that fails on demand.
+    std::atomic<bool> fail_held_e{false};
     std::atomic<Clock::rep> sawtooth_epoch{0};
     // Every other GOTO lands one further second of RA east (#1030).
     std::atomic<bool> reroll{false};
@@ -241,6 +243,9 @@ alpacacore::test::FakeMountServer::Responder responder(const std::shared_ptr<Lan
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     }
                     st->e_held.store(false);
+                }
+                if (st->fail_held_e.load() && ordinal >= st->hold_e_at.load() && ordinal <= st->hold_e_at.load() + 1) {
+                    return "?#";
                 }
                 uint32_t ra = st->ra_now();
                 if (st->sawtooth.load()) {
@@ -3539,10 +3544,10 @@ TEST_CASE("SynScan GOTO landing - a slew-end sample that fails after a newer GOT
     auto st = std::make_shared<LandingOffsetHandset>();
     st->attach(clock);
     st->hold_e.store(true);
-    st->hold_e_after_goto.store(1);  // the slew-end position read, unanswered past the 400 ms response timeout
+    st->hold_e_after_goto.store(1);  // the slew-end position read, held until the test fails it
     alpacacore::test::FakeMountServer server(responder(st));
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock, 400);
+    auto driver = make_driver(server.port(), clock, 15000);  // long: only the test ends the held read, not a timeout
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     std::atomic<int> bodies_done{0};
@@ -3554,17 +3559,24 @@ TEST_CASE("SynScan GOTO landing - a slew-end sample that fails after a newer GOT
     });
     const auto idle = parked_threads(clock);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
-    // No wait for the woken body to settle: once it reads the held position it is on the socket until the timeout.
+    // Each step waits for the woken body to park again (bounded: once it reads the held position it is on the socket
+    // and never parks). Steps that outrun the body would pile up virtual time and age the frame past the 30 s loss
+    // bound.
     const auto deadline = Clock::now() + kRealLimit;
     while (!st->e_held.load() && Clock::now() < deadline) {
-        if (clock.wait_for_waiter_other_than(idle, std::chrono::milliseconds(5))) clock.advance(kVirtualStep);
+        if (clock.wait_for_waiter_other_than(idle, std::chrono::milliseconds(5))) {
+            clock.advance(kVirtualStep);
+            clock.wait_for_woken_settled(std::chrono::milliseconds(100));
+        }
     }
     REQUIRE(st->e_held.load());
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa + 1.0, kTargetDec));
+    // The newer GOTO owns the frame; only now does the held read fail, so the failure can never come first.
+    st->fail_held_e.store(true);
+    st->hold_e.store(false);
     REQUIRE(alpacacore::test::wait_until([&] { return bodies_done.load() >= 1; }, std::chrono::seconds(10)));
 
     CHECK_NOTHROW(driver->get_right_ascension());
-    st->hold_e.store(false);
     run_virtual(clock, [&] { driver->set_connected(false); });
 }
 

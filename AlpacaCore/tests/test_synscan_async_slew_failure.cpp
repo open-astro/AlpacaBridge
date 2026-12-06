@@ -4713,7 +4713,8 @@ TEST_CASE("SynScan hold window - a failed AbortSlew of an RA pulse with Tracking
     require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
     fault.disarm();
     CHECK_FALSE(driver->get_is_pulse_guiding());
-    st->tracking_mode.store(1);  // the keypad switches tracking on
+    st->tracking_mode.store(1);              // the keypad switches tracking on
+    clock.advance(std::chrono::seconds(4));  // past the 3 s the handset's tracking read is not believed after a stop
     alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
     CHECK(driver->get_tracking());
     driver->set_connected(false);
@@ -4870,6 +4871,15 @@ TEST_CASE("SynScan async - a deadline stop writes no tracking mode when the clie
     driver->set_connected(false);
 }
 
+namespace {
+// A poll while a GOTO runs does not believe the handset's tracking read (#3224): the commanded mode stands. One
+// slewing query answered 0 makes this poll believe the keypad's mode, so the frame can differ from the driver's cache.
+void poll_believing_the_keypad(FakeSynScanHandset& st, alpacacore::TelescopeDriver& driver) {
+    st.gate_l_ms.store(1);
+    alpacacore::vendor::synscan::poll_status_now_for_testing(driver);
+}
+}  // namespace
+
 // The deadline's failed stop publishes nothing about tracking: the frame keeps what the handset last reported.
 TEST_CASE("SynScan async - a deadline stop that fails does not write the cached tracking mode into the frame (#2412)",
           "[synscan][telescope][async][slewfailure][goto-safety][send-fault]") {
@@ -4883,7 +4893,7 @@ TEST_CASE("SynScan async - a deadline stop that fails does not write the cached 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
     st->tracking_mode.store(0);  // the keypad turned tracking off; the driver's cache keeps the old mode
-    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    poll_believing_the_keypad(*st, *driver);
     REQUIRE_FALSE(driver->get_tracking());
     const auto started = clock.now();
     REQUIRE(
@@ -4980,7 +4990,7 @@ TEST_CASE("SynScan async - a deadline stop that restores tracking writes the mod
         clock, [&] { return clock.now() - started >= kSlewDeadline - std::chrono::seconds(3); },
         std::chrono::seconds(1)));
     st->tracking_mode.store(0);  // the keypad turned tracking off; the driver's cache keeps mode 2
-    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    poll_believing_the_keypad(*st, *driver);
     REQUIRE_FALSE(driver->get_tracking());
     REQUIRE(body.step_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }, 50ms));
     CHECK(st->tracking_mode.load() == 2);
@@ -5008,7 +5018,7 @@ TEST_CASE("SynScan async - a deadline stop with tracking off leaves the tracking
         clock, [&] { return clock.now() - started >= kSlewDeadline - std::chrono::seconds(3); },
         std::chrono::seconds(1)));
     st->tracking_mode.store(2);  // the keypad turned tracking back on
-    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    poll_believing_the_keypad(*st, *driver);
     REQUIRE(driver->get_tracking());
     const int tracking_writes = st->command_count('T');
     REQUIRE(body.step_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }, 50ms));
@@ -5193,7 +5203,7 @@ TEST_CASE("SynScan SlewToCoordinates - an AbortSlew during the timeout stop of a
             return false;
         },
         60s);
-    if (stopped) alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    if (stopped) alpacacore::test::abort_slew_stepping(clock, *driver);
     while (!done.load()) {
         clock.advance(1s);  // release the caller (it may park again) so the thread can join
         std::this_thread::sleep_for(5ms);
@@ -5229,7 +5239,7 @@ TEST_CASE("SynScan deadline - AbortSlew claims the stop of an unconfirmed start 
     driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(wait_until([&] { return st->goto_count.load() == 1; }, 5s));
     REQUIRE(body.step_until(clock, [&] { return queued.load(); }));
-    alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    alpacacore::test::abort_slew_stepping(clock, *driver);
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);

@@ -1929,7 +1929,7 @@ TEST_CASE("SynScan Telescope Driver - a successful AbortSlew resend logs no fail
     rig.handset.ignore_cancels.store(1);  // the first M is answered but the GOTO runs on: the stop is resent
     d.slew_to_coordinates_async(2.0, 46.0);
     REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
-    alpacacore::test::call_stepping(rig.clock, [&] { d.abort_slew(); });
+    alpacacore::test::abort_slew_stepping(rig.clock, d);  // the resend is on the slew slot since #3202
     CHECK(rig.handset.command_count('M') == 2);
     CHECK(log.count("AbortSlew resend failed") == 0);
 }
@@ -1948,13 +1948,16 @@ TEST_CASE("SynScan Telescope Driver - an AbortSlew resend that loses the link en
     std::atomic<bool> done{false};
     std::atomic<int> code{-1};
     std::thread abort([&] {
-        code = alpacacore::test::worker_code_of([&] { d.abort_slew(); });
+        code = alpacacore::test::worker_code_of([&] {
+            d.abort_slew();  // returns before the verify (#3202); the resend's failure surfaces through Slewing
+            while (d.get_slewing()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        });
         done = true;
     });
     rig.clock.drain_until([&] { return done.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(30));
     abort.join();
     CHECK(code.load() == alpacacore::AlpacaError::NotConnected);
-    CHECK(log.count("AbortSlew resend failed") == 0);  // NotConnected first, not a failed resend that is logged
+    CHECK(log.count("AbortSlew resend failed") == 1);  // the slot logs the resend that failed (#3202), once
 }
 
 TEST_CASE("SynScan Telescope Driver - an AbortSlew resend that fails to send is logged and the next resend verifies",
@@ -2209,9 +2212,13 @@ TEST_CASE("SynScan Telescope Driver - a relink whose stop failed sends no tracki
 }
 
 TEST_CASE("SynScan Telescope Driver - a relink with no known tracking mode writes none", "[synscan][telescope][unit]") {
-    HandsetRig rig;
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) { o.connect = false; }));
     auto& d = *rig.driver;
-    d.move_axis(1, 1.0);  // a Dec move reads no tracking mode, so none is cached
+    // The handset never answers `t`: no read gives a mode, so none is cached.
+    rig.handset.reject_tracking_read.store(true);
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    d.move_axis(1, 1.0);  // a Dec start reads the mode too (#3224), and that read fails
     rig.server->reset_connections();
     alpacacore::vendor::synscan::poll_status_now_for_testing(d);
     REQUIRE_FALSE(d.get_connected());
