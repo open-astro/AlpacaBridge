@@ -1566,6 +1566,16 @@ TEST_CASE("iOptron Telescope Driver - UTCDate stays unset until time is establis
     }
 }
 
+// Falsified by: treating the reply's digit check as true when the UTC digits are valid but the timezone is malformed.
+TEST_CASE("iOptron mount UTC parser rejects a nonnumeric timezone field",
+          "[ioptron][telescope][unit][utcdate]") {
+    using alpacacore::vendor::ioptron::iOptronProtocolWrapper;
+    const auto j2000 = std::chrono::system_clock::time_point{std::chrono::seconds(946728000)};
+    CHECK(iOptronProtocolWrapper::parse_utc_time("+00000000000000000") == j2000);
+    CHECK_THROWS_WITH(iOptronProtocolWrapper::parse_utc_time("+0x000000000000000"),
+                      "Invalid UTC time response from mount");
+}
+
 TEST_CASE("iOptron Telescope Driver - connect samples mount UTC before background sync",
           "[ioptron][telescope][unit][utcdate]") {
     const bool sync_time = GENERATE(false, true);
