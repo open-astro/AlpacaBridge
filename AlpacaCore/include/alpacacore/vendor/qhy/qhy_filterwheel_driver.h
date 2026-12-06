@@ -70,7 +70,7 @@ std::unique_ptr<FilterWheelDriver> create_qhy_filterwheel(int device_number, con
                                                           util::TaskClock& clock);
 
 /// Test seam: reads and clears the integrated wheel's loss stamp (decision 0009 rule 3); nullopt when no loss was
-/// stamped or `driver` does not come from the factories above.
+/// stamped. `driver` must come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_integrated_wheel_link_lost_at_for_testing(
     FilterWheelDriver& driver);
 

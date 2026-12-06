@@ -653,10 +653,7 @@ std::unique_ptr<FilterWheelDriver> create_qhy_filterwheel_by_index(int device_nu
 
 std::optional<util::TaskClock::clock::time_point> consume_integrated_wheel_link_lost_at_for_testing(
     FilterWheelDriver& driver) {
-    if (auto* d = dynamic_cast<QHYFilterWheelDriver*>(&driver)) {
-        return d->consume_link_lost_at_for_testing();
-    }
-    return std::nullopt;
+    return dynamic_cast<QHYFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::qhy

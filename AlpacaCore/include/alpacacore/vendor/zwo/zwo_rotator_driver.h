@@ -55,8 +55,8 @@ std::unique_ptr<RotatorDriver> create_zwo_caa_rotator(int device_number, int rot
 std::unique_ptr<RotatorDriver> create_zwo_caa_rotator_by_index(int device_number, int rotator_index, ZWOCAASDK& sdk,
                                                                util::TaskClock& clock = util::default_task_clock());
 
-/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped or `driver`
-/// does not come from the factories above.
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver);
 
 } // namespace alpacacore::vendor::zwo

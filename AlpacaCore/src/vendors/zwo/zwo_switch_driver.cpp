@@ -761,10 +761,7 @@ std::vector<util::ThermalCameraCandidate> list_zwo_dew_heater_cameras() {
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
-    if (auto* d = dynamic_cast<ZWODewHeaterSwitchDriver*>(&driver)) {
-        return d->consume_link_lost_at_for_testing();
-    }
-    return std::nullopt;
+    return dynamic_cast<ZWODewHeaterSwitchDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 } // namespace alpacacore::vendor::zwo

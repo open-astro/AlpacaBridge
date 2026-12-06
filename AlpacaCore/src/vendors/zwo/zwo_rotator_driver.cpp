@@ -841,10 +841,7 @@ std::unique_ptr<RotatorDriver> create_zwo_caa_rotator_by_index(int device_number
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver) {
-    if (auto* d = dynamic_cast<ZWOCAARotatorDriver*>(&driver)) {
-        return d->consume_link_lost_at_for_testing();
-    }
-    return std::nullopt;
+    return dynamic_cast<ZWOCAARotatorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 } // namespace alpacacore::vendor::zwo

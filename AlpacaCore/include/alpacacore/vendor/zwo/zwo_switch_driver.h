@@ -132,8 +132,8 @@ std::unique_ptr<SwitchDriver> create_zwo_dew_heater_switch_by_index(
     int device_number, int camera_index, ZWODewHeaterSdk& sdk, const std::string& camera_serial = {},
     util::TaskClock& clock = util::default_task_clock());
 
-/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped or `driver`
-/// does not come from the factories above.
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
 
 } // namespace alpacacore::vendor::zwo

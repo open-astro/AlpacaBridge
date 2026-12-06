@@ -2009,10 +2009,7 @@ void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
-    if (auto* d = dynamic_cast<SVBONYCameraDriver*>(&driver)) {
-        return d->consume_link_lost_at_for_testing();
-    }
-    return std::nullopt;
+    return dynamic_cast<SVBONYCameraDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 } // namespace alpacacore::vendor::svbony

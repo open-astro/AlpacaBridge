@@ -788,10 +788,7 @@ std::unique_ptr<FocuserDriver> create_zwo_eaf_focuser_by_index(int device_number
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
-    if (auto* d = dynamic_cast<ZWOEAFFocuserDriver*>(&driver)) {
-        return d->consume_link_lost_at_for_testing();
-    }
-    return std::nullopt;
+    return dynamic_cast<ZWOEAFFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 } // namespace alpacacore::vendor::zwo

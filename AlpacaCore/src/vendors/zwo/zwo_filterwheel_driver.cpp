@@ -628,10 +628,7 @@ std::unique_ptr<FilterWheelDriver> create_zwo_efw_filterwheel_by_index(int devic
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver) {
-    if (auto* d = dynamic_cast<ZWOEFWFilterWheelDriver*>(&driver)) {
-        return d->consume_link_lost_at_for_testing();
-    }
-    return std::nullopt;
+    return dynamic_cast<ZWOEFWFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 } // namespace alpacacore::vendor::zwo
