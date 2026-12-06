@@ -847,6 +847,36 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
+    "at": 1674,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind(\":MP1#\");",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the Park case because :MP1# does not reach the fake mount.",
+    "identity": [
+      1,
+      5,
+      0,
+      32,
+      "(void)(\":MP1#\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
+    "at": 1679,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind(\":ST0#\");",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the Park case because :ST0# does not reach the fake mount.",
+    "identity": [
+      2,
+      9,
+      0,
+      36,
+      "(void)(\":ST0#\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
     "at": 1845,
     "mutator": "cxx_remove_void_call",
     "line": "send_command_blind(cmd.str());",

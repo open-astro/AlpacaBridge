@@ -33,6 +33,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -715,6 +716,76 @@ TEST_CASE("iOptron mount protocol - custom tracking accepts and encodes both end
 
     CHECK(mount.count(":RR01000#") == 1);
     CHECK(mount.count(":RR19000#") == 1);
+}
+
+TEST_CASE("iOptron mount protocol - Park finalizes only a confirmed zero-distance park",
+          "[ioptron][telescope][unit]") {
+    struct ParkCase {
+        const char* name;
+        double altitude;
+        double azimuth;
+        const char* park_reply;
+        bool workaround;
+        bool finalize;
+    };
+    constexpr auto park_at_10_20 = "03600000" "007200000" "#";
+    constexpr auto park_at_10_0 = "03600000" "000000000" "#";
+    constexpr auto park_at_0_0 = "00000000" "000000000" "#";
+    const ParkCase cases[] = {
+        {"same nonzero position", 10.0, 20.0, park_at_10_20, true, true},
+        {"azimuth wraps through north", 10.0, 359.995, park_at_10_0, true, true},
+        {"altitude differs", 10.1, 20.0, park_at_10_20, true, false},
+        {"azimuth differs", 10.0, 20.1, park_at_10_20, true, false},
+        {"altitude at the tolerance limit", 0.01, 0.0, park_at_0_0, true, false},
+        {"azimuth at the tolerance limit", 0.0, 0.01, park_at_0_0, true, false},
+        {"park position unavailable", 10.0, 20.0, "0#", true, false},
+        {"workaround disabled", 10.0, 20.0, park_at_10_20, false, false},
+    };
+    for (const auto& scenario : cases) {
+        CAPTURE(scenario.name);
+        alpacacore::test::FakeIoptronMount mount("0036", 0.0);
+        mount.set_alt_az(scenario.altitude, scenario.azimuth);
+        mount.set_park_position_reply(scenario.park_reply);
+
+        ioptron::ConnectionInfo info;
+        info.type = ioptron::ConnectionType::Network;
+        info.host = "127.0.0.1";
+        info.tcp_port = mount.port();
+        auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+        REQUIRE(wrapper.connect(info));
+        CHECK(wrapper.park(scenario.workaround));
+        wrapper.disconnect();
+
+        CHECK(mount.count(":MP1#") == 1);
+        CHECK(mount.count(":ST0#") == (scenario.finalize ? 1 : 0));
+        if (scenario.finalize) {
+            const auto commands = mount.commands();
+            CHECK(std::find(commands.begin(), commands.end(), ":MP1#") <
+                  std::find(commands.begin(), commands.end(), ":ST0#"));
+        }
+    }
+}
+
+TEST_CASE("iOptron mount protocol - site coordinates preserve sign and hundredths of arcseconds",
+          "[ioptron][telescope][unit]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    ioptron::ConnectionInfo info;
+    info.type = ioptron::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = mount.port();
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(info));
+
+    wrapper.set_longitude(-73.25);
+    wrapper.set_latitude(1.25001);
+    wrapper.set_longitude(0.0);
+    wrapper.set_latitude(0.0);
+    wrapper.disconnect();
+
+    CHECK(mount.count(":SLO-26370000#") == 1);
+    CHECK(mount.count(":SLA+00450004#") == 1);
+    CHECK(mount.count(":SLO+00000000#") == 1);
+    CHECK(mount.count(":SLA+00000000#") == 1);
 }
 
 TEST_CASE("iOptron mount serial - each configured baud rate sets its line speed and an unknown one falls back to 9600",
