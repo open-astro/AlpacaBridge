@@ -16,8 +16,8 @@
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/zwo/zwo_efw_sdk.h>
 
-#include <memory>
 #include <functional>
+#include <memory>
 #include <optional>
 
 namespace alpacacore::vendor::zwo {
