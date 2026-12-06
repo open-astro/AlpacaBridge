@@ -193,6 +193,10 @@ public:
         return link_fault_;
     }
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
     void set_connected(bool connected) override {
         // The connect does seconds of V4L2 I/O; this serialises a sync
         // disconnect against it, which the base gates cannot see (#528).
@@ -208,6 +212,7 @@ public:
             if (connected == connected_.load()) return;
         }
         if (connected) {
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             open_and_start();
         } else {
             stop_and_close();
@@ -500,6 +505,8 @@ private:
     // lost, cleared by the next connect. connected_ stays the session flag, so
     // a Disconnect still tears the session down.
     std::atomic<bool> link_lost_{false};
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    util::LinkLostStamp link_lost_at_;
     mutable std::mutex mutex_;  // short state lock; never held across a V4L2 call
     std::mutex transition_mutex_;
 
@@ -871,6 +878,10 @@ private:
                 exposure_pending_ = false;
                 ++exposure_token_;
             }
+            // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss. Before the
+            // latch, so a client that sees Connected false and Connects consumes a stamp that is already there. The
+            // stamp's mutex is a leaf.
+            link_lost_at_.note(clock_.now());
             link_lost_.store(true);
         }
         ALPACA_LOG_ERROR(kLog, "iGuider link lost: " + reason + "; connect again to resume");
@@ -898,6 +909,10 @@ std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std
 void set_iguider_stream_spawn_for_testing(CameraDriver& camera,
                                           std::function<std::thread(std::function<void()>)> spawn) {
     dynamic_cast<IGuiderCameraDriver&>(camera).set_stream_spawn_for_testing(std::move(spawn));
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_iguider_link_lost_at_for_testing(CameraDriver& camera) {
+    return dynamic_cast<IGuiderCameraDriver&>(camera).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::ioptron

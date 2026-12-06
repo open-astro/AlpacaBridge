@@ -365,6 +365,7 @@ public:
             loss_reason_.clear();
         }
         link_lost_.store(false);
+        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
         running_.store(true);
         reader_thread_ = std::thread([this] { reader_loop(); });
 
@@ -429,6 +430,8 @@ public:
     }
 
     bool link_alive() const { return !link_lost_.load(); }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return link_lost_at_.consume(); }
 
     std::optional<std::string> link_fault() const {
         std::lock_guard<std::mutex> lock(status_mutex_);
@@ -505,6 +508,8 @@ private:
             loss_reason_ = reason;
             link_lost_.store(true);
         }
+        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
+        link_lost_at_.note(clock_.now());
         running_.store(false);
         ALPACA_LOG_ERROR("WandererAstro", "Wanderer filter wheel link lost on " + config_.serial_port + ": " + reason +
                                               " (port released)");
@@ -725,6 +730,7 @@ private:
     // are cleared by the next connect() or disconnect().
     std::string loss_reason_;
     std::atomic<bool> link_lost_{false};
+    util::LinkLostStamp link_lost_at_;  // decision 0009 rule 3; consumed by the next connect()
     bool connect_hangup_ = false;  // the reader hung up before connect() published the session; guarded by mutex_
 
     util::SerialLink serial_link_;  // the claimed, exclusively held port; guarded by mutex_
@@ -751,6 +757,10 @@ FilterWheelStatus WandererFilterWheelProtocolWrapper::get_status() const { retur
 std::optional<std::string> WandererFilterWheelProtocolWrapper::link_fault() const { return impl_->link_fault(); }
 
 bool WandererFilterWheelProtocolWrapper::link_alive() const { return impl_->link_alive(); }
+
+std::optional<util::TaskClock::clock::time_point> WandererFilterWheelProtocolWrapper::consume_link_lost_at() {
+    return impl_->consume_link_lost_at();
+}
 
 std::optional<std::string> WandererFilterWheelProtocolWrapper::get_firmware_date() const {
     return impl_->get_firmware_date();

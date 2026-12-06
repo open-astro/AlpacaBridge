@@ -18,6 +18,7 @@
 #include <alpacacore/vendor/astroasis/astroasis_hid_transport.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::astroasis {
@@ -39,6 +40,10 @@ std::unique_ptr<FocuserDriver> create_astroasis_focuser(int device_number, const
 std::unique_ptr<FocuserDriver> create_astroasis_focuser(int device_number, const std::string& hid_path,
                                                         std::unique_ptr<AstroasisHidTransport> transport,
                                                         util::TaskClock& clock);
+
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories here (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
 
 /**
  * @brief Create an Astroasis Oasis Focuser driver by auto-detecting the USB HID device.

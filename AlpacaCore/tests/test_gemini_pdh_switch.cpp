@@ -1824,3 +1824,37 @@ TEST_CASE("Gemini PDH Switch Driver - a Disconnect recorded before the connect t
     CHECK_FALSE(driver->get_connected());
     CHECK(hub.commands().empty());  // the task consumed the disconnect and never opened the port
 }
+
+// Falsified by: gemini_pdh_protocol_wrapper.cpp:736 delete the link_lost_at_.note(clock_.now()) call (no stamp at the
+// loss); gemini_pdh_protocol_wrapper.cpp:492 delete the link_lost_at_.consume() call (the relink keeps the stamp).
+TEST_CASE("Gemini PDH Switch Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[gemini][switch][unit][fake][link-lost]") {
+    FakeTaskClock clock;  // outlives the driver
+    auto hub = std::make_unique<FakeGeminiPdh>();
+    ReplugPort port(*hub);
+    auto driver = alpacacore::vendor::gemini::create_gemini_pdh_switch(0, port.path.string(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::gemini::consume_link_lost_at_for_testing(*driver).has_value());
+
+    const auto lost_at = clock.now();
+    hub->sever_link();
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::milliseconds(1000)));
+    clock.advance(std::chrono::minutes(5));
+    require_alpaca_error([&]() { driver->set_switch(1, true); }, alpacacore::AlpacaError::NotConnected);  // again
+    CHECK(alpacacore::vendor::gemini::consume_link_lost_at_for_testing(*driver) == lost_at);
+
+    // A loss that stands unconsumed is cleared by the relink's Connect.
+    auto replugged = std::make_unique<FakeGeminiPdh>();
+    port.replug(*replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    replugged->sever_link();
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::milliseconds(1000)));
+    auto replugged_again = std::make_unique<FakeGeminiPdh>();
+    port.replug(*replugged_again);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::gemini::consume_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+}

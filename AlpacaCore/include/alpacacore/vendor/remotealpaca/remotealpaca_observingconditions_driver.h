@@ -28,6 +28,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <thread>
 
 namespace alpacacore::vendor::remotealpaca {
@@ -54,6 +55,10 @@ std::unique_ptr<ObservingConditionsDriver> create_remotealpaca_observingconditio
 // Test seam: while paused the poll keeps its period and samples nothing, so the frame ages without a failed poll
 // (the contract sweep's stale-frame case). No effect on a driver of another type.
 void set_poll_paused_for_testing(ObservingConditionsDriver& driver, bool paused);
+
+// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+// come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(ObservingConditionsDriver& driver);
 
 // Test seam: replaces the thread factory of the state poll's slot, so a case can make the poll's start at Connect fail.
 // Set it while no Connect runs. No effect on a driver of another type.

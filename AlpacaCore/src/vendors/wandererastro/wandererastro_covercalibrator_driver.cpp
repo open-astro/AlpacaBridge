@@ -111,6 +111,10 @@ public:
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
+    }
+
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition. Without this, two
         // threads racing to set the same target both pass the load() guard and
@@ -500,6 +504,10 @@ std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator_by_i
     config.type = ConnectionType::Serial;
     config.auto_detect_index = cover_index;
     return std::make_unique<WandererCoverCalibratorDriver>(device_number, std::move(config));
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver) {
+    return dynamic_cast<WandererCoverCalibratorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

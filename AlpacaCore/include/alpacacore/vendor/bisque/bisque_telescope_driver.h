@@ -46,6 +46,10 @@ std::unique_ptr<TelescopeDriver> create_bisque_telescope_with_site(int device_nu
                                                                    std::optional<double> site_elevation_m,
                                                                    util::TaskClock& clock = util::default_task_clock());
 
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the Bisque factories (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(TelescopeDriver& driver);
+
 /// Test seams of the status poll (decision 0010): stop or resume its ticks, and run one tick on the calling thread
 /// (paused or not; false when the connection is gone). A pause holds across a reconnect. `driver` must come from the
 /// factories above; anything else is ignored.
