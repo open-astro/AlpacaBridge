@@ -16,11 +16,15 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <thread>
 
 #include "catch2_compat.h"
+#include "connect_hold_gate.h"
 #include "driver_rig.h"
 #include "fake_primalucelab.h"
 #include "fake_pty_write.h"
@@ -195,4 +199,29 @@ TEST_CASE("PrimaLuceLab link - a hangup while the reply is awaited loses the lin
     require_alpaca_error([&] { (void)link->focuser_max_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(link->link_alive());
     CHECK_FALSE(link->link_fault().empty());
+}
+
+// Falsified by: primalucelab_protocol_wrapper.cpp acquire() holding registry_mutex() across the PrimaLuceLink open
+// (a Connect on a second port waits for the first unit's handshake to end).
+TEST_CASE("PrimaLuceLab link - a unit in its handshake does not hold up another port", "[primalucelab][link][unit]") {
+    RegistryReset reset;
+    alpacacore::test::ConnectHoldGate gate;
+    FakePrimaLuceLab slow;
+    FakePrimaLuceLab other;
+    slow.hold_next_reply(std::chrono::milliseconds(1000));  // the first MODNAME answer waits for the gate
+    std::atomic<bool> slow_done{false};
+    std::thread opener([&] {
+        try {
+            (void)pll::PrimaLuceLink::acquire({slow.slave_path()});
+        } catch (...) {
+        }
+        slow_done.store(true);
+    });
+    const bool entered = gate.wait_entered(std::chrono::milliseconds(3000));
+    CHECK(entered);
+    auto link = pll::PrimaLuceLink::acquire({other.slave_path()});
+    CHECK(link->link_alive());
+    CHECK_FALSE(slow_done.load());  // the other port opened while the first was still held
+    gate.release();
+    opener.join();
 }

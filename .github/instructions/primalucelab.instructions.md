@@ -9,12 +9,15 @@ two ASCOM devices, `primalucelab_focuser_driver.cpp` (`MOT1`) and `primalucelab_
 ONE serial session (`primalucelab_protocol_wrapper.cpp`), the iOptron iFR shape ([iOptron](ioptron.instructions.md),
 "iFR focuser-rotator"). The ARCO has no USB port of its own: it is reached only through the focuser it is plugged
 into. Catalog vendor `primalucelab`, both devices with the same three fields (`connectionType`, `portPath`,
-`primaluceIndex`).
+`primaluceIndex`, 0 to INT_MAX). Each port opens under its own lock (`PrimaLuceLink::acquire()`), so a unit in its
+handshake never holds up a Connect on another port.
 
 Protocol summary, sources and what is unconfirmed: `AlpacaCore/external/PrimaLuceLab/ESATTO-ARCO-protocol.md`.
 The focuser side comes from PrimaLuceLab's own ASCOM driver 3.7 (read from the IL) cross-checked with INDI; the ARCO
-side from INDI `esattoarco.cpp` only. Not yet validated on hardware: the rig is an ESATTO 2" LP with an ARCO 2", and
-a SESTO SENSO 3.
+side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-rc.1 (Raspberry Pi, Debian 13 arm64),
+0 errors and 0 issues each: ESATTO 2" LP and ESATTO 2" (firmware 3.05.28), SESTO SENSO 3 (1.0.9), SESTO SENSO 3 SC
+(1.0.3) and ARCO 2 on the ESATTO 2" LP (`AlpacaCore/conformu/PrimaLuceLab/`). Not run on hardware: the ESATTO 3",
+4" and 3.5" LP, and an ARCO on a SESTO SENSO 3.
 
 - **Framing**: one compact JSON request rooted at `req` plus CRLF; one reply line, CR- or LF-terminated, read with
   `util::read_until` (terminators `\r\n`, `skip` cleared, empty lines skipped). The vendor driver strips `#GS!`,
@@ -30,8 +33,9 @@ a SESTO SENSO 3.
   refused, packed `a*10000+b*100+c`, with 10901..10998 accepted as prototypes; `LEDBLINKSTATUS` containing
   `calrestart_` is refused ("needs calibration"). The focuser also refuses a `CAL_MAXPOS` of 0. Every refusal names
   what to do in PrimaLuceLab's software. Nothing is written to the unit at connect.
-- **Focuser**: `MaxStep` and `MaxIncrement` are `CAL_MAXPOS`. Moves are `GOTO` (the vendor driver's command, not
-  INDI's `MOVE_ABS`), clamped to `0..MaxStep` by the driver (#2028). Moving is `BUSY == 1 or MST != "stop"`: INDI saw
+- **Focuser**: `MaxStep` and `MaxIncrement` are `CAL_MAXPOS`. Moves are `GOTO` (the vendor driver's command),
+  clamped to `0..MaxStep` by the driver (#2028). A unit that refuses `GOTO` gets INDI's `MOVE_ABS {"STEP":n}` once,
+  and `MOVE_ABS` for the rest of the session when it takes it (`PrimaLuceLink::focuser_goto()`). Moving is `BUSY == 1 or MST != "stop"`: INDI saw
   an ESATTO (3.05.28) report `BUSY` 0 while `MST` was still `dec`, braking for up to ~800 steps, and a SESTO SENSO 3
   the same in encoder-feedback transitions. `StepSize` comes from the vendor driver's table (ESATTO 2/3/4 0.03417,
   ESATTO 3.5" LP 0.010547 microns) and is `PropertyNotImplemented` for any other model, the 2" LP and the SESTO SENSO
@@ -48,6 +52,7 @@ a SESTO SENSO 3.
 - **ARCO moves**: IsMoving is held for 2 s after `MOVE_ABS` until a frame shows the motor running or at the target
   (INDI's start grace), and a move that stops more than 0.01 deg off target reads moving for up to 3 s more while it
   settles (INDI's settle window); past that the driver logs how far off it stopped and reports it stopped.
+  Halt keeps `TargetPosition` (the halted move's target) and opens no settle window.
 - **Auto-detect**: the ESATTO's USB-UART bridge is a Silicon Labs CP210x (the vendor package ships its driver); the
   scan takes CP210x and PrimaLuceLab-named by-id links and raw `ttyUSB*`/`ttyACM*` nodes and probes each with
   `MODNAME` under the owner name `PrimaLuceLab`. A CP210x is common, so only the `MODNAME` decides. The second

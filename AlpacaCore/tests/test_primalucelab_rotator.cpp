@@ -354,3 +354,34 @@ TEST_CASE("PrimaLuceLab ARCO Rotator Driver - factories and the reason an asynch
     auto by_index = pll::create_primalucelab_rotator_by_index(0, 0, clock);
     CHECK(by_index->get_name() == "PrimaLuceLab ARCO");
 }
+
+// Falsified by: primalucelab_rotator_driver.cpp halt() clearing has_target_position_ (TargetPosition reads 0 after
+// a Halt), or move_absolute() without its PrimaLuceSessionHolder::LossStamp (a move that loses the link leaves no
+// stamp until some later call finds the session lost).
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - Halt keeps TargetPosition and a move that loses the link stamps it",
+          "[primalucelab][rotator][unit]") {
+    TempSyncOffsetDir dir;
+    FakeTaskClock clock;
+    SECTION("TargetPosition stays the halted move's target") {
+        FakePrimaLuceLab fake;
+        fake.set_rotator_polls(5);
+        auto driver = connected_rotator(fake, clock);
+        driver->move_absolute(120.0);
+        CHECK(driver->get_is_moving() == true);
+        driver->halt();
+        CHECK(driver->get_target_position() == Catch::Approx(120.0));
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == false);  // stopped short of the target: no settle window after a Halt
+        CHECK(driver->get_target_position() == Catch::Approx(120.0));
+    }
+    SECTION("MoveAbsolute stamps the loss when it happens") {
+        FakePrimaLuceLab fake;
+        auto driver = connected_rotator(fake, clock);
+        clock.advance(std::chrono::seconds(1));
+        const auto lost_at = clock.now();
+        fake.unplug();
+        require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::NotConnected);
+        clock.advance(std::chrono::seconds(10));
+        CHECK(pll::consume_primalucelab_rotator_link_lost_at_for_testing(*driver) == lost_at);
+    }
+}

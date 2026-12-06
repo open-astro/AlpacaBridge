@@ -17,6 +17,7 @@
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
 
+#include <limits>
 #include <string>
 
 #include "../../catalog/builtin_descriptors.h"
@@ -32,7 +33,9 @@ bool explicit_port(const DeviceConfig& config) {
 
 int unit_index(const DeviceConfig& config) {
     const auto index = config.get(kPrimaLuceIndex);
-    if (index < 0) throw AlpacaException("primaluceIndex must be >= 0.", AlpacaError::InvalidValue);
+    if (index < 0 || index > std::numeric_limits<int>::max()) {
+        throw AlpacaException("primaluceIndex must be from 0 to 2147483647.", AlpacaError::InvalidValue);
+    }
     return static_cast<int>(index);
 }
 

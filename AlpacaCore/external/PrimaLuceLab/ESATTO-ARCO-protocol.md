@@ -14,7 +14,8 @@ protocol document. Two sources, neither copied, both read:
   `esatto.cpp` and `esattoarco.cpp` (LGPL-2.1+, master of 2026-12-04).
 
 Where the two differ on framing or commands, the vendor driver wins; INDI's documented quirks are kept.
-Everything marked **unconfirmed** waits for the rig (ESATTO 2" LP + ARCO 2").
+What the rig showed (ESATTO 2" LP with an ARCO 2", ESATTO 2", SESTO SENSO 3 and SESTO SENSO 3 SC) is in the
+"Observed" sections at the end. What is still marked **unconfirmed** was not seen on those units.
 
 ## Link
 

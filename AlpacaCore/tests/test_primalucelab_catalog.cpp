@@ -19,6 +19,7 @@
 #include <alpacacore/util/error_handling.h>
 
 #include <cstdint>
+#include <limits>
 #include <string>
 
 #include "catch2_compat.h"
@@ -32,7 +33,7 @@ using alpacacore::test::require_alpaca_error;
 }  // namespace
 
 // Falsified by: primalucelab_catalog.cpp building the by-index driver for a configured serial port (or the reverse),
-// or accepting a negative primaluceIndex.
+// or accepting a negative primaluceIndex or one past INT_MAX (cut to an int, it would wrap).
 TEST_CASE("PrimaLuceLab catalog - a serial port or an index builds each device", "[primalucelab][catalog][unit]") {
     using namespace alpacacore::catalog;
     DeviceCatalog catalog;
@@ -60,6 +61,11 @@ TEST_CASE("PrimaLuceLab catalog - a serial port or an index builds each device",
         DeviceConfig negative;
         negative.set("primaluceIndex", static_cast<std::int64_t>(-1));
         require_alpaca_error([&] { (void)catalog.create({"primalucelab", type}, negative, 0); },
+                             AlpacaError::InvalidValue);
+
+        DeviceConfig too_large;
+        too_large.set("primaluceIndex", static_cast<std::int64_t>(std::numeric_limits<int>::max()) + 1);
+        require_alpaca_error([&] { (void)catalog.create({"primalucelab", type}, too_large, 0); },
                              AlpacaError::InvalidValue);
     }
 }

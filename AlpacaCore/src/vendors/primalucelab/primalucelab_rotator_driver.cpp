@@ -211,7 +211,7 @@ public:
             if (!at_target) return true;  // the motor has not started yet
             move_hold_.clear();
         }
-        if (saw_moving_ && has_target_position_ && !at_target) {
+        if (saw_moving_ && settle_on_target_ && !at_target) {
             // Stopped off the target: INDI gives the ARCO up to 3 s to settle.
             if (settle_hold_.until() == util::HoldWindow::mono::min()) settle_hold_.arm(now, kSettleHold);
             if (settle_hold_.active(now)) return true;
@@ -263,7 +263,7 @@ public:
             move_hold_.clear();
             settle_hold_.clear();
             saw_moving_ = false;
-            has_target_position_ = false;  // a halted move has no target to settle onto
+            settle_on_target_ = false;  // a halted move does not settle; TargetPosition stays the last target
         }
         // Sent even while a fault stands: a stop is never withheld. A latched fault still fails the call below.
         try {
@@ -288,6 +288,7 @@ public:
 
     void move_absolute(double position) override {
         validate_angle(position);
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         start_move(connected_link(), wrap(position));
     }
 
@@ -391,6 +392,7 @@ private:
             device_target = device_for_mechanical(wrap(target - sync_offset_), reverse_);
             target_position_ = target;
             has_target_position_ = true;
+            settle_on_target_ = true;
             saw_moving_ = false;
             settle_hold_.clear();
             move_hold_.arm(clock_.now(), kMoveHold);
@@ -417,6 +419,7 @@ private:
         move_hold_.clear();
         settle_hold_.clear();
         saw_moving_ = false;
+        settle_on_target_ = false;
     }
 
     void teardown_locked() {
@@ -426,6 +429,7 @@ private:
             move_hold_.clear();
             settle_hold_.clear();
             saw_moving_ = false;
+            settle_on_target_ = false;
             has_target_position_ = false;
             target_position_ = 0.0;
         }
@@ -449,6 +453,7 @@ private:
     mutable bool saw_moving_ = false;
     double target_position_ = 0.0;
     bool has_target_position_ = false;
+    bool settle_on_target_ = false;  // a move is under way to target_position_; Halt and a failed move clear it
     bool reverse_ = false;      // the client's Reverse; kept across a reconnect, not across a restart
     double sync_offset_ = 0.0;  // Position - MechanicalPosition; persisted by RotatorSyncOffsetStore
     mutable util::TtlStatusCache<PrimaLuceRotatorStatus> status_cache_;

@@ -747,15 +747,30 @@ private:
 namespace {
 
 // One live session per canonical port path. The map holds weak pointers: the drivers own the sessions, and a
-// session closes its port when the last of them lets go.
-std::mutex& registry_mutex() {
+// session closes its port when the last of them lets go. Each port has its own open lock, so a unit still in its
+// handshake never holds up a Connect on another port.
+struct RegistrySlot {
+    std::shared_ptr<std::mutex> open_mutex = std::make_shared<std::mutex>();
+    std::weak_ptr<PrimaLuceLink> session;
+};
+
+std::mutex& registry_mutex() {  // leaf: the map only, never held across an open
     static std::mutex m;
     return m;
 }
 
-std::map<std::string, std::weak_ptr<PrimaLuceLink>>& registry() {
-    static std::map<std::string, std::weak_ptr<PrimaLuceLink>> sessions;
+std::map<std::string, RegistrySlot>& registry() {
+    static std::map<std::string, RegistrySlot> sessions;
     return sessions;
+}
+
+// The live session on @p key, or none. Takes registry_mutex().
+std::shared_ptr<PrimaLuceLink> live_session(const std::string& key) {
+    std::lock_guard<std::mutex> lock(registry_mutex());
+    const auto it = registry().find(key);
+    if (it == registry().end()) return nullptr;
+    auto existing = it->second.session.lock();
+    return existing && existing->link_alive() ? existing : nullptr;
 }
 
 PrimaLuceFocuserStatus parse_motor_status(const json::Value& position, const json::Value& status) {
@@ -780,15 +795,24 @@ std::shared_ptr<PrimaLuceLink> PrimaLuceLink::acquire(const PrimaLuceConnectionC
     std::string key = std::filesystem::canonical(config.serial_port, ec).string();
     if (ec) key = config.serial_port;  // a missing node: the open below reports it
 
-    // Held across the open, so a focuser and a rotator connecting at the same moment open the port once and the
-    // second joins. The open takes the serial-port registry's own lock inside; nothing takes this one under that.
-    std::lock_guard<std::mutex> lock(registry_mutex());
-    auto& slot = registry()[key];
-    if (auto existing = slot.lock(); existing && existing->link_alive()) return existing;
+    // The port's open lock is held across the open, so a focuser and a rotator connecting at the same moment open
+    // the port once and the second joins. registry_mutex() is taken only briefly, never across the open: a unit
+    // in its handshake (up to seconds on a mute one) never holds up another port. Order: the open lock, then
+    // registry_mutex(); the open takes the serial-port registry's own lock inside, under neither of these.
+    std::shared_ptr<std::mutex> open_mutex;
+    {
+        std::lock_guard<std::mutex> lock(registry_mutex());
+        auto& slot = registry()[key];
+        if (auto existing = slot.session.lock(); existing && existing->link_alive()) return existing;
+        open_mutex = slot.open_mutex;
+    }
+    std::lock_guard<std::mutex> open_lock(*open_mutex);
+    if (auto existing = live_session(key)) return existing;  // opened while this call waited
     PrimaLuceConnectionConfig resolved = config;
     resolved.serial_port = key;
     auto session = std::make_shared<PrimaLuceLink>(OpenTag{}, resolved);
-    slot = session;
+    std::lock_guard<std::mutex> lock(registry_mutex());
+    registry()[key].session = session;
     return session;
 }
 
