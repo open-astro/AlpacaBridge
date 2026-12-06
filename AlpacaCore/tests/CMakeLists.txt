@@ -446,6 +446,8 @@ if(TARGET alpacacore_ioptron)
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_Znwm")
     # The iFR test pauses an old session's loss check before it can stamp the replacement session.
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZNK10alpacacore6vendor7ioptron7IfrLink10link_aliveEv")
+    # The AbortSlew test pauses the caller just after it releases its operation lock.
+    target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZN10alpacacore4util9StateLockD1Ev")
 endif()
 if(TARGET alpacacore_onstep)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_onstep)
