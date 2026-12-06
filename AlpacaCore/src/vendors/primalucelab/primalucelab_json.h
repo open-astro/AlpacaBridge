@@ -16,6 +16,7 @@
 // rules keep heavy dependencies out of the driver layer), so the PrimaLuceLab link parses its one-line replies
 // with this reader. Private to the primalucelab vendor: the tests reach it through the link's own behaviour.
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -26,7 +27,7 @@ namespace alpacacore::vendor::primalucelab::json {
 
 class Value {
 public:
-    enum class Type { Null, Bool, Number, String, Object, Array };
+    enum class Type : std::uint8_t { Null, Bool, Number, String, Object, Array };
 
     Type type() const noexcept { return type_; }
     bool is_object() const noexcept { return type_ == Type::Object; }

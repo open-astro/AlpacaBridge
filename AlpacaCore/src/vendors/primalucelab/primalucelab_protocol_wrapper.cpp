@@ -649,7 +649,8 @@ private:
         const json::Value* value = scope ? scope->find(key) : nullptr;
         if (!value) {
             const json::Value* err = scope ? scope->find("ERROR") : nullptr;
-            std::string why = err && err->as_text() ? *err->as_text() : "unexpected reply " + reply;
+            const std::optional<std::string> err_text = err ? err->as_text() : std::nullopt;
+            std::string why = err_text.value_or("unexpected reply " + reply);
             if (why.find("12V") != std::string::npos) {
                 why = "the unit reports no 12 V power (" + why + "); plug in its 12 V supply, then Connect again";
             }
@@ -664,8 +665,8 @@ private:
         try {
             const json::Value versions = get_locked("", "SWVERS", kReplyTimeoutMs);
             const json::Value* app = versions.find("SWAPP");
-            if (app && app->as_text()) {
-                info.firmware = *app->as_text();
+            if (const std::optional<std::string> text = app ? app->as_text() : std::nullopt) {
+                info.firmware = *text;
                 packed = primalucelab_pack_firmware(info.firmware);
             }
         } catch (const AlpacaException& e) {
@@ -832,14 +833,14 @@ std::optional<double> PrimaLuceLink::focuser_temperature() {
         external_probe_skips_.fetch_sub(1);
     } else {
         try {
-            if (const auto ext = impl_->get("", "EXT_T").as_number(); ext && *ext > -120.0) return *ext;
+            if (const auto ext = impl_->get("", "EXT_T").as_number(); ext && *ext > -120.0) return ext;
         } catch (const AlpacaException& e) {
             if (e.error_code() == AlpacaError::NotConnected) throw;
         }
         external_probe_skips_.store(9);
     }
     try {
-        if (const auto motor = impl_->get("MOT1", "NTC_T").as_number(); motor && *motor > -120.0) return *motor;
+        if (const auto motor = impl_->get("MOT1", "NTC_T").as_number(); motor && *motor > -120.0) return motor;
     } catch (const AlpacaException& e) {
         if (e.error_code() == AlpacaError::NotConnected) throw;
     }

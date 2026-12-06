@@ -10083,6 +10083,13 @@ int main() {
                 entry["available"] = false;
 #endif
             }
+            if (entry.value("vendor", "") == "primalucelab") {
+#ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+                entry["available"] = true;
+#else
+                entry["available"] = false;
+#endif
+            }
         }
 
         const auto response = route_request(router, "GET", "/management/v1/devicecatalog?ClientTransactionID=4242");
