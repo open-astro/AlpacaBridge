@@ -286,6 +286,25 @@ TEST_CASE("iOptron iGuider Camera Driver - PercentCompleted only while Exposing"
     }
 }
 
+TEST_CASE("iOptron iGuider Camera Driver - exposure progress includes the readout margin",
+          "[ioptron][iguider][camera][unit]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeTaskClock clock;
+    Rig rig("", clock);
+    auto& camera = *rig.camera;
+    camera.set_connected(true);
+    rig.fake.stalled = true;
+
+    camera.start_exposure(0.01, true);
+    CHECK(camera.get_percent_completed() == 0.0);
+    // The 10 ms exposure plus the 120 ms readout margin is 130 ms.
+    clock.advance(65ms);
+    ALPACA_REQUIRE_APPROX(camera.get_percent_completed(), 50.0);
+    clock.advance(65ms);
+    CHECK(camera.get_percent_completed() == 99.0);
+    CHECK_FALSE(camera.get_image_ready());
+}
+
 TEST_CASE("iOptron iGuider Camera Driver - a latched link fault surfaces before the PercentCompleted rule",
           "[ioptron][iguider][camera][unit]") {
     alpacacore::test::FakeTaskClock clock;
@@ -427,6 +446,11 @@ TEST_CASE("iOptron iGuider Camera Driver - Gain maps onto the UVC gain", "[ioptr
     c.set_gain(13);
     CHECK(c.get_gain() == 13);
     CHECK(wait_until([&] { return rig.fake.control(Control::Gain) == 480; }));
+    c.set_gain(3);
+    CHECK(wait_until([&] { return rig.fake.control(Control::Gain) == 160; }));
+    c.set_gain(0);
+    CHECK(c.get_gain() == 0);
+    CHECK(wait_until([&] { return rig.fake.control(Control::Gain) == 64; }));
     c.set_gain(3);
     CHECK(wait_until([&] { return rig.fake.control(Control::Gain) == 160; }));
     // A reconnect starts again at gain 0 (no persisted setting).
@@ -892,9 +916,9 @@ TEST_CASE("iOptron iGuider Camera Driver - connected sensor readout and subframe
     auto& c = *rig.camera;
     c.set_connected(true);
     CHECK(c.get_last_connect_error().empty());
-    CHECK(c.get_pixel_size_y() == c.get_pixel_size_x());
-    CHECK(c.get_electrons_per_adu() > 0.0);
-    CHECK(c.get_full_well_capacity() > 0.0);
+    CHECK(c.get_pixel_size_y() == 3.75);
+    CHECK(c.get_electrons_per_adu() == 1.28);
+    CHECK(c.get_full_well_capacity() == 14500.0);
     CHECK(c.get_sensor_name().empty());  // unknown part: ASCOM asks for an empty string
     require_alpaca_error([&] { (void)c.get_bayer_offset_y(); }, AlpacaError::NotImplemented);
     CHECK(c.get_bin_x() == 1);
