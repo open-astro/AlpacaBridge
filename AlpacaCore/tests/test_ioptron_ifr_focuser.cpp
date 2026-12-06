@@ -28,6 +28,7 @@
 #include <alpacacore/vendor/ioptron/ioptron_ifr_rotator_driver.h>
 #include <alpacacore/version.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -36,6 +37,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -419,6 +422,8 @@ TEST_CASE("iOptron iFR - EBADF on a command write loses the link for both device
 
 TEST_CASE("iOptron iFR - a unit that stops answering faults, then loses the link for both devices",
           "[ioptron][ifr][focuser][link-lost]") {
+    const bool discover_stale_fault_on_write = GENERATE(false, true);
+    CAPTURE(discover_stale_fault_on_write);
     FakeIoptronIfr fake;
     FakeTaskClock clock;
     auto focuser = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
@@ -428,23 +433,31 @@ TEST_CASE("iOptron iFR - a unit that stops answering faults, then loses the link
 
     // The USB node stays up; the firmware stops replying. Decision 0009 rule 1: three failed reads latch the
     // fault, Connected stays true, and get_link_fault() is the fault's text.
-    fake.set_silent(true);
+    fake.set_silent(!discover_stale_fault_on_write);
     for (int i = 0; i < 3; ++i) {
+        if (discover_stale_fault_on_write) {
+            fake.override_reply(":FI#", "garbage#");
+        }
         next_poll(clock);
         require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::DriverException);
     }
     CHECK(focuser->get_connected());
     CHECK(rotator->get_connected());
-    CHECK_FALSE(focuser->get_link_fault().empty());
+    const auto fault = focuser->get_link_fault();
+    REQUIRE_FALSE(fault.empty());
     // A latched fault refuses a write as it refuses the read (a silent ack must not read as a move made).
     require_alpaca_error([&] { focuser->move(2000); }, AlpacaError::DriverException);
 
     // Rule 2: a fault that has stood past the staleness bound loses the link, for both devices of the unit.
     clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
-    require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::NotConnected);
+    if (discover_stale_fault_on_write) {
+        require_alpaca_error([&] { focuser->move(2000); }, AlpacaError::NotConnected);
+    } else {
+        require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::NotConnected);
+    }
     CHECK_FALSE(focuser->get_connected());
     CHECK_FALSE(rotator->get_connected());
-    CHECK_FALSE(focuser->get_link_fault().empty());
+    CHECK(focuser->get_link_fault() == "iFR focuser status fault stood for 30 s with no good reply: " + fault);
     CHECK(focuser->get_link_fault() == rotator->get_link_fault());  // rule 5: the one kept text
 
     // Rule 4: only Connect relinks, with a fresh handshake, once the unit answers again.
@@ -455,6 +468,117 @@ TEST_CASE("iOptron iFR - a unit that stops answering faults, then loses the link
     CHECK(fake.handshakes() == 2);
     focuser->set_connected(false);
     rotator->set_connected(false);
+}
+
+// Falsified by: either iFR driver losing a queued Disconnect, deferring an immediate Disconnect, or logging an
+// idle Disconnect as a transition.
+TEST_CASE("iOptron iFR - both device types honor a Disconnect while an asynchronous Connect is held",
+          "[ioptron][ifr][unit]") {
+    enum class Request { SyncWhileDown, SyncWhileConnected, AsyncWhileConnected };
+    const auto request = GENERATE(Request::SyncWhileDown, Request::SyncWhileConnected, Request::AsyncWhileConnected);
+    const bool rotator = GENERATE(false, true);
+    const bool initially_connected = request != Request::SyncWhileDown;
+    const bool asynchronous = request == Request::AsyncWhileConnected;
+    CAPTURE(rotator, initially_connected, asynchronous);
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    std::unique_ptr<alpacacore::AlpacaDriver> driver;
+    if (rotator) {
+        driver = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
+    } else {
+        driver = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
+    }
+    if (initially_connected) {
+        driver->set_connected(true);
+    }
+    alpacacore::test::Latch held;
+    std::atomic<int> disconnects{0};
+    const std::string_view message = rotator ? "iFR rotator disconnected" : "iFR focuser disconnected";
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&](alpacacore::logging::LogLevel, std::string_view entry) {
+                                                 if (entry == "run_connection_task: entry connect=true") {
+                                                     held.block();
+                                                 }
+                                                 if (entry == message) {
+                                                     ++disconnects;
+                                                 }
+                                             });
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    if (asynchronous) {
+        driver->disconnect();
+        CHECK(driver->get_connected());
+    } else {
+        driver->set_connected(false);
+        CHECK_FALSE(driver->get_connected());
+        CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+    }
+    held.release();
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+    CHECK(fake.handshakes() == (initially_connected ? 1 : 0));
+    CHECK(disconnects.load() == (initially_connected ? 1 : 0));
+
+    driver->set_connected(false);
+    CHECK(disconnects.load() == (initially_connected ? 1 : 0));
+}
+
+// Falsified by: either iFR driver carrying its previous command's motion hold into a fresh session.
+TEST_CASE("iOptron iFR - reconnect drops the previous motion hold for either axis", "[ioptron][ifr][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+
+    SECTION("Focuser") {
+        auto driver = connected_focuser(fake, clock);
+        fake.set_start_delay_polls(20);
+        driver->move(2000);
+        REQUIRE(driver->get_is_moving());
+        driver->set_connected(false);
+        fake.set_focuser_position(1100);
+        driver->set_connected(true);
+        CHECK_FALSE(driver->get_is_moving());
+        CHECK(driver->get_position() == 1100);
+    }
+    SECTION("Rotator") {
+        auto driver = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
+        driver->set_connected(true);
+        driver->move_absolute(90.0);
+        driver->set_connected(false);  // keep the hold armed by disconnecting before any motion-status read
+        fake.set_rotator_mechanical(35.0);
+        driver->set_connected(true);
+        CHECK_FALSE(driver->get_is_moving());
+        CHECK(driver->get_position() == Catch::Approx(35.0));
+    }
+    CHECK(fake.handshakes() == 2);
+}
+
+// Falsified by: either iFR driver keeping its cached communications fault after Disconnect.
+TEST_CASE("iOptron iFR - Disconnect clears only the fault of the device being disconnected",
+          "[ioptron][ifr][unit][link-lost]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto focuser = connected_focuser(fake, clock);
+    auto rotator = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
+    rotator->set_connected(true);
+
+    for (int i = 0; i < 3; ++i) {
+        next_poll(clock);
+        fake.override_reply(":FI#", "garbage#");
+        require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::DriverException);
+        fake.override_reply(":RI#", "garbage#");
+        require_alpaca_error([&] { (void)rotator->get_position(); }, AlpacaError::DriverException);
+    }
+    REQUIRE_FALSE(focuser->get_link_fault().empty());
+    const auto rotator_fault = rotator->get_link_fault();
+    REQUIRE_FALSE(rotator_fault.empty());
+
+    focuser->set_connected(false);
+    CHECK(focuser->get_link_fault().empty());
+    CHECK(rotator->get_connected());
+    CHECK(rotator->get_link_fault() == rotator_fault);
+    rotator->set_connected(false);
+    CHECK(rotator->get_link_fault().empty());
 }
 
 // #2204: an unknown unit keeps the configured travel and reads under a generic name.
@@ -613,6 +737,9 @@ TEST_CASE("iOptron iFR session - an unparsable or overlong status and a garbled 
     fake.override_reply(":FI#", std::string(60, '1'));
     CHECK(alpacacore::test::error_code_of([&] { (void)link->focuser_status(); }, &message) == driver_error);
     CHECK(message == "iFR response too long to :FI#");
+    fake.override_reply(":FI#", std::string(32, '1') + '#');
+    CHECK(alpacacore::test::error_code_of([&] { (void)link->focuser_status(); }, &message) == driver_error);
+    CHECK(message == "iFR response too long to :FI#");
     fake.override_reply(":FQ#", "x");
     CHECK(link->focuser_halt() == ifr::IfrAck::Silent);
     CHECK(link->link_alive());
@@ -621,14 +748,88 @@ TEST_CASE("iOptron iFR session - an unparsable or overlong status and a garbled 
     ifr::reset_ifr_link_registry_for_testing();
 }
 
+// Falsified by: ioptron_ifr_protocol_wrapper.cpp accepting an invalid numeric field in a complete status frame.
+TEST_CASE("iOptron iFR session - a malformed field in either fixed-width status frame is rejected",
+          "[ioptron][ifr][unit]") {
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+
+    SECTION("Focuser position, movement, temperature, and direction") {
+        const auto field = GENERATE(6, 7, 12, 13);
+        CAPTURE(field);
+        std::string frame = "+001000" "1" "29858" "1#";
+        frame[static_cast<std::size_t>(field)] = 'x';
+        fake.override_reply(":FI#", frame);
+        const auto error = alpacacore::test::alpaca_error_message(
+            [&] { (void)link->focuser_status(); }, AlpacaError::DriverException);
+        CHECK(error.starts_with("Failed to parse iFR focuser status"));
+        CHECK(link->focuser_status().position == 1000);
+    }
+    SECTION("Rotator offset, movement, angle, direction, and size") {
+        const auto field = GENERATE(9, 10, 19, 20, 22);
+        CAPTURE(field);
+        std::string frame = "+000000000" "0" "012600000" "1" "30#";
+        frame[static_cast<std::size_t>(field)] = 'x';
+        fake.override_reply(":RI#", frame);
+        const auto error = alpacacore::test::alpaca_error_message(
+            [&] { (void)link->rotator_status(); }, AlpacaError::DriverException);
+        CHECK(error.starts_with("Failed to parse iFR rotator status"));
+        CHECK(link->rotator_status().position_deg == Catch::Approx(35.0));
+    }
+    CHECK(link->link_alive());
+}
+
+// Falsified by: ioptron_ifr_protocol_wrapper.cpp reusing stale bytes for a query or an acknowledgement.
+TEST_CASE("iOptron iFR session - status queries and acknowledgements discard stale serial input",
+          "[ioptron][ifr][unit]") {
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    fake.override_reply(":FQ#", "19#");
+    REQUIRE(link->focuser_halt() == ifr::IfrAck::Accepted);
+
+    SECTION("Status query") {
+        CHECK(link->focuser_status().position == 1000);
+    }
+    SECTION("Acknowledged write") {
+        CHECK(link->focuser_halt() == ifr::IfrAck::Accepted);
+        CHECK(fake.count(":FQ#") == 2);
+    }
+}
+
+// Falsified by: ioptron_ifr_protocol_wrapper.cpp accepting a malformed identity or keeping its trailing reply.
+TEST_CASE("iOptron iFR probe - retries an invalid identity field and discards stale reply data",
+          "[ioptron][ifr][unit]") {
+    const auto field = GENERATE(5, 7, 11);
+    CAPTURE(field);
+    FakeIoptronIfr fake;
+    std::string malformed = "000000050100#";
+    malformed[static_cast<std::size_t>(field)] = 'x';
+    fake.override_reply(":DeviceInfo#", malformed + "000000055678#");
+
+    ifr::IfrDeviceInfo info{};
+    REQUIRE(ifr::probe_ifr_port(fake.slave_path(), info));
+    CHECK(info.model == 5);
+    CHECK(info.build == 100);
+    CHECK(fake.handshakes() == 2);
+}
+
 TEST_CASE("iOptron iFR Focuser Driver - a refused Halt is logged and a Halt to a pulled unit is NotConnected",
           "[ioptron][ifr][unit]") {
     FakeIoptronIfr fake;
     FakeTaskClock clock;
     auto d = connected_focuser(fake, clock);
-    fake.override_reply(":FQ#", "0");
-    REQUIRE_NOTHROW(d->halt());
-    CHECK(fake.count(":FQ#") == 1);
+    std::vector<std::string> warnings;
+    {
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Warn,
+            [&](alpacacore::logging::LogLevel, std::string_view message) { warnings.emplace_back(message); });
+        REQUIRE_NOTHROW(d->halt());
+        CHECK(warnings.empty());
+        fake.override_reply(":FQ#", "0");
+        REQUIRE_NOTHROW(d->halt());
+    }
+    CHECK(warnings == std::vector<std::string>{"iFR focuser refused :FQ# (Halt)"});
+    CHECK(fake.count(":FQ#") == 2);
     fake.unplug();
     require_alpaca_error([&] { d->halt(); }, AlpacaError::NotConnected);
     CHECK_FALSE(d->get_connected());

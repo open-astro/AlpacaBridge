@@ -309,7 +309,8 @@ TEST_CASE("iOptron iFR Rotator Driver - a unit that stops answering faults, then
         require_alpaca_error([&] { (void)rotator->get_position(); }, AlpacaError::DriverException);
     }
     CHECK(rotator->get_connected());
-    CHECK_FALSE(rotator->get_link_fault().empty());
+    const auto fault = rotator->get_link_fault();
+    REQUIRE_FALSE(fault.empty());
     // Every write is refused while the fault stands: none may read as done on a silent ack.
     require_alpaca_error([&] { rotator->move_absolute(90.0); }, AlpacaError::DriverException);
     require_alpaca_error([&] { rotator->set_reverse(true); }, AlpacaError::DriverException);
@@ -319,7 +320,14 @@ TEST_CASE("iOptron iFR Rotator Driver - a unit that stops answering faults, then
     require_alpaca_error([&] { rotator->move_absolute(90.0); }, AlpacaError::NotConnected);
     CHECK_FALSE(rotator->get_connected());
     CHECK_FALSE(focuser->get_connected());
+    CHECK(rotator->get_link_fault() == "iFR rotator status fault stood for 30 s with no good reply: " + fault);
     CHECK(rotator->get_link_fault() == focuser->get_link_fault());
+
+    fake.set_silent(false);
+    rotator->set_connected(true);
+    CHECK(rotator->get_connected());
+    CHECK(rotator->get_link_fault().empty());
+    CHECK(fake.handshakes() == 2);
     rotator->set_connected(false);
     focuser->set_connected(false);
 }
