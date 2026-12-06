@@ -364,6 +364,47 @@ TEST_CASE("SynScan initiator supersede - a superseded Park body does not count i
     CHECK(counted.load() == 0);
 }
 
+// The same hold, answered normally: the superseded Park body's slewing read comes back "not slewing" while Unpark's
+// stop is still unverified, and publishing it would end Slewing before the stop is confirmed.
+TEST_CASE("SynScan initiator supersede - a superseded Park body does not publish its held slewing read",
+          "[synscan][initiator-supersede]") {
+    Rig rig;
+    rig.driver->park();
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    rig.st->report_slewing.store(true);
+    rig.clock.advance(std::chrono::seconds(9));  // past the 8 s Slewing window: the Park polls ask the handset now
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    rig.st->gate_l_ms.store(kHoldMs);
+    for (int i = 0; i < 3 && rig.st->gate_l_entered.load() == 0; ++i) {
+        rig.clock.advance(std::chrono::milliseconds(260));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    REQUIRE(wait_until([&] { return rig.st->gate_l_entered.load() != 0; }, 5s));
+    const auto entered = Clock::time_point(Clock::duration(rig.st->gate_l_entered.load()));
+    std::atomic<bool> unparked{false};
+    std::atomic<std::thread::id> unpark_id{};
+    std::thread unpark([&] {
+        unpark_id = std::this_thread::get_id();
+        rig.driver->unpark();
+        unparked = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(ms_since(entered) < kHoldMs);  // Unpark claimed while the query was still held
+    // The held query is answered "0" once its hold ends; Unpark's stop reads wait for the clock below.
+    REQUIRE(wait_until([&] { return ms_since(entered) > kHoldMs + 300; }, 5s));
+    CHECK(rig.driver->get_slewing());
+    rig.st->report_slewing.store(false);  // Unpark's stop lands: the verify sees the mount still
+    const auto unpark_deadline = Clock::now() + std::chrono::seconds(60);
+    while (!unparked.load() && Clock::now() < unpark_deadline) {
+        if (rig.clock.wait_for_waiter_thread(unpark_id.load(), std::chrono::milliseconds(50))) {
+            rig.clock.advance(std::chrono::milliseconds(50));
+            rig.clock.wait_for_woken_settled(std::chrono::seconds(2));
+        }
+    }
+    unpark.join();
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 // AbortSlew's claim supersedes the Park body, which then leaves the park state alone, so a failed stop must end the
 // park itself: nothing is left to complete it. The link drops once the park GOTO is out, so every stop fails. Over TCP
 // the hangup is a lost link at once (decision 0009 rule 2a, #2718): the failed stop is AbortSlew's own DriverException,

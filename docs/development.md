@@ -390,6 +390,12 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   test binary. Mull's `cxx_remove_void_call` on a call that takes a by-value `std::function` or
   `std::string` drops that temporary's destructor, so those mutants survive in Mull while the same edit by
   hand fails a case; the baseline lists them as `misreport`.
+- SynScan has 2232 mutants and its `[synscan]` cases take over 10 minutes run serially. The triage run
+  (issue #3214) took 27 h 05 min on 20 shared x86_64 workers, the same size as the drivers above with no
+  weekly row, so SynScan has none either; check its baseline by hand. The tests from that triage were each
+  proved against their mutant applied by hand; the baseline was built from the triage, not from a second
+  Mull run. It lists 214 `equivalent` (unreachable lines included, with an "Unreachable:" reason), 87
+  `misreport` and 12 `skipped-gap` survivors.
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 
