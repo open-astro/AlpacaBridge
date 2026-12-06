@@ -64,6 +64,67 @@
     "reason": "An exact ARM64 source replay removing this registration fails the existing iFR catalog case because the Rotator USB identity is missing."
   },
   {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 49,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0, model = 0, fw = 0;",
+    "classification": "equivalent",
+    "reason": "A successful sscanf writes all three fields before they are copied. If parsing does not assign all three, the function returns false before reading them. The exact initializer edit passed the ARM64 iEFW tests.",
+    "identity": [
+      1,
+      15,
+      0,
+      16,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 49,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0, model = 0, fw = 0;",
+    "classification": "equivalent",
+    "reason": "A successful sscanf writes all three fields before they are copied. If parsing does not assign all three, the function returns false before reading them. The exact initializer edit passed the ARM64 iEFW tests.",
+    "identity": [
+      1,
+      26,
+      0,
+      27,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 49,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0, model = 0, fw = 0;",
+    "classification": "equivalent",
+    "reason": "A successful sscanf writes all three fields before they are copied. If parsing does not assign all three, the function returns false before reading them. The exact initializer edit passed the ARM64 iEFW tests.",
+    "identity": [
+      1,
+      34,
+      0,
+      35,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 346,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0;",
+    "classification": "equivalent",
+    "reason": "A successful sscanf overwrites the position before it is read. A failed conversion throws before reading the value. The exact initializer edit passed the ARM64 iEFW tests."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 374,
+    "mutator": "cxx_init_const",
+    "line": "int offset = 0;",
+    "classification": "equivalent",
+    "reason": "A successful sscanf overwrites the offset before it is read. A failed conversion throws before reading the value. The exact initializer edit passed the ARM64 iEFW tests."
+  },
+  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
     "at": 41,
     "mutator": "cxx_init_const",
