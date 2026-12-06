@@ -54,6 +54,10 @@ constexpr int kHandshakeRetries = 3;
 constexpr int kHandshakeReadTimeoutMs = 1500;
 // The vendor driver reads with a 500 ms timeout; a little more here, for a reply behind an ERR: warning line.
 constexpr int kReplyTimeoutMs = 1000;
+// A get's first wait: replies take 26-47 ms (ESATTO 2" LP and ESATTO 2, fork rig), so a get unanswered this long was
+// lost on the wire and is asked again rather than waited out (ESATTO 2, 2026-12-06: one status get during a move was
+// never answered; the gets either side came back in under 50 ms).
+constexpr int kGetFirstTryMs = 400;
 
 // One owner name for the probe and the link (decision 0017 rule 4): the focuser and the rotator are one kind of
 // device to the registry, so the second driver's scan counts the first one's port as its sibling's.
@@ -533,6 +537,12 @@ private:
     // Flush stale input, send the request and CRLF, and read reply lines until one is not a firmware warning
     // (ERR:) and not empty. Markers the vendor driver strips are stripped. Throws DriverException on silence.
     std::string exchange_locked(const std::string& req, int timeout_ms) {
+        if (auto reply = exchange_or_silence_locked(req, timeout_ms)) return std::move(*reply);
+        throw AlpacaException("PrimaLuceLab focuser did not answer " + req, AlpacaError::DriverException);
+    }
+
+    // One exchange; no reply by the deadline is std::nullopt, every other failure throws as exchange_locked() does.
+    std::optional<std::string> exchange_or_silence_locked(const std::string& req, int timeout_ms) {
         ALPACA_LOG_TRACE(kLog, "Request: " + req);
 #ifndef _WIN32
         tcflush(link_.fd(), TCIFLUSH);
@@ -567,26 +577,31 @@ private:
                 case util::ReadOutcome::LinkDead:
                     fail_link_locked("PrimaLuceLab serial link lost (errno " + std::to_string(r.err) + ")");
                 default:
-                    throw AlpacaException("PrimaLuceLab focuser did not answer " + req, AlpacaError::DriverException);
+                    return std::nullopt;
             }
         }
 #else
         (void)req;
         (void)timeout_ms;
-        throw AlpacaException("PrimaLuceLab focuser did not answer", AlpacaError::DriverException);
+        return std::nullopt;
 #endif
     }
 
     // A get answered with a line that is not JSON is asked once more: an ESATTO 2 answered a status get with the
     // line's first 65 bytes missing (fork rig, 2026-12-06), and the same get 3 ms later came back whole. A get
     // changes nothing on the unit, so asking it again is safe; a refusal ("Error:") is an answer, not a garble.
+    // A get left unanswered for kGetFirstTryMs is asked again the same way (the next request flushes a late reply).
     std::string exchange_get_locked(const std::string& req, int timeout_ms) {
-        std::string reply = exchange_locked(req, timeout_ms);
-        if (reply.find("Error:") == std::string::npos && !json::parse(reply)) {
-            ALPACA_LOG_WARN(kLog, "Garbled reply to " + req + ": " + reply + "; asking again");
-            reply = exchange_locked(req, timeout_ms);
+        std::optional<std::string> reply = exchange_or_silence_locked(req, std::min(timeout_ms, kGetFirstTryMs));
+        if (!reply) {
+            ALPACA_LOG_WARN(kLog, "No reply to " + req + " within " + std::to_string(kGetFirstTryMs) + " ms; asking again");
+            return exchange_locked(req, timeout_ms);
         }
-        return reply;
+        if (reply->find("Error:") == std::string::npos && !json::parse(*reply)) {
+            ALPACA_LOG_WARN(kLog, "Garbled reply to " + req + ": " + *reply + "; asking again");
+            return exchange_locked(req, timeout_ms);
+        }
+        return std::move(*reply);
     }
 
     json::Value get_locked(std::string_view node, std::string_view key, int timeout_ms) {

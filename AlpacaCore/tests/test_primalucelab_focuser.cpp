@@ -530,3 +530,24 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a garbled reply is asked again", "[prim
         CHECK(fake.count("\"ABS_POS_STEP\"") == before + 2);  // the garbled get, then the same get again
     }
 }
+
+// ESATTO 2 on the fork rig (2026-12-06): one status get during a move was never answered and the position read failed
+// after 1 s (ConformU "Move: did not answer"); every other get came back in under 50 ms. Falsified by:
+// primalucelab_protocol_wrapper.cpp exchange_get_locked() not asking an unanswered get again.
+TEST_CASE("PrimaLuceLab Focuser Driver - an unanswered get is asked again", "[primalucelab][focuser][unit]") {
+    FakeTaskClock clock;
+    for (const bool two_key : {true, false}) {
+        FakePrimaLuceLab fake;
+        fake.set_two_key_gets(two_key);
+        auto driver = connected_focuser(fake, clock);
+        driver->move(1500);
+        next_poll(clock);
+        const int before = fake.count("\"ABS_POS_STEP\"");
+        fake.drop_next_reply();
+        const auto started = std::chrono::steady_clock::now();
+        CHECK_NOTHROW(driver->get_position());
+        CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(900));  // not the 1 s wait
+        CHECK(fake.count("\"ABS_POS_STEP\"") == before + 2);
+        CHECK(driver->get_connected());
+    }
+}

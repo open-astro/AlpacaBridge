@@ -104,6 +104,8 @@ public:
     void hold_next_reply(std::chrono::milliseconds delay) { hold_ms_.store(static_cast<int>(delay.count())); }
     /// While true every request is recorded and left unanswered, as a hung firmware with the port open.
     void set_silent(bool silent) { silent_.store(silent); }
+    /// The next request goes unanswered (an ESATTO 2 left one status get unanswered during a move).
+    void drop_next_reply() { drop_next_.store(true); }
     /// A USB unplug: every driver write fails with EIO from here on. Not reversible.
     void unplug() {
         stop_.store(true);
@@ -206,6 +208,7 @@ private:
             requests_.push_back(req);
         }
         if (silent_.load()) return;
+        if (drop_next_.exchange(false)) return;
         if (const int hold = hold_ms_.exchange(0); hold > 0) {
             alpacacore::test::connect_hold(std::chrono::milliseconds(hold));  // connect_hold_gate.h
         }
@@ -391,6 +394,7 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<int> hold_ms_{0};
     std::atomic<bool> silent_{false};
+    std::atomic<bool> drop_next_{false};
     std::atomic<bool> markers_{false};
     std::atomic<int> garble_{0};
     std::atomic<bool> err_lines_{false};
