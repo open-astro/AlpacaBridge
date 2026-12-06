@@ -47,6 +47,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -2423,6 +2424,41 @@ TEST_CASE("SynScan MoveAxis - an RA jog after a landing drops the last known RA 
 
     const auto ra_counts = st->ra_now();
     const double true_ra_hours = ra_counts / (kCountsMask + 1.0) * 24.0;
+    for (const double phase : {0.15, 0.5, 0.9}) {
+        advance_to_sawtooth_phase(clock, *st, phase);
+        CAPTURE(phase);
+        CHECK(ra_error_arcsec(*driver, true_ra_hours) < 3.0);
+    }
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan PulseGuide - a refused RA pulse timer start drops the last known RA (#1030)",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    // As the jog case above: 15" of motion leaves the true RA nearer the stale landing's one-second neighbour, so a
+    // last known RA kept past the refused pulse's stop and tracking restore turns the reads one second of RA wrong.
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->sawtooth.store(true);
+    st->sawtooth_epoch.store(st->now().time_since_epoch().count());
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }));
+    REQUIRE(true_ra_error_arcsec(*st, kTargetRa) < 3.0);
+
+    st->ra_raw.fetch_add(static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa)));  // 15 arcsec of keypad motion
+    const double moved_arcsec = true_ra_error_arcsec(*st, kTargetRa);
+    REQUIRE(moved_arcsec > 8.0);
+    REQUIRE(moved_arcsec < 22.0);
+    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK_THROWS_AS(driver->pulse_guide(2, 1000), alpacacore::AlpacaException);
+
+    const double true_ra_hours = st->ra_now() / (kCountsMask + 1.0) * 24.0;
     for (const double phase : {0.15, 0.5, 0.9}) {
         advance_to_sawtooth_phase(clock, *st, phase);
         CAPTURE(phase);

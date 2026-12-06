@@ -1700,6 +1700,16 @@ TEST_CASE("SynScan Telescope Driver - a Dec pulse on a mount pointing west runs 
     CHECK(commands.back() == variable_rate(17, 7, 30));  // north is the negative motor direction west of the meridian
 }
 
+TEST_CASE("SynScan Telescope Driver - a Dec pulse runs at the Dec guide rate and not the RA one",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    rig.driver->set_guide_rate({0.001, 0.002});  // RA 3.6"/s, Dec 7.2"/s
+    rig.driver->pulse_guide(0, 100);             // North
+    const auto commands = rig.handset.command_snapshot();
+    REQUIRE_FALSE(commands.empty());
+    CHECK(commands.back() == variable_rate(17, 6, 29));  // 7.2"/s in quarter arcseconds
+}
+
 TEST_CASE("SynScan Telescope Driver - an AbortSlew resend that fails to send is logged and the next resend verifies",
           "[synscan][telescope][unit]") {
     HandsetRig rig;

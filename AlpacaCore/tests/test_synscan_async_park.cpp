@@ -993,6 +993,48 @@ TEST_CASE("SynScan async - a failed park logs the stops it could not send", "[sy
     driver->set_connected(false);
 }
 
+// A Park whose GOTO the handset refuses fails with its own message when every stop lands: no "stopping after failure
+// failed" in the error and nothing at ERROR.
+TEST_CASE("SynScan Park - a refused park GOTO whose stops land fails with no stop error",
+          "[synscan][telescope][async][parkfailure]") {
+    std::atomic<int> stop_errors{0};
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
+    } sink_guard;
+    alpacacore::logging::set_log_sink(
+        [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Error && component == "SynScan" &&
+                message.find("stop after park failure failed:") != std::string_view::npos) {
+                ++stop_errors;
+            }
+        });
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->reject_goto.store(true);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
+        std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    driver->park();
+    std::string message;
+    REQUIRE(advance_until(clock, [&] {
+        try {
+            (void)driver->get_slewing();
+            return false;
+        } catch (const alpacacore::AlpacaException& ex) {
+            message = ex.what();
+            return true;
+        }
+    }));
+    CHECK(message.find("stopping after failure failed") == std::string::npos);
+    CHECK(stop_errors.load() == 0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan async - malformed Park status reply persists through Slewing",
           "[synscan][telescope][async][parkfailure]") {
     alpacacore::test::FakeTaskClock clock;

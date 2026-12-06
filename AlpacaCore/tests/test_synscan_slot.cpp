@@ -263,3 +263,33 @@ TEST_CASE("SynScan slot - a refused start whose tracking restore lands clears th
     CHECK(rig.st->command_count('T') > tracking_before);
     CHECK(rig.driver->get_tracking());  // the restore landed: the flag clears and the mode is written through
 }
+
+TEST_CASE("SynScan slot - a refused RA pulse timer start restores the tracking mode the pulse found",
+          "[synscan][telescope][async][slot]") {
+    Rig rig;
+    rig.driver->set_tracking(true);
+    const auto mode = static_cast<char>(rig.st->tracking_mode.load());
+    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK_THROWS_AS(rig.driver->pulse_guide(2, 2000), alpacacore::AlpacaException);
+
+    const auto commands = rig.st->command_snapshot();
+    const auto last_t = std::find_if(commands.rbegin(), commands.rend(),
+                                     [](const std::string& c) { return !c.empty() && c[0] == 'T'; });
+    REQUIRE(last_t != commands.rend());
+    CHECK(*last_t == std::string{'T', mode});
+}
+
+TEST_CASE("SynScan slot - a refused Dec pulse timer start leaves tracking alone", "[synscan][telescope][async][slot]") {
+    Rig rig;
+    rig.driver->set_tracking(true);
+    const int tracking_before = rig.st->command_count('T');
+    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK_THROWS_AS(rig.driver->pulse_guide(0, 2000), alpacacore::AlpacaException);
+
+    CHECK(rig.st->command_count('T') == tracking_before);  // a Dec stop does not touch tracking
+    CHECK(rig.driver->get_tracking());
+}
