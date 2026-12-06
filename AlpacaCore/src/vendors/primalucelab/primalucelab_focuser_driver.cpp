@@ -59,7 +59,7 @@ public:
         : AsyncConnectable(kLog),
           clock_(clock),
           device_number_(device_number),
-          session_(std::move(config), std::move(resolver)),
+          session_(std::move(config), std::move(resolver), clock),
           status_cache_(kCacheLabel, kStatusTtl, 3, kLog, clock),
           temperature_cache_(std::string(kCacheLabel) + " temperature", kTemperatureTtl, 3, kLog, clock) {}
 
@@ -70,6 +70,9 @@ public:
     }
 
     int get_device_number() const override { return device_number_; }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return session_.consume_link_lost_at();
+    }
     // Brand and model; the model is the unit's MODNAME, learned at the first connect and kept after a
     // disconnect so the name does not flip back (the iOptron iEAF lesson).
     std::string get_name() const override {
@@ -123,6 +126,7 @@ public:
             return;
         }
         teardown_locked();
+        (void)session_.consume_link_lost_at();  // the relink consumes the loss stamp (decision 0009 rule 3)
         std::shared_ptr<PrimaLuceLink> link = session_.open();
         {
             // The unit now on the port, even if the rest of the connect fails: Name and Description never name
@@ -236,6 +240,7 @@ public:
     }
 
     double get_temperature() const override {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         // focuser_temperature() throws only once the link is lost (NotConnected); a missing reading is nullopt.
         const std::optional<double> t = temperature_cache_.get([&link] { return link->focuser_temperature(); });
@@ -247,6 +252,7 @@ public:
     }
 
     void halt() override {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         lose_link_if_fault_stale(*link);
         clear_hold();
@@ -262,6 +268,7 @@ public:
     }
 
     void move(int position) override {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         ensure_link_healthy(*link);
         // A target outside 0..MaxStep goes to that limit: ConformU moves below 0 and above MaxStep and expects the
@@ -300,7 +307,10 @@ public:
     }
 
 private:
-    void ensure_connected() const { (void)connected_link(); }
+    void ensure_connected() const {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
+        (void)connected_link();
+    }
 
     // One read of the session: a Disconnect racing this call leaves either the whole link or none.
     std::shared_ptr<PrimaLuceLink> connected_link() const {
@@ -314,6 +324,7 @@ private:
     }
 
     PrimaLuceFocuserStatus read_status() const {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         try {
             return status_cache_.get([&link] { return link->focuser_status(); });
@@ -436,6 +447,11 @@ std::unique_ptr<FocuserDriver> create_primalucelab_focuser_by_index(int device_n
                                                                     util::TaskClock& clock) {
     return create_primalucelab_focuser_deferred(
         device_number, [index] { return resolve_primalucelab_by_index(index); }, clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_primalucelab_focuser_link_lost_at_for_testing(
+    FocuserDriver& driver) {
+    return dynamic_cast<PrimaLuceFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::primalucelab

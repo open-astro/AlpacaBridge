@@ -18,11 +18,15 @@
 
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 
 #include <atomic>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -31,8 +35,8 @@ namespace alpacacore::vendor::primalucelab::detail {
 class PrimaLuceSessionHolder {
 public:
     PrimaLuceSessionHolder(PrimaLuceConnectionConfig config,
-                           util::ConnectionResolver<PrimaLuceConnectionConfig> resolver)
-        : config_(std::move(config)), resolver_(std::move(resolver)) {}
+                           util::ConnectionResolver<PrimaLuceConnectionConfig> resolver, util::TaskClock& clock)
+        : config_(std::move(config)), resolver_(std::move(resolver)), clock_(clock) {}
 
     /// Caller holds its driver's transition_mutex_. Drops any session it held (a lost one included), then
     /// resolves and acquires. Throws the operator-facing refusal.
@@ -62,16 +66,41 @@ public:
     /// Drop this driver's hold; the port closes when the other device holds none either. Never called under the
     /// driver's state lock: the last release closes the port under the session's I/O lock.
     void close() {
-        std::shared_ptr<PrimaLuceLink> old = link_.exchange(nullptr);
+        std::shared_ptr<PrimaLuceLink> old;
+        {
+            std::lock_guard<std::mutex> lock(stamp_mutex_);
+            old = link_.exchange(nullptr);
+        }
         old.reset();
     }
 
     std::shared_ptr<PrimaLuceLink> current() const { return link_.load(); }
 
+    /// Held and not lost. Finding the held session lost stamps it (note_if_lost()).
     bool alive() const {
         const auto link = link_.load();
-        return link && link->link_alive();
+        if (!link) return false;
+        if (link->link_alive()) return true;
+        // Stamp only a session still held: close() drops it under the same lock before the relink consumes.
+        std::lock_guard<std::mutex> lock(stamp_mutex_);
+        if (link_.load() == link) link_lost_at_.note(clock_.now());
+        return false;
     }
+
+    /// Decision 0009 rule 3: this device's loss stamp, on the task clock, first detection wins. Each device holds
+    /// its own, so the sibling's loss of the shared session is stamped by this device too, when it next finds the
+    /// session lost. A session this holder no longer holds (a Disconnect or a relink dropped it) never stamps.
+    void note_if_lost() const { (void)alive(); }
+
+    /// The relink consumes the stamp (Connect, after the old session is dropped).
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return link_lost_at_.consume(); }
+
+    /// Runs note_if_lost() as an operation unwinds, so an exchange that loses the link stamps it at once. Declare it
+    /// before any lock the operation takes.
+    struct LossStamp {
+        const PrimaLuceSessionHolder& session;
+        ~LossStamp() { session.note_if_lost(); }
+    };
 
     /// Decision 0009 rule 5: a lost session keeps its reason until the next Connect or Disconnect drops it.
     std::string link_fault() const {
@@ -82,6 +111,10 @@ public:
 private:
     PrimaLuceConnectionConfig config_;
     util::ConnectionResolver<PrimaLuceConnectionConfig> resolver_;
+    util::TaskClock& clock_;
+    mutable util::LinkLostStamp link_lost_at_;
+    // Leaf: orders alive()'s stamp against close(); only link_lost_at_'s own lock is taken under it.
+    mutable std::mutex stamp_mutex_;
     bool resolved_ = false;  // under the driver's transition_mutex_
     std::atomic<std::shared_ptr<PrimaLuceLink>> link_;
 };

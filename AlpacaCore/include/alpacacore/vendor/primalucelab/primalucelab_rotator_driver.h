@@ -18,6 +18,7 @@
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::primalucelab {
@@ -42,5 +43,10 @@ std::unique_ptr<RotatorDriver> create_primalucelab_rotator_deferred(
 /// Auto-detect by enumeration index (resolve_primalucelab_by_index() at connect).
 std::unique_ptr<RotatorDriver> create_primalucelab_rotator_by_index(
     int device_number, int index = 0, util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam: reads and clears the rotator's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
+/// `driver` must come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_primalucelab_rotator_link_lost_at_for_testing(
+    RotatorDriver& driver);
 
 }  // namespace alpacacore::vendor::primalucelab

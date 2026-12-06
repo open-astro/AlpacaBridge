@@ -726,3 +726,57 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a move refused by both commands is an e
     next_poll(clock);
     CHECK_FALSE(driver->get_is_moving());
 }
+
+// Decision 0009 rule 3 (#3251): the stamp is set at the loss, a second failure while lost does not move it, and the
+// next Connect clears it. Each Connect here gets a fresh fake behind the same path. The ARCO of the same unit holds
+// its own stamp: it stamps when it finds the shared session lost.
+// Falsified by: primalucelab_session.h:LossStamp::~LossStamp delete the session.note_if_lost() call (no stamp at the
+// loss); the (void)session_.consume_link_lost_at() call in primalucelab_focuser_driver.cpp or
+// primalucelab_rotator_driver.cpp set_connected() (the stamp survives the Connect).
+TEST_CASE("PrimaLuceLab - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[primalucelab][focuser][rotator][link-lost]") {
+    const auto one = std::chrono::seconds(1);
+    FakeTaskClock clock;
+    FakePrimaLuceLab first;
+    FakePrimaLuceLab second;
+    FakePrimaLuceLab third;
+    for (FakePrimaLuceLab* f : {&first, &second, &third}) f->set_arco_enabled(true);
+    alpacacore::test::ReplugPort port(first);
+    auto driver = pll::create_primalucelab_focuser(0, port.path.string(), clock);
+    auto rotator = pll::create_primalucelab_rotator(0, port.path.string(), clock);
+    driver->set_connected(true);
+    rotator->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE(rotator->get_connected());
+    CHECK_FALSE(pll::consume_primalucelab_focuser_link_lost_at_for_testing(*driver).has_value());  // live: no stamp
+
+    clock.advance(one);
+    const auto lost_at = clock.now();
+    first.unplug();
+    require_alpaca_error([&] { driver->move(2000); }, AlpacaError::NotConnected);
+    clock.advance(10 * one);
+    require_alpaca_error([&] { driver->halt(); }, AlpacaError::NotConnected);  // fails again, lost
+    CHECK(pll::consume_primalucelab_focuser_link_lost_at_for_testing(*driver) == lost_at);
+    // The ARCO shares the session but not the stamp: it stamps when it first finds the session lost.
+    CHECK_FALSE(rotator->get_connected());
+    CHECK(pll::consume_primalucelab_rotator_link_lost_at_for_testing(*rotator) == clock.now());
+
+    port.replug(second);
+    driver->set_connected(true);
+    rotator->set_connected(true);
+    REQUIRE(driver->get_connected());
+    clock.advance(one);
+    second.unplug();
+    require_alpaca_error([&] { driver->halt(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { rotator->halt(); }, AlpacaError::NotConnected);
+    port.replug(third);
+    driver->set_connected(true);  // the stamps of the second loss are still held: each Connect consumes its own
+    rotator->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE(rotator->get_connected());
+    CHECK_FALSE(pll::consume_primalucelab_focuser_link_lost_at_for_testing(*driver).has_value());
+    CHECK_FALSE(pll::consume_primalucelab_rotator_link_lost_at_for_testing(*rotator).has_value());
+    driver->set_connected(false);
+    rotator->set_connected(false);
+    pll::reset_primalucelab_link_registry_for_testing();
+}

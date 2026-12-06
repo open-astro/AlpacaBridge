@@ -79,7 +79,7 @@ public:
         : AsyncConnectable(kLog),
           clock_(clock),
           device_number_(device_number),
-          session_(std::move(config), std::move(resolver)),
+          session_(std::move(config), std::move(resolver), clock),
           status_cache_(kCacheLabel, kStatusTtl, 3, kLog, clock) {}
 
     ~PrimaLuceRotatorDriver() override {
@@ -88,6 +88,9 @@ public:
     }
 
     int get_device_number() const override { return device_number_; }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return session_.consume_link_lost_at();
+    }
     std::string get_name() const override { return "PrimaLuceLab ARCO"; }
     DeviceType get_device_type() const override { return DeviceType::Rotator; }
     std::string fallback_unique_id() const override { return "PRIMALUCELAB_ROTATOR_" + std::to_string(device_number_); }
@@ -124,6 +127,7 @@ public:
             return;
         }
         teardown_locked();
+        (void)session_.consume_link_lost_at();  // the relink consumes the loss stamp (decision 0009 rule 3)
         std::shared_ptr<PrimaLuceLink> link = session_.open();
         {
             // The unit now on the port, even if the rest of the connect fails (the focuser driver's rule).
@@ -180,6 +184,7 @@ public:
     }
 
     void set_reverse(bool reverse) override {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         ensure_link_healthy(*link);
         std::lock_guard<std::mutex> lock(mutex_);
@@ -250,6 +255,7 @@ public:
     }
 
     void halt() override {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         lose_link_if_fault_stale(*link);
         {
@@ -273,6 +279,7 @@ public:
     void move(double position) override {
         // IRotator.Move: relative to the current Position.
         validate_angle(position);
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         status_cache_.invalidate();  // relative to the live angle, not a frame up to one TTL old
         const double current = get_position();
@@ -286,6 +293,7 @@ public:
 
     void move_mechanical(double position) override {
         validate_angle(position);
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         double target = 0.0;
         {
@@ -297,6 +305,7 @@ public:
 
     void sync(double position) override {
         validate_angle(position);
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         ensure_link_healthy(*link);
         status_cache_.invalidate();
@@ -322,7 +331,10 @@ private:
             throw AlpacaException("Rotator position is not finite", AlpacaError::InvalidValue);
     }
 
-    void ensure_connected() const { (void)connected_link(); }
+    void ensure_connected() const {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
+        (void)connected_link();
+    }
 
     // One read of the session: a Disconnect racing this call leaves either the whole link or none.
     std::shared_ptr<PrimaLuceLink> connected_link() const {
@@ -336,6 +348,7 @@ private:
     }
 
     PrimaLuceRotatorStatus read_status() const {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         try {
             return status_cache_.get([&link] { return link->rotator_status(); });
@@ -462,6 +475,11 @@ std::unique_ptr<RotatorDriver> create_primalucelab_rotator_by_index(int device_n
                                                                     util::TaskClock& clock) {
     return create_primalucelab_rotator_deferred(
         device_number, [index] { return resolve_primalucelab_by_index(index); }, clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_primalucelab_rotator_link_lost_at_for_testing(
+    RotatorDriver& driver) {
+    return dynamic_cast<PrimaLuceRotatorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::primalucelab
