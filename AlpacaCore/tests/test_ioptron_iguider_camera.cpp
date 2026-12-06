@@ -495,6 +495,15 @@ TEST_CASE("iOptron iGuider Camera Driver - failed frame reads retry the stream a
           "[ioptron][iguider][camera][unit][taskclock]") {
     alpacacore::test::FakeTaskClock clock;
     std::atomic<bool> refuse_frame{false};
+    std::atomic<int> fault_reports{0};
+    std::atomic<int> restart_reports{0};
+    std::atomic<int> recovery_reports{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.starts_with("iGuider stream fault:")) ++fault_reports;
+                                           if (message == "Restarting the iGuider stream") ++restart_reports;
+                                           if (message == "iGuider stream recovered") ++recovery_reports;
+                                       });
     Rig rig("", clock);
     rig.fake.before_frame_return = [&](std::int32_t) {
         if (refuse_frame.load()) {
@@ -523,6 +532,9 @@ TEST_CASE("iOptron iGuider Camera Driver - failed frame reads retry the stream a
     CHECK(rig.fake.stream_starts == 3);
     CHECK(rig.fake.opens == 1);
     CHECK(camera.get_camera_state() == CameraState::Idle);
+    CHECK(fault_reports == 1);
+    CHECK(restart_reports == 1);
+    CHECK(recovery_reports == 1);
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - A stalled stream latches a link fault and recovers",
@@ -853,6 +865,34 @@ TEST_CASE("iOptron iGuider Camera Driver - A fault standing past the staleness b
     CHECK(c.get_link_fault().find("no frame") != std::string::npos);
     CHECK(wait_until([&] { return rig.fake.open_handles() == 0; }));  // closed after the loss is published (#1487)
     CHECK(c.get_device_state().empty());
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - Disconnect clears a read fault reported during teardown",
+          "[ioptron][iguider][camera][unit]") {
+    alpacacore::test::Latch held_read;
+    std::atomic<bool> fail_next_frame{false};
+    Rig rig;
+    rig.fake.before_frame_return = [&](std::int32_t) {
+        if (fail_next_frame.exchange(false)) {
+            held_read.block();
+            throw std::runtime_error("frame failed during teardown");
+        }
+    };
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    fail_next_frame = true;
+    REQUIRE(held_read.wait_entered());
+
+    int disconnect_error = 0;
+    std::jthread disconnect(
+        [&] { disconnect_error = alpacacore::test::worker_code_of([&] { c.set_connected(false); }); });
+    REQUIRE(wait_until([&] { return !c.get_connected(); }));
+    held_read.release();
+    disconnect.join();
+
+    CHECK(disconnect_error == 0);
+    CHECK(c.get_link_fault().empty());
+    CHECK(rig.fake.open_handles() == 0);
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - A failed connect closes the camera", "[ioptron][iguider][camera][unit]") {
