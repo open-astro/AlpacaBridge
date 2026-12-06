@@ -1390,6 +1390,20 @@ TEST_CASE("iOptron iEFW protocol wrapper - reconnect and explicit disconnect cle
     CHECK(wheel.link_fault().empty());
 }
 
+TEST_CASE("iOptron iEFW protocol wrapper - firmware excludes the reply terminator",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    fake.override_reply(":FW1#", "210101220202#");
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wheel;
+    alpacacore::vendor::ioptron::IefwConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    wheel.connect(config);
+
+    CHECK(wheel.get_firmware() == "210101220202");
+    CHECK(fake.count(":FW1#") == 1);
+}
+
 TEST_CASE("iOptron iEFW protocol wrapper - transmits both valid two-digit slot boundaries",
           "[ioptron][filterwheel][unit]") {
     alpacacore::test::FakeIoptronIeaf fake;

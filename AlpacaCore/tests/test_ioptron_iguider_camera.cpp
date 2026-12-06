@@ -598,6 +598,30 @@ TEST_CASE("iOptron iGuider Camera Driver - A stalled stream latches a link fault
     CHECK(c.get_link_fault().empty());
 }
 
+TEST_CASE("iOptron iGuider Camera Driver - a new connection clears an expired exposure",
+          "[ioptron][iguider][camera][unit]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::Latch first_stream_frame;
+    int reads = 0;
+    Rig rig("", clock);
+    rig.fake.before_frame_return = [&](std::int32_t) {
+        if (++reads == 2) first_stream_frame.block();
+    };
+    auto& camera = *rig.camera;
+    camera.set_connected(true);
+    REQUIRE(first_stream_frame.wait_entered());
+    camera.start_exposure(0.01, true);
+    clock.advance(std::chrono::seconds(16));
+    REQUIRE(camera.get_link_fault().empty());
+    require_alpaca_error([&] { (void)camera.get_image_ready(); }, AlpacaError::DriverException);
+    first_stream_frame.release();
+
+    camera.set_connected(false);
+    camera.set_connected(true);
+    CHECK(camera.get_camera_state() == CameraState::Idle);
+    CHECK_FALSE(camera.get_image_ready());
+}
+
 // ICameraV4: LastExposure* raise InvalidOperation until an image has been successfully acquired, and a failed
 // exposure never publishes them or erases an earlier success (issue #1477).
 TEST_CASE("iOptron iGuider Camera Driver - LastExposure values follow successful images only",

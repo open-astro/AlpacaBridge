@@ -384,6 +384,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 129,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(iguider));",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing the iGuider schema fails the existing catalog normalizer case: the invalid path loses its specific rejection and /dev/video0 is rejected."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
     "at": 145,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add(std::move(ifr));",
