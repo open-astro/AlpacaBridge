@@ -107,7 +107,7 @@ function offeredDeviceTypes(catalog, deviceTypes, keepType = '') {
 // EnumerationIndex catalog field, paired with the input that pins a specific
 // unit (the descriptor's first DeviceId field, else its first PortPath field,
 // with the same appliesWhen; the one sharing the longest id path wins).
-// formFields entries: { id, vendor, deviceType, configKey, control, manual, readOnly, path }.
+// The DOM reader and catalog_form_fields.js supply the same control metadata.
 function deriveIndexFields(catalog, formFields) {
     const sameWhen = (a, b) => (a ? JSON.stringify(a) : '') === (b ? JSON.stringify(b) : '');
     const sharedPath = (a, b) => {
@@ -254,9 +254,60 @@ function applicability(descriptor, formFields, valuesById) {
     return result;
 }
 
+// Convert a successful form control to the JSON value historically sent by
+// the submit handler. Numeric fields normally use readOptionalNumber's float
+// conversion, including integer catalog fields. The integer modes preserve
+// the fields that previously used parseInt, including its falsy-zero fallback.
+function savedValue(field, element, raw) {
+    if (element.control === 'checkbox') {
+        if (raw != null) return raw === true;
+        return element.blank === 'default' ? field.default : undefined;
+    }
+    if (element.save === 'raw') return raw ?? null;
+    if (element.save === 'dom') return raw ?? field.default;
+    let value = raw;
+    if (field.type === 'int' || field.type === 'double') {
+        if (element.save === 'integer-or-default') return parseInt(raw) || field.default;
+        value = element.save === 'integer' ? Number.parseInt(raw, 10) : Number.parseFloat(raw);
+        if (!Number.isFinite(value)) value = null;
+    } else if (field.type === 'stringList') {
+        const names = (raw || '').split(/\r?\n/).map(name => name.trim()).filter(Boolean);
+        if (names.length) return names;
+        value = null;
+    } else if (element.save === 'trim') {
+        value = (raw || '').trim();
+    }
+    if (value != null && value !== '') return value;
+    if (element.blank === 'default') return field.default;
+    if (element.blank === 'null') return null;
+    return undefined;
+}
+
+// Browser controls are keyed by element id. Use their submitted discriminator
+// values (including default fallbacks) to select dependent fields.
+function saveAssignments(descriptor, formFields, valuesById) {
+    if (!descriptor) return {};
+    const entries = elementsByField(descriptor, formFields);
+    const effective = { ...valuesById };
+    for (const { field, element } of entries) {
+        if (field.role === 'Discriminator' && element.save !== 'manual') {
+            effective[element.id] = savedValue(field, element, valuesById[element.id]);
+        }
+    }
+    const applies = applicability(descriptor, formFields, effective);
+    const assignments = {};
+    for (const { field, element } of entries) {
+        if (!applies[element.id] || element.save === 'manual' || element.readOnly
+            || field.type === 'recordList' || field.role === 'Secret') continue;
+        const value = savedValue(field, element, valuesById[element.id]);
+        if (value !== undefined) assignments[field.key] = value;
+    }
+    return assignments;
+}
+
 // Browsers ignore this; `node --test` uses it. Guarded rather than a real
 // module so index.html can keep loading the file with a plain <script> tag.
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = { catalogFromResponse, catalogLoader, offeredVendors, vendorSelectState, offeredDeviceTypes, deriveIndexFields,
-        editAssignments, secretStates, applicability };
+        editAssignments, secretStates, applicability, saveAssignments };
 }
