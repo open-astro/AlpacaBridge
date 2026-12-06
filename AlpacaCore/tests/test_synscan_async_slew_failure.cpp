@@ -3266,6 +3266,43 @@ TEST_CASE("SynScan AbortSlew - a Tracking write during the verify is not undone 
     driver->set_connected(false);
 }
 
+// The resend takes its wire ticket, then a newer motion command claims the mount while the resend waits for its turn:
+// at its turn the verify no longer owns, so it sends no stop and no tracking restore (#3202).
+TEST_CASE("SynScan AbortSlew - a resend whose turn finds a newer command sends nothing (#3202)",
+          "[synscan][telescope][goto-safety][motion-owner]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(*st, server, clock);
+    st->ignore_cancels.store(1);  // the first stop is lost, so the verify resends
+
+    REQUIRE_NOTHROW(driver->abort_slew());
+    REQUIRE(st->command_count('M') == 1);
+    // Sender 1 is the verify's resend: it holds there, ticket taken, until sender 2 (the newer command) has queued.
+    auto senders = std::make_shared<std::atomic<int>>(0);
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [senders] {
+        if (senders->fetch_add(1) == 0) {
+            (void)wait_until([&] { return senders->load() >= 2; }, 5s);
+        }
+    });
+    bool resend_queued = false;
+    for (int i = 0; i < 400 && !resend_queued; ++i) {
+        clock.wait_for_waiters(1, std::chrono::milliseconds(50));
+        clock.advance(std::chrono::milliseconds(250));
+        resend_queued = senders->load() >= 1;
+    }
+    REQUIRE(resend_queued);
+    auto newer = std::async(std::launch::async, [&] { driver->move_axis(0, 1.0); });  // claims after the resend queued
+    REQUIRE(wait_until([&] { return senders->load() >= 2; }, 5s));
+    REQUIRE_NOTHROW(newer.get());
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    (void)advance_until(clock, [] { return false; }, std::chrono::seconds(1), 3);
+    CHECK(st->command_count('M') == 1);                 // the superseded verify sent no second stop
+    CHECK(read_slewing(*driver) == SlewingRead::True);  // the MoveAxis owns the state
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan async - a GOTO the mount never starts fails with a stop and no repeat GOTO",
           "[synscan][telescope][async][slewfailure][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;
