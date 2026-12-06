@@ -178,6 +178,10 @@ public:
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
+    }
+
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
         // driver for the race this prevents).
@@ -555,6 +559,10 @@ std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int devic
     BoxConnectionConfig config;
     config.auto_detect_index = box_index;
     return std::make_unique<WandererBoxSwitchDriver>(device_number, std::move(config));
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<WandererBoxSwitchDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

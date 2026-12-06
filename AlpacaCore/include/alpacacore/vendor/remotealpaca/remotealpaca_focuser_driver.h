@@ -27,6 +27,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace alpacacore::vendor::remotealpaca {
 
@@ -49,6 +50,10 @@ std::unique_ptr<FocuserDriver> create_remotealpaca_focuser(int device_number, co
 // Test seam: while paused the poll keeps its period and samples nothing, so the frame ages without a failed poll
 // (the contract sweep's stale-frame case). No effect on a driver of another type.
 void set_poll_paused_for_testing(FocuserDriver& driver, bool paused);
+
+// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+// come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
 
 // Runs `hook` inside each Move, Halt and TempComp body, before its PUT, so a test can hold a body there. Set it while
 // no command runs.

@@ -77,7 +77,8 @@ Config (`remotealpaca_fields.h`, the same four fields for every proxied device t
   refused connection on the poll or a command is a lost link at once; on the Connect it fails the Connect, and the link
   was never up. Lost: `Connected` false, members
   `NotConnected`, `DeviceState` empty, the poll ends, the frame is no longer served; `get_link_fault()` keeps the reason until
-  the next Connect or Disconnect; only the client's Connect relinks. No `LinkLostStamp` (no #521 consumer).
+  the next Connect or Disconnect; only the client's Connect relinks. The loss is stamped once on the task clock
+  (`util::LinkLostStamp` in the shared `UpstreamProxy`, #3251) and the next Connect consumes it; nothing reads it yet.
 - **Commands.** `Refresh` (forwarded, then a new frame measured and published through the module, so its
   `measured_at` is the Refresh's; it does not feed the fault latch) and an `AveragePeriod` write (forwarded, then
   written through to the frame) run as bodies in a command `util::AsyncOperation` slot; the caller waits for the body and gets

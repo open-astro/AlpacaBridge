@@ -2309,3 +2309,42 @@ TEST_CASE("Gemini Flat Panel Slots - a replaced calibrator worker leaves the nex
     REQUIRE(second_writer != std::thread::id{});
     CHECK(first_writer != second_writer);
 }
+
+// Falsified by: gemini_flatpanel_protocol_wrapper.cpp:691 delete the link_lost_at_.note(clock_.now()) call (no stamp
+// at the loss); gemini_flatpanel_protocol_wrapper.cpp:412 delete the link_lost_at_.consume() call (the relink keeps the
+// stamp). Both the Lite and the Pro driver run the case.
+TEST_CASE("Gemini Flat Panel - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[gemini][flatpanel][unit][fake][link-lost]") {
+    const bool pro = GENERATE(false, true);
+    alpacacore::test::FakeTaskClock clock;  // before the driver, which waits on it
+    FakeGeminiFlatPanel panel;
+    FakeGeminiFlatPanel replugged;
+    FakeGeminiFlatPanel replugged_again;
+    ReplugPort port(panel);
+    auto driver = pro ? alpacacore::vendor::gemini::create_gemini_flatpanel_pro(0, port.path.string(), 9600, clock)
+                      : alpacacore::vendor::gemini::create_gemini_flatpanel(0, port.path.string(), 9600, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::gemini::consume_link_lost_at_for_testing(*driver).has_value());
+
+    const auto lost_at = clock.now();
+    panel.unplug();
+    require_alpaca_error([&] { driver->calibrator_on(10); }, kNotConnected);  // the write meets the dead port
+    REQUIRE_FALSE(driver->get_connected());
+    clock.advance(std::chrono::minutes(5));
+    require_alpaca_error([&] { driver->calibrator_on(10); }, kNotConnected);  // a second failure while lost
+    CHECK(alpacacore::vendor::gemini::consume_link_lost_at_for_testing(*driver) == lost_at);
+
+    // A loss that stands unconsumed is cleared by the relink's Connect.
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    replugged.unplug();
+    require_alpaca_error([&] { driver->calibrator_on(10); }, kNotConnected);
+    REQUIRE_FALSE(driver->get_connected());
+    port.replug(replugged_again);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::gemini::consume_link_lost_at_for_testing(*driver).has_value());
+    REQUIRE_NOTHROW(driver->set_connected(false));
+}

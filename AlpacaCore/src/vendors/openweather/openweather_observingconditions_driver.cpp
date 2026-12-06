@@ -231,6 +231,7 @@ public:
                 std::lock_guard<std::mutex> lock(data_mutex_);
                 link_health_.reset();  // rule 5: the kept fault text ends at the next Connect
             }
+            (void)link_lost_at_.consume();               // the relink consumes the loss stamp (decision 0009 rule 3)
             const Snapshot snapshot = fetch_snapshot();  // a refused key fails the Connect with OpenWeather's reason
             {
                 std::lock_guard<std::mutex> lock(data_mutex_);
@@ -336,6 +337,10 @@ public:
         if (restored) {
             ALPACA_LOG_INFO(kDriverComponent, "OpenWeather feed restored: Refresh answered");
         }
+    }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
     }
 
     void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
@@ -510,6 +515,7 @@ private:
             fault = link_health_.fault();
         }
         if (lost) {
+            link_lost_at_.note(now);  // rule 3: stamped once, on the task clock, by the poll that lost the feed
             const auto bound_s = std::chrono::duration_cast<std::chrono::seconds>(loss_bound()).count();
             ALPACA_LOG_ERROR(kDriverComponent, "OpenWeather feed lost: no good fetch for " + std::to_string(bound_s) +
                                                    " s after the fault latched (" + fault +
@@ -523,7 +529,8 @@ private:
     }
 
     // Decision 0009 rule 3: Connected false; no transport to close, so the cached snapshot and the per-sensor times
-    // are dropped and the next Connect starts clean. The fault text stays for get_link_fault() (rule 5).
+    // are dropped and the next Connect starts clean. The fault text stays for get_link_fault() (rule 5); the loss stamp
+    // stays until the next Connect.
     void lose_feed_locked() {
         connected_.store(false);
         last_snapshot_ = Snapshot{};
@@ -540,6 +547,7 @@ private:
     // A leaf: guards the snapshot, the sensor sets and link_health_; never held across a fetch.
     mutable std::mutex data_mutex_;
     util::PolledLinkHealth link_health_;  // decision 0009: the poll's fault latch, stamped on clock_
+    util::LinkLostStamp link_lost_at_;  // decision 0009 rule 3: when the feed was lost, on clock_; consumed by Connect
     Snapshot last_snapshot_{};
     std::unordered_map<std::string, std::chrono::system_clock::time_point> property_last_update_;
     std::unordered_set<std::string> supported_properties_;
@@ -552,6 +560,10 @@ private:
 };
 
 }  // namespace
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(ObservingConditionsDriver& driver) {
+    return dynamic_cast<OpenWeatherObservingConditionsDriver&>(driver).consume_link_lost_at_for_testing();
+}
 
 void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
                                 std::function<std::thread(std::function<void()>)> spawn) {

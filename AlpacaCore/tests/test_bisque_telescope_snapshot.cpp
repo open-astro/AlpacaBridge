@@ -484,6 +484,44 @@ TEST_CASE("Bisque snapshot - past the staleness bound DeviceState is empty with 
     bq::set_status_poll_paused_for_testing(*rig.driver, true);
 }
 
+// Falsified by: bisque_telescope_driver.cpp: delete the link_lost_at_.note(clock_.now()) call in the poll's on_lost (no
+// stamp at the loss), and the link_lost_at_.consume() call in set_connected()'s connect branch (the stamp outlives the
+// relink).
+TEST_CASE("Bisque telescope - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[bisque][telescope][snapshot][link-lost]") {
+    Rig rig;
+    const auto lose_link = [&rig] {
+        rig.mount.mute = true;
+        for (int i = 0; i < 3; ++i) rig.poll();
+        rig.clock.advance(alpacacore::util::kLinkStalenessBound + seconds(1));
+        const auto lost_at = rig.clock.now();
+        REQUIRE_FALSE(rig.poll());
+        return lost_at;
+    };
+    const auto relink = [&rig] {
+        rig.mount.mute = false;
+        rig.driver->set_connected(true);
+        REQUIRE(rig.driver->get_connected());
+        bq::set_status_poll_paused_for_testing(*rig.driver, true);
+    };
+
+    CHECK_FALSE(bq::consume_link_lost_at_for_testing(*rig.driver).has_value());  // a young link has no stamp
+
+    // The loss is stamped; the Connect that relinks consumes it.
+    lose_link();
+    rig.clock.advance(seconds(5));
+    rig.poll();
+    relink();
+    CHECK_FALSE(bq::consume_link_lost_at_for_testing(*rig.driver).has_value());
+
+    // The first detection wins: a later poll while lost does not move the stamp.
+    const auto lost_at = lose_link();
+    rig.clock.advance(seconds(5));
+    rig.poll();
+    CHECK(bq::consume_link_lost_at_for_testing(*rig.driver) == lost_at);
+    CHECK_FALSE(bq::consume_link_lost_at_for_testing(*rig.driver).has_value());
+}
+
 TEST_CASE("Bisque snapshot - own-state reads refuse on a faulted link and TrackingRate needs a connection",
           "[bisque][telescope][snapshot]") {
     Rig rig;

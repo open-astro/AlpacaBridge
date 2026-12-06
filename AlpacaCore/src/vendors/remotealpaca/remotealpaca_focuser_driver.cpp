@@ -221,6 +221,10 @@ public:
 
     void set_poll_paused(bool paused) { proxy_.set_poll_paused(paused); }
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return proxy_.consume_link_lost_at_for_testing();
+    }
+
     // Set while no command runs; a Move, Halt or TempComp body calls it before its PUT.
     void set_command_hook(std::function<void()> hook) { command_hook_ = std::move(hook); }
 
@@ -300,6 +304,10 @@ std::unique_ptr<FocuserDriver> create_remotealpaca_focuser(int device_number, co
                                                            std::shared_ptr<util::HttpClient> http,
                                                            ServerAddressSource self, util::TaskClock& clock) {
     return std::make_unique<RemoteAlpacaFocuserDriver>(device_number, config, std::move(http), std::move(self), clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<RemoteAlpacaFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 void set_poll_paused_for_testing(FocuserDriver& driver, bool paused) {

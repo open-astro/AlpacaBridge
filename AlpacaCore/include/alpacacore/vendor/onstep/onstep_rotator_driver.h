@@ -37,6 +37,10 @@ std::unique_ptr<RotatorDriver> create_onstep_rotator_deferred(int device_number,
 // controller the telescope uses (a port a connected OnStep device holds keeps its place in the scan).
 std::unique_ptr<RotatorDriver> create_onstep_rotator_auto(int device_number, int mount_index);
 
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver);
+
 /// Test seams of the state poll. `driver` must come from the factories above; anything else is ignored.
 /// While paused the poll waits its ticks but sends nothing.
 void set_onstep_rotator_poll_paused_for_testing(RotatorDriver& driver, bool paused);

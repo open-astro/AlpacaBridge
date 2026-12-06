@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
@@ -401,13 +402,14 @@ std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports() {
 
 class GeminiFlatPanelProtocolWrapper::Impl {
 public:
-    Impl() = default;
+    explicit Impl(util::TaskClock& clock) : clock_(clock) {}
 
     ~Impl() { disconnect(); }
 
     std::string connect(const FlatPanelConnectionConfig& config) {
         std::lock_guard<std::mutex> lock(mutex_);
         config_ = config;
+        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
 
         connect_serial();
 
@@ -516,6 +518,8 @@ public:
 
     // The util::SerialLink verdict (#2262): lock-free, never waits on an exchange.
     bool link_alive() const noexcept { return !link_.lost(); }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return link_lost_at_.consume(); }
 
     // The text the link kept when it was lost; the link's own leaf mutex, never held across an exchange.
     std::string link_fault() const { return link_.fault(); }
@@ -683,6 +687,8 @@ private:
     [[noreturn]] void fail_link_locked() {
         const std::string reason = link_.fault();
         if (connected_) {
+            // Decision 0009 rule 3: stamped once, on the task clock, by the call that found the loss.
+            link_lost_at_.note(clock_.now());
             ALPACA_LOG_ERROR("Gemini",
                              "Flat panel link lost on " + config_.serial_port + ": " + reason + " (port released)");
             disconnect_locked();
@@ -763,6 +769,8 @@ private:
     bool cover_ack_pending_ = false;  // the last cover command timed out; its ack may still arrive
     int cover_timeout_ms_ = 0;        // test seam: a nonzero reply wait for the cover command in flight
     bool connected_ = false;
+    util::TaskClock& clock_;            // the loss stamp only; outlives the wrapper
+    util::LinkLostStamp link_lost_at_;  // decision 0009 rule 3; consumed by the next connect()
 
     util::SerialLink
         link_;  // the claimed, open port (#1202) and the lost-link verdict (#2262); closed while disconnected
@@ -770,7 +778,8 @@ private:
 
 // --- GeminiFlatPanelProtocolWrapper public interface forwarding ---
 
-GeminiFlatPanelProtocolWrapper::GeminiFlatPanelProtocolWrapper() : impl_(std::make_unique<Impl>()) {}
+GeminiFlatPanelProtocolWrapper::GeminiFlatPanelProtocolWrapper(util::TaskClock& clock)
+    : impl_(std::make_unique<Impl>(clock)) {}
 
 GeminiFlatPanelProtocolWrapper::~GeminiFlatPanelProtocolWrapper() = default;
 
@@ -783,6 +792,10 @@ void GeminiFlatPanelProtocolWrapper::disconnect() { impl_->disconnect(); }
 bool GeminiFlatPanelProtocolWrapper::is_connected() const { return impl_->is_connected(); }
 
 bool GeminiFlatPanelProtocolWrapper::link_alive() const noexcept { return impl_->link_alive(); }
+
+std::optional<util::TaskClock::clock::time_point> GeminiFlatPanelProtocolWrapper::consume_link_lost_at() {
+    return impl_->consume_link_lost_at();
+}
 
 std::string GeminiFlatPanelProtocolWrapper::link_fault() const { return impl_->link_fault(); }
 
