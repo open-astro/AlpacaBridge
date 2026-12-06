@@ -83,6 +83,13 @@ constexpr double kStillToleranceArcsec = 30.0;
 constexpr auto kStopVerifyPollInterval = std::chrono::milliseconds(250);
 constexpr int kStopResendRounds = 3;
 constexpr auto kStopVerifyBudget = std::chrono::seconds(3);
+// A round that ends while the mount reads stopped and its last position read agreed with the earlier one is not over
+// yet: only the kStillSampleSpacing between the two is missing. It waits for the next read, up to kStillPairGrace
+// after the earlier read. Over Wi-Fi the HAE29C took about 600 ms to answer the first status read after a stop (the
+// stops' late acks come first), which left two still reads 390 ms apart in each 1 s round, and three stops of a
+// mount that was standing still ended in "still reports motion" (6.0 rig check, 2026-12-05). A moving mount, a
+// failed read or a moving status gets no grace, so a stop that did not take is still sent again on time.
+constexpr auto kStillPairGrace = std::chrono::seconds(1);
 
 // open-astro#2405: the slew deadline. No slew a supported mount runs takes 300 s (a meridian-crossing GOTO on the
 // slowest of them is about two minutes), so a slew still running then is a fault, and the guard stops it. Within

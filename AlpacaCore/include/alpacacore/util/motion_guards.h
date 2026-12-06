@@ -85,6 +85,7 @@ public:
 
     /// True when this read and the kept earlier one show the mount still.
     bool feed(const std::optional<PositionReading>& reading) {
+        last_agreed_ = false;
         if (!reading || reading->measured_at < not_before_) {
             return false;
         }
@@ -93,13 +94,22 @@ public:
             have_anchor_ = true;
             return false;
         }
+        last_agreed_ = true;
         return reading->measured_at - anchor_.measured_at >= kStillSampleSpacing;
     }
+
+    /// True when the last read fed agreed with the kept earlier one: the pair shows no motion so far, and only the
+    /// time between them may be short of kStillSampleSpacing.
+    bool last_read_agreed() const { return last_agreed_; }
+
+    /// When the kept earlier read was measured. Meaningful only after last_read_agreed().
+    MotionTime anchor_measured_at() const { return anchor_.measured_at; }
 
     /// Forgets the kept read; reads measured before `not_before` prove nothing from now on.
     void restart(MotionTime not_before) {
         not_before_ = not_before;
         have_anchor_ = false;
+        last_agreed_ = false;
     }
 
 private:
@@ -108,6 +118,7 @@ private:
     // uninitialized here (-Werror=maybe-uninitialized in the sanitizer and release builds).
     PositionReading anchor_{};
     bool have_anchor_ = false;
+    bool last_agreed_ = false;
 };
 
 // ── Verified stop ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -122,7 +133,9 @@ inline constexpr const char* kStopNotVerifiedText = "AbortSlew: the mount still 
  * The decision of a verified stop, clock-free. Verified when the status read shows no motion and the positions show
  * the mount still (StillnessCheck), all read after the latest stop was sent; a failed, unknown or stale read is never
  * verified. Each round lasts kStopVerifyBudget / kStopResendRounds; a round that ends unverified asks for a resend,
- * and the round after the kStopResendRounds-th stop fails.
+ * and the round after the kStopResendRounds-th stop fails. A round that ends while this round's status reads stopped
+ * and the last position read agreed with the kept one waits for the next read instead, until kStillPairGrace after
+ * the kept read: only the spacing between the two is missing (slow reads, kStillPairGrace).
  */
 class StopVerifier {
 public:
@@ -138,6 +151,9 @@ public:
         }
         // In milliseconds: seconds divided by a round count would truncate (4 s / 3 is 1 s in whole seconds).
         if (now - round_started_ < std::chrono::milliseconds(kStopVerifyBudget) / kStopResendRounds) {
+            return StopStep::Wait;
+        }
+        if (status_stopped && still_.last_read_agreed() && now - still_.anchor_measured_at() < kStillPairGrace) {
             return StopStep::Wait;
         }
         return stops_sent_ >= kStopResendRounds ? StopStep::Failed : StopStep::Resend;
@@ -165,6 +181,11 @@ struct StopVerifyHooks {
     std::function<void()> send_stop;
     std::function<std::optional<MotionStatusReading>()> read_status;
     std::function<std::optional<PositionReading>()> read_position;
+    /// Optional, no lock and no I/O: true while a newer motion command waits for the wire. A resend due then is held
+    /// to the next poll, which the command uses to take over (superseding the check) or to fail (the resend then goes
+    /// out); a held resend is not counted. For a driver whose initiators supersede the check only once they hold the
+    /// wire (iOptron), so that they do not wait out a resend's stops.
+    std::function<bool()> resend_deferred = nullptr;
 };
 
 namespace detail {
@@ -220,6 +241,10 @@ inline bool run_verified_stop(OperationContext& ctx, TaskClock& clock, const Sto
             case StopStep::Failed:
                 throw AlpacaException(kStopNotVerifiedText, AlpacaError::DriverException);
             case StopStep::Resend:
+                if (hooks.resend_deferred && hooks.resend_deferred()) {
+                    ALPACA_LOG_DEBUG("MotionGuards", "stop verify: a motion command waits for the wire; resend held");
+                    break;
+                }
                 detail::send_stop_logged(hooks);
                 verifier.stop_resent(clock.now());
                 break;

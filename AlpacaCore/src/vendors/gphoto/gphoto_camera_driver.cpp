@@ -1596,10 +1596,10 @@ private:
         };
         // Elapsed host open/close command boundaries include event-pump overruns, not file wait or decode.
         // Physical shutter latency is camera-dependent and needs rig measurement.
-        const auto opened_at = clock_.now();
         c.exposure_started();
+        util::TaskClock::clock::time_point held_from;
         const auto shutter_close = [&] {
-            held_s = std::chrono::duration<double>(clock_.now() - opened_at).count();
+            held_s = std::chrono::duration<double>(clock_.now() - held_from).count();
             if (use_remote_release) {
                 sdk.set_choice_value(handle, "eosremoterelease", remote_release_choice_);
             } else {
@@ -1608,6 +1608,8 @@ private:
         };
 
         shutter_open();
+        // The open command's own round trip (about 80 ms on a Canon EOS 70D, #3201) is not counted as exposure.
+        held_from = clock_.now();
         hold_with_events(c, handle,
                          std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(duration_s)),
                          shutter_close);
@@ -1632,13 +1634,13 @@ private:
         press();
         release();  // the mirror is up
         hold_with_events(c, handle, options_.mirror_lockup_settle, [] {});
-        const auto opened_at = clock_.now();
         c.exposure_started();
         press();
+        const auto held_from = clock_.now();  // the press's round trip is not exposure (#3201)
         if (hold) {
             hold_with_events(
                 c, handle, std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(duration_s)), [&] {
-                    held_s = std::chrono::duration<double>(clock_.now() - opened_at).count();
+                    held_s = std::chrono::duration<double>(clock_.now() - held_from).count();
                     release();
                 });
         } else {

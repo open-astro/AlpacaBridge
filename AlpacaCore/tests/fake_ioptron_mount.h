@@ -299,6 +299,16 @@ public:
         holding_.store(false);
         hold_ms_.store(static_cast<int>(delay.count()));
     }
+    /// One shot: the reply to the next chunk that starts with @p prefix (e.g. ":GEP") is held for @p delay; other
+    /// chunks are answered at once meanwhile. wait_until_holding() reports it.
+    void hold_next_reply_to(std::string prefix, std::chrono::milliseconds delay) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            hold_prefix_ = std::move(prefix);
+        }
+        holding_.store(false);
+        hold_prefix_ms_.store(static_cast<int>(delay.count()));
+    }
     // True once a held reply has begun waiting, before its command is recorded: a test uses it to act while the
     // transaction is in flight. Latched until hold_next_reply() is called again.
     bool wait_until_holding(std::chrono::milliseconds timeout) const {
@@ -348,6 +358,17 @@ private:
         }
         if (delay_ms > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+        }
+        if (hold_prefix_ms_.load() > 0) {
+            bool match = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                match = chunk.rfind(hold_prefix_, 0) == 0;
+            }
+            if (const int hold_ms = match ? hold_prefix_ms_.exchange(0) : 0; hold_ms > 0) {
+                holding_.store(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(hold_ms));
+            }
         }
         std::string out;
         std::string cmd;
@@ -719,6 +740,8 @@ private:
     std::atomic<int> reply_delay_ms_{0};
     std::map<std::string, int> status_on_command_;  // under mutex_
     std::map<std::string, int> command_delay_ms_;   // under mutex_
+    std::atomic<int> hold_prefix_ms_{0};
+    std::string hold_prefix_;  // under mutex_
     std::atomic<bool> holding_{false};
     mutable std::mutex mutex_;
     std::string utc_reply_ = "+00000000000000000#";
