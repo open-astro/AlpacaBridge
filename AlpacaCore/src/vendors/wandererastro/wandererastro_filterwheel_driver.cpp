@@ -109,6 +109,10 @@ public:
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
+    }
+
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
         // driver: without this, concurrent disconnects would join the wrapper's
@@ -176,9 +180,10 @@ public:
             }
             try {
                 // Home the wheel once per connect, matching the vendor's INDI
-                // reference. Fire-and-forget: the wheel spins to re-detect its
-                // zero and the streamed position tracks it; no move target is
-                // recorded, so Position simply reports the live slot.
+                // reference. Fire-and-forget: the wheel does not move on it,
+                // it homes at the start of the next move instead (SFW36S,
+                // 2026-12-05, #2145), and no move target is recorded, so
+                // Position simply reports the live slot.
                 protocol_.calibrate();
                 std::lock_guard<std::mutex> lock(state_mutex_);
                 model_ = model;
@@ -347,6 +352,10 @@ std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel_by_index(int
     FilterWheelConnectionConfig config;
     config.auto_detect_index = filterwheel_index;
     return std::make_unique<WandererFilterWheelDriver>(device_number, std::move(config));
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<WandererFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

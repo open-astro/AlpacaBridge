@@ -17,6 +17,7 @@
 #include <alpacacore/util/task_clock.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::ioptron {
@@ -58,5 +59,9 @@ std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(int device_n
                                                                     const std::string& model = "iefw15",
                                                                     util::TaskClock& clock = util::default_task_clock(),
                                                                     const catalog::AttachedDeviceRoots& roots = {});
+
+/// Test seam: reads and clears the wheel's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
+/// `driver` must come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_iefw_link_lost_at_for_testing(FilterWheelDriver& driver);
 
 }  // namespace alpacacore::vendor::ioptron

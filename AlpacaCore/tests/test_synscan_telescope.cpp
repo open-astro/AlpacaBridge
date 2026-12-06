@@ -1046,6 +1046,11 @@ TEST_CASE("SynScan Telescope Driver - AbortSlew reports a stop it could not send
             log->clear();
         }
         REQUIRE_NOTHROW(driver->abort_slew());
+        // The stop is verified on the slew slot after AbortSlew returns (#3202): Slewing clears once it is.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (driver->get_slewing() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
         CHECK_FALSE(driver->get_slewing());
         std::lock_guard<std::mutex> lock(*log_mutex);
         CHECK(std::count(log->begin(), log->end(), std::string("M")) == 1);
@@ -1218,7 +1223,7 @@ TEST_CASE("SynScan Telescope Driver - failed tracking restore after an RA stop d
         REQUIRE(driver->get_slewing());
         fail_t->store(true);
         // AbortSlew verifies its stop on the task clock (#2412).
-        require_alpaca_error([&] { alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); }); },
+        require_alpaca_error([&] { alpacacore::test::abort_slew_stepping(clock, *driver); },
                              alpacacore::AlpacaError::DriverException);
     }
     SECTION("MoveAxis stop") {
@@ -1297,7 +1302,7 @@ TEST_CASE("SynScan Telescope Driver - AbortSlew after a failed pulse-guide end r
 
     SECTION("AbortSlew restores the captured mode") {
         fail_pulse_end();
-        alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });  // verified on the task clock (#2412)
+        alpacacore::test::abort_slew_stepping(clock, *driver);  // verified on the task clock (#2412)
         CHECK(handset_mode->load() != 0);  // AbortSlew sent the captured mode
         CHECK(driver->get_tracking());
     }
@@ -1970,6 +1975,8 @@ TEST_CASE("SynScan Telescope Driver - an AbortSlew resend that fails to send is 
     });
     rig.clock.drain_until([&] { return done.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(30));
     abort.join();
+    // AbortSlew returned once its stops were sent; the slew slot verifies them (#3202).
+    rig.clock.drain_until([&] { return !d.get_slewing(); }, std::chrono::milliseconds(50), std::chrono::seconds(30));
     CHECK(code.load() == 0);                     // the second resend landed and the stop verified
     CHECK(cancels.load() == 3);                  // the stop, the resend that failed to send, the one that landed
     CHECK(rig.handset.command_count('M') == 2);  // only two reached the handset

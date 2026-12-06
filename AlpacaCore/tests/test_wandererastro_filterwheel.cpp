@@ -260,6 +260,56 @@ TEST_CASE("WandererAstro FilterWheel Driver - Silent link refuses Position and m
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
+// #2145 rig check, 2026-12-05: the SFW36S sends nothing at all while it moves, and the first move after
+// a connect (which homes the wheel first) stayed silent for up to 19.1 s. With the 10 s limit the
+// end of that move read as a dead link. While a commanded move has not reported its slot the limit is
+// 30 s; once the wheel reports the slot, idle silence is held to 10 s again.
+TEST_CASE("WandererAstro FilterWheel Driver - A move silent past 10 s reads as moving and not as a dead link",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(300));
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, wheel.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE(driver->get_position() == 2);  // wire slot 3
+
+    driver->set_position(6);  // wire slot 7; the wheel goes quiet for the move
+    wheel.set_muted(true);
+    REQUIRE(drain_after_mute(wheel, clock));
+    REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    CHECK(driver->get_position() == -1);  // still moving, not "communications compromised"
+    CHECK(driver->get_link_fault().empty());
+    // The move limit is inclusive too: 30 s of silence is still a move in progress.
+    REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(19999)));
+    CHECK(driver->get_position() == -1);
+    // Past it, a wheel that never comes back is a dead link even mid-move.
+    REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(1)));
+    require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(driver->get_link_fault().empty());
+
+    // The wheel arrives: frames resume with the target slot, the fault clears, and Position reads it.
+    wheel.set_frame("WSFW368A20260124A7ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n");
+    wheel.set_muted(false);
+    CHECK(wait_until_sfw(
+        [&] {
+            try {
+                return driver->get_position() == 6;
+            } catch (const alpacacore::AlpacaException&) {
+                return false;
+            }
+        },
+        std::chrono::milliseconds(3000)));
+    CHECK(driver->get_link_fault().empty());
+
+    // Arrived, so idle silence latches at 10 s again.
+    wheel.set_muted(true);
+    REQUIRE(drain_after_mute(wheel, clock));
+    REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);
+    CHECK_NOTHROW(driver->set_connected(false));
+}
+
 // #508 item 1: a saved serial entry with an empty portPath is registered so it stays listed; its
 // connect refuses in words the operator can act on instead of opening "" or auto-detecting.
 TEST_CASE("WandererAstro FilterWheel Driver - Connect with empty serial port names portPath",
@@ -1289,4 +1339,41 @@ TEST_CASE("WandererAstro FilterWheel Driver - a Disconnect recorded before the c
     CHECK_FALSE(driver->get_connected());
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(wheel.slave_path()));
     CHECK(wheel.commands() == commands_before_reconnect);
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp:512 delete the link_lost_at_.note(clock_.now()) call (no
+// stamp at the loss); wandererastro_filterwheel_protocol_wrapper.cpp:368 delete the link_lost_at_.consume() call (the
+// relink keeps the stamp).
+TEST_CASE(
+    "WandererAstro FilterWheel Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+    "[wandererastro][filterwheel][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(300));
+    alpacacore::test::FakeSerialStreamer replugged(kReplugSfwFrame, std::chrono::milliseconds(300));
+    alpacacore::test::FakeSerialStreamer replugged_again(kReplugSfwFrame, std::chrono::milliseconds(300));
+    alpacacore::test::ReplugPort port(wheel);
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, port.path.string(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+
+    const auto lost_at = clock.now();
+    wheel.sever_link();
+    REQUIRE(wait_until_sfw([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    clock.advance(std::chrono::minutes(5));
+    require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);  // a second failure
+    CHECK(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver) == lost_at);
+
+    // A loss that stands unconsumed is cleared by the relink's Connect.
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    replugged.sever_link();
+    REQUIRE(wait_until_sfw([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    port.replug(replugged_again);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
 }

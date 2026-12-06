@@ -1272,6 +1272,49 @@ TEST_CASE("iOptron Link - Connect over a lost link reopens without a Disconnect,
     driver->set_connected(false);
 }
 
+// Decision 0009 rule 3 (#3251): the stamp is set at the loss, a second failure while lost does not move it, and
+// the next Connect clears it. Each Connect here gets a fresh mount behind the same path.
+// Falsified by: ioptron_telescope_driver.cpp Wire::call LossStamp::~LossStamp delete the
+// driver.link_lost_at_.note(driver.clock_.now()) call (no stamp at the loss); the (void)link_lost_at_.consume() call
+// in set_connected() (the stamp survives the Connect).
+TEST_CASE("iOptron Link - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[ioptron][telescope][unit][fake][link-lost]") {
+    const auto one = std::chrono::seconds(1);
+    FakeTaskClock clock;
+    PtyIoptronMount second;
+    PtyIoptronMount third;
+    auto first = std::make_unique<PtyIoptronMount>();
+    alpacacore::test::ReplugPort port(*first);
+    auto driver = link_driver(serial_endpoint(port.path.string()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock);
+    CHECK_FALSE(io::consume_mount_link_lost_at_for_testing(*driver).has_value());  // a live link has no stamp
+
+    advance_polling(clock, one);
+    const auto lost_at = clock.now();
+    first->unplug_on(on_command(":GEP#"));
+    require_alpaca_error([&] { driver->sync_to_coordinates(12.0, 20.0); }, AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_connected());
+    advance_polling(clock, 10 * one);
+    require_alpaca_error([&] { driver->abort_slew(); }, AlpacaError::NotConnected);  // fails again, lost
+    CHECK(io::consume_mount_link_lost_at_for_testing(*driver) == lost_at);
+
+    port.replug(second);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock);
+    advance_polling(clock, one);
+    second.unplug_on(on_command(":GEP#"));
+    require_alpaca_error([&] { driver->sync_to_coordinates(12.0, 20.0); }, AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_connected());
+    port.replug(third);
+    driver->set_connected(true);  // the stamp of the second loss is still held: this Connect consumes it
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(io::consume_mount_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron Link - a latched fault refuses reads and writes with Connected true",
           "[ioptron][telescope][unit][fake][link-lost]") {
     FakeTaskClock clock;

@@ -188,6 +188,19 @@ private:
             if (tl_state_poll_driver == &driver_) {
                 driver_.throw_if_poll_stopped();
             }
+            // Decision 0009 rule 3: the exchange that finds the link lost stamps it, once, on the task clock. A leaf
+            // lock only, after the exchange returned or threw. Not while a Connect is still publishing: that
+            // connect fails with NotConnected and the link was never Connected.
+            struct LossStamp {
+                const iOptronTelescopeDriver& driver;
+                const iOptronProtocolWrapper& wrapper;
+                const bool was_alive;
+                ~LossStamp() {
+                    if (was_alive && !wrapper.link_alive() && driver.published_connected_.load()) {
+                        driver.link_lost_at_.note(driver.clock_.now());
+                    }
+                }
+            } loss_stamp{driver_, wrapper, wrapper.link_alive()};
             return gate.exchange([&]() -> decltype(auto) { return f(wrapper); });
         }
 
@@ -497,6 +510,10 @@ public:
     // and the id is assigned only after the driver exists. Call before the first connect.
     void set_location_index(int index) { location_index_ = index; }
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
     void set_connection_resolver(util::ConnectionResolver<ConnectionInfo> resolver) {
         connection_resolver_ = std::move(resolver);
     }
@@ -581,6 +598,7 @@ public:
 
         if (connected) {
             ALPACA_LOG_INFO("iOptron", "Attempting to connect...");
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             if (connected_) {
                 // Connect over a lost link (decision 0009 rule 4): end the dead session first, as
                 // Disconnect does (its bodies were joined above), then connect afresh below, which
@@ -1459,7 +1477,7 @@ public:
             throw AlpacaException("Axis rate out of range", AlpacaError::InvalidValue);
         }
 
-        StateLock lock(lock_gate_);
+        StateLock lock = initiator_lock();
         util::check_move_axis_state(kCommandLimits, abs_rate == 0.0, GateChecks{*this, "MoveAxis"});
         if (abs_rate > 0.0) {  // #2770: a stop is never refused
             refuse_unchecked_jog_locked();
@@ -1875,7 +1893,7 @@ public:
     void find_home() override {
         bool zero_search = false;
         {
-            StateLock lock(lock_gate_);
+            StateLock lock = initiator_lock();
             check_connected();
 
             ensure_not_parked_locked("FindHome");
@@ -1939,7 +1957,7 @@ public:
 
     // Park's exchange under the driver locks. False when the mount was already parked (nothing sent).
     bool send_park() {
-        StateLock lock(lock_gate_);
+        StateLock lock = initiator_lock();
         check_connected();
 
         // A direct read: the already-parked check must not take a frame the last poll sampled before the mount parked.
@@ -1992,8 +2010,11 @@ public:
         // (the dispatch body takes it), like every other reap site. Taking
         // the handoff lock can wait for a concurrent initiator's in-flight
         // dispatch transaction before the stop can be sent.
+        // Counted as a waiting initiator from before the reap: the stop check it joins holds a resend meanwhile.
+        InitiatorWaiting waiting(*this);
         reap_slew_dispatch();
         StateLock lock(lock_gate_);
+        waiting.release();
         // open-astro#728: a latched fault must not stop a client stopping the
         // mount. The fault refusal is skipped, never NotConnected, and the stop goes out with no status read in
         // front of it. The stop is not a poll, so it does not clear the latch: the next good poll does (decision 0009
@@ -2193,7 +2214,7 @@ public:
         util::MotionClaim claim;
         std::chrono::nanoseconds budget{};
         {
-            StateLock lock(lock_gate_);
+            StateLock lock = initiator_lock();
             util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinates"});
             double phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
             double phys_dec = physical_goto_dec_locked(dec, "SlewToCoordinates");
@@ -2216,7 +2237,7 @@ public:
         util::MotionClaim claim;
         std::string previous_slew_error;
         {
-            StateLock lock(lock_gate_);
+            StateLock lock = initiator_lock();
             previous_slew_error = last_slew_error_;
             util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinatesAsync"});
             phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
@@ -2335,7 +2356,7 @@ public:
         double phys_ra = 0.0;
         double phys_dec = 0.0;
         {
-            StateLock lock(lock_gate_);
+            StateLock lock = initiator_lock();
             util::check_alt_az_slew_state(
                 kCommandLimits, GateChecks{*this, "SlewToAltAzAsync", /*fast_parked=*/false, /*refresh_site=*/false});
             // The gate cached a site, and the conversion is arithmetic: done here, a target past the pole is refused
@@ -2380,7 +2401,7 @@ public:
         std::chrono::nanoseconds budget{};
         util::check_alt_az_arguments(kCommandLimits, altitude, azimuth, "SlewToAltAz");
         {
-            StateLock lock(lock_gate_);
+            StateLock lock = initiator_lock();
             util::check_alt_az_slew_state(kCommandLimits, GateChecks{*this, "SlewToAltAz"});
             refuse_goto_on_altitude_limit_locked("SlewToAltAz");
             auto converted = alt_az_to_ra_dec(
@@ -2410,7 +2431,7 @@ public:
     }
     
     void unpark() override {
-        StateLock lock(lock_gate_);
+        StateLock lock = initiator_lock();
         check_connected();
 
         const Wire protocol = wire();
@@ -3683,6 +3704,35 @@ private:
         ~StopVerifyStarter() { driver.start_pending_stop_verify(); }
     };
 
+    // A motion initiator waiting for the operation lock (6.0 rig check, 2026-12-05): the stop check holds a resend
+    // due while one waits (StopVerifyHooks::resend_deferred), because an initiator supersedes the check only once it
+    // holds the lock. Without it a FindHome sent 0.8 s after AbortSlew waited out the resend's :Q#, :qR# and :qD#
+    // (1.84 s on USB, past ConformU's 1 s target). release() ends the wait once the lock is held; the destructor ends
+    // it on a throw.
+    class InitiatorWaiting {
+    public:
+        explicit InitiatorWaiting(const iOptronTelescopeDriver& driver) : count_(driver.motion_initiators_waiting_) {
+            count_.fetch_add(1);
+        }
+        InitiatorWaiting(const InitiatorWaiting&) = delete;
+        InitiatorWaiting& operator=(const InitiatorWaiting&) = delete;
+        ~InitiatorWaiting() { release(); }
+        void release() noexcept {
+            if (std::exchange(waiting_, false)) count_.fetch_sub(1);
+        }
+
+    private:
+        std::atomic<int>& count_;
+        bool waiting_ = true;
+    };
+
+    // The operation lock for a motion initiator (GOTO, MoveAxis, FindHome, Park, Unpark), counted as waiting until
+    // it is held (InitiatorWaiting).
+    StateLock initiator_lock() const {
+        InitiatorWaiting waiting(*this);
+        return StateLock(lock_gate_);
+    }
+
     // The body of the stop check (#2760, the shared util::run_verified_stop): the stop already went out, so the first
     // send_stop is skipped. Every 250 ms the mount's status and position are read; the stop is verified when the
     // status shows no motion and two position reads 500 ms apart agree within 30 arcsec, and sent again (:Q# with
@@ -3721,7 +3771,8 @@ private:
             const Position position = wire().get_position();
             return util::PositionReading{{position.ra_hours, position.dec_degrees}, clock_.now()};
         };
-        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
+        util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
+        hooks.resend_deferred = [this] { return motion_initiators_waiting_.load() > 0; };
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) {
                 ALPACA_LOG_DEBUG("iOptron", "The stop is verified");
@@ -4817,6 +4868,8 @@ private:
     // (decision 0001) and serial/TCP I/O timeouts stay real. Declared first:
     // later members are initialised from it.
     util::TaskClock& clock_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     int device_number_;
     ConnectionInfo connection_info_;
     // Set by the auto-detect factories; empty for an explicit port or host.
@@ -5017,6 +5070,8 @@ private:
     // calls finished() and a PulseGuide claims nothing (the "Motion claims" bullet in ioptron.instructions.md).
     util::MotionOwner motion_owner_;
     util::MotionClaim slew_claim_;
+    // Motion initiators waiting for the operation lock (InitiatorWaiting); the stop check holds a resend while any is.
+    mutable std::atomic<int> motion_initiators_waiting_{0};
     static constexpr int kMaxSlewRefines = 3;
     mutable int slew_refine_count_ = 0;
     mutable double slew_target_ra_hours_ = 0.0;
@@ -5415,6 +5470,10 @@ void set_clock_sync_before_utc_exchange_hook_for_testing(TelescopeDriver& driver
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_clock_sync_before_utc_exchange_hook_for_testing(std::move(hook));
     }
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_mount_link_lost_at_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<iOptronTelescopeDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 bool clock_sync_running_for_testing(TelescopeDriver& driver) {

@@ -45,6 +45,7 @@
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/task_clock.h>
@@ -123,7 +124,7 @@ public:
           port_path_(std::move(port_path)),
           state_(
               clock_, state_poll_generation_, poll_config(), [this] { return probe(); },
-              [this] { protocol_.disconnect(); }) {}
+              [this] { release_lost_link(); }) {}
 
     void set_calibration_start_hook(std::function<void(FocuserCalibrationStartStep)> hook) {
         calibration_start_hook_ = std::move(hook);
@@ -194,6 +195,7 @@ public:
                 // Stale connection over a lost link: start from a clean driver.
                 teardown_locked();
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             protocol_.connect_serial(port_path_, AuxLinkSpeed::Baud9600);
             {
                 std::lock_guard<std::mutex> lock(calibration_mutex_);
@@ -687,6 +689,18 @@ private:
         }
     }
 
+public:
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
+private:
+    // The poll's on_lost(), once per loss: the stamp (decision 0009 rule 3, the task clock) and the transport release.
+    void release_lost_link() {
+        link_lost_at_.note(clock_.now());
+        protocol_.disconnect();
+    }
+
     // Lost when the poll latched it (a fault past the staleness bound, or the
     // probe's lose_link()) or when the wrapper saw the port gone. Lock-free.
     bool link_lost() const { return state_.link_lost() || !protocol_.link_alive(); }
@@ -695,6 +709,8 @@ private:
     int device_number_;
     std::string port_path_;
     std::atomic<bool> connected_{false};
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    util::LinkLostStamp link_lost_at_;
     CelestronCgxProtocol protocol_{"Celestron focuser"};
     // Serializes the calibration commands (0x2A start and abort) with the
     // poll's 0x2B read and its decision. Held across an exchange; taken before
@@ -722,6 +738,10 @@ std::unique_ptr<FocuserDriver> create_celestron_focuser(int device_number, const
 std::unique_ptr<FocuserDriver> create_celestron_focuser(int device_number, const std::string& port_path,
                                                         util::TaskClock& clock) {
     return std::make_unique<CelestronFocuserDriver>(device_number, port_path, clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<CelestronFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 void set_focuser_calibration_start_hook_for_testing(FocuserDriver& driver,

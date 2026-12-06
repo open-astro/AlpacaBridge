@@ -146,7 +146,10 @@ public:
      *
      * The wheel streams its status frame unprompted, so silence is the
      * fault signal: after 10 s without a frame (issue #237 -- USB
-     * re-enumeration, unplugged cable, port stolen) the link is latched
+     * re-enumeration, unplugged cable, port stolen), or 30 s while a
+     * commanded move has not reported its slot (the wheel sends nothing
+     * while it moves, up to 19.1 s on the first move after a connect;
+     * #2145), the link is latched
      * faulted, the cache is invalidated (`valid` cleared) and this returns
      * the reason; the driver turns that into a DriverException on Position
      * reads and moves rather than reporting a slot the wheel may no longer
@@ -166,6 +169,10 @@ public:
      * Cleared by the next connect() or disconnect().
      */
     bool link_alive() const;
+
+    /// Reads and clears the loss stamp (decision 0009 rule 3): when the link was lost, on the task clock; nullopt when
+    /// none was stamped. A Disconnect keeps it; the next connect() clears it.
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at();
 
     /**
      * @brief Get the device firmware date (YYYY-MM-DD), if known.

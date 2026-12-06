@@ -38,6 +38,7 @@
 #include "connect_hold_gate.h"
 #include "driver_rig.h"
 #include "fake_pty_write.h"
+#include "fake_task_clock.h"
 #include "fake_wandererastro_rotator.h"
 #include "pty_responder.h"
 #include "rotator_sync_offset_test_dir.h"
@@ -1947,4 +1948,41 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - A quiet read does not reuse 
     rotator.send("A12000A");
     REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(5)));
     CHECK(wrapper.get_state().mechanical_angle == 12.0);
+}
+
+// Falsified by: wandererastro_rotator_protocol_wrapper.cpp:611 delete the link_lost_at_.note(clock_.now()) call (no
+// stamp at the loss); wandererastro_rotator_protocol_wrapper.cpp:425 delete the link_lost_at_.consume() call (the
+// relink keeps the stamp).
+TEST_CASE("WandererAstro Rotator Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[wandererastro][rotator][serial][unit][link-lost]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    SilentMotorRotator rotator;
+    SilentMotorRotator replugged;
+    SilentMotorRotator replugged_again;
+    alpacacore::test::ReplugPort path(rotator);
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_rotator(0, path.path.string(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+
+    const auto lost_at = clock.now();
+    rotator.sever_link();
+    require_alpaca_error([&]() { driver->set_reverse(true); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_connected());
+    clock.advance(std::chrono::minutes(5));
+    require_alpaca_error([&]() { driver->set_reverse(true); }, alpacacore::AlpacaError::NotConnected);  // again
+    CHECK(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver) == lost_at);
+
+    // A loss that stands unconsumed is cleared by the relink's Connect.
+    path.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    replugged.sever_link();
+    require_alpaca_error([&]() { driver->set_reverse(false); }, alpacacore::AlpacaError::NotConnected);
+    path.replug(replugged_again);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
 }

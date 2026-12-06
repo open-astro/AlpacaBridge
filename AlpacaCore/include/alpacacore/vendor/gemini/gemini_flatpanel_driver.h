@@ -17,6 +17,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -130,5 +131,13 @@ void set_gemini_flatpanel_slot_spawn_for_testing(
 /// queued and before the slot start, holding only that call's calibrator task lock (a running drain takes neither
 /// it nor the slot's own mutex there). An empty function removes it.
 void set_gemini_flatpanel_calibrator_queued_hook_for_testing(std::function<void()> hook);
+
+/// The Cover Lite driver with the clock its loss stamp reads (tests pass a FakeTaskClock).
+std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel(int device_number, const std::string& serial_port,
+                                                               int baud_rate, util::TaskClock& clock);
+
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the Gemini flat panel factories (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver);
 
 }  // namespace alpacacore::vendor::gemini

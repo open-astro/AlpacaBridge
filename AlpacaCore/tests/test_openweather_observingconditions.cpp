@@ -885,3 +885,37 @@ TEST_CASE("OpenWeather ObservingConditions Driver - the poll logs failures, the 
     CHECK(lines[11].second.rfind("OpenWeather feed lost: no good fetch for 30 s after the fault latched (", 0) == 0);
     fake.fail_next(0);
 }
+
+// Decision 0009 rule 3: the poll that loses the feed stamps it once on the task clock, a later read of the lost feed
+// does not move the stamp, and the next Connect consumes it.
+// Falsified by: openweather_observingconditions_driver.cpp note_poll_failure() delete the link_lost_at_.note(now) call
+// (no stamp at the loss), or set_connected() not consuming the stamp on Connect (the last case finds the second
+// loss's).
+TEST_CASE(
+    "OpenWeather ObservingConditions Driver - a lost feed is stamped once on the task clock and the next Connect "
+    "clears it",
+    "[openweather][link]") {
+    using alpacacore::vendor::openweather::consume_link_lost_at_for_testing;
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{[] { return full_reply(); }};
+    auto driver = make_driver(fake, clock);
+    connect_parked(*driver, clock);
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // a Connect stamps nothing
+
+    fake.fail_next(1000);
+    lose_feed(clock);
+    const auto lost_at = clock.now();
+    REQUIRE_FALSE(driver->get_connected());
+    clock.advance(std::chrono::seconds(60));
+    CHECK(error_code_of([&] { (void)driver->get_temperature(); }) == AlpacaError::NotConnected);
+    CHECK(consume_link_lost_at_for_testing(*driver) == lost_at);  // the second sight did not move it
+
+    fake.fail_next(0);
+    connect_parked(*driver, clock);
+    fake.fail_next(1000);
+    lose_feed(clock);  // a second loss, stamped
+    REQUIRE_FALSE(driver->get_connected());
+    fake.fail_next(0);
+    connect_parked(*driver, clock);
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
+}

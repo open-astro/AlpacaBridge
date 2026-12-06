@@ -44,6 +44,7 @@ public:
     IefwFilterWheelDriver(int device_number, std::optional<std::string> serial_port, std::optional<int> wheel_index,
                           const std::string& model, util::TaskClock& clock, catalog::AttachedDeviceRoots roots = {})
         : AsyncConnectable("iOptron"),
+          clock_(clock),
           device_number_(device_number),
           serial_port_(std::move(serial_port)),
           wheel_index_(wheel_index),
@@ -67,6 +68,10 @@ public:
     }
 
     int get_device_number() const override { return device_number_; }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
 
     // Name follows the user-selected model (config "model": iefw15 / iefw18),
     // fixed at construction. The slot count comes from the wheel's
@@ -141,6 +146,7 @@ public:
             // from before the loss are still set, and Connected must not read
             // true while the reconnect is still reading the wheel.
             teardown_locked();
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             {
                 std::lock_guard<std::mutex> io(io_mutex_);
                 IefwConnectionConfig config;
@@ -172,6 +178,7 @@ public:
     }
 
     int get_position() const override {
+        const LossStamp loss_stamp{*this};
         ensure_connected();
         // The refill runs under the cache's own mutex, then the I/O lock (lock order: cache mutex, I/O lock,
         // mutex_), so it must not take mutex_ and no caller may hold mutex_ or the I/O lock around the cache.
@@ -233,6 +240,7 @@ public:
     }
 
     void set_position(int position) override {
+        const LossStamp loss_stamp{*this};
         // Range validation precedes the connection check (ASCOM precedence):
         // a negative position is unconditionally invalid. The upper bound
         // depends on the slot count (known after connect), checked below.
@@ -312,6 +320,20 @@ public:
     }
 
 private:
+    // Decision 0009 rule 3: an operation that leaves the link lost stamps it, once, on the task clock (first call wins,
+    // a client's own Disconnect never stamps). Runs as the operation unwinds, with no driver lock held. The check and
+    // the stamp hold mutex_, which teardown_locked() clears connected_ under before the port closes and the relink
+    // consumes, so a guard that loses that race never stamps a closed or relinked wheel.
+    struct LossStamp {
+        const IefwFilterWheelDriver& driver;
+        ~LossStamp() {
+            std::lock_guard<std::mutex> lock(driver.mutex_);
+            if (driver.connected_.load() && !driver.protocol_.link_alive()) {
+                driver.link_lost_at_.note(driver.clock_.now());
+            }
+        }
+    };
+
     // NotConnected while disconnected and once the wrapper has seen the port
     // gone (decision 0009 rule 3); lock-free, and checked before the status
     // cache, so a frame from before the loss is never served.
@@ -462,6 +484,9 @@ private:
     static constexpr std::chrono::milliseconds kStatusTtl{100};
     static constexpr const char* kCacheLabel = "iOptron iEFW";  // the status cache's label, its fault text prefix
 
+    util::TaskClock& clock_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     int device_number_;
     std::optional<std::string> serial_port_;
     std::optional<int> wheel_index_;
@@ -505,6 +530,10 @@ std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(int device_n
                                                                     const std::string& model, util::TaskClock& clock,
                                                                     const catalog::AttachedDeviceRoots& roots) {
     return std::make_unique<IefwFilterWheelDriver>(device_number, std::nullopt, wheel_index, model, clock, roots);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_iefw_link_lost_at_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<IefwFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::ioptron

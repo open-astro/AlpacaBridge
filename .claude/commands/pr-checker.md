@@ -53,8 +53,10 @@ The review bot (`.github/workflows/claude-review.yml`) posts a comment as the Gi
 bot, ending in `✅ Approved` or `⚠️ Issues found`. `gh pr view --json comments` reports that
 author as `github-actions` while the REST API reports `github-actions[bot]`, so match both. It only runs when:
 
-- the PR author has write access, **or** the PR carries the `safe-to-review` label (fork PRs), and
-- the author is in `allowed_non_write_users` for pushes the author makes themselves, and
+- the branch is in this repository, **or** the PR author has write access (fork PRs too), **or** the
+  PR carries the `safe-to-review` label, and
+- for pushes the author makes themselves, the author has write access or is in
+  `allowed_non_write_users`, and
 - the PR is not a draft: a draft's runs are skipped, and marking it ready (`ready_for_review`)
   starts its first review.
 

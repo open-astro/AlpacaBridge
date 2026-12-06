@@ -14,12 +14,14 @@
 
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/task_clock.h>
 
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -203,7 +205,8 @@ bool is_flatpanel_handshake_reply(const std::string& reply);
  */
 class GeminiFlatPanelProtocolWrapper {
 public:
-    GeminiFlatPanelProtocolWrapper();
+    /// The loss stamp (decision 0009 rule 3) reads @p clock; tests pass a FakeTaskClock.
+    explicit GeminiFlatPanelProtocolWrapper(util::TaskClock& clock = util::default_task_clock());
     ~GeminiFlatPanelProtocolWrapper();
 
     GeminiFlatPanelProtocolWrapper(const GeminiFlatPanelProtocolWrapper&) = delete;
@@ -234,6 +237,10 @@ public:
      * connect() and by disconnect(). Lock-free.
      */
     bool link_alive() const noexcept;
+
+    /// Reads and clears the loss stamp (decision 0009 rule 3): when the link was lost, on the task clock; nullopt when
+    /// none was stamped. A Disconnect keeps it; the next connect() clears it.
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at();
 
     /**
      * @brief Why the link was lost ("Serial link lost (errno N)"), or empty. Kept after

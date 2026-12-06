@@ -77,7 +77,12 @@ public:
           connected_(false),
           state_(
               clock_, state_poll_generation_, {kStatePollPeriod, kFaultThreshold, 2 * kStatePollPeriod, kLogTag},
-              [this] { return probe(); }, [this] { protocol_.disconnect(); }) {
+              [this] { return probe(); },
+              [this] {
+                  // Decision 0009 rule 3: first detection wins, so a loss the probe already stamped keeps its time.
+                  link_lost_at_.note(clock_.now());
+                  protocol_.disconnect();
+              }) {
         if (settings_.max_step < 1) settings_.max_step = 1;
     }
 
@@ -120,6 +125,10 @@ public:
     bool get_connected() const override { return connected_.load() && link_up(); }
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
     void set_connected(bool connected) override {
         // Serialize whole transitions against each other, matching the sibling
         // serial drivers (Gemini focuser open-astro#333, WandererAstro). The
@@ -155,6 +164,7 @@ public:
                 // so the reconnect below starts from a clean driver.
                 teardown_locked();
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             // An auto-detected focuser resolves its port here, not in the factory (#659).
             QFocuserDeviceInfo info;
             util::connect_resolved(
@@ -272,8 +282,9 @@ public:
         const StateFrame frame = served_frame();
         const bool external = settings_.temperature_source != "chip";
         if (frame.telemetry_valid && external && !frame.telemetry.external_probe_present) {
-            // The firmware reports about -111 C with nothing in the probe socket (#2032). Checked before the
-            // age of the reading, so a client that asks once whether the property is implemented gets one answer.
+            // The firmware reports a floating -87 to -111 C with nothing in the probe socket (#2032). Checked
+            // before the age of the reading, so a client that asks once whether the property is implemented gets
+            // one answer.
             throw AlpacaException(
                 "No external temperature probe is plugged into the Q-Focuser; plug one in, or set temperatureSource "
                 "to chip to report the controller board's sensor",
@@ -393,7 +404,14 @@ private:
     StateFrame probe() {
         StateFrame frame;
         // The position exchange is the poll: its failure is what the fault latch counts.
-        const std::int32_t pos = protocol_.get_position();
+        std::int32_t pos = 0;
+        try {
+            pos = protocol_.get_position();
+        } catch (...) {
+            // A wrapper that saw the port die is lost now, not at the staleness bound: stamp it (first wins).
+            if (!protocol_.link_alive()) link_lost_at_.note(clock_.now());
+            throw;
+        }
         // The motion decision reads the target and last change from the held
         // frame and writes the arrival into the new one. A frame a move()/halt()
         // write overtook is dropped whole by PolledState, so a target set
@@ -519,6 +537,8 @@ private:
     QFocuserSettings settings_;
     std::atomic<bool> connected_;
     QFocuserProtocolWrapper protocol_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    util::LinkLostStamp link_lost_at_;
 
     // Serializes whole connect/disconnect transitions; see set_connected().
     // Separate from firmware_mutex_/status_mutex_ and the base connection mutex.
@@ -555,6 +575,10 @@ std::unique_ptr<FocuserDriver> create_qhy_focuser(int device_number, const std::
     config.serial_port = serial_port;
     return std::make_unique<QhyFocuserDriver>(device_number, std::move(config), settings,
                                               util::ConnectionResolver<QFocuserConnectionConfig>{}, clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<QhyFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 std::unique_ptr<FocuserDriver> create_qhy_focuser_deferred(int device_number,

@@ -116,6 +116,8 @@ class ParkBodyThread {
 public:
     void install(alpacacore::TelescopeDriver& driver) {
         alpacacore::vendor::synscan::set_slew_spawn_for_testing(driver, [this](std::function<void()> body) {
+            // After freeze() a later body (AbortSlew's stop check, #3202) is not the Park body this tracks.
+            if (frozen_.load()) return std::thread(std::move(body));
             ended_.store(false);
             std::thread thread([this, body = std::move(body)] {
                 body();
@@ -143,11 +145,15 @@ public:
         });
     }
 
+    // Stops tracking later bodies: the one spawned so far stays the Park body.
+    void freeze() { frozen_.store(true); }
+
     bool on_body_thread() const { return std::this_thread::get_id() == id_.load(); }
 
 private:
     std::atomic<std::thread::id> id_{};
     std::atomic<bool> ended_{false};
+    std::atomic<bool> frozen_{false};
 };
 
 }  // namespace
@@ -812,7 +818,7 @@ TEST_CASE("SynScan async - Unpark during a park cancels it", "[synscan][telescop
     }
     REQUIRE(driver->get_slewing());  // the park is still in flight
     // ...but AbortSlew may cancel it (its stop verified on the task clock, #2412)
-    alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    alpacacore::test::abort_slew_stepping(clock, *driver);
     REQUIRE_FALSE(driver->get_at_park());
     REQUIRE(wait_until([&] { return !driver->get_slewing(); }, 5s));
 
@@ -1173,10 +1179,8 @@ TEST_CASE("SynScan sync slew - superseded by AbortSlew, Park or MoveAxis throws 
     };
     const Case cases[] = {
         // AbortSlew verifies its stop on the task clock (#2412).
-        {"AbortSlew",
-         [](alpacacore::TelescopeDriver& d, alpacacore::test::FakeTaskClock& clock) {
-             alpacacore::test::call_stepping(clock, [&] { d.abort_slew(); });
-         }},
+        {"AbortSlew", [](alpacacore::TelescopeDriver& d,
+                         alpacacore::test::FakeTaskClock& clock) { alpacacore::test::abort_slew_stepping(clock, d); }},
         {"Park", [](alpacacore::TelescopeDriver& d, alpacacore::test::FakeTaskClock&) { d.park(); }},
         {"MoveAxis", [](alpacacore::TelescopeDriver& d, alpacacore::test::FakeTaskClock&) { d.move_axis(0, 0.5); }},
         // #2263: a MoveAxis claims (or, stopping, cancels) its own axis only; the slew owns both, so either ends it.
@@ -1436,7 +1440,8 @@ TEST_CASE("SynScan - a failed Park status read after AbortSlew leaves no Park wa
         abort_claimed.store(true);
         held_read.release();
     });
-    alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    park_body.freeze();
+    alpacacore::test::abort_slew_stepping(clock, *driver);
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
     driver->set_connected(false);  // Join the old Park body before inspecting its logs.
     CHECK(fail_poll.failed() == 1);
@@ -1485,7 +1490,8 @@ TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples 
         abort_claimed = true;
         landing.release();
     });
-    alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    park_body.freeze();
+    alpacacore::test::abort_slew_stepping(clock, *driver);
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
     REQUIRE(sample_returned_after_claim.load());
     // A T0 that went out before the abort took over does not leave the cache off: AbortSlew restores tracking.
@@ -1625,7 +1631,8 @@ TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or 
         }
     }
     REQUIRE(stop_stage.wait_entered());
-    alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    park_body.freeze();
+    alpacacore::test::abort_slew_stepping(clock, *driver);
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
     CHECK(abort_claimed.load());
     REQUIRE(park_body.finish(clock));
@@ -1743,7 +1750,7 @@ TEST_CASE("SynScan Park - overtaking an alt-az GOTO before its wire turn or duri
     });
     driver->park();
     REQUIRE(dispatch.wait_entered());
-    alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    alpacacore::test::abort_slew_stepping(clock, *driver);
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
     CHECK_FALSE(driver->get_at_park());
     CHECK_FALSE(driver->get_slewing());

@@ -381,7 +381,7 @@ After submission, display the PR URL to the user.
 ## Step 8 — Watch for the review bot (poll every three minutes)
 
 The bot (`.github/workflows/claude-review.yml`) runs automatically on every push to a **same-repo**
-PR branch. On a **fork** PR it runs only once a maintainer applies the `safe-to-review` label
+PR branch, and to a **fork** PR whose author has write access. On any other **fork** PR it runs only once a maintainer applies the `safe-to-review` label
 (`pull_request_target`, gated per-PR — see `.github/instructions/ci-gates.instructions.md` § "Review bot on fork PRs" for why). It is
 NOT limited to any one maintainer's own PRs; a fork contributor listed in `allowed_non_write_users`
 in that workflow gets reviewed the same way once labeled. Determine which flow applies from the
@@ -389,7 +389,10 @@ Step 2 repo detection:
 
 - **Same-repo PR** (origin = `open-astro/AlpacaBridge`): the bot is already running. Follow this
   step and Step 9 as written — poll immediately.
-- **Fork PR**: check whether `safe-to-review` is already on the PR:
+- **Fork PR by an author with write access**
+  (`gh api repos/open-astro/AlpacaBridge/collaborators/<author>/permission --jq .permission` is
+  `admin` or `write`): the bot is already running, as for a same-repo PR.
+- **Other fork PR**: check whether `safe-to-review` is already on the PR:
 
   ```bash
   gh pr view <number> --json labels --jq '.labels[].name'

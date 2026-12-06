@@ -888,14 +888,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1294,
-    "mutator": "cxx_le_to_lt",
-    "line": "if (miss_arcsec <= kLandingRefineLimitArcsec) {",
-    "classification": "equivalent",
-    "reason": "'miss <= limit' vs '<' differs only when the computed miss is bit-exactly 600.0 arcsec (util::kLandingFarMissArcsec). The miss comes from util::angular_separation_arcsec on positions decoded from 24-bit/16-bit handset integers, so no raw reply produces exactly 600.0; the boundary cannot be hit by a test."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 1299,
     "mutator": "cxx_init_const",
     "line": "double az = std::fmod(std::abs(landed.az_degrees - park_target_first), 360.0);",
@@ -1405,14 +1397,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1965,
-    "mutator": "cxx_remove_void_call",
-    "line": "util::check_sync_bound(\"SyncToCoordinates\", {current_ra, current_dec}, {ra, dec}, util::kMaxSyncOffsetDegrees);",
-    "classification": "misreport",
-    "reason": "Mull misreport (remove_void_call on check_sync_bound, std::string argument by value). 'SynScan Sync - a Sync more than 5 degrees from the mount's position is refused' (test_synscan_async_slew_failure.cpp:2999 on cc26, :3081 on main) calls sync_to_coordinates(ra, dec+6.0), requires InvalidValue and command_count('s')==0; without the check the 's' goes out and no exception is thrown. On main 'a configured 2 degree bound refuses 2.1 degrees' also kills it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 1973,
     "mutator": "cxx_remove_void_call",
     "line": "check_connected();",
@@ -1645,14 +1629,6 @@
       89,
       "((void)(try_stop), (void)([&protocol]() { protocol.move_axis_fixed_rate(1, 0); }))"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 2288,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "stop_error = closing_.load() ? \"a disconnect ended the check that the mount stopped\"",
-    "classification": "equivalent",
-    "reason": "The false branch ('the stops were not verified') is unreachable: with ctx==nullptr and owns true, verify_stop_locked returns false only when closing_ is set (:3260) and closing_ stays set while a disconnect waits for initiator_mutex_. So closing_.load() is always true there."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -3171,66 +3147,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4941,
-    "mutator": "cxx_le_to_lt",
-    "line": "if (ra_error_arcsec <= kLandingToleranceArcsec && dec_error_arcsec <= kLandingToleranceArcsec) {",
-    "classification": "equivalent",
-    "reason": "`<=` to `<` on ra_error_arcsec vs kLandingToleranceArcsec (3.0) differs only on an exact 3.0 double from decode and subtraction; counts are 0.0773 arcsec steps so no fake lands on it deterministically.",
-    "identity": [
-      1,
-      33,
-      0,
-      35,
-      "<"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4941,
-    "mutator": "cxx_le_to_lt",
-    "line": "if (ra_error_arcsec <= kLandingToleranceArcsec && dec_error_arcsec <= kLandingToleranceArcsec) {",
-    "classification": "equivalent",
-    "reason": "Same exact-equality argument for the Dec side: dec_error_arcsec == 3.0 exactly cannot be produced reliably from 24-bit counts and an arbitrary target double.",
-    "identity": [
-      1,
-      80,
-      0,
-      82,
-      "<"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4944,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (ra_error_arcsec > kLandingRefineLimitArcsec || dec_error_arcsec > kLandingRefineLimitArcsec) {",
-    "classification": "equivalent",
-    "reason": "`>` to `>=` against the 600 arcsec far-miss limit (:4944, main :4943 util::kLandingFarMissArcsec) differs only at exactly 600.0; unreachable with count-quantised fake positions.",
-    "identity": [
-      1,
-      33,
-      0,
-      34,
-      ">="
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4944,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (ra_error_arcsec > kLandingRefineLimitArcsec || dec_error_arcsec > kLandingRefineLimitArcsec) {",
-    "classification": "equivalent",
-    "reason": "Same exact-equality argument for the Dec error versus the 600 arcsec limit.",
-    "identity": [
-      1,
-      81,
-      0,
-      82,
-      ">="
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 4968,
     "mutator": "cxx_assign_const",
     "line": "guide_position_valid_ = false;",
@@ -3276,44 +3192,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4991,
-    "mutator": "cxx_gt_to_ge",
-    "line": "(!regoto_done && (ra_error_arcsec > nudge_reach_arcsec || dec_error_arcsec > nudge_reach_arcsec))) {",
-    "classification": "equivalent",
-    "reason": "`>` to `>=` on ra_error_arcsec vs nudge_reach_arcsec differs only at an exact equality of two computed doubles (guide rate times 8 s times 3600).",
-    "identity": [
-      1,
-      51,
-      0,
-      52,
-      ">="
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4991,
-    "mutator": "cxx_gt_to_ge",
-    "line": "(!regoto_done && (ra_error_arcsec > nudge_reach_arcsec || dec_error_arcsec > nudge_reach_arcsec))) {",
-    "classification": "equivalent",
-    "reason": "Same exact-equality argument for the Dec side of the nudge-reach test.",
-    "identity": [
-      1,
-      92,
-      0,
-      93,
-      ">="
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4997,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (ra_error_arcsec > kLandingToleranceArcsec) {",
-    "classification": "equivalent",
-    "reason": "`>` to `>=` on ra_error_arcsec vs 3.0 differs only at an exact 3.0 (see the tolerance mutants); no deterministic fake produces it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 4998,
     "mutator": "cxx_add_to_sub",
     "line": "aim_ra = std::fmod(aim_ra + ra_error_hours + 24.0, 24.0);",
@@ -3349,14 +3227,6 @@
     "line": "slew_hold_.arm(clock_.now(), kRefineStartForce);",
     "classification": "equivalent",
     "reason": "The 2 s refine force window only covers the handset's start lag; wait_for_slew_complete's own start grace (:4753-4756, 2 s from after the send) and refining_claim_ (Slewing) cover the same span and more, and the loop's `L` read ignores the force window anyway (ignore_force=true, :4737)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5014,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (ra_error_arcsec > kLandingToleranceArcsec &&",
-    "classification": "equivalent",
-    "reason": "'ra_error_arcsec > 3.0' vs '>= 3.0' at main :5013 differs only when the RA residual is exactly 3.0 arcsec. The value is |shortest_ra_delta_hours| * 15 * 3600 computed in double from a quantised readback (1 count = 0.0772 arcsec, hunted tick top_hours), so it cannot land on exactly 3.0 except by a float coincidence no test configuration produces on purpose. The same threshold at the loop top (':5000' region, 'ra_error_arcsec <= kLandingToleranceArcsec') already exits when both axes are within tolerance, so the boundary value has no distinct behaviour worth pinning."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",

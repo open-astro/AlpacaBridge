@@ -166,6 +166,10 @@ public:
      */
     bool link_alive() const;
 
+    /// Reads and clears the loss stamp (decision 0009 rule 3): when the link was lost, on the task clock; nullopt when
+    /// none was stamped. A Disconnect keeps it; the next connect() clears it.
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at();
+
     /**
      * @brief Get the device firmware date (YYYY-MM-DD), if known.
      *

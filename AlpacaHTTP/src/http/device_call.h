@@ -26,6 +26,8 @@
 #include <string>
 #include <string_view>
 
+#include "../core/request_text.h"
+
 namespace alpacahttp {
 
 // A Device API request the server cannot interpret: a required parameter is
@@ -43,7 +45,6 @@ public:
 [[noreturn]] void throw_bad_request(const std::string& message);
 
 // Request-text helpers shared with the management handlers in router.cpp.
-std::string to_lower_copy(std::string value);
 std::uint32_t parse_client_transaction_id(const std::string& value);
 double parse_double_value(const std::string& raw, const std::string& param_name);
 int json_int_value(const nlohmann::json& value, const std::string& param_name);

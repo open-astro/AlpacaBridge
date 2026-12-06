@@ -417,14 +417,14 @@ TEST_CASE("SynScan snapshot - a sync, a slew start and a clock write are read ba
     CHECK_FALSE(driver->get_slewing());
     driver->slew_to_coordinates_async(2.0, 30.0);
     CHECK(driver->get_slewing());
-    alpacacore::test::call_stepping(rig.clock(), [&] { driver->abort_slew(); });  // verified on the task clock (#2412)
+    alpacacore::test::abort_slew_stepping(rig.clock(), *driver);  // verified on the task clock (#2412, #3202)
     CHECK_FALSE(driver->get_slewing());
 
     // A stop is read back at once: the frame still says the handset was slewing at the last poll.
     st->slewing = true;
     rig.poll_now();
     CHECK(driver->get_slewing());
-    alpacacore::test::call_stepping(rig.clock(), [&] { driver->abort_slew(); });  // verified on the task clock (#2412)
+    alpacacore::test::abort_slew_stepping(rig.clock(), *driver);  // verified on the task clock (#2412, #3202)
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);
 }
@@ -499,6 +499,48 @@ TEST_CASE("SynScan snapshot - past the staleness bound DeviceState is empty with
     CHECK(alpacacore::test::settle_connected(*driver, true, seconds(10)));
     CHECK(driver->get_connected());
     CHECK(std::abs(driver->get_right_ascension() - 8.711749) < 1e-5);
+    driver->set_connected(false);
+}
+
+// Falsified by: synscan_telescope_driver.cpp: delete the link_lost_at_.note(clock_.now()) call in the poll's on_lost
+// (no stamp at the loss), and the link_lost_at_.consume() call in set_connected() before connect_session() (the stamp
+// outlives the relink).
+TEST_CASE("SynScan snapshot - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[synscan][telescope][snapshot][link-lost]") {
+    TcpRig rig;
+    auto* const driver = &rig.driver();
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    CHECK_FALSE(sc::consume_link_lost_at_for_testing(*driver).has_value());  // a young link has no stamp
+
+    const auto lose = [&] {
+        rig.fake().st->mute = true;
+        for (int i = 0; i < 3; ++i) rig.poll_now();
+        rig.clock().advance(alpacacore::util::kLinkStalenessBound + seconds(1));
+        const auto lost_at = rig.clock().now();
+        rig.poll_now();
+        REQUIRE_FALSE(driver->get_connected());
+        return lost_at;
+    };
+
+    // The loss is stamped; the Connect that relinks consumes it.
+    lose();
+    rig.clock().advance(seconds(5));
+    rig.poll_now();
+    rig.fake().st->mute = false;
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    CHECK_FALSE(sc::consume_link_lost_at_for_testing(*driver).has_value());
+
+    // The first detection wins: a later poll while lost does not move the stamp.
+    const auto lost_at = lose();
+    rig.clock().advance(seconds(5));
+    rig.poll_now();
+    CHECK(sc::consume_link_lost_at_for_testing(*driver) == lost_at);
+    CHECK_FALSE(sc::consume_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(false);
 }
 
@@ -1989,32 +2031,23 @@ TEST_CASE("SynScan snapshot - set_connected(false) returns within 5 s while Abor
     st->slewing = true;
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(2.0, 30.0));
 
-    std::atomic<bool> abort_done{false};
-    std::thread aborter([&] {
-        try {
-            driver->abort_slew();
-        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a disconnect may end it either way
-        }
-        abort_done = true;
-    });
+    // AbortSlew returns once its stops are sent (#3202); the verify runs on the slew slot. Slow the replies down
+    // now, so the verify runs on a slow link while the disconnect waits.
+    REQUIRE_NOTHROW(driver->abort_slew());
+    REQUIRE(st->m_count.load() > 0);
+    std::atomic<bool> disconnected{false};
     std::thread stepper([&] {
-        while (!abort_done.load()) {
+        while (!disconnected.load()) {
             rig.clock().advance(milliseconds(50));
             rig.clock().wait_for_woken_settled(milliseconds(100));
             std::this_thread::sleep_for(milliseconds(1));
         }
     });
-    // AbortSlew's cancel is on the wire: slow the replies down now, so the rest of its stops and its verify run on a
-    // slow link while the disconnect waits.
-    const auto deadline = std::chrono::steady_clock::now() + seconds(5);
-    while (st->m_count.load() == 0 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(milliseconds(1));
-    }
     st->latency_ms = 1200;
-    const bool stopping = st->m_count.load() > 0 && !abort_done.load();
+    const bool stopping = driver->get_slewing();  // the stop is not verified yet: the handset still slews
     const auto elapsed = timed([&] { driver->set_connected(false); });
+    disconnected = true;
     st->latency_ms = 0;
-    aborter.join();
     stepper.join();
     REQUIRE(stopping);
     CHECK(elapsed < seconds(5));
