@@ -713,6 +713,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
+    "at": 45,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (auto names = config.find(kPlayerOneFilterNames)) driver->set_names(*names);",
+    "classification": "misreport",
+    "reason": "set_names(*names) reads an empty optional, undefined behaviour: the same edit by hand fails 'Builtin catalog - a Player One wheel made without filterNames has no names' five times in five on x86, but the mutant survived on the arm64 runner (run 47633472569, #3259)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
     "at": 48,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add(std::move(wheel));",

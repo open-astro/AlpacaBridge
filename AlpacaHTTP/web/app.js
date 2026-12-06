@@ -526,11 +526,10 @@ const loadCatalog = catalogLoader(() => fetch('/management/v1/devicecatalog').th
     return response.json();
 }));
 
-// The device form's catalog-mapped inputs, as catalog_schema.js reads them:
-// { id, vendor, deviceType, configKey, control, manual, readOnly, path } from
-// the data-vendor, data-device-type, data-config-key and data-config-fill
-// attributes and the readonly attribute in index.html. path lists the ids of
-// the enclosing <div>s, outermost first.
+// Hand-written device controls mapped to catalog fields. The fill and save
+// annotations independently select manual handling. Save also reads the
+// control name, conversion and blank policy. The path locates the nearest
+// discriminator when several groups expose the same catalog key.
 function readFormFields() {
     return Array.from(document.querySelectorAll('#device-form [data-config-key]')).map(element => {
         const path = [];
@@ -543,11 +542,14 @@ function readFormFields() {
         const typeScope = element.closest('[data-device-type]');
         return {
             id: element.id,
+            name: element.getAttribute('name'),
             vendor: vendorScope ? vendorScope.dataset.vendor : null,
             deviceType: typeScope ? typeScope.dataset.deviceType : null,
             configKey: element.dataset.configKey,
             control: element.tagName === 'INPUT' ? (element.getAttribute('type') || 'text') : element.tagName.toLowerCase(),
             manual: element.dataset.configFill === 'manual',
+            save: element.dataset.configSave || null,
+            blank: element.dataset.configBlank || null,
             readOnly: element.hasAttribute('readonly'),
             path
         };

@@ -98,7 +98,8 @@ public:
     void set_voltage_tenths(int v) { voltage_tenths_.store(v); }
     /// External probe reading in o_t (milli-C): 23881 = 23.881 C.
     void set_external_temperature_milli(int milli_c) { o_t_.store(milli_c); }
-    /// Nothing in the probe socket: o_t carries the firmware's sentinel, -111311 on the rig (#2032).
+    /// Nothing in the probe socket: o_t carries the firmware's sentinel, -111311 on the rig (#2032). The sentinel
+    /// floats (-86957 to -111311 seen); set_external_temperature_milli() feeds a particular one.
     void set_external_probe(bool present) { o_t_.store(present ? 23881 : -111311); }
     /// Answer the handshake with a reply that has no "version" field, the shape of a unit that is not a Q-Focuser
     /// (INDI's rule): the connect refuses with that reason after its retries.

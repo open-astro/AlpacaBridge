@@ -289,7 +289,7 @@ TEST_CASE("SynScan initiator supersede - a queued goto never reaches the mount a
         // The body's goto now queues on the wrapper behind the poll's remaining exchanges. Calling AbortSlew at once
         // usually claims before the body's ownership check, which proves nothing; 20 ms lands in the window.
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->abort_slew(); });  // verified (#2412)
+        alpacacore::test::abort_slew_stepping(rig.clock, *rig.driver);  // verified (#2412)
         std::this_thread::sleep_for(std::chrono::milliseconds(150));  // a late goto would arrive now
         std::string order;
         {
