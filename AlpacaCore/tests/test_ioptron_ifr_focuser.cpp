@@ -664,3 +664,53 @@ TEST_CASE("iOptron iFR session - a write that fails without losing the port thro
     link.reset();
     ifr::reset_ifr_link_registry_for_testing();
 }
+
+// Decision 0009 rule 3 (#3251): the stamp is set at the loss, a second failure while lost does not move it, and
+// the next Connect clears it. Each Connect here gets a fresh fake behind the same path. The rotator of the same
+// unit holds its own stamp: it stamps when it finds the shared session lost.
+// Falsified by: ioptron_ifr_session.h:LossStamp::~LossStamp delete the session.note_if_lost() call (no stamp at the
+// loss); the (void)session_.consume_link_lost_at() call in ioptron_ifr_focuser_driver.cpp set_connected() (the stamp
+// survives the Connect).
+TEST_CASE("iOptron iFR focuser - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[ioptron][ifr][focuser][link-lost]") {
+    const auto one = std::chrono::seconds(1);
+    FakeTaskClock clock;
+    FakeIoptronIfr first;
+    FakeIoptronIfr second;
+    FakeIoptronIfr third;
+    alpacacore::test::ReplugPort port(first);
+    auto driver = ifr::create_ifr_focuser(0, port.path.string(), "ifr3", clock);
+    auto rotator = ifr::create_ifr_rotator(0, port.path.string(), "ifr3", clock);
+    driver->set_connected(true);
+    rotator->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(ifr::consume_ifr_focuser_link_lost_at_for_testing(*driver).has_value());  // a live link has no stamp
+
+    clock.advance(one);
+    const auto lost_at = clock.now();
+    first.unplug();
+    require_alpaca_error([&] { driver->move(2000); }, AlpacaError::NotConnected);
+    clock.advance(10 * one);
+    require_alpaca_error([&] { driver->halt(); }, AlpacaError::NotConnected);  // fails again, lost
+    CHECK(ifr::consume_ifr_focuser_link_lost_at_for_testing(*driver) == lost_at);
+    // The rotator shares the session but not the stamp: it stamps when one of its operations first finds the session
+    // lost. Connected reads the loss without stamping (decision 0016 rule 3).
+    CHECK_FALSE(rotator->get_connected());
+    CHECK_FALSE(ifr::consume_ifr_rotator_link_lost_at_for_testing(*rotator).has_value());
+    require_alpaca_error([&] { rotator->halt(); }, AlpacaError::NotConnected);
+    CHECK(ifr::consume_ifr_rotator_link_lost_at_for_testing(*rotator) == clock.now());
+
+    port.replug(second);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    clock.advance(one);
+    second.unplug();
+    require_alpaca_error([&] { driver->halt(); }, AlpacaError::NotConnected);
+    port.replug(third);
+    driver->set_connected(true);  // the stamp of the second loss is still held: this Connect consumes it
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(ifr::consume_ifr_focuser_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+    rotator->set_connected(false);
+    ifr::reset_ifr_link_registry_for_testing();
+}

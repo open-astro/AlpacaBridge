@@ -1290,3 +1290,40 @@ TEST_CASE("WandererAstro FilterWheel Driver - a Disconnect recorded before the c
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(wheel.slave_path()));
     CHECK(wheel.commands() == commands_before_reconnect);
 }
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp:512 delete the link_lost_at_.note(clock_.now()) call (no
+// stamp at the loss); wandererastro_filterwheel_protocol_wrapper.cpp:368 delete the link_lost_at_.consume() call (the
+// relink keeps the stamp).
+TEST_CASE(
+    "WandererAstro FilterWheel Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+    "[wandererastro][filterwheel][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(300));
+    alpacacore::test::FakeSerialStreamer replugged(kReplugSfwFrame, std::chrono::milliseconds(300));
+    alpacacore::test::FakeSerialStreamer replugged_again(kReplugSfwFrame, std::chrono::milliseconds(300));
+    alpacacore::test::ReplugPort port(wheel);
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, port.path.string(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+
+    const auto lost_at = clock.now();
+    wheel.sever_link();
+    REQUIRE(wait_until_sfw([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    clock.advance(std::chrono::minutes(5));
+    require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);  // a second failure
+    CHECK(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver) == lost_at);
+
+    // A loss that stands unconsumed is cleared by the relink's Connect.
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    replugged.sever_link();
+    REQUIRE(wait_until_sfw([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    port.replug(replugged_again);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+}

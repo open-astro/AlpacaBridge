@@ -171,7 +171,7 @@ public:
 
     // Lock-free (decision 0016): the shared link is atomic, its liveness is a stat()/poll() with no wait, and the
     // poll's loss latch is atomic. A loss of the link, found by any device on it, reads here at once (decision 0009).
-    bool get_connected() const override { return connected_.load() && link_up(); }
+    bool get_connected() const override { return connected_.load() && link_live(); }
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
@@ -189,6 +189,7 @@ public:
             if (connected_.load()) {
                 teardown_locked();  // a lost link: start from a clean driver
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             open_locked();
             ALPACA_LOG_INFO(kLogTag, "OnStep rotator connected");
         } else {
@@ -358,6 +359,10 @@ public:
     }
 
     // Test seams.
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
     void set_poll_paused_for_testing(bool paused) { state_.pause_for_testing(paused); }
     void poll_now_for_testing() { state_.poll_now_for_testing(); }
 
@@ -547,7 +552,11 @@ private:
 
     // Lets go of the shared link; the port closes when no other OnStep device holds it. Never under mutex_.
     void release_link() {
-        std::shared_ptr<OnStepProtocolWrapper> link = link_.exchange(nullptr);
+        std::shared_ptr<OnStepProtocolWrapper> link;
+        {
+            std::lock_guard<std::mutex> lock(stamp_mutex_);
+            link = link_.exchange(nullptr);
+        }
         link.reset();
     }
 
@@ -555,6 +564,7 @@ private:
     // util::kLinkStalenessBound takes the link down for every device on the controller, as a telescope's stale
     // fault does.
     void lose_shared_link() {
+        link_lost_at_.note(clock_.now());  // a stale poll found it: stamped once, on the task clock (rule 3)
         if (const auto link = link_.load()) {
             link->declare_link_lost(
                 "OnStepX rotator has had no reply for " +
@@ -563,9 +573,23 @@ private:
         }
     }
 
-    bool link_up() const {
+    // A held link that reads dead while this driver is connected is its loss (a removed node, a TCP hangup, a fd error,
+    // another device's declaration, the poll's latch); the first sight by an operation, a Connect or the poll stamps it
+    // (decision 0009 rule 3). Connected reads link_live() and never stamps, so it stays lock-free (decision 0016).
+    bool link_live() const {
         const auto link = link_.load();
         return link && link->link_alive() && !state_.link_lost();
+    }
+
+    bool link_up() const {
+        const auto link = link_.load();
+        const bool up = link && link->link_alive() && !state_.link_lost();
+        if (!up && link && connected_.load()) {
+            // Stamp only a link still held: release_link() drops it under the same lock before the relink consumes.
+            std::lock_guard<std::mutex> lock(stamp_mutex_);
+            if (link_.load() == link) link_lost_at_.note(clock_.now());
+        }
+        return up;
     }
 
     void ensure_connected() const {
@@ -632,6 +656,8 @@ private:
     }
 
     util::TaskClock& clock_;
+    // Decision 0009 rule 3: when this driver's link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     const int device_number_;
     ConnectionInfo connection_info_;
     // Empty for a configured endpoint; set by the auto-detect factory. Under transition_mutex_.
@@ -656,6 +682,8 @@ private:
     double target_position_ = 0.0;            // under mutex_
     bool has_target_position_ = false;        // under mutex_
     mutable std::mutex firmware_mutex_;
+    // Leaf: orders link_up()'s stamp against release_link(); only link_lost_at_'s own lock is taken under it.
+    mutable std::mutex stamp_mutex_;
     std::string firmware_;
 
     util::OperationGeneration state_poll_generation_;
@@ -682,6 +710,10 @@ std::unique_ptr<RotatorDriver> create_onstep_rotator_auto(int device_number, int
     // The serial scan runs at connect time (#659), not here.
     return create_onstep_rotator_deferred(device_number,
                                           [mount_index] { return resolve_onstep_serial_auto(mount_index); });
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver) {
+    return dynamic_cast<OnStepRotatorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 void set_onstep_rotator_poll_paused_for_testing(RotatorDriver& driver, bool paused) {

@@ -188,6 +188,19 @@ private:
             if (tl_state_poll_driver == &driver_) {
                 driver_.throw_if_poll_stopped();
             }
+            // Decision 0009 rule 3: the exchange that finds the link lost stamps it, once, on the task clock. A leaf
+            // lock only, after the exchange returned or threw. Not while a Connect is still publishing: that
+            // connect fails with NotConnected and the link was never Connected.
+            struct LossStamp {
+                const iOptronTelescopeDriver& driver;
+                const iOptronProtocolWrapper& wrapper;
+                const bool was_alive;
+                ~LossStamp() {
+                    if (was_alive && !wrapper.link_alive() && driver.published_connected_.load()) {
+                        driver.link_lost_at_.note(driver.clock_.now());
+                    }
+                }
+            } loss_stamp{driver_, wrapper, wrapper.link_alive()};
             return gate.exchange([&]() -> decltype(auto) { return f(wrapper); });
         }
 
@@ -497,6 +510,10 @@ public:
     // and the id is assigned only after the driver exists. Call before the first connect.
     void set_location_index(int index) { location_index_ = index; }
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
     void set_connection_resolver(util::ConnectionResolver<ConnectionInfo> resolver) {
         connection_resolver_ = std::move(resolver);
     }
@@ -581,6 +598,7 @@ public:
 
         if (connected) {
             ALPACA_LOG_INFO("iOptron", "Attempting to connect...");
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             if (connected_) {
                 // Connect over a lost link (decision 0009 rule 4): end the dead session first, as
                 // Disconnect does (its bodies were joined above), then connect afresh below, which
@@ -4817,6 +4835,8 @@ private:
     // (decision 0001) and serial/TCP I/O timeouts stay real. Declared first:
     // later members are initialised from it.
     util::TaskClock& clock_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     int device_number_;
     ConnectionInfo connection_info_;
     // Set by the auto-detect factories; empty for an explicit port or host.
@@ -5415,6 +5435,10 @@ void set_clock_sync_before_utc_exchange_hook_for_testing(TelescopeDriver& driver
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_clock_sync_before_utc_exchange_hook_for_testing(std::move(hook));
     }
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_mount_link_lost_at_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<iOptronTelescopeDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 bool clock_sync_running_for_testing(TelescopeDriver& driver) {

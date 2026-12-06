@@ -276,6 +276,10 @@ public:
 
     void set_poll_paused(bool paused) { proxy_.set_poll_paused(paused); }
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return proxy_.consume_link_lost_at_for_testing();
+    }
+
     void set_poll_spawn(std::function<std::thread(std::function<void()>)> spawn) {
         proxy_.set_poll_spawn_for_testing(std::move(spawn));
     }
@@ -385,6 +389,10 @@ std::unique_ptr<ObservingConditionsDriver> create_remotealpaca_observingconditio
     ServerAddressSource self, util::TaskClock& clock) {
     return std::make_unique<RemoteAlpacaObservingConditionsDriver>(device_number, config, std::move(http),
                                                                    std::move(self), clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(ObservingConditionsDriver& driver) {
+    return dynamic_cast<RemoteAlpacaObservingConditionsDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 void set_poll_paused_for_testing(ObservingConditionsDriver& driver, bool paused) {

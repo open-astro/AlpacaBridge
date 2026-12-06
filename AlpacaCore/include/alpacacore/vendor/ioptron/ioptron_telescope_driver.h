@@ -204,4 +204,8 @@ bool clock_sync_running_for_testing(TelescopeDriver& driver);
 /// Test seam: the kept failure of the clock-sync slot, until its next start.
 std::optional<std::string> clock_sync_failure_for_testing(const TelescopeDriver& driver);
 
+/// Test seam: reads and clears the mount's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
+/// `driver` must come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_mount_link_lost_at_for_testing(TelescopeDriver& driver);
+
 } // namespace alpacacore::vendor::ioptron

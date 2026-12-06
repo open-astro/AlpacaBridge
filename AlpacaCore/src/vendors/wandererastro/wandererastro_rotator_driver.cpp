@@ -33,12 +33,13 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    WandererRotatorDriver(int device_number, RotatorConnectionConfig config)
+    WandererRotatorDriver(int device_number, RotatorConnectionConfig config,
+                          util::TaskClock& clock = util::default_task_clock())
         : AsyncConnectable("WandererAstro"),
           device_number_(device_number),
           config_(std::move(config)),
           connected_(false),
-          protocol_() {}
+          protocol_(clock) {}
 
     ~WandererRotatorDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
@@ -107,6 +108,10 @@ public:
     std::string get_link_fault() const override { return protocol_.link_fault(); }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
+    }
 
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
@@ -386,11 +391,11 @@ private:
 };
 
 std::unique_ptr<RotatorDriver> create_wandererastro_rotator(int device_number, const std::string& serial_port,
-                                                            int baud_rate) {
+                                                            int baud_rate, util::TaskClock& clock) {
     RotatorConnectionConfig config;
     config.serial_port = serial_port;
     config.baud_rate = baud_rate;
-    return std::make_unique<WandererRotatorDriver>(device_number, std::move(config));
+    return std::make_unique<WandererRotatorDriver>(device_number, std::move(config), clock);
 }
 
 std::unique_ptr<RotatorDriver> create_wandererastro_rotator_by_index(int device_number, int rotator_index) {
@@ -399,6 +404,10 @@ std::unique_ptr<RotatorDriver> create_wandererastro_rotator_by_index(int device_
     RotatorConnectionConfig config;
     config.auto_detect_index = rotator_index;
     return std::make_unique<WandererRotatorDriver>(device_number, std::move(config));
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver) {
+    return dynamic_cast<WandererRotatorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

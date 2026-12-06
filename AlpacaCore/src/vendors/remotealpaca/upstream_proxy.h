@@ -278,6 +278,7 @@ public:
             loss_text_.clear();  // rule 5: the kept text ends at the next Connect
             probe_error_ = nullptr;
         }
+        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
         if (self_) {
             if (auto refusal = self_loop_refusal(config_.host, config_.port, self_())) {
                 throw AlpacaException(*refusal, AlpacaError::DriverException);
@@ -403,6 +404,9 @@ public:
     }
 
     void set_poll_paused(bool paused) { state_.pause_for_testing(paused); }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
 
     // Test seams: the thread factory of the poll slot and of the command slot, so a case can make a start fail. Set
     // while no start is in flight.
@@ -509,10 +513,13 @@ private:
     // The module's loss, on the poll thread with no driver lock held (decision 0009 rule 3): Connected false and the
     // reason kept for link_fault() (rule 5); there is no transport to close, each call has its own.
     void on_lost() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_.load()) return;  // a refusal already took it down
-        loss_text_ = loss_reason_locked();
-        connected_.store(false);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!connected_.load()) return;  // a refusal already took it down
+            loss_text_ = loss_reason_locked();
+            connected_.store(false);
+        }
+        link_lost_at_.note(clock_.now());  // rule 3: stamped once, on the task clock, by the call that took it down
     }
 
     // Decision 0009 point 2(a), decision 0023: a refused connection says nothing listens there, a lost link at once.
@@ -525,6 +532,7 @@ private:
             connected_.store(false);
             loss_text_ = reason;
         }
+        link_lost_at_.note(clock_.now());  // rule 3: stamped once, on the task clock, by the call that took it down
         state_.lose_link();
         ALPACA_LOG_ERROR(kComponent, "Upstream " + label_ + " lost: " + reason +
                                          "; Connected is false until the client connects again");
@@ -541,9 +549,10 @@ private:
     const int platform7_version_;
     const std::function<Frame()> sample_;
 
-    // Decision 0009 rule 3: false on a loss, so every member throws NotConnected and DeviceState is empty. No
-    // LinkLostStamp: nothing here moves on a relink (no #521 consumer).
+    // Decision 0009 rule 3: false on a loss, so every member throws NotConnected and DeviceState is empty.
     std::atomic<bool> connected_{false};
+    // When the link was lost, on the task clock; consumed by the next Connect. Nothing reads it (no #521 consumer).
+    util::LinkLostStamp link_lost_at_;
     std::function<void()> command_done_hook_;     // test seam: set_command_done_hook()
     std::function<void()> command_waiting_hook_;  // test seam: set_command_waiting_hook()
     // Held by a command's caller across run_command(), so commands reach the upstream in caller order (see the lock

@@ -76,12 +76,13 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    GeminiFlatPanelDriver(int device_number, FlatPanelConnectionConfig config)
+    GeminiFlatPanelDriver(int device_number, FlatPanelConnectionConfig config,
+                          util::TaskClock& clock = util::default_task_clock())
         : AsyncConnectable("Gemini"),
           device_number_(device_number),
           config_(std::move(config)),
           connected_(false),
-          protocol_() {}
+          protocol_(clock) {}
 
     ~GeminiFlatPanelDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
@@ -137,6 +138,10 @@ public:
     std::string get_link_fault() const override { return protocol_.link_fault(); }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
+    }
 
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
@@ -415,6 +420,15 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel(int device_number
     return std::make_unique<GeminiFlatPanelDriver>(device_number, std::move(config));
 }
 
+std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel(int device_number, const std::string& serial_port,
+                                                               int baud_rate, util::TaskClock& clock) {
+    FlatPanelConnectionConfig config;
+    config.type = FlatPanelConnectionType::Serial;
+    config.serial_port = serial_port;
+    config.baud_rate = baud_rate;
+    return std::make_unique<GeminiFlatPanelDriver>(device_number, std::move(config), clock);
+}
+
 std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_by_index(int device_number, int panel_index) {
     // Defer the (blocking) port scan to connect time, which runs on the
     // driver's background connection thread -- doing it here would block the
@@ -465,7 +479,7 @@ public:
           device_number_(device_number),
           config_(std::move(config)),
           connected_(false),
-          protocol_() {
+          protocol_(clock) {
         SlotSpawn spawn;
         {
             std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
@@ -551,6 +565,10 @@ public:
     // wire command is in flight, so a synchronous call could block the HTTP handler for up to 30 s. The
     // base runs set_connected(false) on its background thread instead, and catches and logs a throw.
     ALPACA_ASYNC_CONNECT_FORWARDERS()
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
+    }
 
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
@@ -1315,6 +1333,11 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_pro(int device_nu
     config.baud_rate = baud_rate;
     config.model = FlatPanelModel::Pro;
     return std::make_unique<GeminiFlatPanelV2Driver>(device_number, std::move(config), clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver) {
+    if (auto* lite = dynamic_cast<GeminiFlatPanelDriver*>(&driver)) return lite->consume_link_lost_at_for_testing();
+    return dynamic_cast<GeminiFlatPanelV2Driver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::gemini

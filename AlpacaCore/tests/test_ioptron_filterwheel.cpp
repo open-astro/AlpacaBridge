@@ -1414,3 +1414,46 @@ TEST_CASE("iOptron iEFW protocol wrapper - a write that fails without losing the
     CHECK(wrapper.link_alive());
     wrapper.disconnect();
 }
+
+// Decision 0009 rule 3 (#3251): the stamp is set at the loss, a second failure while lost does not move it, and
+// the next Connect clears it. Each Connect here gets a fresh fake behind the same path.
+// Falsified by: ioptron_filterwheel_driver.cpp:LossStamp::~LossStamp delete the link_lost_at_.note(driver.clock_.now())
+// call (no stamp at the loss); the (void)link_lost_at_.consume() call in set_connected() (the stamp survives the
+// Connect).
+TEST_CASE("iOptron iEFW - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[ioptron][filterwheel][unit][fake][link-lost]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    const auto one = std::chrono::seconds(1);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronIeaf first;
+    first.set_model(99);
+    alpacacore::test::FakeIoptronIeaf second;
+    second.set_model(99);
+    alpacacore::test::FakeIoptronIeaf third;
+    third.set_model(99);
+    alpacacore::test::ReplugPort port(first);
+    auto driver = ioptron::create_iefw_filterwheel(0, port.path.string(), "iefw15", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(ioptron::consume_iefw_link_lost_at_for_testing(*driver).has_value());  // a live link has no stamp
+
+    clock.advance(one);  // past the status cache TTL, so the next read goes to the wheel
+    const auto lost_at = clock.now();
+    first.unplug();
+    alpacacore::test::require_alpaca_error([&] { (void)driver->get_position(); }, kNotConnected);
+    clock.advance(10 * one);
+    alpacacore::test::require_alpaca_error([&] { driver->set_position(1); }, kNotConnected);  // fails again, lost
+    CHECK(ioptron::consume_iefw_link_lost_at_for_testing(*driver) == lost_at);
+
+    port.replug(second);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    clock.advance(one);
+    second.unplug();
+    alpacacore::test::require_alpaca_error([&] { (void)driver->get_position(); }, kNotConnected);
+    port.replug(third);
+    driver->set_connected(true);  // the stamp of the second loss is still held: this Connect consumes it
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(ioptron::consume_iefw_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+}

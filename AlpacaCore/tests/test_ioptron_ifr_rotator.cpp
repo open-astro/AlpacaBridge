@@ -410,3 +410,43 @@ TEST_CASE("iOptron iFR Rotator Driver - an unreadable first frame fails the Conn
     CHECK(fake.handshakes() == 2);
     d->set_connected(false);
 }
+
+// Decision 0009 rule 3 (#3251): the stamp is set at the loss, a second failure while lost does not move it, and
+// the next Connect clears it. Each Connect here gets a fresh fake behind the same path.
+// Falsified by: ioptron_ifr_session.h:LossStamp::~LossStamp delete the session.note_if_lost() call (no stamp at the
+// loss); the (void)session_.consume_link_lost_at() call in ioptron_ifr_rotator_driver.cpp set_connected() (the stamp
+// survives the Connect).
+TEST_CASE("iOptron iFR rotator - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[ioptron][ifr][rotator][link-lost]") {
+    const auto one = std::chrono::seconds(1);
+    FakeTaskClock clock;
+    FakeIoptronIfr first;
+    FakeIoptronIfr second;
+    FakeIoptronIfr third;
+    alpacacore::test::ReplugPort port(first);
+    auto driver = ifr::create_ifr_rotator(0, port.path.string(), "ifr3", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(ifr::consume_ifr_rotator_link_lost_at_for_testing(*driver).has_value());  // a live link has no stamp
+
+    clock.advance(one);
+    const auto lost_at = clock.now();
+    first.unplug();
+    require_alpaca_error([&] { driver->halt(); }, AlpacaError::NotConnected);
+    clock.advance(10 * one);
+    require_alpaca_error([&] { driver->move_absolute(10.0); }, AlpacaError::NotConnected);  // fails again, lost
+    CHECK(ifr::consume_ifr_rotator_link_lost_at_for_testing(*driver) == lost_at);
+
+    port.replug(second);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    clock.advance(one);
+    second.unplug();
+    require_alpaca_error([&] { driver->halt(); }, AlpacaError::NotConnected);
+    port.replug(third);
+    driver->set_connected(true);  // the stamp of the second loss is still held: this Connect consumes it
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(ifr::consume_ifr_rotator_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+    ifr::reset_ifr_link_registry_for_testing();
+}

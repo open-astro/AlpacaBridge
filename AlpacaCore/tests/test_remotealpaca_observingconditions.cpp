@@ -1027,3 +1027,32 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a Connect after a getter-l
     connect.join();
     CHECK(oc.get_connected());
 }
+
+// Decision 0009 rule 3: the proxy (upstream_proxy.h, shared by every proxied device) stamps a loss once on its task
+// clock, a second sight of the loss does not move the stamp, and the next Connect consumes it.
+// Falsified by: upstream_proxy.h lose_link() delete the link_lost_at_.note(clock_.now()) call (no stamp at the loss),
+// or connect() not consuming the stamp (the last case finds the second loss's stamp).
+TEST_CASE(
+    "Remote Alpaca ObservingConditions Driver - a lost link is stamped once on the task clock and the next Connect "
+    "clears it",
+    "[remotealpaca][observingconditions][unit][link]") {
+    using remote::consume_link_lost_at_for_testing;
+    Rig rig;
+    rig.connect();
+    CHECK_FALSE(consume_link_lost_at_for_testing(*rig.driver).has_value());  // a Connect stamps nothing
+
+    rig.http.refuse_next(1);
+    rig.poll();
+    const auto lost_at = rig.clock.now();
+    CHECK_FALSE(rig.driver->get_connected());
+    rig.clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { (void)rig.driver->get_temperature(); }, AlpacaError::NotConnected);
+    CHECK(consume_link_lost_at_for_testing(*rig.driver) == lost_at);  // the second sight did not move it
+
+    rig.connect();
+    rig.http.refuse_next(1);
+    rig.poll();  // a second loss, stamped
+    CHECK_FALSE(rig.driver->get_connected());
+    rig.connect();
+    CHECK_FALSE(consume_link_lost_at_for_testing(*rig.driver).has_value());  // the Connect consumed it
+}
