@@ -1914,6 +1914,41 @@ TEST_CASE("GPhoto camera fake - MLU on runs press release settle press release o
     driver->set_connected(false);
 }
 
+// The shutter opens when the press command returns, so the press's own round trip (about 80 ms over USB on a
+// Canon EOS 70D, issue #3201) is not exposure time: LastExposureDuration is the hold alone.
+TEST_CASE("GPhoto camera fake - LastExposureDuration of a bulb exposure leaves out the shutter-open command time",
+          "[gphoto][camera][unit][fakesdk][taskclock]") {
+    const int mechanism = GENERATE(0, 1, 2, 3);  // Nikon toggle, Canon M, Canon B-only, Canon M with MLU on.
+    CAPTURE(mechanism);
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    auto camera = mechanism == 0 ? make_bulb_camera() : mechanism == 3 ? make_mlu_camera() : make_canon_camera();
+    if (mechanism == 2) camera.choices["shutterspeed2"] = {"bulb"};
+    fake.cameras.push_back(camera);
+    fake.skip_sleeps = true;
+    const std::size_t shutter_press_index = mechanism == 3 ? 2 : 0;  // MLU: the first pair only raises the mirror
+    fake.before_call = [&](const std::string& name) {
+        const bool shutter_open = (name == "set_toggle_value" && fake.bulb_toggle_history.empty()) ||
+                                  (name == "set_choice_value" && fake.current_widget == "eosremoterelease" &&
+                                   fake.remote_release_history.size() == shutter_press_index);
+        if (shutter_open) clock.advance(std::chrono::milliseconds(80));  // the command's USB round trip
+        if (name == "drain_events") clock.advance(std::chrono::milliseconds(100));
+        if (name == "poll_bulb_file_and_download") clock.advance(std::chrono::seconds(7));
+    };
+    FakeRawDecoder decoder;
+    GPhotoOptions options;
+    options.mirror_lockup_settle = std::chrono::milliseconds(500);
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock, options);
+    driver->set_connected(true);
+
+    driver->start_exposure(0.05, true);  // > 1/50 s native ceiling => bulb path
+    await_exposure_worker(*driver);
+    REQUIRE(driver->get_image_ready());
+    CHECK(driver->get_last_exposure_duration() == Catch::Approx(0.1));  // one 100 ms hold slice, no press time
+    driver->set_connected(false);
+}
+
 TEST_CASE("GPhoto camera fake - MLU on bulb holds the second press for the exposure",
           "[gphoto][camera][unit][fakesdk][taskclock][mlu]") {
     reset_gphoto_sensor_cache();
