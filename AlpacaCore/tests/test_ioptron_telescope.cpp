@@ -1615,6 +1615,7 @@ TEST_CASE("iOptron mount UTC parser rejects a nonnumeric timezone field",
     using alpacacore::vendor::ioptron::iOptronProtocolWrapper;
     const auto j2000 = std::chrono::system_clock::time_point{std::chrono::seconds(946728000)};
     CHECK(iOptronProtocolWrapper::parse_utc_time("+00000000000000000") == j2000);
+    CHECK(iOptronProtocolWrapper::parse_utc_time("-18010000000000999") == j2000 + std::chrono::milliseconds(999));
     CHECK_THROWS_WITH(iOptronProtocolWrapper::parse_utc_time("+0x000000000000000"),
                       "Invalid UTC time response from mount");
 }
