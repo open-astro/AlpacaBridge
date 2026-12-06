@@ -1308,6 +1308,25 @@ TEST_CASE("iOptron iEFW probe keeps all identity digits when the terminator is m
     CHECK(wheel.connects() == 1);
 }
 
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp allowing the probe to read byte 33.
+TEST_CASE("iOptron iEFW probe retries when a firmware digit is beyond the reply limit",
+          "[ioptron][filterwheel][unit]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    const bool past_limit = GENERATE(false, true);
+    CAPTURE(past_limit);
+    alpacacore::test::FakeIoptronIeaf wheel;
+    wheel.set_model(98);
+    wheel.set_firmware_build(4321);
+    // The firmware digit is byte 32 or 33. Without it, a complete identity cannot be decoded.
+    wheel.override_reply(":DeviceInfo#", std::string(past_limit ? 24 : 23, ' ') + "000003997#");
+
+    ioptron::IefwDeviceInfo identity{};
+    REQUIRE(ioptron::probe_iefw_port(wheel.slave_path(), identity));
+    CHECK(identity.model == (past_limit ? 98 : 99));
+    CHECK(identity.firmware == (past_limit ? 4321 : 7));
+    CHECK(wheel.connects() == (past_limit ? 2 : 1));
+}
+
 TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and skips focusers and other adapters",
           "[ioptron][filterwheel][unit]") {
     alpacacore::test::FakeUsbSerialTree tree;
@@ -1364,6 +1383,33 @@ TEST_CASE("iOptron iEFW scan - raw nodes require a descriptor and stop at ttyUSB
     CHECK(last_supported.connects() == 1);
     CHECK(beyond_limit.commands().empty());
     CHECK(missing_descriptor.commands().empty());
+}
+
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp sizing either probe-result vector to a fixed 42 entries.
+TEST_CASE("iOptron iEFW scan - probes the wheel after 42 held ports", "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    std::vector<alpacacore::util::SerialPortClaim> claims;
+    // Held siblings are counted without opening them. Keep them distinct so the last probe uses index 42.
+    for (int i = 0; i < 42; ++i) {
+        const auto suffix = std::to_string(i);
+        const auto path = tree.add_port("held" + suffix, "067b", "Prolific", "USB-Serial",
+                                        std::string(kProlificById) + "-" + suffix);
+        claims.push_back(alpacacore::util::SerialPortClaim::acquire(
+            path, alpacacore::util::SerialClaimKind::Link, "iOptron filter wheel"));
+        REQUIRE(claims.back().held());
+    }
+    alpacacore::test::FakeIoptronIeaf wheel;
+    wheel.set_model(98);
+    wheel.set_position(6);
+    add_iefw_port(tree, "ttyUSB0", wheel);
+
+    const auto ports = alpacacore::vendor::ioptron::enumerate_iefw_ports(tree.roots());
+
+    REQUIRE(ports.size() == 43);
+    CHECK(ports.back().port_path == canonical_path(wheel.slave_path()));
+    CHECK(ports.back().info.model == 98);
+    CHECK(ports.back().info.position == 6);
+    CHECK(wheel.connects() == 1);
 }
 
 TEST_CASE("iOptron iEFW scan - a held port and a plain file are skipped and a sibling wheel's port is counted unprobed",
@@ -1479,6 +1525,47 @@ TEST_CASE("iOptron iEFW protocol wrapper - three malformed handshakes release th
     CHECK(fake.connects() == 3);
     CHECK_FALSE(wheel.is_connected());
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp allowing a three-second handshake read.
+TEST_CASE("iOptron iEFW protocol wrapper - a handshake reply after two seconds triggers a retry",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    fake.hold_reply_to(":DeviceInfo#", 2500ms);
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wheel;
+    alpacacore::vendor::ioptron::IefwConnectionConfig config;
+    config.serial_port = fake.slave_path();
+
+    CHECK(wheel.connect(config).model == 99);
+    CHECK(fake.connects() == 2);
+}
+
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp dropping the receive flush before a query or an acknowledged write.
+TEST_CASE("iOptron iEFW protocol wrapper - discards stale input before the next command",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    fake.set_wheel_slot(2);
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wheel;
+    alpacacore::vendor::ioptron::IefwConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    wheel.connect(config);
+    fake.override_reply(":WM03#", "19#");  // one ack byte followed by a stale position reply
+    wheel.move_to(3);
+
+    SECTION("Position query") {
+        CHECK(wheel.get_position() == 2);
+    }
+    SECTION("Acknowledged move") {
+        std::vector<std::string> warnings;
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Warn,
+            [&](alpacacore::logging::LogLevel, std::string_view message) { warnings.emplace_back(message); });
+        wheel.move_to(4);
+        CHECK(fake.count(":WM04#") == 1);
+        CHECK(warnings.empty());
+    }
 }
 
 TEST_CASE("iOptron iEFW protocol wrapper - reconnect and explicit disconnect clear a lost link reason",

@@ -350,6 +350,36 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 220,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "workers.reserve(candidates.size());",
+    "classification": "equivalent",
+    "reason": "Reserving 42 entries changes only initial capacity. Workers are appended dynamically and joined in iteration order. The exact ARM64 replay passed.",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 220,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "workers.reserve(candidates.size());",
+    "classification": "equivalent",
+    "reason": "Reserving zero changes only initial capacity. Workers are appended dynamically and joined in iteration order. The exact ARM64 replay passed.",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
     "at": 234,
     "mutator": "cxx_remove_void_call",
     "line": "results.push_back({c.path, c.name, IefwDeviceInfo{}});",
@@ -460,6 +490,21 @@
     "line": "int pos = 0;",
     "classification": "equivalent",
     "reason": "A successful sscanf overwrites the position before it is read. A failed conversion throws before reading the value. The exact initializer edit passed the ARM64 iEFW tests."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 361,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_ack_locked(cmd);",
+    "classification": "misreport",
+    "reason": "The existing ARM64 two-digit slot-boundary case fails exact removal because neither move command reaches the wire.",
+    "identity": [
+      1,
+      9,
+      0,
+      37,
+      "(void)(cmd)"
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
