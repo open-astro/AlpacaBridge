@@ -1280,6 +1280,18 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - headerless status never establis
     CHECK_FALSE(wrapper.get_state().valid);
 }
 
+// Falsified by: ignoring terminated tokens while treating overlong input as a terminal read.
+TEST_CASE("WandererAstro Box Protocol Wrapper - Connect skips an overlong token and reads the status frame",
+          "[wandererastro][switch][unit][fake]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(std::string(65, 'x') + kBoxFrame, 20ms);
+    wanderer::WandererBoxProtocolWrapper wrapper(clock);
+
+    REQUIRE(wrapper.connect(box_config(box.slave_path(), 1)) == "ZXWBProV3");
+    CHECK(wrapper.get_state().firmware_version == 20250410);
+}
+
 // Falsified by: scaling the configurable first-frame wait by division instead of multiplication.
 TEST_CASE("WandererAstro Box Protocol Wrapper - Connect gives a delayed first frame the configured time",
           "[wandererastro][switch][unit][fake]") {
