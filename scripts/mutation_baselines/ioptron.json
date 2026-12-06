@@ -246,6 +246,351 @@
     ]
   },
   {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 153,
+    "mutator": "cxx_remove_void_call",
+    "line": "stream_.set_spawn_for_testing(std::move(spawn));",
+    "classification": "misreport",
+    "reason": "Verified by exact ARM64 replay. Removing the worker spawn override lets the rejected spawn test connect successfully.",
+    "identity": [
+      1,
+      9,
+      0,
+      56,
+      "((void)(stream_), (void)(std::move(spawn)))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 159,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "Verified by exact ARM64 replay. Removing the derived shutdown leaves the joinable connection thread and the destructor stress test aborts.",
+    "identity": [
+      1,
+      9,
+      0,
+      30,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 202,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected && connected_.load() && link_lost_.load()) stop_and_close();",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. When the transition lock admits Connect, a true link_lost flag belongs to a still-connected session. Explicit Disconnect clears the flag before releasing that lock.",
+    "identity": [
+      1,
+      26,
+      0,
+      43,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 427,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!image_ready_ || !last_image_) {",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. A false ImageReady short circuits this pointer check. A true ImageReady means last_image_ was assigned under the same mutex.",
+    "identity": [
+      1,
+      35,
+      0,
+      46,
+      "((void)(last_image_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 560,
+    "mutator": "cxx_remove_void_call",
+    "line": "util::check_bin(bin, kRequestTexts);",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. check_bin_supported rejects every nonpositive bin and uses the same error message as check_bin for this device.",
+    "identity": [
+      1,
+      9,
+      0,
+      44,
+      "((void)(bin), (void)(kRequestTexts))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 620,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++exposure_token_;",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. The reset clears exposure_pending, and stop joins the old worker before a replacement Connect can publish an exposure. The token's numeric value is opaque.",
+    "identity": [
+      3,
+      9,
+      0,
+      11,
+      "--"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 676,
+    "mutator": "cxx_remove_void_call",
+    "line": "reset_session_locked(retired_image);",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. Every open begins either with constructor defaults or after stop has already reset and joined the previous session. No old frame can race the new session.",
+    "identity": [
+      1,
+      13,
+      0,
+      48,
+      "(void)(retired_image)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 683,
+    "mutator": "cxx_assign_const",
+    "line": "handle_ = -1;",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. A failed worker start leaves a disconnected session. Both negative sentinels are invalid V4L2 handles and bypass any close guard.",
+    "identity": [
+      1,
+      25,
+      0,
+      26,
+      "= -2;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 713,
+    "mutator": "cxx_init_const",
+    "line": "int handle = -1;",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. The local handle is overwritten under the state lock before it is used.",
+    "identity": [
+      1,
+      22,
+      0,
+      24,
+      "-2"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 719,
+    "mutator": "cxx_assign_const",
+    "line": "handle_ = -1;",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. Both negative handle sentinels compare unequal to every live nonnegative V4L2 descriptor and bypass close.",
+    "identity": [
+      2,
+      21,
+      0,
+      22,
+      "= -2;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 748,
+    "mutator": "cxx_remove_void_call",
+    "line": "latch_link_fault(\"no frame for \" + std::to_string(kStallTimeout.count()) + \" s\", s);",
+    "classification": "misreport",
+    "reason": "Verified by exact ARM64 replay. Exact removal of the stall-fault publication fails the existing stall test.",
+    "identity": [
+      1,
+      21,
+      0,
+      104,
+      "((void)(\"no frame for \" + std::to_string(kStallTimeout.count()) + \" s\"), (void)(s))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 753,
+    "mutator": "cxx_remove_void_call",
+    "line": "lose_link(handle, e.what());",
+    "classification": "misreport",
+    "reason": "Verified by exact ARM64 replay. Omitting the immediate lost-link transition leaves the unplugged camera reporting Connected.",
+    "identity": [
+      1,
+      17,
+      0,
+      44,
+      "((void)(handle), (void)(e.what()))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 756,
+    "mutator": "cxx_remove_void_call",
+    "line": "latch_link_fault(e.what(), s);",
+    "classification": "misreport",
+    "reason": "Verified by exact ARM64 replay. Omitting the transient fault prevents the failed-frame retry test from observing it.",
+    "identity": [
+      1,
+      17,
+      0,
+      46,
+      "((void)(e.what()), (void)(s))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 761,
+    "mutator": "cxx_remove_void_call",
+    "line": "lose_link(handle, get_link_fault());",
+    "classification": "misreport",
+    "reason": "Verified by exact ARM64 replay. Omitting the stale-link teardown leaves the stalled camera reporting Connected.",
+    "identity": [
+      1,
+      17,
+      0,
+      52,
+      "((void)(handle), (void)(get_link_fault()))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 778,
+    "mutator": "cxx_assign_const",
+    "line": "s.applied_gain = -1;  // write it again once frames flow",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. Either negative sentinel differs from all possible desired gain register values. Both cause the same write after the next healthy frame.",
+    "identity": [
+      1,
+      24,
+      0,
+      25,
+      "= -2;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 779,
+    "mutator": "cxx_assign_const",
+    "line": "s.frames_since_change = 0;",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. The first healthy frame still falls short of four settles. The next apply_settings call rewrites gain from its negative sentinel and resets the frame counter before another frame can be selected.",
+    "identity": [
+      1,
+      31,
+      0,
+      32,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 788,
+    "mutator": "cxx_init_const",
+    "line": "std::int32_t ticks = 0;",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. The local ticks value is overwritten by desired_ticks_ under the state lock before use.",
+    "identity": [
+      1,
+      30,
+      0,
+      31,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 818,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t token = 0;",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. Every path that uses token assigns it under the state lock. All other paths return.",
+    "identity": [
+      1,
+      31,
+      0,
+      32,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 848,
+    "mutator": "cxx_remove_void_call",
+    "line": "exposure_failure_.clear();",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. Starting an exposure clears any old failure under the mutex. The timeout latches a failure and clears pending, so it cannot publish a successful frame while the failure is set.",
+    "identity": [
+      3,
+      9,
+      0,
+      34,
+      "(void)(exposure_failure_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 868,
+    "mutator": "cxx_assign_const",
+    "line": "handle_ = -1;",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. Both negative handle sentinels compare unequal to every live nonnegative V4L2 descriptor and bypass close.",
+    "identity": [
+      3,
+      21,
+      0,
+      22,
+      "= -2;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 871,
+    "mutator": "cxx_assign_const",
+    "line": "exposure_pending_ = false;",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. The worker exits after publishing lost-link state. No exposure getter reads pending while disconnected, and reconnect resets it before another exposure.",
+    "identity": [
+      5,
+      35,
+      0,
+      36,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 872,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++exposure_token_;",
+    "classification": "equivalent",
+    "reason": "Verified by exact ARM64 replay. The worker that loses the link is the sole publisher and returns. Reconnect resets the exposure state before another worker can publish.",
+    "identity": [
+      4,
+      17,
+      0,
+      19,
+      "--"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 900,
+    "mutator": "cxx_remove_void_call",
+    "line": "dynamic_cast<IGuiderCameraDriver&>(camera).set_stream_spawn_for_testing(std::move(spawn));",
+    "classification": "misreport",
+    "reason": "Verified by exact ARM64 replay. Omitting the test seam forwarding prevents the worker-spawn failure test from injecting its failure.",
+    "identity": [
+      1,
+      5,
+      0,
+      94,
+      "((void)(dynamic_cast<IGuiderCameraDriver&>(camera)), (void)(std::move(spawn)))"
+    ]
+  },
+  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
     "at": 41,
     "mutator": "cxx_init_const",
