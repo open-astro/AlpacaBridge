@@ -1212,6 +1212,20 @@ TEST_CASE("WandererRotator scan - skips a handshake with malformed firmware", "[
     CHECK(malformed.received().find("1500001") != std::string::npos);
 }
 
+// Falsified by: treating overflow as a terminal handshake read outcome.
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - handshake resumes after an overlong field",
+          "[wandererastro][rotator][unit][fake]") {
+    const std::string reply = "WandererRotatorMiniA" + std::string(65, 'x') + "20250101A18000A0A0A";
+    alpacacore::test::PtyResponder rotator([&](const std::string& chunk) -> std::string {
+        return chunk.find("1500001") != std::string::npos ? reply : "";
+    });
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+
+    REQUIRE(wrapper.connect(rotator_config(rotator.slave_path(), 1)) == "WandererRotatorMini");
+    CHECK(wrapper.get_state().firmware_version == 20250101);
+    CHECK(wrapper.get_state().mechanical_angle == 18.0);
+}
+
 // Falsified by: wandererastro_rotator_driver.cpp set_connected not assigning the auto-detected port to
 // effective.serial_port, so the connect refuses an empty portPath.
 TEST_CASE("WandererAstro Rotator Driver - auto-detect picks the indexed rotator and names what it found",
