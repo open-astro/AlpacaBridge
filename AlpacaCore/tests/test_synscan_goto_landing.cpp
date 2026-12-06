@@ -1032,6 +1032,36 @@ TEST_CASE("SynScan GOTO landing - Sync moves the RA reference used on either sid
     driver->set_connected(false);
 }
 
+// With tracking off an AbortSlew restores no tracking mode, so it is no regime change: the side of the tick the
+// landing anchored still decides a read next to a shifted tick.
+TEST_CASE("SynScan GOTO landing - an AbortSlew with tracking off keeps the sawtooth anchor (#1030)",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts.store(0);
+    st->sawtooth_epoch.store(st->now().time_since_epoch().count());
+    st->sawtooth.store(true);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); });
+    st->tracking_mode.store(0);  // tracking stopped at the keypad: AbortSlew reads it and has no mode to restore
+    st->ignore_nudges.store(true);  // the RA stop must not make the fake drift: the anchor is judged to 0.5"
+    REQUIRE_NOTHROW(driver->abort_slew());
+
+    const auto epoch = st->sawtooth_epoch.load();
+    for (const auto& [shift_ms, phase] : {std::pair{150, 0.96}, std::pair{-150, 0.04}}) {
+        st->sawtooth_epoch.store(epoch + Clock::duration(std::chrono::milliseconds(shift_ms)).count());
+        advance_idle(clock, std::chrono::milliseconds(2100));
+        advance_to_sawtooth_phase(clock, *st, phase);
+        CHECK(ra_error_arcsec(*driver, kTargetRa) < 5.0);
+    }
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan GOTO landing - a tracking write, a time write and a reconnect drop the sawtooth anchor (#1030)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;
