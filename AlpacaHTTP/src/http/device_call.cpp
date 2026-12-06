@@ -18,8 +18,6 @@
 #include <alpacahttp/util/logging_adapter.h>
 #include <alpacahttp/util/url_decode.h>
 
-#include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <istream>
 #include <limits>
@@ -35,12 +33,6 @@ using catalog_json::whole_json_int;
 
 void throw_bad_request(const std::string& message) {
     throw RequestNotInterpretable(message, alpacacore::AlpacaError::InvalidValue);
-}
-
-std::string to_lower_copy(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return value;
 }
 
 using util::url_decode;

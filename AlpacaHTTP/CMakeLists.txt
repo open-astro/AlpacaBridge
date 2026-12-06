@@ -97,6 +97,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Build options
 option(ALPACAHTTP_BUILD_TESTS "Build test suite" ON)
+option(ALPACAHTTP_BUILD_FUZZERS "Build libFuzzer targets" OFF)
+if(ALPACAHTTP_BUILD_FUZZERS AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "ALPACAHTTP_BUILD_FUZZERS requires Clang with libFuzzer support")
+endif()
 
 # Find dependencies
 find_package(nlohmann_json 3.2.0 QUIET)
@@ -267,6 +271,15 @@ endif()
 
 # Include directories
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+if(ALPACAHTTP_BUILD_FUZZERS)
+    # Compile the parser into the fuzz executable so coverage and the sanitizers
+    # apply to the code under test as well as the entry point.
+    add_executable(fuzz_request_parse fuzz/fuzz_request_parse.cpp src/core/request.cpp)
+    target_compile_options(fuzz_request_parse PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+    target_link_options(fuzz_request_parse PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+endif()
+
 
 # Source files
 set(ALPACAHTTP_SOURCES
