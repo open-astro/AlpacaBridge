@@ -390,6 +390,7 @@ jobs:
           RANGES: ${{ matrix.ranges }}
           SCOPE: ${{ matrix.scope }}
           TEST_TARGET: ${{ matrix.test_target }}
+          LIBSTDCXX_ASSERTIONS: ${{ matrix.libstdcxx_assertions }}
         # MULL_CONFIG is read at build time: the plugin mutates only the
         # driver's sources, and only the shard's ranges when it has some.
         # The -Wno-error flags: clang 18 with the other vendors off flags unused constants under -Werror.
@@ -411,10 +412,14 @@ jobs:
           if [ "$OPTION" = ALTAIR ]; then
             vendor_options+=("-DALPACACORE_ENABLE_TOUPTEK=ON")
           fi
+          stdlib_test_flags=""
+          if [ "$LIBSTDCXX_ASSERTIONS" = true ]; then
+            stdlib_test_flags=" -D_GLIBCXX_ASSERTIONS"
+          fi
           CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "${vendor_options[@]}" \
             -DALPACACORE_BUILD_TESTS=ON \
-            "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
+            "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field${stdlib_test_flags}"
           ninja -C AlpacaCore/build-mull "${TEST_TARGET:-alpacacore_tests}"
 
       - name: Run Mull
