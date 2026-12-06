@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **ZWO EFW per-file line coverage no longer depends on timing** (AlpacaCore tests): the `NotConnected` branch in `set_position()` for a Disconnect that lands between the connection check and the slot check was reached only by chance in "ZWO EFW - connected lifecycle stress behind LockedZWOEFWSDK", so the merge-queue "Require full per-file line coverage" step failed now and then with `zwo_filterwheel_driver.cpp: 329/331 lines covered, missed 280, 281`. A new `set_after_connection_check_hook_for_testing()` seam lets the case "a Disconnect between the connection check and the slot check refuses SetPosition as NotConnected" run the Disconnect at that point, every run.
