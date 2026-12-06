@@ -2321,8 +2321,7 @@ public:
                 abort_verify_claim_ = verify_claim;  // Slewing holds true until the verify ends
                 lock.unlock();
                 start_slew_body(
-                    [this, verify_claim](util::OperationContext& ctx) { verify_abort_stop(ctx, verify_claim); },
-                    false,
+                    [this, verify_claim](util::OperationContext& ctx) { verify_abort_stop(ctx, verify_claim); }, false,
                     [this] {
                         abort_verify_claim_.reset();
                         last_slew_error_ = "AbortSlew stop failed: the stop check did not start";
@@ -2365,7 +2364,8 @@ public:
             std::optional<util::MotionClaim>& marker;
             const util::MotionClaim claim;
             ~EndVerify() {
-                if (marker && marker->generation == claim.generation && marker->cancels == claim.cancels) marker.reset();
+                if (marker && marker->generation == claim.generation && marker->cancels == claim.cancels)
+                    marker.reset();
             }
         } end_verify{abort_verify_claim_, verify_claim};
         const auto owns = [&] { return !claim_lost_locked(verify_claim) && connected_ && !slot_stopped(&ctx); };
@@ -4225,8 +4225,9 @@ private:
         if (previous.tracking_mode < 0) {
             return true;
         }
-        return !goto_running && !manual_axis_slewing_[0] && !manual_axis_slewing_[1] && !pulse_hold_[0].active(read_at) &&
-               !pulse_hold_[1].active(read_at) && read_at >= tracking_read_trusted_from_;
+        return !goto_running && !manual_axis_slewing_[0] && !manual_axis_slewing_[1] &&
+               !pulse_hold_[0].active(read_at) && !pulse_hold_[1].active(read_at) &&
+               read_at >= tracking_read_trusted_from_;
     }
 
     void set_slewing_locked(bool slewing) const {

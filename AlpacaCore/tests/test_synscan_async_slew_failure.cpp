@@ -2906,8 +2906,9 @@ TEST_CASE("SynScan - site, time and Sync writes are accepted after AbortSlew whi
     // Only the first body to exit is held: the cancelled GOTO or Park body. AbortSlew's stop check (#3202) runs on the
     // slew slot too and ends once it has published.
     const auto first_exit = std::make_shared<std::atomic<bool>>(true);
-    sc_bound::set_slew_body_exit_hook_for_testing(
-        *rig.driver, [&held, first_exit] { if (first_exit->exchange(false)) held.block(); });
+    sc_bound::set_slew_body_exit_hook_for_testing(*rig.driver, [&held, first_exit] {
+        if (first_exit->exchange(false)) held.block();
+    });
     rig.st->goto_never_ends.store(true);  // the body keeps waiting for the GOTO to end
     if (park) {
         REQUIRE_NOTHROW(rig.driver->park());

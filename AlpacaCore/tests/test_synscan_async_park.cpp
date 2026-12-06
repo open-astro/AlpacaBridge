@@ -1081,10 +1081,8 @@ TEST_CASE("SynScan sync slew - superseded by AbortSlew, Park or MoveAxis throws 
     };
     const Case cases[] = {
         // AbortSlew verifies its stop on the task clock (#2412).
-        {"AbortSlew",
-         [](alpacacore::TelescopeDriver& d, alpacacore::test::FakeTaskClock& clock) {
-             alpacacore::test::abort_slew_stepping(clock, d);
-         }},
+        {"AbortSlew", [](alpacacore::TelescopeDriver& d,
+                         alpacacore::test::FakeTaskClock& clock) { alpacacore::test::abort_slew_stepping(clock, d); }},
         {"Park", [](alpacacore::TelescopeDriver& d, alpacacore::test::FakeTaskClock&) { d.park(); }},
         {"MoveAxis", [](alpacacore::TelescopeDriver& d, alpacacore::test::FakeTaskClock&) { d.move_axis(0, 0.5); }},
         // #2263: a MoveAxis claims (or, stopping, cancels) its own axis only; the slew owns both, so either ends it.

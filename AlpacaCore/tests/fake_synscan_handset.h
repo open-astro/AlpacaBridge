@@ -413,8 +413,9 @@ private:
             case 't':  // tracking mode: chr(mode) & "#"
                 if (reject_tracking_read.load()) return "";
                 hold_for(gate_t_ms, &gate_t_entered, nullptr);
-                return std::string(1, static_cast<char>(tracking_read_override.load() >= 0 ? tracking_read_override.load()
-                                                                                          : tracking_mode.load())) +
+                return std::string(1,
+                                   static_cast<char>(tracking_read_override.load() >= 0 ? tracking_read_override.load()
+                                                                                        : tracking_mode.load())) +
                        "#";
             case 'T':  // set tracking mode: "T" & chr(mode) -> "#"
                 if (reject_tracking.load()) return "";
