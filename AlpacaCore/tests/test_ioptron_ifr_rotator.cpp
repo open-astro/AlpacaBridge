@@ -176,17 +176,29 @@ TEST_CASE("iOptron iFR Rotator Driver - State machine", "[ioptron][ifr][rotator]
 
 TEST_CASE("iOptron iFR Rotator Driver - arrival clears the hold at the angular seam and tolerance",
           "[ioptron][ifr][rotator][unit]") {
-    constexpr std::array targets{0.0, 359.99, 0.0};
-    constexpr std::array reported_positions{359.99, 0.0, 0.02};
-    const auto scenario = GENERATE(0, 1, 2);
+    struct Scenario {
+        double target;
+        double reported_position;
+        bool arrived;
+    };
+    constexpr std::array cases{Scenario{0.0, 359.99, true}, Scenario{359.99, 0.0, true},
+                               Scenario{0.0, 0.02, true}, Scenario{45.0, 44.99, true},
+                               Scenario{20.0, 200.0, false}, Scenario{200.0, 20.0, false}};
+    const auto scenario = GENERATE(0, 1, 2, 3, 4, 5);
     CAPTURE(scenario);
+    const auto& sample = cases[scenario];
     FakeIoptronIfr fake;
     FakeTaskClock clock;
     auto driver = connected_rotator(fake, clock);
 
-    driver->move_absolute(targets[scenario]);
-    fake.set_rotator_mechanical(reported_positions[scenario]);
-    CHECK_FALSE(driver->get_is_moving());
+    driver->move_absolute(sample.target);
+    fake.set_rotator_mechanical(sample.reported_position);
+    CHECK(driver->get_is_moving() == !sample.arrived);
+    if (!sample.arrived) {
+        next_poll(clock);
+        fake.set_rotator_mechanical(sample.target);
+        CHECK_FALSE(driver->get_is_moving());
+    }
 
     // A later stationary sample away from the target must not resurrect the startup hold.
     next_poll(clock);
@@ -282,10 +294,11 @@ TEST_CASE("iOptron iFR Rotator Driver - Reverse mirrors Position, not the mechan
     }
 
     SECTION("MoveMechanical while reversed goes to the physical angle") {
+        driver->sync(100.0);  // At 35° mechanical this establishes a nonzero offset in the reversed frame.
         driver->move_mechanical(90.0);
         settle(*driver, clock);
         CHECK(driver->get_mechanical_position() == Catch::Approx(90.0));
-        CHECK(driver->get_position() == Catch::Approx(270.0));
+        CHECK(driver->get_position() == Catch::Approx(45.0));
     }
 
     SECTION("Reverse back restores the normal frame") {

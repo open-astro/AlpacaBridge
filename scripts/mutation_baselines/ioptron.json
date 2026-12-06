@@ -1147,6 +1147,36 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
+    "at": 52,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (d > 180.0) d -= 360.0;",
+    "classification": "equivalent",
+    "reason": "At the exact 180-degree tie this changes only the sign. The sole caller uses the absolute distance to check arrival, so the result is unchanged. ARM64 source replay covers both tie directions.",
+    "identity": [
+      1,
+      11,
+      0,
+      12,
+      ">="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
+    "at": 53,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (d <= -180.0) d += 360.0;",
+    "classification": "equivalent",
+    "reason": "At the exact 180-degree tie this changes only the sign. The sole caller uses the absolute distance to check arrival, so the result is unchanged. ARM64 source replay covers both tie directions.",
+    "identity": [
+      1,
+      11,
+      0,
+      13,
+      "<"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
     "at": 128,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (connected ? connected_.load() && session_.alive() : !connected_.load()) return;",
