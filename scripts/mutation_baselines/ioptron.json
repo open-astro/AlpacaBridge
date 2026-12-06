@@ -1176,6 +1176,96 @@
     ]
   },
   {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 187,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({path, name, true});",
+    "classification": "misreport",
+    "reason": "The exact source replacement fails the ARM64 scan case: the connected sibling is missing from the enumerated ports.",
+    "identity": [
+      1,
+      17,
+      0,
+      57,
+      "((void)(candidates), (void)(path), (void)(name), (void)(true))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 190,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({path, name, false});",
+    "classification": "misreport",
+    "reason": "The exact source replacement fails the ARM64 scan case: free matching ports disappear without being probed.",
+    "identity": [
+      1,
+      17,
+      0,
+      58,
+      "((void)(candidates), (void)(path), (void)(name), (void)(false))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 212,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < 10; ++i) {",
+    "classification": "misreport",
+    "reason": "The exact source replacement fails the ARM64 scan case: the scan also probes ttyUSB10 and adds the second device.",
+    "identity": [
+      1,
+      23,
+      0,
+      24,
+      "<="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 220,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_candidate(resolved, \"\");",
+    "classification": "misreport",
+    "reason": "The exact source replacement fails the ARM64 scan case: the raw device is missing from the enumerated ports.",
+    "identity": [
+      1,
+      9,
+      0,
+      36,
+      "((void)(add_candidate), (void)(resolved), (void)(\"\"))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 240,
+    "mutator": "cxx_remove_void_call",
+    "line": "results.push_back({c.path, c.name, IfrDeviceInfo{}});",
+    "classification": "misreport",
+    "reason": "The exact source replacement fails the ARM64 scan case: the scanner counts the sibling but fails to return it.",
+    "identity": [
+      1,
+      13,
+      0,
+      65,
+      "((void)(results), (void)(c.path), (void)(c.name), (void)(IfrDeviceInfo{}))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 245,
+    "mutator": "cxx_remove_void_call",
+    "line": "results.push_back({c.path, c.name, infos[i]});",
+    "classification": "misreport",
+    "reason": "The exact source replacement fails the ARM64 scan case: successful probe results are not returned.",
+    "identity": [
+      1,
+      9,
+      0,
+      54,
+      "((void)(results), (void)(c.path), (void)(c.name), (void)(infos[i]))"
+    ]
+  },
+  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
     "at": 149,
     "mutator": "cxx_remove_void_call",

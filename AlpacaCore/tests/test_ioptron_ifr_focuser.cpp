@@ -27,6 +27,8 @@
 #include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_rotator_driver.h>
 #include <alpacacore/version.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -812,6 +814,60 @@ TEST_CASE("iOptron iFR scan - resolve by index picks the port and refuses an ind
     CHECK(message == alpacacore::util::serial_auto_detect_failed_message("iOptron iFR"));
 }
 
+// Falsified by: scanning ttyUSB10 or treating a raw node with no USB descriptor as an iFR candidate.
+TEST_CASE("iOptron iFR scan requires raw descriptors and stops after ttyUSB9",
+          "[ioptron][ifr][unit][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeIoptronIfr last_supported;
+    FakeIoptronIfr beyond_limit;
+    FakeIoptronIfr missing_descriptor;
+    tree.add_linked_port("ttyUSB9", last_supported.slave_path(), "067b", "Prolific", "USB-Serial");
+    tree.add_linked_port("ttyUSB10", beyond_limit.slave_path(), "067b", "Prolific", "USB-Serial");
+    std::filesystem::create_symlink(missing_descriptor.slave_path(), tree.dev() / "ttyUSB0");
+
+    const auto ports = ifr::enumerate_ifr_ports(tree.roots());
+    REQUIRE(ports.size() == 1);
+    CHECK(ports.front().port_path == std::filesystem::canonical(last_supported.slave_path()).string());
+    CHECK(last_supported.handshakes() == 1);
+    CHECK(beyond_limit.commands().empty());
+    CHECK(missing_descriptor.commands().empty());
+}
+
+// Falsified by: ignoring a canonicalization error and adding the failed path to the probe queue.
+TEST_CASE("iOptron iFR skips serial paths that vanish during discovery",
+          "[ioptron][ifr][unit][fake]") {
+    const bool by_id = GENERATE(false, true);
+    CAPTURE(by_id);
+    alpacacore::test::FakeUsbSerialTree tree;
+    const auto file = tree.dev() / "removed";
+    struct OpenFile {
+        int fd;
+        ~OpenFile() {
+            if (fd >= 0) close(fd);
+        }
+    } held{open(file.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600)};
+    REQUIRE(held.fd >= 0);
+    REQUIRE(std::filesystem::remove(file));
+
+    const auto node = tree.dev() / (by_id ? "unlinked" : "ttyUSB0");
+    std::filesystem::create_symlink("/proc/self/fd/" + std::to_string(held.fd), node);
+    REQUIRE(std::filesystem::exists(node));
+    std::error_code error;
+    CHECK(std::filesystem::canonical(node, error).empty());
+    REQUIRE(error);
+    if (by_id) tree.add_by_id_link("usb-Prolific_unlinked-if00", node.string());
+    // This descriptor would match an empty path if the raw scan reached the lookup.
+    tree.add_linked_port("unused", "/", "067b", "Prolific", "USB-Serial");
+
+    bool probed = false;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](auto, std::string_view message) {
+                                               if (message.starts_with("Probing ")) probed = true;
+                                           });
+    CHECK(ifr::enumerate_ifr_ports(tree.roots()).empty());
+    CHECK_FALSE(probed);
+}
+
 TEST_CASE("iOptron iFR session - an empty serial port reports the connection configuration error",
           "[ioptron][ifr][unit]") {
     std::string message;
@@ -945,6 +1001,36 @@ TEST_CASE("iOptron iFR probe - retries an invalid identity field and discards st
     CHECK(info.model == 5);
     CHECK(info.build == 100);
     CHECK(fake.handshakes() == 2);
+}
+
+// Falsified by: going beyond the probe or live connection's retry budget when identities are malformed.
+TEST_CASE("iOptron iFR stops discovery and connection at their identity retry limits",
+          "[ioptron][ifr][unit][fake]") {
+    const bool probe = GENERATE(false, true);
+    CAPTURE(probe);
+    FakeIoptronIfr fake;
+    const int attempt_limit = probe ? 2 : 3;
+    // Any extra request would get a valid reply, so an unbounded retry fails an assertion instead of hanging.
+    fake.override_reply(":DeviceInfo#", "00000005xxxx#", attempt_limit);
+
+    if (probe) {
+        ifr::IfrDeviceInfo info{};
+        CHECK_FALSE(ifr::probe_ifr_port(fake.slave_path(), info));
+        CHECK(info.model == 0);
+    } else {
+        std::vector<std::chrono::steady_clock::time_point> requests;
+        const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view msg) {
+            if (msg == "iFR command: :DeviceInfo#") requests.push_back(std::chrono::steady_clock::now());
+        });
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { (void)ifr::IfrLink::acquire({fake.slave_path()}); }, &message) ==
+              static_cast<int>(AlpacaError::NotConnected));
+        CHECK(message.find("no :DeviceInfo# reply after 3 attempts") != std::string::npos);
+        REQUIRE(requests.size() == 3);
+        CHECK(requests[1] - requests[0] >= std::chrono::milliseconds(750));
+    }
+    CHECK(fake.handshakes() == attempt_limit);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
 }
 
 TEST_CASE("iOptron iFR Focuser Driver - a refused Halt is logged and a Halt to a pulled unit is NotConnected",
