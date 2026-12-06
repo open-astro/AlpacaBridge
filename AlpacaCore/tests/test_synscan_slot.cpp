@@ -24,6 +24,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -371,8 +372,19 @@ TEST_CASE("SynScan slot - a refused goto start does not revive a pulse estimate 
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(driver, true);
     driver.set_guide_rate({0.0, 7.5 / 3600.0});
     const double mount_dec = driver.get_declination();
+    // Name the first pulse's body thread, so the clock is stepped only once that body is parked on it.
+    std::promise<std::thread::id> body_thread;
+    auto body_id = body_thread.get_future();
+    std::atomic<bool> named{false};
+    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(driver, [&](std::function<void()> body) {
+        std::thread thread(std::move(body));
+        if (!named.exchange(true)) body_thread.set_value(thread.get_id());
+        return thread;
+    });
     driver.pulse_guide(0, 1000);  // North: the estimate is 7.5 arcsec up
     REQUIRE(driver.get_declination() != mount_dec);
+    REQUIRE(body_id.wait_for(5s) == std::future_status::ready);
+    const auto pulse_body = body_id.get();
 
     rig.st->report_slewing.store(true);
     require_alpaca_error([&] { driver.pulse_guide(0, 100); }, alpacacore::AlpacaError::InvalidOperation);
@@ -384,6 +396,7 @@ TEST_CASE("SynScan slot - a refused goto start does not revive a pulse estimate 
         require_alpaca_error([&] { driver.pulse_guide(0, 100); }, alpacacore::AlpacaError::DriverException);
     }
     CHECK(driver.get_declination() == mount_dec);
+    REQUIRE(rig.clock.wait_for_waiter_thread(pulse_body, 5s));
     rig.clock.advance(2100ms);  // the first pulse and its completion delay are over; its override still runs
     REQUIRE(rig.clock.wait_for_woken_settled(5s));
     REQUIRE_FALSE(driver.get_is_pulse_guiding());

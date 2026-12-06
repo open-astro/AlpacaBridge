@@ -4589,12 +4589,13 @@ public:
     }
     // Steps only while the body waits: the paused poll is always parked on the clock, so a bare step could run ahead
     // of a body that is still on the socket.
-    bool step_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred) const {
+    bool step_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred,
+                    std::chrono::milliseconds step = 250ms) const {
         return wait_until(
             [&] {
                 if (pred()) return true;
                 if (waiting(clock)) {
-                    clock.advance(250ms);
+                    clock.advance(step);
                     // Short: a body that stops at a seam and does not park again would hold a longer settle wait.
                     clock.wait_for_woken_settled(100ms);
                 }
@@ -4619,19 +4620,21 @@ TEST_CASE("SynScan async - a deadline stop that restores tracking writes the mod
     st->tracking_mode.store(2);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    SlewBodyThread body;  // steps only while the slew body waits on the clock
     auto driver = connect_with_hanging_goto(*st, server, clock);
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    body.install(*driver);
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
     const auto started = clock.now();
-    REQUIRE(
-        advance_virtual_until(clock, [&] { return clock.now() - started >= kSlewDeadline - std::chrono::seconds(3); }));
+    REQUIRE(body.step_until(
+        clock, [&] { return clock.now() - started >= kSlewDeadline - std::chrono::seconds(3); },
+        std::chrono::seconds(1)));
     st->tracking_mode.store(0);  // the keypad turned tracking off; the driver's cache keeps mode 2
     alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
     REQUIRE_FALSE(driver->get_tracking());
-    REQUIRE(advance_until(
-        clock, [&] { return read_slewing(*driver) != SlewingRead::True; }, std::chrono::milliseconds(50), 400));
+    REQUIRE(body.step_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }, 50ms));
     CHECK(st->tracking_mode.load() == 2);
     CHECK(driver->get_tracking());  // no poll has run since the stop
     driver->set_connected(false);
@@ -4644,21 +4647,23 @@ TEST_CASE("SynScan async - a deadline stop with tracking off leaves the tracking
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    SlewBodyThread body;  // steps only while the slew body waits on the clock
     auto driver = connect_with_hanging_goto(*st, server, clock);
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    body.install(*driver);
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
     REQUIRE_NOTHROW(driver->set_tracking(false));
     const auto started = clock.now();
-    REQUIRE(
-        advance_virtual_until(clock, [&] { return clock.now() - started >= kSlewDeadline - std::chrono::seconds(3); }));
+    REQUIRE(body.step_until(
+        clock, [&] { return clock.now() - started >= kSlewDeadline - std::chrono::seconds(3); },
+        std::chrono::seconds(1)));
     st->tracking_mode.store(2);  // the keypad turned tracking back on
     alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
     REQUIRE(driver->get_tracking());
     const int tracking_writes = st->command_count('T');
-    REQUIRE(advance_until(
-        clock, [&] { return read_slewing(*driver) != SlewingRead::True; }, std::chrono::milliseconds(50), 400));
+    REQUIRE(body.step_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }, 50ms));
     CHECK(st->command_count('T') == tracking_writes);
     CHECK(driver->get_tracking());  // no poll has run since the stop
     driver->set_connected(false);
@@ -4671,11 +4676,13 @@ TEST_CASE("SynScan async - a GOTO the mount never starts is stopped and its trac
     st->tracking_mode.store(2);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    SlewBodyThread body;
     auto driver = connect_with_unstarted_goto(*st, server, clock);
+    body.install(*driver);
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
-    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    REQUIRE(body.step_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
 
     std::string message;
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
@@ -4700,9 +4707,11 @@ TEST_CASE("SynScan async - a tracking restore that fails after an unstarted or t
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    SlewBodyThread body;  // steps only while the slew body waits: the paused poll alone would let the clock run ahead
     auto driver =
         timed_out ? connect_with_hanging_goto(*st, server, clock) : connect_with_unstarted_goto(*st, server, clock);
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    body.install(*driver);
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
@@ -4710,12 +4719,13 @@ TEST_CASE("SynScan async - a tracking restore that fails after an unstarted or t
     const auto ended = [&] { return read_slewing(*driver) != SlewingRead::True; };
     if (timed_out) {
         const auto started = clock.now();
-        REQUIRE(advance_virtual_until(
-            clock, [&] { return clock.now() - started >= kSlewDeadline - std::chrono::seconds(3); }));
+        REQUIRE(body.step_until(
+            clock, [&] { return clock.now() - started >= kSlewDeadline - std::chrono::seconds(3); },
+            std::chrono::seconds(1)));
         alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);  // a fresh frame for the Tracking read below
-        REQUIRE(advance_until(clock, ended, std::chrono::milliseconds(50), 400));
+        REQUIRE(body.step_until(clock, ended, 50ms));
     } else {
-        REQUIRE(advance_until(clock, ended));
+        REQUIRE(body.step_until(clock, ended));
     }
     st->reject_tracking.store(false);
     CHECK(logged.load() == 1);

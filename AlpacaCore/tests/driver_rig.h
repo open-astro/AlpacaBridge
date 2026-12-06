@@ -127,6 +127,8 @@ inline bool make_unopenable_file(const std::filesystem::path& path) {
 }
 
 // A latch a test seam blocks on. The wait has a real-time bound, so a regression fails the case instead of hanging it.
+// The bound is long: on a loaded runner the releasing thread can be descheduled for seconds, and a block that gave up
+// first would let the held thread run on, so the case checks a path it never meant to.
 struct Latch {
     std::mutex mutex;
     std::condition_variable cv;
@@ -137,11 +139,11 @@ struct Latch {
         std::unique_lock<std::mutex> lock(mutex);
         entered = true;
         cv.notify_all();
-        static_cast<void>(cv.wait_for(lock, std::chrono::seconds(2), [&] { return open; }));
+        static_cast<void>(cv.wait_for(lock, std::chrono::seconds(20), [&] { return open; }));
     }
     bool wait_entered() {
         std::unique_lock<std::mutex> lock(mutex);
-        return cv.wait_for(lock, std::chrono::seconds(5), [&] { return entered; });
+        return cv.wait_for(lock, std::chrono::seconds(20), [&] { return entered; });
     }
     void release() {
         {

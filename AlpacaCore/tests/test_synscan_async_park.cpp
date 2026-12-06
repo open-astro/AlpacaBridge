@@ -2023,6 +2023,7 @@ TEST_CASE("SynScan - an alt-az park GOTO that stops 3 or 4 degrees short on one 
     st->set_position("40000000,20000000#");
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread park_body;
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     driver->set_park();
@@ -2032,8 +2033,9 @@ TEST_CASE("SynScan - an alt-az park GOTO that stops 3 or 4 degrees short on one 
                std::abs(driver->get_altitude() - scenario.alt_degrees) < 0.01;
     }));
     st->goto_fraction.store(0.9);
+    park_body.install(*driver);
     driver->park();
-    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
+    REQUIRE(park_body.finish(clock));
     try {
         static_cast<void>(driver->get_slewing());
         FAIL("Slewing must raise the failed Park");
@@ -2339,15 +2341,18 @@ TEST_CASE("SynScan SlewToCoordinates - a blocking slew clears the error an earli
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread park_body;
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    park_body.install(*driver);
     const auto wall = std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)};
     alpacacore::vendor::synscan::set_sidereal_wall_clock_for_testing(*driver, [wall] { return wall; });
     driver->set_park();                      // RA 0, Dec 0
     st->set_position("00000000,0AAAAAAB#");  // Dec +30 deg
     st->no_motion.store(true);               // the park GOTO is acked and the mount never moves: the Park fails
     driver->park();
-    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
+    REQUIRE(park_body.finish(clock));
     alpacacore::test::require_alpaca_error([&] { static_cast<void>(driver->get_slewing()); },
                                            alpacacore::AlpacaError::DriverException);
 
@@ -2356,7 +2361,9 @@ TEST_CASE("SynScan SlewToCoordinates - a blocking slew clears the error an earli
     std::atomic<bool> done{false};
     std::atomic<bool> threw{false};
     std::string failure;
+    std::atomic<std::thread::id> slewer_id{};
     std::thread slewer([&] {
+        slewer_id.store(std::this_thread::get_id());
         try {
             driver->slew_to_coordinates(5.0, 20.0);
         } catch (const std::exception& ex) {
@@ -2365,7 +2372,16 @@ TEST_CASE("SynScan SlewToCoordinates - a blocking slew clears the error an earli
         }
         done.store(true);
     });
-    const bool finished = advance_until(clock, [&] { return done.load(); });
+    // Step only while the slewer itself waits on the clock: the paused poll is always parked there, so a bare step can
+    // run the virtual time out before the slewer's GOTO exchange is over.
+    const bool finished = wait_until([&] {
+        if (done.load()) return true;
+        if (clock.wait_for_waiter_thread(slewer_id.load(), 10ms)) {
+            clock.advance(250ms);
+            clock.wait_for_woken_settled(100ms);
+        }
+        return done.load();
+    });
     slewer.join();
     REQUIRE(finished);
     if (threw.load()) {
