@@ -241,6 +241,27 @@ TEST_CASE("iOptron serial discovery discards stale model bytes before probing", 
     CHECK(ioptron::probe_ioptron_serial_port(mount.slave_path()) == "0025");
 }
 
+// Falsified by: skipping the receive flush before a regular serial status request.
+TEST_CASE("iOptron mount serial discards a queued reply before the next query",
+          "[ioptron][telescope][serial][late-reply]") {
+    alpacacore::test::PtyIoptronMount mount("0036");
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(mount_serial(mount.slave_path())));
+
+    const std::string position_reply = "+0000000000000000001#";
+    mount.model().set_position_reply(position_reply + position_reply);
+    CHECK_NOTHROW((void)wrapper.get_position());
+    CHECK(alpacacore::test::wait_until([&] {
+        int queued = 0;
+        return ::ioctl(mount.keepalive_fd(), FIONREAD, &queued) == 0 &&
+               queued == static_cast<int>(position_reply.size());
+    }));
+
+    CHECK(wrapper.get_status().is_tracking);
+    CHECK(mount.model().count(":GLS#") == 1);
+    wrapper.disconnect();
+}
+
 TEST_CASE("iOptron mount serial - a port another connected device holds is refused with its name",
           "[ioptron][serial][issue1202]") {
     alpacacore::test::PtyPair pty("ioptron-mount-refuse");
