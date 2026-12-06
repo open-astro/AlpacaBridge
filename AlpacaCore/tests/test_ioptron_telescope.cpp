@@ -1920,6 +1920,11 @@ TEST_CASE("iOptron Link - a reconnect over a lost link stops the GOTO that was r
     REQUIRE(log.size() > sent);
     CHECK(log[sent] == ":Q#");
     driver->set_connected(false);
+    // An ordinary later Connect must not replay a stop that the previous session already sent.
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(mount.count(":Q#") == 1);
+    driver->set_connected(false);
 }
 
 // Issue #2396 (AB-9): when the reconnect's :Q# for a GOTO left running cannot be sent, the Connect fails with that
@@ -2011,8 +2016,15 @@ std::string first_command(PtyIoptronMount& mount) {
 
 }  // namespace
 
-TEST_CASE("iOptron synchronous disconnect overtakes an async connect before the mount opens",
+// Falsified by: treating a connected mount as down when recording a synchronous Disconnect, or consuming the
+// pending Disconnect from a Connect that would otherwise be a no-op.
+TEST_CASE("iOptron honors a Disconnect while an asynchronous Connect is held",
           "[ioptron][telescope][unit][fake][connect]") {
+    enum class Request { SyncWhileDown, SyncWhileConnected, AsyncWhileConnected };
+    const auto request = GENERATE(Request::SyncWhileDown, Request::SyncWhileConnected, Request::AsyncWhileConnected);
+    const bool initially_connected = request != Request::SyncWhileDown;
+    const bool asynchronous = request == Request::AsyncWhileConnected;
+    CAPTURE(initially_connected, asynchronous);
     FakeTaskClock clock;
     PtyIoptronMount mount;
     alpacacore::test::Latch held;
@@ -2020,14 +2032,61 @@ TEST_CASE("iOptron synchronous disconnect overtakes an async connect before the 
         if (message == "run_connection_task: entry connect=true") held.block();
     });
     auto driver = link_driver(serial_endpoint(mount.slave_path()), clock);
+    if (initially_connected) {
+        driver->set_connected(true);
+        wait_for_ioptron_connect_parked(clock);
+    }
+    const auto identity_reads = mount.model().count(":MountInfo#");
     driver->connect();
     REQUIRE(held.wait_entered());
     REQUIRE(driver->get_connecting());
-    driver->set_connected(false);
+    if (asynchronous) {
+        driver->disconnect();
+        CHECK(driver->get_connected());
+    } else {
+        driver->set_connected(false);
+        CHECK_FALSE(driver->get_connected());
+        CHECK_FALSE(alpacacore::util::is_serial_port_in_use(mount.slave_path()));
+    }
     held.release();
     REQUIRE(wait_until([&] { return !driver->get_connecting(); }));
     CHECK_FALSE(driver->get_connected());
-    CHECK(mount.model().commands().empty());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(mount.slave_path()));
+    CHECK(mount.model().count(":MountInfo#") == identity_reads);
+    if (!initially_connected) {
+        CHECK(mount.model().commands().empty());
+    }
+}
+
+// Falsified by: either connection branch treating a disconnected instance as the current owner of the mount.
+TEST_CASE("iOptron - another instance cannot release the connected mount and its seed is available",
+          "[ioptron][telescope][unit][fake][connect]") {
+    FakeTaskClock clock;
+    PtyIoptronMount mount("0012");
+    mount.model().set_alt_az(45.0, 180.0);
+    const auto endpoint = serial_endpoint(mount.slave_path());
+    auto owner = link_driver(endpoint, clock);
+    auto other = link_driver(endpoint, clock);
+    CHECK(owner->get_unique_id() == "iOptron_0");
+    owner->set_connected(true);
+    REQUIRE(owner->get_connected());
+    wait_for_ioptron_connect_parked(clock);
+    CHECK(owner->get_unique_id() == "iOptron_0012_0");
+    CHECK(owner->get_altitude() == Catch::Approx(45.0));
+    CHECK(owner->get_azimuth() == Catch::Approx(180.0));
+    CHECK(mount.model().count(":GAC#") == 1);
+
+    other->set_connected(false);
+    CHECK_FALSE(other->get_connected());
+    REQUIRE(alpacacore::util::is_serial_port_in_use(mount.slave_path()));
+    std::string failure;
+    CHECK(alpacacore::test::error_code_of([&] { other->set_connected(true); }, &failure) ==
+          AlpacaError::DriverException);
+    CHECK(failure.find("Only one iOptron mount") != std::string::npos);
+    CHECK_FALSE(other->get_connected());
+    CHECK(owner->get_connected());
+    CHECK(alpacacore::util::is_serial_port_in_use(mount.slave_path()));
+    owner->set_connected(false);
 }
 
 TEST_CASE("iOptron refuses a status exchange without the operation lock before writing to the mount",
@@ -3973,6 +4032,36 @@ TEST_CASE("iOptron hold window - a reconnect inside a pulse leaves no pulse wind
     CHECK_FALSE(driver->get_is_pulse_guiding());
     CHECK(driver->get_right_ascension() == Catch::Approx(10.0));
     CHECK(driver->get_declination() == Catch::Approx(20.0));
+    driver->set_connected(false);
+}
+
+// Falsified by: marking RA or Dec as already read during Connect, before a pulse has an actual last read.
+TEST_CASE("iOptron PulseGuide holds the seeded position on the axis the client has not read",
+          "[ioptron][telescope][unit][fake][hold-window][pulseguide]") {
+    const bool declination_pulse = GENERATE(false, true);
+    CAPTURE(declination_pulse);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_position(10.0, 20.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+
+    const auto check_unpulsed_axis = [&](double ra, double dec) {
+        driver->pulse_guide(declination_pulse ? 0 : 2, 2000);
+        REQUIRE(driver->get_is_pulse_guiding());
+        if (declination_pulse) {
+            CHECK(driver->get_right_ascension() == Catch::Approx(ra));
+        } else {
+            CHECK(driver->get_declination() == Catch::Approx(dec));
+        }
+    };
+    check_unpulsed_axis(10.0, 20.0);
+    driver->set_connected(false);
+
+    mount.set_position(11.0, 21.0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    check_unpulsed_axis(11.0, 21.0);
     driver->set_connected(false);
 }
 
@@ -7153,6 +7242,47 @@ TEST_CASE("iOptron altitude limit - a -89 degree :GAL# limit warns and refuses a
     CHECK(mount.ra_hours() == Catch::Approx(2.0).margin(1e-6));
     CHECK(mount.dec_degrees() == Catch::Approx(10.0).margin(1e-6));
     driver->set_connected(false);
+}
+
+// Falsified by: retaining the last session's altitude-limit warning after a successful reconnect or Disconnect.
+TEST_CASE("iOptron altitude limit - the warning belongs to the current session",
+          "[ioptron][telescope][unit][fake][link-lost][goto-safety]") {
+    FakeTaskClock clock;
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    auto driver = link_driver(loopback_endpoint(mount.port()), clock);
+    const auto description = driver->get_description();
+    mount.set_altitude_limit_reply("-89#");
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock);
+    REQUIRE(contains(driver->get_description(), "the mount's altitude limit is -89"));
+
+    latch_by_polls(*driver, clock, mount);
+    advance_polling(clock, alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)driver->get_tracking(); }, AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_connected());
+    mount.set_fail_reads(false);
+    mount.set_altitude_limit_reply("-20#");
+    std::optional<bool> connected_during_time_sample;
+    {
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view message) {
+                if (message.starts_with("CMD :GUT# RESP ")) {
+                    connected_during_time_sample = driver->get_connected();
+                }
+            });
+        driver->set_connected(true);
+    }
+    CHECK(connected_during_time_sample == std::optional<bool>(false));
+    CHECK(driver->get_description() == description);
+
+    driver->set_connected(false);
+    mount.set_altitude_limit_reply("-89#");
+    driver->set_connected(true);
+    REQUIRE(contains(driver->get_description(), "the mount's altitude limit is -89"));
+    driver->set_connected(false);
+    CHECK(driver->get_description() == description);
 }
 
 TEST_CASE("iOptron altitude limit - with Accept a low altitude limit on, the same GOTO runs",
