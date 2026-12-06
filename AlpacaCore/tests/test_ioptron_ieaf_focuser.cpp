@@ -758,6 +758,85 @@ TEST_CASE("iOptron iEAF scan - finds focusers by by-id name and raw node and cou
     connected.disconnect();
 }
 
+// Falsified by: scanning ttyUSB10 or treating a raw node with no USB descriptor as a candidate.
+TEST_CASE("iOptron iEAF scan requires raw descriptors and stops after ttyUSB9",
+          "[ioptron][focuser][unit][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    alpacacore::test::FakeIoptronIeaf last_supported;
+    alpacacore::test::FakeIoptronIeaf beyond_limit;
+    alpacacore::test::FakeIoptronIeaf missing_descriptor;
+    tree.add_linked_port("ttyUSB9", last_supported.slave_path(), "067b", "Prolific", "USB-Serial");
+    tree.add_linked_port("ttyUSB10", beyond_limit.slave_path(), "067b", "Prolific", "USB-Serial");
+    std::filesystem::create_symlink(missing_descriptor.slave_path(), tree.dev() / "ttyUSB0");
+
+    const auto ports = alpacacore::vendor::ioptron::enumerate_ieaf_ports(tree.roots());
+    REQUIRE(ports.size() == 1);
+    CHECK(ports.front().port_path == std::filesystem::canonical(last_supported.slave_path()).string());
+    CHECK(last_supported.connects() == 1);
+    CHECK(beyond_limit.commands().empty());
+    CHECK(missing_descriptor.commands().empty());
+}
+
+// Falsified by: queuing a probe after canonicalizing a by-id link or raw node fails.
+TEST_CASE("iOptron iEAF scan skips nodes that disappear before canonicalization",
+          "[ioptron][focuser][unit][fake]") {
+    const bool by_id = GENERATE(false, true);
+    CAPTURE(by_id);
+    alpacacore::test::FakeUsbSerialTree tree;
+    const auto target = tree.dev() / "removed";
+    struct OpenFile {
+        int fd;
+        ~OpenFile() {
+            if (fd >= 0) close(fd);
+        }
+    } held{open(target.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600)};
+    REQUIRE(held.fd >= 0);
+    REQUIRE(std::filesystem::remove(target));
+
+    const auto node = tree.dev() / (by_id ? "unlinked" : "ttyUSB0");
+    std::filesystem::create_symlink("/proc/self/fd/" + std::to_string(held.fd), node);
+    REQUIRE(std::filesystem::exists(node));
+    std::error_code error;
+    CHECK(std::filesystem::canonical(node, error).empty());
+    REQUIRE(error);
+    if (by_id) tree.add_by_id_link("usb-Prolific_unlinked-if00", node.string());
+    // An empty basename would match this descriptor if it reached the raw lookup.
+    tree.add_linked_port("unused", "/", "067b", "Prolific", "USB-Serial");
+
+    bool probed = false;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](auto, std::string_view message) {
+                                               if (message.starts_with("Probing ")) probed = true;
+                                           });
+    CHECK(alpacacore::vendor::ioptron::enumerate_ieaf_ports(tree.roots()).empty());
+    CHECK_FALSE(probed);
+}
+
+// Falsified by: sizing the per-candidate identity or result vector to 42 instead of the candidate count.
+TEST_CASE("iOptron iEAF scan retains the result after 42 connected siblings",
+          "[ioptron][focuser][unit][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    std::vector<alpacacore::util::SerialPortClaim> claims;
+    for (int i = 0; i < 42; ++i) {
+        const auto suffix = std::to_string(i);
+        const auto path = tree.add_port("held" + suffix, "067b", "Prolific", "USB-Serial", "usb-Prolific-" + suffix);
+        claims.push_back(alpacacore::util::SerialPortClaim::acquire(
+            path, alpacacore::util::SerialClaimKind::Link, "iOptron focuser"));
+        REQUIRE(claims.back().held());
+    }
+    alpacacore::test::FakeIoptronIeaf last;
+    last.set_model(3);
+    last.set_position(3201);
+    tree.add_linked_port("ttyUSB0", last.slave_path(), "067b", "Prolific", "USB-Serial");
+
+    const auto ports = alpacacore::vendor::ioptron::enumerate_ieaf_ports(tree.roots());
+    REQUIRE(ports.size() == 43);
+    CHECK(ports.back().port_path == std::filesystem::canonical(last.slave_path()).string());
+    CHECK(ports.back().info.model == 3);
+    CHECK(ports.back().info.position == 3201);
+    CHECK(last.connects() == 1);
+}
+
 TEST_CASE("iOptron iEAF scan - resolve by index picks the port and refuses an index or a tree with none",
           "[ioptron][focuser][unit]") {
     alpacacore::test::FakeUsbSerialTree tree;

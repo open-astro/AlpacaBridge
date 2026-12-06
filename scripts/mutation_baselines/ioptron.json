@@ -470,6 +470,126 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 168,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({path, name, true});",
+    "classification": "misreport",
+    "reason": "The exact source removal fails the ARM64 discovery case: a connected focuser disappears from the scan results.",
+    "identity": [
+      1,
+      17,
+      0,
+      57,
+      "((void)(candidates), (void)(path), (void)(name), (void)(true))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 171,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({path, name, false});",
+    "classification": "misreport",
+    "reason": "The exact source removal fails the ARM64 discovery case: free devices are no longer probed and discovered.",
+    "identity": [
+      1,
+      17,
+      0,
+      58,
+      "((void)(candidates), (void)(path), (void)(name), (void)(false))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 199,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < 10; ++i) {",
+    "classification": "misreport",
+    "reason": "The exact ARM64 change to <= probes ttyUSB10 and returns a second port, failing the raw scan boundary test.",
+    "identity": [
+      1,
+      23,
+      0,
+      24,
+      "<="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 209,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_candidate(resolved, \"\");",
+    "classification": "misreport",
+    "reason": "The exact source removal fails the ARM64 discovery case: the raw device is missing from scan results.",
+    "identity": [
+      1,
+      9,
+      0,
+      36,
+      "((void)(add_candidate), (void)(resolved), (void)(\"\"))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 219,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "workers.reserve(candidates.size());",
+    "classification": "equivalent",
+    "reason": "This changes only worker vector capacity. The number of workers and input/result vector bounds are unchanged; native exact replay returns the same discovered ports, including candidate 43.",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 219,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "workers.reserve(candidates.size());",
+    "classification": "equivalent",
+    "reason": "This changes only worker vector capacity. The number of workers and input/result vector bounds are unchanged; native exact replay returns the same discovered ports, including candidate 43.",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 232,
+    "mutator": "cxx_remove_void_call",
+    "line": "results.push_back({c.path, c.name, IeafDeviceInfo{}});",
+    "classification": "misreport",
+    "reason": "The exact source removal fails the ARM64 discovery case: the held sibling is not returned despite being counted.",
+    "identity": [
+      1,
+      13,
+      0,
+      66,
+      "((void)(results), (void)(c.path), (void)(c.name), (void)(IeafDeviceInfo{}))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 239,
+    "mutator": "cxx_remove_void_call",
+    "line": "results.push_back({c.path, c.name, info});",
+    "classification": "misreport",
+    "reason": "The exact source removal fails the ARM64 discovery case: the free devices confirmed by the probe are not returned.",
+    "identity": [
+      1,
+      9,
+      0,
+      50,
+      "((void)(results), (void)(c.path), (void)(c.name), (void)(info))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
     "at": 302,
     "mutator": "cxx_remove_void_call",
     "line": "set_fault(\"\");",
