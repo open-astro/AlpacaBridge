@@ -62,4 +62,8 @@ std::unique_ptr<FocuserDriver> create_zwo_eaf_focuser_by_index(int device_number
                                                                std::optional<int> max_step = std::nullopt,
                                                                util::TaskClock& clock = util::default_task_clock());
 
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
+
 } // namespace alpacacore::vendor::zwo

@@ -62,6 +62,7 @@ public:
           focuser_info_(),
           focuser_info_valid_(false),
           configured_max_step_(configured_max_step),
+          clock_(clock),
           // The TTL and the fault stamp read the injected clock (decision 0005), so a test ages both with advance().
           status_cache_("ZWO EAF", kStatusTtl, 3, "ZWO", clock) {}
 
@@ -149,6 +150,10 @@ public:
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake
         // below runs under it and the I/O lock, never under mutex_ (decision 0016).
@@ -175,6 +180,7 @@ public:
             {
                 std::lock_guard<std::mutex> io(io_mutex_);
                 release_open_locked();  // an open left from a lost link
+                (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     lost_reason_.clear();
@@ -542,6 +548,8 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             lost_reason_ = reason;
         }
+        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
+        link_lost_at_.note(clock_.now());
         ALPACA_LOG_WARN("ZWO", unit_label_locked() + " lost: status fault stood for " +
                                    std::to_string(util::kLinkStalenessBound.count()) + " s; last position " +
                                    std::to_string(last_position_) + ", max step " + std::to_string(max_step_.load()));
@@ -590,6 +598,8 @@ private:
                     std::lock_guard<std::mutex> lock(mutex_);
                     lost_reason_ = reason;
                 }
+                // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
+                link_lost_at_.note(clock_.now());
                 // Decision 4: nothing is re-applied at the next Connect; the last-known values go to the log once.
                 ALPACA_LOG_WARN("ZWO", unit_label_locked() + " lost (" + printable(e.what()) + "); last position " +
                                            std::to_string(last_position_) + ", max step " +
@@ -731,6 +741,9 @@ private:
     // Connected, as epoch << 1 | open bit: begin_transition() and publish_open() in set_connected(), mark_lost() on
     // loss evidence (issue #1500).
     mutable util::LinkEpoch link_;
+    util::TaskClock& clock_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     // Under io_mutex_: the open this driver holds (open_link_ 0 = none), the serial every Connect binds once one is
     // known (kept across Disconnect, in memory only: decision 0018), and the last position read, for the loss log.
     // Mutable: a staleness loss found by a const getter closes the open (lose_link_if_fault_stale_locked()).
@@ -772,6 +785,10 @@ std::unique_ptr<FocuserDriver> create_zwo_eaf_focuser(int device_number, int foc
 std::unique_ptr<FocuserDriver> create_zwo_eaf_focuser_by_index(int device_number, int focuser_index,
                                                                std::optional<int> max_step) {
     return create_zwo_eaf_focuser_by_index(device_number, focuser_index, ZWOEAFSDKWrapper::instance(), max_step);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<ZWOEAFFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 } // namespace alpacacore::vendor::zwo

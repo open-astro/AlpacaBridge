@@ -19,6 +19,7 @@
 #include <alpacacore/util/frame_layout.h>
 #include <alpacacore/util/image_validation.h>
 #include <alpacacore/util/link_epoch.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/svbony/svbony_camera_driver.h>
@@ -282,6 +283,7 @@ public:
                 std::lock_guard<std::mutex> lost(lost_mutex_);
                 lost_reason_.clear();
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             SVBCameraInfo info = resolve_camera();
             const int resolved_id = info.camera_id;
             ALPACA_LOG_INFO("SVBONY", "SDK version: " + sdk.get_sdk_version());
@@ -1276,6 +1278,10 @@ public:
                               AlpacaError::MethodNotImplemented);
     }
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
     void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         pulse_slot_.set_spawn_for_testing(std::move(spawn));
     }
@@ -1311,6 +1317,8 @@ private:
 
     // Connected (decision 0009): an epoch word, so a removal captured before a relink never drops the new link.
     mutable util::LinkEpoch link_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     // True from a Connect's publish until a Disconnect or the next Connect tears that connection down; it stays true
     // across a lost link, whose driver state and dead handle wait for that teardown. Written under transition_mutex_
     // and mutex_.
@@ -1435,6 +1443,8 @@ private:
             reason = lost_reason_;
             label = unit_label_;
         }
+        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
+        link_lost_at_.note(clock_.now());
         ALPACA_LOG_WARN("SVBONY", label + " lost: " + reason);
         if (caller == LinkCaller::Body) {
             return;  // the body's own throw ends the exposure with the reason, and it closes the handle on its way out
@@ -1996,6 +2006,10 @@ void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread
     if (auto* svbony = dynamic_cast<SVBONYCameraDriver*>(&driver)) {
         svbony->set_pulse_spawn_for_testing(std::move(spawn));
     }
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
+    return dynamic_cast<SVBONYCameraDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 } // namespace alpacacore::vendor::svbony
