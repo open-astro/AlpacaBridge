@@ -211,7 +211,7 @@ Line coverage says a line ran; a mutation run says whether a test fails when the
 [Mull](https://github.com/mull-project/mull) mutates one driver's sources, runs the whole test binary
 against each mutant and reports the mutants that no test killed (the survivors). Issue #2959 tried it on
 WeeWX and Astroasis and made it a weekly job; gphoto, SVBONY, ToupTek and Player One followed. It is not a pull request check.
-Bisque and RemoteAlpaca run in shards, because one job cannot hold them (#3166).
+Bisque, RemoteAlpaca, Gemini, QHY, WandererAstro and ToupTek run in shards, because one job cannot hold them (#3166, #3259).
 
 #### The weekly job
 
@@ -228,8 +228,9 @@ with one `--report` per shard of that driver.
 
 A hosted job may run 360 minutes, and a driver of about 900 mutants on four cores takes longer. Use
 several matrix rows with the same `vendor` and distinct `shard` values. A row can use `ranges` to
-select files or line spans (`<file>:<first>-<last>`) through Mull's `mutationRanges` file, or `scope`
-to select source files with a compiler regex. Each row builds the whole driver and runs
+select files or line spans (`<file>:<first>-<last>`) through Mull's `mutationRanges` file, `scope`
+to select source files with a compiler regex, or both: `scope` narrows the build to some files and
+`ranges` splits one of them across rows. Each row builds the whole driver and runs
 `alpacacore_tests` unless it specifies another `test_target`.
 
 The weekly comparison merges every shard and checks the combined report against the driver's baseline.
@@ -253,10 +254,13 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   A manual run takes a `vendors` input (space-separated vendor names, empty for every row); a row of another
   vendor finishes at once, doing nothing. `compare` only visits drivers that have a file in
   `scripts/mutation_baselines/`.
-- Gemini's power hub protocol wrapper has separate probe, connection, and reader ranges (issue #3147).
-  Those rows enable libstdc++ assertions to detect invalid array indices and reads of missing replies.
-- Bisque has four rows and RemoteAlpaca five: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
+- The Gemini power hub protocol and flat panel driver shards enable libstdc++ assertions to detect
+  invalid array indices and reads of empty optionals.
+- Bisque has four rows and RemoteAlpaca six: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
   on a loaded x86_64 host, which divide by four and five to fit even at 1.5 times slower on the arm64 runner.
+  RemoteAlpaca's shard 3 was then split into 3a and 3b, and ten Gemini, QHY, WandererAstro, ToupTek and
+  RemoteAlpaca rows into 23, after run 47633472569 stopped them at 360 minutes (#3259). Those cuts are by mutant
+  count from the 12-01 full reports; re-measure them on the next weekly run.
 
 Each driver that has a baseline keeps it in `scripts/mutation_baselines/<vendor>.json`. It lists every survivor a person
 has triaged and accepted, each with a `classification` and a one-line `reason`:

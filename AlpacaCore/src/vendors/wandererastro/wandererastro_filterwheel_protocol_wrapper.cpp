@@ -44,10 +44,17 @@ namespace {
 // SFW50/SFW50S, WSFW368 for the SFW36S).
 constexpr char kFilterWheelModelPrefix[] = "WSFW";
 
-// The wheel streams its status frame continuously (~1 Hz, tokens keep
-// flowing even mid-move); this much silence means the link is dead, not
-// slow (issue #237).
+// The wheel streams its status frame about every 1.5 s while idle; this much
+// silence means the link is dead, not slow (issue #237).
 constexpr int kFilterWheelLinkSilenceMs = 10000;
+// The wheel sends nothing at all while it moves: from the move command until it
+// arrives (SFW36S, firmware 20260124, strace of the reader, 2026-12-05). The
+// connect's home command does not move the wheel by itself; the first move after
+// it homes first, so it is the longest: up to 19.1 s on the rig, against 6.6 s
+// for the slowest later move. While a commanded move has not reported its slot,
+// the silence limit is this one, so a normal move never reads as a dead link
+// (#2145).
+constexpr int kFilterWheelMoveSilenceMs = 30000;
 constexpr int MAX_TOKEN_LEN = 64;
 
 // The registry owner name for this wrapper's probe AND connected link
@@ -363,6 +370,7 @@ public:
             std::lock_guard<std::mutex> status_lock(status_mutex_);
             link_.reset(clock_.now());
             loss_reason_.clear();
+            silent_move_slot_ = 0;
         }
         link_lost_.store(false);
         (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
@@ -422,6 +430,7 @@ public:
             firmware_date_.clear();
             link_.reset(clock_.now());
             loss_reason_.clear();  // decision 0009 point 5: a Disconnect clears the loss reason
+            silent_move_slot_ = 0;
         }
         std::lock_guard<std::mutex> lock(mutex_);
         connected_ = false;
@@ -470,7 +479,19 @@ public:
                                       std::to_string(kFilterWheelSlotCount) + "]",
                                   AlpacaError::InvalidValue);
         }
-        send_command(std::to_string(2000 + slot));
+        // Set before the write: the wheel goes silent as soon as it takes the
+        // command, so the longer limit must already apply then.
+        {
+            std::lock_guard<std::mutex> status_lock(status_mutex_);
+            silent_move_slot_ = slot;
+        }
+        try {
+            send_command(std::to_string(2000 + slot));
+        } catch (...) {
+            std::lock_guard<std::mutex> status_lock(status_mutex_);
+            silent_move_slot_ = 0;  // nothing went on the wire, so no silent move
+            throw;
+        }
     }
 
     void calibrate() { send_command("1500002"); }
@@ -606,6 +627,9 @@ private:
                     continue;
                 }
                 status_ = updated;
+                if (silent_move_slot_ != 0 && updated.valid && updated.position == silent_move_slot_) {
+                    silent_move_slot_ = 0;  // arrived: idle silence is a dead link again
+                }
                 if (link_.on_frame(clock_.now())) {
                     ALPACA_LOG_INFO("WandererAstro",
                                     "Filter wheel: serial link restored, status frames are flowing again");
@@ -638,21 +662,23 @@ private:
     }
 
     // Issue #237: latch a link fault after kFilterWheelLinkSilenceMs without
-    // a frame. The cache is invalidated (valid=false) and the driver refuses
-    // Position reads and moves until the next frame clears the latch. On the
-    // latching pass only, put back the line settings if another program
-    // retuned the port (#1202): a stream arriving at the wrong baud never
-    // times out a read, so tty_read()'s own restore would never run. A fault
-    // that has stood for util::kLinkStalenessBound is a lost link (decision
-    // 0009 point 2(b), issue #1988): returns true, and the reader stops. One
-    // clock read per pass serves both checks.
+    // a frame, or kFilterWheelMoveSilenceMs while a commanded move has not yet
+    // reported its slot (the wheel is silent for the whole move). The cache is
+    // invalidated (valid=false) and the driver refuses Position reads and moves
+    // until the next frame clears the latch. On the latching pass only, put back
+    // the line settings if another program retuned the port (#1202): a stream
+    // arriving at the wrong baud never times out a read, so tty_read()'s own
+    // restore would never run. A fault that has stood for util::kLinkStalenessBound
+    // is a lost link (decision 0009 point 2(b), issue #1988): returns true, and
+    // the reader stops. One clock read per pass serves both checks.
     bool check_link_silence(int fd) {
         std::optional<std::string> latched;
         std::optional<std::string> stale;
         {
             std::lock_guard<std::mutex> lock(status_mutex_);
             const auto now = clock_.now();
-            latched = link_.check_silence(now, std::chrono::milliseconds(kFilterWheelLinkSilenceMs));
+            const int limit_ms = silent_move_slot_ != 0 ? kFilterWheelMoveSilenceMs : kFilterWheelLinkSilenceMs;
+            latched = link_.check_silence(now, std::chrono::milliseconds(limit_ms));
             if (latched.has_value()) {
                 status_.valid = false;
             }
@@ -722,6 +748,9 @@ private:
     FilterWheelStatus status_;
     util::StreamLinkHealth link_;  // issue #237; guarded by status_mutex_
     util::TaskClock& clock_;       // link_ timing only (issue #730); outlives the wrapper
+    // Wire slot (1-8) of the commanded move that has not reported arrival, or 0.
+    // Selects the longer silence limit; guarded by status_mutex_.
+    int silent_move_slot_ = 0;
     // Firmware date (YYYY-MM-DD), captured once from the first valid frame and
     // cleared on disconnect; guarded by status_mutex_ alongside status_.
     std::string firmware_date_;

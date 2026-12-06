@@ -83,8 +83,8 @@ function markupDefault(tag, control, attrs, rest) {
 
 // Every <input>, <select> and <textarea> inside <form id="device-form">, in
 // document order: { id, name, tag, control, vendor, deviceType, configKey,
-// manual, readOnly, path, markupDefault }. path lists the ids of the enclosing
-// <div>s, outermost first. For a mapped control, every key but name, tag and
+// manual, save, blank, readOnly, path, markupDefault }. path lists the ids of the enclosing
+// <div>s, outermost first. For a mapped control, every key but tag and
 // markupDefault is also what readFormFields in app.js builds.
 function formFields(html) {
     const form = deviceFormHtml(html);
@@ -126,6 +126,8 @@ function formFields(html) {
             deviceType: nearest(attr(attrs, 'data-device-type'), 'deviceType'),
             configKey: attr(attrs, 'data-config-key'),
             manual: attr(attrs, 'data-config-fill') === 'manual',
+            save: attr(attrs, 'data-config-save'),
+            blank: attr(attrs, 'data-config-blank'),
             readOnly: hasAttr(attrs, 'readonly'),
             path: stack.map((s) => s.id).filter(Boolean),
             markupDefault: markupDefault(tag, control, attrs, form.slice(re.lastIndex)),
