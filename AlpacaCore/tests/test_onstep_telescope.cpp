@@ -2125,6 +2125,7 @@ struct ParkHomeFake {
             guide_active = false;
             goto_active = false;
             homing = false;
+            parking = false;  // OnStepX: :Q# aborts a park (Park::requestAborted())
             pulse_active = false;
             stopping = false;
         }
@@ -2178,7 +2179,7 @@ struct ParkHomeFake {
                    (homing ? "h" : "") + "EW180#";
         }
         if (chunk.rfind(":Q", 0) == 0) {
-            if ((guide_active || goto_active || homing || pulse_active) && !stopping) {
+            if ((guide_active || goto_active || homing || parking || pulse_active) && !stopping) {
                 stopping = true;
                 stop_at = clock.now();
             }
@@ -4411,6 +4412,27 @@ TEST_CASE("OnStep Telescope Driver - a GOTO or FindHome refused during a park is
     CHECK(slew.second.find("the mount is parked or parking") != std::string::npos);
 
     CHECK(mount->count(":Q") == 0);  // the park is left running
+    driver->set_connected(false);
+}
+
+// #3018: while the park still runs its GOTO ('I' without 'N'), FindHome supersedes it as it does any slew: AbortSlew's
+// stops end the park, and the home goes out once the mount is still.
+TEST_CASE("OnStep Telescope Driver - FindHome during a park's GOTO stops the park and homes",
+          "[onstep][telescope][unit]") {
+    auto mount = std::make_shared<ParkHomeFake>();
+    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    REQUIRE(server.ok());
+    auto driver = connect_park_home_fake(server, *mount);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    {
+        std::lock_guard<std::mutex> lock(mount->mutex);
+        mount->parking = true;
+        mount->goto_active = true;
+    }
+
+    REQUIRE_NOTHROW(on_clock(*mount, *driver, [&] { driver->find_home(); }));
+    CHECK(mount->first(":Q#") < mount->first(":hC#"));
+    CHECK(mount->count(":hC#") >= 1);
     driver->set_connected(false);
 }
 
