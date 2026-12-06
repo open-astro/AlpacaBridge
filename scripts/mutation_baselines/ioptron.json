@@ -1371,6 +1371,66 @@
     "reason": "Removing the errno throw fails the ARM64 dequeue case expecting the QBUF failure when a dequeued frame cannot be returned."
   },
   {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
+    "at": 2765,
+    "mutator": "cxx_assign_const",
+    "line": "hemisphere_north_ = site.is_northern_hemisphere;",
+    "classification": "equivalent",
+    "reason": "hemisphere_north_ is a private write-only member. Its initializer and assignment sites never read it, and replacing this direct assignment has no observable effect.",
+    "identity": [
+      1,
+      27,
+      0,
+      28,
+      "= true;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
+    "at": 2766,
+    "mutator": "cxx_assign_const",
+    "line": "timezone_offset_minutes_ = site.timezone_offset_minutes;",
+    "classification": "equivalent",
+    "reason": "timezone_offset_minutes_ is a private write-only member. Its initializer and assignment sites never read it, and replacing this direct assignment has no observable effect.",
+    "identity": [
+      1,
+      34,
+      0,
+      35,
+      "= 42;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
+    "at": 2767,
+    "mutator": "cxx_assign_const",
+    "line": "timezone_offset_valid_ = true;",
+    "classification": "equivalent",
+    "reason": "timezone_offset_valid_ is a private write-only member. Its initializer and assignment sites never read it, and replacing this direct assignment has no observable effect.",
+    "identity": [
+      1,
+      32,
+      0,
+      33,
+      "= 0;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
+    "at": 2768,
+    "mutator": "cxx_assign_const",
+    "line": "dst_observed_ = site.dst_observed;",
+    "classification": "equivalent",
+    "reason": "dst_observed_ is a private write-only member. Its initializer and assignment sites never read it, and replacing this direct assignment has no observable effect.",
+    "identity": [
+      1,
+      23,
+      0,
+      24,
+      "= true;"
+    ]
+  },
+  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
     "at": 843,
     "mutator": "cxx_remove_void_call",

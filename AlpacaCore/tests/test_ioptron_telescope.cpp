@@ -4573,6 +4573,30 @@ TEST_CASE("iOptron Telescope Driver - gps_status reports the GPS fix from :GLS#"
     driver->set_connected(false);
 }
 
+// Falsified by: refusing the antimeridian itself or accepting a latitude or longitude beyond the device contract.
+TEST_CASE("iOptron GPS accepts site boundary coordinates and rejects out-of-range fixes",
+          "[ioptron][telescope][unit][fake]") {
+    const double sign = GENERATE(-1.0, 1.0);
+    CAPTURE(sign);
+    FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = link_driver(loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    mount.set_gps(2, sign * 90.0, sign * 180.0);
+    const std::string payload = driver->action("gps_status", "");
+    REQUIRE(alpacacore::test::gps_status_number(payload, "latitude") == sign * 90.0);
+    REQUIRE(alpacacore::test::gps_status_number(payload, "longitude") == sign * 180.0);
+
+    mount.set_gps(2, 90.001, sign * 180.0);
+    require_alpaca_error([&] { (void)driver->action("gps_status", ""); }, AlpacaError::DriverException);
+    mount.set_gps(2, sign * 90.0, sign * 180.001);
+    require_alpaca_error([&] { (void)driver->action("gps_status", ""); }, AlpacaError::DriverException);
+    driver->set_connected(false);
+}
+
 // Issue #1277, decision 0016: the gps_status action reads the wire without holding mutex_, so a mutex_ getter
 // answers at once while the :GLS# reply is held, and the action sends :GLS# only (no :GUT#).
 TEST_CASE("iOptron Telescope Driver - gps_status does not hold mutex_ across the :GLS# exchange",
