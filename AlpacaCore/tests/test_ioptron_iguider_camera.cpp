@@ -680,11 +680,13 @@ TEST_CASE("iOptron iGuider Camera Driver - A late selected frame cannot publish 
     auto& c = *rig.camera;
     c.set_connected(true);
     bool prior_success = false;
+    bool write_setting = false;
     SECTION("a first exposure cannot become successful after its deadline") {}
     SECTION("a late second exposure preserves the earlier successful duration") {
         expose(c, 0.01);
         prior_success = true;
     }
+    SECTION("a setting write after the deadline does not wait for the pending frame") { write_setting = true; }
 
     c.start_exposure(1.2, true);
     {
@@ -694,6 +696,9 @@ TEST_CASE("iOptron iGuider Camera Driver - A late selected frame cannot publish 
     rig.fake.stalled = true;  // the next read proves on_frame() has finished
     const int reads = rig.fake.stalled_reads.load();
     clock.advance(std::chrono::seconds(60));
+    if (write_setting) {
+        CHECK_NOTHROW(c.set_bin_x(1));
+    }
     // No driver getter between expiry and releasing the selected frame.
     {
         std::lock_guard<std::mutex> lock(mutex);
