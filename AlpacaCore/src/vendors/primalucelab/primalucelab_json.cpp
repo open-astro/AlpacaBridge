@@ -285,8 +285,8 @@ const Value* Value::find_deep(std::string_view key) const {
 
 std::optional<Value> parse(std::string_view text) { return Parser(text).document(); }
 
-std::string quote(std::string_view text) {
-    std::string out = "\"";
+std::string quote(std::string_view text, std::string out) {
+    out.push_back('"');
     for (const char c : text) {
         switch (c) {
             case '"':

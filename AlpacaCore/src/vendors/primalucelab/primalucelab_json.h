@@ -62,7 +62,8 @@ private:
 /// Parse one JSON document; nullopt when @p text is not exactly one (trailing whitespace allowed).
 std::optional<Value> parse(std::string_view text);
 
-/// A JSON string literal for @p text, quotes included.
-std::string quote(std::string_view text);
+/// A JSON string literal for @p text, quotes included. @p out is by value so the function has no cleanup path of its
+/// own (a parameter is the caller's to destroy, #2878); leave it empty.
+std::string quote(std::string_view text, std::string out = {});
 
 }  // namespace alpacacore::vendor::primalucelab::json

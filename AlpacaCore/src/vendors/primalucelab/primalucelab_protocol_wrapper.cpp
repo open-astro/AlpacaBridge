@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -81,8 +82,8 @@ std::string upper(std::string_view s) {
     return out;
 }
 
-std::string without_spaces(std::string_view s) {
-    std::string out;
+// @p out by value: a parameter is the caller's to destroy, so this function has no cleanup path of its own (#2878).
+std::string without_spaces(std::string_view s, std::string out = {}) {
     for (const char c : s) {
         if (c != ' ' && c != '_' && c != '-') out.push_back(c);
     }
@@ -135,14 +136,15 @@ bool answers_another_request(const std::string& req, const json::Value& reply) {
     return !got || !names_match(asked, *got);
 }
 
+// Trimmed in the buffer, so no string is built until the return (no cleanup path of its own, #2878).
 std::string number_text(double v) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%.4f", v);
-    std::string s(buf);
-    while (s.size() > 1 && s.back() == '0') s.pop_back();
-    if (!s.empty() && s.back() == '.') s.pop_back();
-    if (s == "-0") s = "0";
-    return s;
+    std::size_t n = std::strlen(buf);
+    while (n > 1 && buf[n - 1] == '0') --n;
+    if (buf[n - 1] == '.') --n;
+    buf[n] = '\0';
+    return std::strcmp(buf, "-0") == 0 ? std::string("0") : std::string(buf);
 }
 
 // MST is the motor state; anything but "stop" is a moving (or braking) motor. INDI: the ESATTO (firmware 3.05.28)
@@ -203,7 +205,6 @@ const std::vector<std::string>& primalucelab_usb_tokens() {
     return tokens;
 }
 
-#ifndef _WIN32
 namespace {
 
 // One request and its reply line on an open fd, with no link bookkeeping: the probe's exchange. The connected
@@ -213,7 +214,7 @@ std::optional<std::string> probe_exchange(int fd, const std::string& req, int ti
     const std::string line = req + "\r\n";
     if (!util::tty_write_all(fd, line.data(), line.size())) return std::nullopt;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    while (std::chrono::steady_clock::now() < deadline) {
+    for (;;) {  // read_until() ends at the deadline with Timeout
         util::ReadSpec spec;
         spec.stop = util::ReadSpec::Stop::Terminator;
         spec.terminators = "\r\n";
@@ -225,7 +226,6 @@ std::optional<std::string> probe_exchange(int fd, const std::string& req, int ti
         if (text.empty() || text.rfind("ERR:", 0) == 0) continue;
         return text;
     }
-    return std::nullopt;
 }
 
 std::optional<std::string> modname_of(const std::string& reply) {
@@ -238,17 +238,15 @@ std::optional<std::string> modname_of(const std::string& reply) {
     return name->as_text();
 }
 
-bool raw_port_looks_like_candidate(const std::string& port_path) {
-    auto descriptor = util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
+    auto descriptor = util::read_raw_tty_usb_descriptor(port_path, tty_class);
     if (!descriptor) return false;
     return util::usb_tty_descriptor_matches(*descriptor, primalucelab_usb_tokens());
 }
 
 }  // namespace
-#endif
 
 bool probe_primalucelab_port(const std::string& port_path, std::string& modname) {
-#ifndef _WIN32
     std::string error;
     util::SerialLink link =
         util::SerialLink::open(port_path, util::SerialClaimKind::Probe, kSerialOwner, configure_line, &error);
@@ -267,16 +265,10 @@ bool probe_primalucelab_port(const std::string& port_path, std::string& modname)
         return true;
     }
     return false;
-#else
-    (void)port_path;
-    (void)modname;
-    return false;
-#endif
 }
 
-std::vector<PrimaLucePortInfo> enumerate_primalucelab_ports() {
+std::vector<PrimaLucePortInfo> enumerate_primalucelab_ports(const catalog::AttachedDeviceRoots& roots) {
     std::vector<PrimaLucePortInfo> results;
-#ifndef _WIN32
     std::set<std::string> seen;
     struct Candidate {
         std::string path;
@@ -298,9 +290,8 @@ std::vector<PrimaLucePortInfo> enumerate_primalucelab_ports() {
         }
     };
     const auto& tokens = primalucelab_usb_tokens();
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
-    if (util::path_exists(serial_by_id)) {
-        for (const auto& sym : util::list_serial_by_id(serial_by_id)) {
+    if (util::path_exists(roots.serial_by_id)) {
+        for (const auto& sym : util::list_serial_by_id(roots.serial_by_id)) {
             const bool is_candidate = std::any_of(tokens.begin(), tokens.end(), [&sym](const std::string& t) {
                 return sym.name.find(t) != std::string::npos;
             });
@@ -311,14 +302,14 @@ std::vector<PrimaLucePortInfo> enumerate_primalucelab_ports() {
             add_candidate(resolved, sym.name);
         }
     }
-    for (const char* prefix : {"/dev/ttyUSB", "/dev/ttyACM"}) {
+    for (const char* prefix : {"ttyUSB", "ttyACM"}) {
         for (int i = 0; i < 10; ++i) {
-            const std::string port = prefix + std::to_string(i);
+            const std::filesystem::path port = roots.dev / (prefix + std::to_string(i));
             if (!util::path_exists(port)) continue;
             std::error_code ec;
             const std::string resolved = std::filesystem::canonical(port, ec).string();
             if (ec || seen.count(resolved) != 0) continue;
-            if (!raw_port_looks_like_candidate(resolved)) continue;
+            if (!raw_port_looks_like_candidate(resolved, roots.tty_class)) continue;
             seen.insert(resolved);
             add_candidate(resolved, "");
         }
@@ -347,7 +338,6 @@ std::vector<PrimaLucePortInfo> enumerate_primalucelab_ports() {
         ALPACA_LOG_INFO(kLog, "Found " + names[i] + " on " + c.path);
         results.push_back({c.path, c.name, names[i]});
     }
-#endif
     return results;
 }
 

@@ -15,6 +15,7 @@
 
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
 #include <alpacacore/version.h>
@@ -25,6 +26,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <thread>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -260,4 +262,95 @@ TEST_CASE("PrimaLuceLab ARCO Rotator Driver - Unsupported members", "[primalucel
     require_alpaca_error([&] { driver->action("Calibrate", ""); }, AlpacaError::ActionNotImplemented);
     require_alpaca_error([&] { driver->command_string("{}", true); }, AlpacaError::MethodNotImplemented);
     CHECK(fake.count("CAL_STATUS") == 0);
+}
+
+// Falsified by: primalucelab_rotator_driver.cpp move_absolute_device() not clearing the holds and rethrowing when
+// the ARCO refuses a move or the cable is pulled mid-command, or halt() swallowing a standing status fault.
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a refused or failed command keeps its error",
+          "[primalucelab][rotator][unit]") {
+    FakeTaskClock clock;
+    SECTION("a refused move throws and leaves the ARCO stopped") {
+        FakePrimaLuceLab fake;
+        auto driver = connected_rotator(fake, clock);
+        fake.set_rotator_move_refused(true);
+        require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::DriverException);
+        next_poll(clock);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("a standing status fault fails Halt after the stop is sent") {
+        FakePrimaLuceLab fake;
+        auto driver = connected_rotator(fake, clock);
+        fake.set_silent(true);
+        for (int i = 0; i < 3; ++i) {
+            next_poll(clock);
+            require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::DriverException);
+        }
+        CHECK_FALSE(driver->get_link_fault().empty());  // the status fault, the link still up
+        require_alpaca_error([&] { driver->halt(); }, AlpacaError::DriverException);
+        fake.set_silent(false);
+    }
+    SECTION("a pulled cable fails a move and a halt") {
+        FakePrimaLuceLab fake;
+        auto driver = connected_rotator(fake, clock);
+        fake.unplug();
+        require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::NotConnected);
+        FakePrimaLuceLab fake2;
+        auto driver2 = connected_rotator(fake2, clock, 1);
+        fake2.unplug();
+        require_alpaca_error([&] { driver2->halt(); }, AlpacaError::NotConnected);
+    }
+}
+
+// Falsified by: primalucelab_rotator_driver.cpp set_target_position() not storing the target once connected, or
+// get_is_moving() keeping the start hold for a move to the angle the ARCO already stands at.
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a target is stored and a move to where it stands ends at once",
+          "[primalucelab][rotator][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = connected_rotator(fake, clock);
+    driver->set_target_position(30.0);
+    CHECK(driver->get_target_position() == Catch::Approx(30.0));
+    const double here = driver->get_position();
+    fake.set_rotator_polls(0);
+    driver->move_absolute(here);
+    next_poll(clock);
+    CHECK_FALSE(driver->get_is_moving());
+}
+
+// Falsified by: primalucelab_rotator_driver.cpp lose_link_if_fault_stale() never losing the link from the ARCO's side.
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a unit that stops answering loses the link through the ARCO too",
+          "[primalucelab][rotator][link-lost]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = connected_rotator(fake, clock);
+    fake.set_silent(true);
+    for (int i = 0; i < 3; ++i) {
+        next_poll(clock);
+        require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::DriverException);
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: primalucelab_rotator_driver.cpp create_primalucelab_rotator_deferred() accepting an empty resolver,
+// or ALPACA_EXPOSE_CONNECT_ERROR() removed so an asynchronous Connect drops its reason.
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - factories and the reason an asynchronous Connect failed",
+          "[primalucelab][rotator][unit]") {
+    FakeTaskClock clock;
+    require_alpaca_error([&] { (void)pll::create_primalucelab_rotator_deferred(0, {}, clock); },
+                         AlpacaError::InvalidValue);
+    auto driver = pll::create_primalucelab_rotator_deferred(
+        0,
+        []() -> pll::PrimaLuceConnectionConfig {
+            throw alpacacore::AlpacaException("no unit here", AlpacaError::NotConnected);
+        },
+        clock);
+    driver->connect();
+    for (int i = 0; i < 200 && driver->get_connecting(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK_FALSE(driver->get_connecting());
+    CHECK(driver->get_last_connect_error().find("no unit here") != std::string::npos);
+    (void)driver->get_connecting_error();
+    auto by_index = pll::create_primalucelab_rotator_by_index(0, 0, clock);
+    CHECK(by_index->get_name() == "PrimaLuceLab ARCO");
 }

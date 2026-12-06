@@ -18,19 +18,25 @@
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
 #include <alpacacore/version.h>
 
+#include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_primalucelab.h"
 #include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
 
 namespace {
 
@@ -378,6 +384,7 @@ TEST_CASE("PrimaLuceLab - a pulled cable loses the link for both devices", "[pri
     CHECK_FALSE(focuser->get_link_fault().empty());
     CHECK(focuser->get_link_fault() == rotator->get_link_fault());
     require_alpaca_error([&] { (void)rotator->get_position(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::NotConnected);
     CHECK(focuser->get_device_state().empty());
     CHECK_FALSE(focuser->get_device_firmware().has_value());
 
@@ -580,4 +587,142 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a failed connect still names the unit i
     auto driver = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
     CHECK_THROWS(driver->set_connected(true));
     CHECK(driver->get_name().find("SESTO") != std::string::npos);
+}
+
+// Falsified by: primalucelab_focuser_driver.cpp get_temperature() returning a value when neither sensor reads, or
+// halt() and get_temperature() swallowing a failed exchange.
+TEST_CASE("PrimaLuceLab Focuser Driver - temperature and halt failures keep their error",
+          "[primalucelab][focuser][unit]") {
+    FakeTaskClock clock;
+    SECTION("no probe and no motor sensor") {
+        FakePrimaLuceLab fake;
+        fake.set_motor_temperature("NC");
+        auto driver = connected_focuser(fake, clock);
+        require_alpaca_error([&] { (void)driver->get_temperature(); }, AlpacaError::DriverException);
+    }
+    SECTION("a pulled cable") {
+        FakePrimaLuceLab fake;
+        auto driver = connected_focuser(fake, clock);
+        fake.unplug();
+        require_alpaca_error([&] { (void)driver->get_temperature(); }, AlpacaError::NotConnected);
+        FakePrimaLuceLab fake2;
+        auto driver2 = connected_focuser(fake2, clock);
+        fake2.unplug();
+        require_alpaca_error([&] { driver2->halt(); }, AlpacaError::NotConnected);
+    }
+}
+
+// Falsified by: primalucelab_focuser_driver.cpp move() treating an unanswered GOTO as refused, or throwing for a
+// refused GOTO while the focuser already stands at the target.
+TEST_CASE("PrimaLuceLab Focuser Driver - an unanswered GOTO is watched, a refused one at the target is no error",
+          "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = connected_focuser(fake, clock);
+    fake.garble_next_reply(8);
+    REQUIRE_NOTHROW(driver->move(1500));  // no readable "done": the move is watched through the status frame
+    for (int i = 0; i < 40 && driver->get_is_moving(); ++i) next_poll(clock);
+    CHECK(driver->get_position() == 1500);
+    fake.set_goto_refused(true);  // MOVE_ABS then refused too: GOTO is refused, MOVE_ABS is the fallback
+    next_poll(clock);
+    REQUIRE_NOTHROW(driver->move(1500));  // refused, but already there
+}
+
+// Falsified by: primalucelab_focuser_driver.cpp create_primalucelab_focuser_deferred() accepting an empty resolver,
+// resolve_primalucelab_by_index() picking a port outside the scan, or ALPACA_EXPOSE_CONNECT_ERROR() removed.
+TEST_CASE("PrimaLuceLab Focuser Driver - factories, the index resolver and the reason an asynchronous Connect failed",
+          "[primalucelab][focuser][unit]") {
+    FakeTaskClock clock;
+    require_alpaca_error([&] { (void)pll::create_primalucelab_focuser_deferred(0, {}, clock); },
+                         AlpacaError::InvalidValue);
+    auto driver = pll::create_primalucelab_focuser_deferred(
+        0,
+        []() -> pll::PrimaLuceConnectionConfig {
+            throw alpacacore::AlpacaException("no unit here", AlpacaError::NotConnected);
+        },
+        clock);
+    driver->connect();
+    for (int i = 0; i < 200 && driver->get_connecting(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(driver->get_last_connect_error().find("no unit here") != std::string::npos);
+    (void)driver->get_connecting_error();
+
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakePrimaLuceLab unit;
+    tree.add_linked_port("ttyUSB0", unit.slave_path(), "10c4", "Silicon Labs", "CP2102N USB to UART Bridge Controller");
+    CHECK(pll::resolve_primalucelab_by_index(0, tree.roots()).serial_port ==
+          std::filesystem::canonical(unit.slave_path()).string());
+    require_alpaca_error([&] { (void)pll::resolve_primalucelab_by_index(1, tree.roots()); }, AlpacaError::InvalidValue);
+    alpacacore::test::FakeUsbSerialTree empty;
+    require_alpaca_error([&] { (void)pll::resolve_primalucelab_by_index(0, empty.roots()); },
+                         AlpacaError::NotConnected);
+    auto by_index = pll::create_primalucelab_focuser_by_index(0, 0, clock);
+    CHECK(by_index->get_device_type() == alpacacore::DeviceType::Focuser);
+}
+
+// Falsified by: primalucelab_protocol_wrapper.cpp enumerate_primalucelab_ports() probing a port another device
+// holds, probing the port of a connected PrimaLuceLab session, or counting a unit whose MODNAME it does not drive.
+TEST_CASE("PrimaLuceLab scan - finds units by by-id name and raw node, counts a session's port without a probe",
+          "[primalucelab][focuser][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakePrimaLuceLab by_id_unit;
+    FakePrimaLuceLab raw_unit;
+    FakePrimaLuceLab foreign;  // a PrimaLuceLab unit this vendor does not drive
+    foreign.set_modname("GIOTTO");
+    FakePrimaLuceLab session;  // an open session holds it: counted, never probed
+    FakePrimaLuceLab held;     // another device's link: never opened
+    FakePrimaLuceLab mute;     // a CP210x that never answers
+    mute.set_silent(true);
+    FakePrimaLuceLab marked;  // answers with markers and a firmware warning line first
+    marked.set_markers(true);
+    marked.set_err_lines(true);
+    FakePrimaLuceLab garbled;  // answers MODNAME with a line that is no reply
+    garbled.garble_next_reply(10);
+    const char* cp210x = "Silicon Labs";
+    const char* bridge = "CP2102N USB to UART Bridge Controller";
+    tree.add_linked_port("ttyUSB4", by_id_unit.slave_path(), "10c4", cp210x, bridge,
+                         "usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_A1-if00-port0");
+    tree.add_linked_port("ttyUSB1", raw_unit.slave_path(), "10c4", cp210x, bridge);
+    tree.add_linked_port("ttyUSB2", foreign.slave_path(), "10c4", cp210x, bridge);
+    tree.add_linked_port("ttyUSB3", session.slave_path(), "10c4", cp210x, bridge);
+    tree.add_linked_port("ttyUSB5", held.slave_path(), "10c4", cp210x, bridge);
+    tree.add_linked_port("ttyUSB6", mute.slave_path(), "10c4", cp210x, bridge);
+    tree.add_linked_port("ttyACM0", marked.slave_path(), "10c4", cp210x, bridge);
+    tree.add_linked_port("ttyUSB7", garbled.slave_path(), "10c4", cp210x, bridge);
+    tree.add_port("ttyUSB8", "0403", "FTDI", "FT232R USB UART", "usb-FTDI_FT232R_UART_B2-if00-port0");  // no token
+    tree.add_port("ttyUSB9", "10c4", cp210x, bridge);  // a plain file: the probe cannot open it
+    tree.add_by_id_link("usb-Silicon_Labs_gone-if00-port0", (tree.dev() / "ttyUSB_gone").string());  // dangling
+
+    auto link = pll::PrimaLuceLink::acquire({session.slave_path()});
+    auto other_claim =
+        alpacacore::util::SerialPortClaim::acquire(held.slave_path(), alpacacore::util::SerialClaimKind::Link, "Other");
+    REQUIRE(other_claim.held());
+
+    const auto ports = pll::enumerate_primalucelab_ports(tree.roots());
+    const auto canonical = [](const std::string& path) { return std::filesystem::canonical(path).string(); };
+    std::vector<std::string> found;
+    for (const auto& p : ports) found.push_back(p.port_path + "|" + p.modname);
+    INFO(found.size());
+    CHECK(std::count(found.begin(), found.end(), canonical(by_id_unit.slave_path()) + "|ESATTO2") == 1);
+    CHECK(std::count(found.begin(), found.end(), canonical(raw_unit.slave_path()) + "|ESATTO2") == 1);
+    CHECK(std::count(found.begin(), found.end(), canonical(session.slave_path()) + "|") == 1);
+    CHECK(std::count(found.begin(), found.end(), canonical(marked.slave_path()) + "|ESATTO2") == 1);
+    CHECK(std::count(found.begin(), found.end(), canonical(garbled.slave_path()) + "|ESATTO2") == 1);  // 2nd try
+    CHECK(ports.size() == 5);
+    CHECK(held.count("MODNAME") == 0);
+    link.reset();
+    pll::reset_primalucelab_link_registry_for_testing();
+}
+
+// Falsified by: primalucelab_focuser_driver.cpp move() returning without an error when the unit refused both GOTO
+// and MOVE_ABS while the focuser stands elsewhere.
+TEST_CASE("PrimaLuceLab Focuser Driver - a move refused by both commands is an error away from the target",
+          "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = connected_focuser(fake, clock);
+    fake.set_goto_refused(true);
+    fake.refuse_key("MOVE_ABS");
+    require_alpaca_error([&] { driver->move(2500); }, AlpacaError::DriverException);
+    next_poll(clock);
+    CHECK_FALSE(driver->get_is_moving());
 }

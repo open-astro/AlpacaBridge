@@ -12,6 +12,8 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
+
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -89,7 +91,7 @@ struct PrimaLucePortInfo {
 /// Auto-detect: CP210x and PrimaLuceLab-named candidates from /dev/serial/by-id and raw /dev/ttyUSB*/ttyACM*,
 /// each probed with MODNAME under a probe claim. A port a connected PrimaLuceLab link holds keeps its place
 /// without a probe (decision 0017 rule 3), so the focuser and the rotator of one unit take the same index.
-std::vector<PrimaLucePortInfo> enumerate_primalucelab_ports();
+std::vector<PrimaLucePortInfo> enumerate_primalucelab_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of the focuser's USB-UART bridge: the raw-node filter of the scan matches them,
 /// and the catalog registers them as the device's USB identity for the attacheddevices listing (#2312).

@@ -313,7 +313,8 @@ if(TARGET alpacacore_deepskydad)
 endif()
 if(TARGET alpacacore_primalucelab)
     # ESATTO / SESTO SENSO 3 focuser and the ARCO rotator: two devices over one shared serial session.
-    list(APPEND TEST_SOURCES test_primalucelab_focuser.cpp test_primalucelab_rotator.cpp
+    list(APPEND TEST_SOURCES test_primalucelab_focuser.cpp test_primalucelab_rotator.cpp test_primalucelab_json.cpp
+         test_primalucelab_link.cpp
         test_primalucelab_concurrency_stress.cpp)
 endif()
 if(TARGET alpacacore_astroasis)

@@ -84,12 +84,7 @@ public:
 
     ~PrimaLuceRotatorDriver() override {
         shutdown_connection();
-        try {
-            std::lock_guard<std::mutex> transition(transition_mutex_);
-            teardown_locked();
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN(kLog, "Error during ARCO destruction: " + std::string(e.what()));
-        }
+        // The session holder member then drops this driver's hold on the link; the last holder closes the port.
     }
 
     int get_device_number() const override { return device_number_; }
@@ -327,18 +322,16 @@ private:
             throw AlpacaException("Rotator position is not finite", AlpacaError::InvalidValue);
     }
 
-    void ensure_connected() const {
-        if (!connected_.load()) throw AlpacaException("Rotator not connected", AlpacaError::NotConnected);
-        if (!session_.alive()) {
+    void ensure_connected() const { (void)connected_link(); }
+
+    // One read of the session: a Disconnect racing this call leaves either the whole link or none.
+    std::shared_ptr<PrimaLuceLink> connected_link() const {
+        auto link = connected_.load() ? session_.current() : nullptr;
+        if (!link) throw AlpacaException("Rotator not connected", AlpacaError::NotConnected);
+        if (!link->link_alive()) {
             throw AlpacaException("PrimaLuceLab link lost; Connect again once the focuser is back",
                                   AlpacaError::NotConnected);
         }
-    }
-
-    std::shared_ptr<PrimaLuceLink> connected_link() const {
-        ensure_connected();
-        auto link = session_.current();
-        if (!link) throw AlpacaException("Rotator not connected", AlpacaError::NotConnected);
         return link;
     }
 

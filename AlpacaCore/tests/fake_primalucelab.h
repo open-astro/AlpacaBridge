@@ -88,11 +88,15 @@ public:
     void set_submodel(const std::string& s) { set_text(submodel_, s); }
     /// A unit that refuses GOTO and moves on INDI's MOVE_ABS {"STEP":n} only.
     void set_goto_refused(bool on) { goto_refused_.store(on); }
+    /// The ARCO refuses every move (as it does an angle outside -180..+180).
+    void set_rotator_move_refused(bool on) { rot_refused_.store(on); }
     /// LEDBLINKSTATUS: "calrestart_..." makes the vendor driver (and this one) refuse Connect.
     void set_led_status(const std::string& s) { set_text(led_status_, s); }
     void set_arco_enabled(bool on) { arco_enabled_.store(on); }
     /// EXT_T as sent: "NC" with no probe.
     void set_external_temperature(const std::string& t) { set_text(ext_t_, t); }
+    /// The motor sensor's reading (NTC_T); "NC" or below -120 reads as no sensor.
+    void set_motor_temperature(const std::string& t) { set_text(ntc_t_, t); }
     /// Wrap every reply in the vendor driver's markers ("#GR!...#GS!").
     void set_markers(bool on) { markers_.store(on); }
     /// Send one "ERR:" warning line before every reply.
@@ -104,7 +108,29 @@ public:
     /// While true every request is recorded and left unanswered, as a hung firmware with the port open.
     void set_silent(bool silent) { silent_.store(silent); }
     /// The next request goes unanswered (an ESATTO 2 left one status get unanswered during a move).
-    void drop_next_reply() { drop_next_.store(true); }
+    void drop_next_reply(int count = 1) { drop_next_.store(count); }
+    /// Requests naming @p key are refused: {"ERROR":...}, or a bare "Error: ..." line with set_text_errors(true).
+    void refuse_key(const std::string& key, const std::string& why = "") {
+        std::lock_guard<std::mutex> lock(mutex_);
+        refused_keys_.emplace_back(key, why.empty() ? "refused " + key : why);
+    }
+    /// Requests naming @p key go unanswered.
+    void drop_key(const std::string& key) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        dropped_keys_.push_back(key);
+    }
+    void set_text_errors(bool on) { text_errors_.store(on); }
+    /// The next reply is preceded by @p line (a late answer to an earlier request, or a line too long to read).
+    void prepend_next_reply(const std::string& line) { set_text(prepend_, line); }
+    /// A get of @p key answers @p raw_json as the value.
+    void override_value(const std::string& key, const std::string& raw_json) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        overrides_.emplace_back(key, raw_json);
+    }
+    /// The next command is answered without its "done" (the key's value is "busy").
+    void next_command_not_done() { not_done_.store(true); }
+    /// The next request is read and the port hangs up before any reply (a cable pulled mid-exchange).
+    void hang_up_on_next_request() { hang_up_.store(true); }
     /// A USB unplug: every driver write fails with EIO from here on. Not reversible.
     void unplug() {
         stop_.store(true);
@@ -207,7 +233,21 @@ private:
             requests_.push_back(req);
         }
         if (silent_.load()) return;
-        if (drop_next_.exchange(false)) return;
+        if (hang_up_.exchange(false)) {
+            stop_.store(true);  // the reader loop ends; the destructor's join finds it done
+            pty_.sever();
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto& key : dropped_keys_) {
+                if (has(req, "\"" + key + "\"")) return;
+            }
+        }
+        if (drop_next_.load() > 0) {
+            drop_next_.fetch_sub(1);
+            return;
+        }
         if (const int hold = hold_ms_.exchange(0); hold > 0) {
             alpacacore::test::connect_hold(std::chrono::milliseconds(hold));  // connect_hold_gate.h
         }
@@ -216,9 +256,15 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             reply = reply_locked(req);
         }
+        std::string before;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            before.swap(prepend_);
+        }
         if (markers_.load()) reply = "#GR!" + reply + "#GS!";
         if (const int cut = garble_.exchange(0); cut > 0) reply.erase(0, std::min<std::size_t>(cut, reply.size() - 1));
         std::string out;
+        if (!before.empty()) out += before + "\r\n";
         if (err_lines_.load()) out += "ERR: fake firmware warning\r\n";
         out += reply + "\r\n";
         pty_write_bounded(pty_.master_fd(), out, stop_);
@@ -247,7 +293,23 @@ private:
         auto value = [&](const std::string& key, const std::string& json) {
             return res(verb, node, "{" + quoted(key) + ":" + json + "}");
         };
-        auto error = [&](const std::string& why) { return res(verb, node, "{\"ERROR\":" + quoted(why) + "}"); };
+        auto error = [&](const std::string& why) {
+            if (text_errors_.load()) return "Error: " + why;
+            return res(verb, node, "{\"ERROR\":" + quoted(why) + "}");
+        };
+        for (const auto& [key, why] : refused_keys_) {
+            if (has(req, "\"" + key + "\"")) return error(why);
+        }
+        if (verb == "get") {
+            for (const auto& [key, raw] : overrides_) {
+                if (has(req, "\"" + key + "\"")) return value(key, raw);
+            }
+        }
+        if (verb == "cmd" && not_done_.exchange(false)) {
+            const std::size_t open = req.find("{\"", req.find(node.empty() ? "\"cmd\"" : "\"" + node + "\"") + 3);
+            const std::size_t close = req.find('"', open + 2);
+            return value(req.substr(open + 2, close - open - 2), "\"busy\"");
+        }
         char num[64];
         if (verb == "srv" && has(req, "\"GET_MODEL_SUBMODEL\"")) {
             if (submodel_.empty()) return error("unknown service");
@@ -275,7 +337,7 @@ private:
                 return value("ABS_POS_STEP", std::to_string(foc_pos_));
             }
             if (has(req, "\"CAL_MAXPOS\"")) return value("CAL_MAXPOS", std::to_string(max_pos_));
-            if (has(req, "\"NTC_T\"")) return value("NTC_T", "\"18.25\"");
+            if (has(req, "\"NTC_T\"")) return value("NTC_T", quoted(ntc_t_));
             if (has(req, "\"STATUS\"")) return value("STATUS", focuser_status_locked());
             return error("unknown key");
         }
@@ -322,7 +384,7 @@ private:
         }
         if (verb == "cmd" && node == "MOT2" && has(req, "\"MOVE_ABS\"")) {
             const double d = number_after(req, "DEG");
-            if (!std::isfinite(d) || d < -180.0 || d > 180.0) return error("angle out of range");
+            if (!std::isfinite(d) || d < -180.0 || d > 180.0 || rot_refused_.load()) return error("angle out of range");
             last_rot_cmd_ = d;
             rot_start_ = rot_pos_;
             rot_target_ = d;
@@ -396,12 +458,20 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<int> hold_ms_{0};
     std::atomic<bool> silent_{false};
-    std::atomic<bool> drop_next_{false};
+    std::atomic<int> drop_next_{0};
+    std::atomic<bool> text_errors_{false};
+    std::atomic<bool> not_done_{false};
+    std::atomic<bool> hang_up_{false};
+    std::vector<std::pair<std::string, std::string>> refused_keys_;
+    std::vector<std::string> dropped_keys_;
+    std::vector<std::pair<std::string, std::string>> overrides_;
+    std::string prepend_;
     std::atomic<bool> markers_{false};
     std::atomic<int> garble_{0};
     std::atomic<bool> err_lines_{false};
     std::atomic<bool> arco_enabled_{true};
     std::atomic<bool> goto_refused_{false};
+    std::atomic<bool> rot_refused_{false};
     std::atomic<int> foc_polls_{2};
     std::atomic<int> rot_polls_{2};
     std::atomic<int> braking_polls_{0};
@@ -414,6 +484,7 @@ private:
     std::string firmware_ = "3.05.28";
     std::string led_status_ = "normal";
     std::string ext_t_ = "NC";
+    std::string ntc_t_ = "18.25";
     std::string submodel_;
     int foc_pos_ = 1000;
     int foc_start_ = 1000;

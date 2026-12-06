@@ -66,12 +66,7 @@ public:
     ~PrimaLuceFocuserDriver() override {
         // Blocks new connection tasks and joins the one in flight: first, before the members it touches go.
         shutdown_connection();
-        try {
-            std::lock_guard<std::mutex> transition(transition_mutex_);
-            teardown_locked();
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN(kLog, "Error during focuser destruction: " + std::string(e.what()));
-        }
+        // The session holder member then drops this driver's hold on the link; the last holder closes the port.
     }
 
     int get_device_number() const override { return device_number_; }
@@ -242,13 +237,8 @@ public:
 
     double get_temperature() const override {
         const auto link = connected_link();
-        std::optional<double> t;
-        try {
-            t = temperature_cache_.get([&link] { return link->focuser_temperature(); });
-        } catch (const AlpacaException&) {
-            lose_link_if_fault_stale(*link);
-            throw;
-        }
+        // focuser_temperature() throws only once the link is lost (NotConnected); a missing reading is nullopt.
+        const std::optional<double> t = temperature_cache_.get([&link] { return link->focuser_temperature(); });
         if (!t) {
             throw AlpacaException("The focuser reports no temperature (no probe and no motor sensor reading)",
                                   AlpacaError::DriverException);
@@ -310,18 +300,16 @@ public:
     }
 
 private:
-    void ensure_connected() const {
-        if (!connected_.load()) throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
-        if (!session_.alive()) {
+    void ensure_connected() const { (void)connected_link(); }
+
+    // One read of the session: a Disconnect racing this call leaves either the whole link or none.
+    std::shared_ptr<PrimaLuceLink> connected_link() const {
+        auto link = connected_.load() ? session_.current() : nullptr;
+        if (!link) throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
+        if (!link->link_alive()) {
             throw AlpacaException("PrimaLuceLab link lost; Connect again once the focuser is back",
                                   AlpacaError::NotConnected);
         }
-    }
-
-    std::shared_ptr<PrimaLuceLink> connected_link() const {
-        ensure_connected();
-        auto link = session_.current();
-        if (!link) throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
         return link;
     }
 
@@ -427,8 +415,8 @@ std::unique_ptr<FocuserDriver> create_primalucelab_focuser_deferred(
                                                     clock);
 }
 
-PrimaLuceConnectionConfig resolve_primalucelab_by_index(int index) {
-    const auto ports = enumerate_primalucelab_ports();
+PrimaLuceConnectionConfig resolve_primalucelab_by_index(int index, const catalog::AttachedDeviceRoots& roots) {
+    const auto ports = enumerate_primalucelab_ports(roots);
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("PrimaLuceLab focuser"),
                               AlpacaError::NotConnected);

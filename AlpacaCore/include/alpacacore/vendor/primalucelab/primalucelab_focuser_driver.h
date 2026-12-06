@@ -41,7 +41,7 @@ std::unique_ptr<FocuserDriver> create_primalucelab_focuser_deferred(
 
 /// The serial scan behind both by-index factories: the @p index-th port answering as a PrimaLuceLab focuser.
 /// Throws the operator-facing refusal when none does.
-PrimaLuceConnectionConfig resolve_primalucelab_by_index(int index);
+PrimaLuceConnectionConfig resolve_primalucelab_by_index(int index, const catalog::AttachedDeviceRoots& roots = {});
 
 /// Auto-detect by enumeration index; the scan runs at connect, so construction succeeds with the unit absent.
 std::unique_ptr<FocuserDriver> create_primalucelab_focuser_by_index(
