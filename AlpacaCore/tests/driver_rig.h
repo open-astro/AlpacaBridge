@@ -278,6 +278,21 @@ void call_stepping(FakeTaskClock& clock, Fn&& fn, std::chrono::nanoseconds step 
     if (error) std::rethrow_exception(error);
 }
 
+// AbortSlew returns once its stops are sent and verifies them on the slew slot (#3202): steps the clock until
+// Slewing reads false, or rethrows what AbortSlew or Slewing threw.
+inline void abort_slew_stepping(FakeTaskClock& clock, alpacacore::TelescopeDriver& driver) {
+    call_stepping(clock, [&] {
+        driver.abort_slew();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (driver.get_slewing()) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                throw std::runtime_error("abort_slew_stepping: Slewing still true 30 s after AbortSlew");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+}
+
 // Advances the fake clock one poll period, then waits (up to `bound` of real time) until the woken poll
 // body is parked on the clock again. Fails the test case when it does not settle or park.
 inline void tick(FakeTaskClock& clock, std::chrono::nanoseconds period, std::chrono::milliseconds bound) {

@@ -3731,6 +3731,30 @@ TEST_CASE("Celestron NexStar CGX and CGX-L refuse cross-pier GoTos at southern a
     driver->set_connected(false);
 }
 
+TEST_CASE("Celestron NexStar refuses a cross-pier GoTo on an Advanced VX",
+          "[celestron][telescope][goto-safety][nexstar-handset-flip]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto handset = make_handset(clock);
+    handset->model_id.store(20);  // Advanced VX
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE(driver->get_name() == "Celestron Advanced VX");
+    driver->set_site_latitude(40.0);
+    REQUIRE(driver->get_site_latitude() == 40.0);
+    const double ra = std::fmod(no_flip_ra_hours() + 4.0, 24.0);
+    REQUIRE(driver->get_side_of_pier() == 0);
+    REQUIRE(driver->get_destination_side_of_pier(ra, 20.0) == 1);
+    alpacacore::test::require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, 20.0); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(handset->goto_requests.load() == 0);
+    CHECK(mc_goto_fast_count(*handset) == 0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron NexStar starts CGX and CGX-L with their measured RA slew leads",
           "[celestron][telescope][async][ra-offset]") {
     alpacacore::test::FakeTaskClock clock;

@@ -180,9 +180,10 @@ public:
             }
             try {
                 // Home the wheel once per connect, matching the vendor's INDI
-                // reference. Fire-and-forget: the wheel spins to re-detect its
-                // zero and the streamed position tracks it; no move target is
-                // recorded, so Position simply reports the live slot.
+                // reference. Fire-and-forget: the wheel does not move on it,
+                // it homes at the start of the next move instead (SFW36S,
+                // 2026-12-05, #2145), and no move target is recorded, so
+                // Position simply reports the live slot.
                 protocol_.calibrate();
                 std::lock_guard<std::mutex> lock(state_mutex_);
                 model_ = model;
