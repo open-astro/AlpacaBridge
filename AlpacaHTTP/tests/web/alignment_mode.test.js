@@ -65,7 +65,9 @@ test('Celestron direct CGX config persists protocol and its USB or WiFi transpor
     assert.equal(filled({ protocol: 'cgx-aux' }).get('celestron-protocol'), 'cgx-aux');
     assert.equal(filled({}).get('celestron-protocol'), 'nexstar');
     assert.ok(app.includes("'cgx-aux' ? cgxConnectionType(config.connectionType) : (config.connectionType || 'auto');"));
-    assert.ok(app.includes("deviceData.protocol = formData.get('celestronProtocol') || 'nexstar';"));
+    const { saveAssignments } = require(path.join(web, 'catalog_schema.js'));
+    assert.equal(saveAssignments(descriptor, formFields(html), { 'celestron-protocol': '' }).protocol, 'nexstar');
+    assert.equal(saveAssignments(descriptor, formFields(html), { 'celestron-protocol': 'cgx-aux' }).protocol, 'cgx-aux');
     assert.ok(app.includes("deviceData.protocol === 'cgx-aux'"));
     assert.ok(app.includes("baudGroup.style.display = directUsb ? 'none' : 'block';"));
     const site = filled({ siteLatitude: -33.856784, siteLongitude: 151.215297, siteElevation: 42 });

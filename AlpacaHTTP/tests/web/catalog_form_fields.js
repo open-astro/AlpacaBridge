@@ -143,7 +143,17 @@ function vendorOptions(html) {
     return [...body.matchAll(/<option value="([^"]*)"/g)].map((m) => m[1]).filter(Boolean);
 }
 
+// Catalog dependencies of the real submit handler when exercised with a FormData stub.
+function submitCatalogScope() {
+    return {
+        catalogData: readCatalogFixture(),
+        readFormFields: () => formFields(readWeb('index.html')).filter(field => field.configKey),
+        saveAssignments: require(path.join(WEB, 'catalog_schema.js')).saveAssignments,
+    };
+}
+
 module.exports = {
+    submitCatalogScope,
     WEB,
     readWeb,
     readCatalogFixture,
