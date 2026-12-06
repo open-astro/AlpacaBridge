@@ -231,7 +231,9 @@ several matrix rows with the same `vendor` and distinct `shard` values. A row ca
 select files or line spans (`<file>:<first>-<last>`) through Mull's `mutationRanges` file, `scope`
 to select source files with a compiler regex, or both: `scope` narrows the build to some files and
 `ranges` splits one of them across rows. Each row builds the whole driver and runs
-`alpacacore_tests` unless it specifies another `test_target`.
+`alpacacore_tests` unless it specifies another `test_target`. All WandererAstro shards set
+`libstdcxx_assertions: true` so the entire test build checks libstdc++ preconditions, including
+invalid optional access introduced by a mutant.
 
 The weekly comparison merges every shard and checks the combined report against the driver's baseline.
 When comparing a single shard locally, pass `--scope` to reject mutations outside the chosen regex and
