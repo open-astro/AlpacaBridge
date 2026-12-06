@@ -47,15 +47,6 @@ option(ALPACACORE_ENABLE_PLAYERONE "Enable Player One vendor support" OFF)
 # .deb builds with tests off and is not changed.
 if(ALPACACORE_BUILD_TESTS AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
     add_compile_options(-ffunction-sections -fdata-sections)
-    # The coverage build's -fprofile-update=atomic turns every counter update into a call to libgcc's
-    # __aarch64_ldadd8_relax, and those are the calls the linker could not reach once the PrimaLuceLab coverage tests
-    # grew the binary again. -mno-outline-atomics writes the atomic add inline instead: no helper call to reach, and
-    # less code. Tests only, like the flags above.
-    include(CheckCXXCompilerFlag)
-    check_cxx_compiler_flag(-mno-outline-atomics ALPACACORE_HAS_NO_OUTLINE_ATOMICS)
-    if(ALPACACORE_HAS_NO_OUTLINE_ATOMICS)
-        add_compile_options(-mno-outline-atomics)
-    endif()
 endif()
 option(ALPACACORE_ENABLE_WANDERERASTRO "Enable WandererAstro CoverCalibrator vendor support" OFF)
 option(ALPACACORE_ENABLE_ASTROASIS "Enable Astroasis Oasis Focuser vendor support" OFF)

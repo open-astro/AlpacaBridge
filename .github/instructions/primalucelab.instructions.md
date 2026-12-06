@@ -57,3 +57,10 @@ a SESTO SENSO 3.
 - **Fake**: `tests/fake_primalucelab.h` advances a moving motor on the driver's first read of each frame (the
   focuser's `ABS_POS_STEP`, the ARCO's `POSITION_DEG`), so the position and `STATUS` of one frame agree, as on a
   unit. Knobs reproduce the markers, `ERR:` lines, braking, a delayed start and an ARCO that stops short.
+- **Test executables**: the driver, link and JSON cases (`test_primalucelab_focuser.cpp`, `_rotator.cpp`, `_link.cpp`,
+  `_json.cpp`) build into their own `alpacacore_primalucelab_tests`, which links only `alpacacore` and
+  `alpacacore_primalucelab`. In `alpacacore_tests` they pushed the all-vendors coverage build past the +/-128 MiB reach
+  of an arm64 direct call (`relocation truncated to fit: R_AARCH64_CALL26`). The `[stress]` registration and the
+  builtin-catalog case (`test_primalucelab_catalog.cpp`) stay in `alpacacore_tests`: the TSan job runs
+  `alpacacore_tests "[stress]"`, and the catalog case needs `alpacacore_builtins`. Run the moved cases with
+  `AlpacaHTTP/build/AlpacaCore/tests/alpacacore_primalucelab_tests`; ctest runs both.

@@ -312,10 +312,10 @@ if(TARGET alpacacore_deepskydad)
     list(APPEND TEST_SOURCES test_deepskydad_covercalibrator.cpp test_deepskydad_concurrency_stress.cpp)
 endif()
 if(TARGET alpacacore_primalucelab)
-    # ESATTO / SESTO SENSO 3 focuser and the ARCO rotator: two devices over one shared serial session.
-    list(APPEND TEST_SOURCES test_primalucelab_focuser.cpp test_primalucelab_rotator.cpp test_primalucelab_json.cpp
-         test_primalucelab_link.cpp
-        test_primalucelab_concurrency_stress.cpp)
+    # ESATTO / SESTO SENSO 3 focuser and the ARCO rotator: two devices over one shared serial session. Only the
+    # [stress] registration (the TSan job runs alpacacore_tests "[stress]") and the builtin-catalog case are here;
+    # the driver, link and JSON cases run in alpacacore_primalucelab_tests below.
+    list(APPEND TEST_SOURCES test_primalucelab_catalog.cpp test_primalucelab_concurrency_stress.cpp)
 endif()
 if(TARGET alpacacore_astroasis)
     list(APPEND TEST_SOURCES test_astroasis_focuser.cpp test_astroasis_concurrency_stress.cpp)
@@ -553,6 +553,20 @@ if(TARGET alpacacore_ioptron)
     target_link_options(alpacacore_iguider_v4l2_tests PRIVATE
         "LINKER:--wrap=open,--wrap=ioctl,--wrap=close,--wrap=mmap,--wrap=munmap,--wrap=poll")
     catch_discover_tests(alpacacore_iguider_v4l2_tests)
+endif()
+
+# The PrimaLuceLab driver, link and JSON cases in their own executable. The all-vendors, coverage-instrumented
+# alpacacore_tests is at the +/-128 MiB reach of an arm64 direct call (R_AARCH64_CALL26): with these cases in it,
+# CI's arm64 link failed with "relocation truncated to fit". They need only alpacacore and the vendor library, so
+# they link nothing else; ctest runs them with the rest, and coverage reads them from the same tree.
+if(TARGET alpacacore_primalucelab)
+    add_executable(alpacacore_primalucelab_tests
+        test_primalucelab_focuser.cpp test_primalucelab_rotator.cpp test_primalucelab_link.cpp
+        test_primalucelab_json.cpp)
+    target_link_libraries(alpacacore_primalucelab_tests PRIVATE alpacacore alpacacore_primalucelab
+        ${CATCH2_MAIN_TARGET})
+    target_compile_definitions(alpacacore_primalucelab_tests PRIVATE ALPACACORE_ENABLE_PRIMALUCELAB)
+    catch_discover_tests(alpacacore_primalucelab_tests)
 endif()
 
 # A vendor's SDK wrappers over a fake of its C library (testing instructions, #2878): the wrapper sources and SDK

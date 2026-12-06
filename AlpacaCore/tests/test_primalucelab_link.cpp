@@ -13,8 +13,6 @@
 // The PrimaLuceLab session (PrimaLuceLink) on its own: the handshake's fallbacks, the exchange's reply handling, and
 // the status, temperature and command reads with a unit that refuses, garbles, stays silent or answers late.
 
-#include <alpacacore/catalog/builtin_catalog.h>
-#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 
@@ -197,37 +195,4 @@ TEST_CASE("PrimaLuceLab link - a hangup while the reply is awaited loses the lin
     require_alpaca_error([&] { (void)link->focuser_max_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(link->link_alive());
     CHECK_FALSE(link->link_fault().empty());
-}
-
-// Falsified by: primalucelab_catalog.cpp building the by-index driver for a configured serial port (or the reverse),
-// or accepting a negative primaluceIndex.
-TEST_CASE("PrimaLuceLab catalog - a serial port or an index builds each device", "[primalucelab][catalog][unit]") {
-    using namespace alpacacore::catalog;
-    DeviceCatalog catalog;
-    register_builtin_schemas(catalog);
-    register_builtin_factories(catalog);
-    for (const auto type : {alpacacore::DeviceType::Focuser, alpacacore::DeviceType::Rotator}) {
-        DeviceConfig serial;
-        serial.set("connectionType", std::string{"serial"});
-        serial.set("portPath", std::string{"/dev/ttyUSB_primalucelab_test"});
-        auto by_port = catalog.create({"primalucelab", type}, serial, 0);
-        REQUIRE(by_port);
-        try {
-            by_port->set_connected(true);  // the configured port, not a scan: the error names it
-            FAIL("connected to a port that does not exist");
-        } catch (const alpacacore::AlpacaException& e) {
-            CHECK(std::string(e.what()).find("ttyUSB_primalucelab_test") != std::string::npos);
-        }
-
-        DeviceConfig indexed;
-        indexed.set("primaluceIndex", static_cast<std::int64_t>(1));
-        auto by_index = catalog.create({"primalucelab", type}, indexed, 0);
-        REQUIRE(by_index);
-        CHECK_FALSE(by_index->get_connected());
-
-        DeviceConfig negative;
-        negative.set("primaluceIndex", static_cast<std::int64_t>(-1));
-        require_alpaca_error([&] { (void)catalog.create({"primalucelab", type}, negative, 0); },
-                             AlpacaError::InvalidValue);
-    }
 }
