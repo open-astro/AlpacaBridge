@@ -140,6 +140,28 @@ TEST_CASE("SynScan telescope auto-detect - a port that opens but does not echo i
     REQUIRE(alpacacore::test::settle_connected(*driver, false));
 }
 
+TEST_CASE("SynScan telescope auto-detect - the echo failure names the TCP host and port",
+          "[synscan][telescope][unit]") {
+    Fake silent([](const std::string& chunk) -> std::string {
+        if (!chunk.empty() && chunk[0] == 'K') return "";
+        return synscan_responder(chunk);
+    });
+    REQUIRE(silent.ok());
+    const Info info = endpoint(silent.port());
+    auto driver = make_driver()([info]() -> Info { return info; });
+    REQUIRE_THROWS_WITH(
+        driver->set_connected(true),
+        Catch::Matchers::ContainsSubstring("echo test on 127.0.0.1:" + std::to_string(info.tcp_port) + " - check"));
+}
+
+TEST_CASE("SynScan telescope auto-detect - a network endpoint with no host fails with the bare message",
+          "[synscan][telescope][unit]") {
+    Info info = endpoint(4030);
+    info.host.clear();
+    auto driver = make_driver()([info]() -> Info { return info; });
+    REQUIRE_THROWS_WITH(driver->set_connected(true), "Failed to connect to SynScan mount");
+}
+
 TEST_CASE("SynScan telescope auto-detect - the production factory constructs with no hardware",
           "[synscan][telescope][unit]") {
     {
