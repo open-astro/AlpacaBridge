@@ -191,9 +191,10 @@ TEST_CASE("iOptron iFR Focuser Driver - an empty firmware reply leaves the versi
 TEST_CASE("iOptron iFR exposes separate firmware builds only for a complete reply",
           "[ioptron][ifr][focuser][rotator][unit]") {
     const bool complete = GENERATE(false, true);
-    CAPTURE(complete);
+    const bool unlisted = GENERATE(false, true);
+    CAPTURE(complete, unlisted);
     FakeIoptronIfr fake;
-    fake.set_model(7);
+    fake.set_model(unlisted ? 7 : 5);
     fake.override_reply(":FW1#", complete ? "260324250101#" : "26032425010#");
     FakeTaskClock clock;
     auto focuser = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
@@ -203,13 +204,26 @@ TEST_CASE("iOptron iFR exposes separate firmware builds only for a complete repl
     CHECK_FALSE(focuser->get_device_firmware().has_value());
     CHECK_FALSE(rotator->get_device_firmware().has_value());
 
+    std::vector<std::string> model_warnings;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                           [&](auto, std::string_view message) {
+                                               if (message.starts_with("iFR reports an unlisted model code")) {
+                                                   model_warnings.emplace_back(message);
+                                               }
+                                           });
     focuser->set_connected(true);
     REQUIRE(focuser->get_connected());
     CHECK_FALSE(rotator->get_device_firmware().has_value());
     rotator->set_connected(true);
     REQUIRE(rotator->get_connected());
-    CHECK(focuser->get_name() == "iOptron Focuser");
-    CHECK(rotator->get_name() == "iOptron Rotator");
+    CHECK(focuser->get_name() == (unlisted ? "iOptron Focuser" : "iOptron iFR 3\" Focuser"));
+    CHECK(rotator->get_name() == (unlisted ? "iOptron Rotator" : "iOptron iFR 3\" Rotator"));
+    if (unlisted) {
+        REQUIRE(model_warnings.size() == 1);  // the two axes share the same handshake
+        CHECK(model_warnings.front().starts_with("iFR reports an unlisted model code 7;"));
+    } else {
+        CHECK(model_warnings.empty());
+    }
     if (complete) {
         CHECK(focuser->get_device_firmware() == std::optional<std::string>{"260324"});
         CHECK(rotator->get_device_firmware() == std::optional<std::string>{"250101"});
@@ -873,6 +887,30 @@ TEST_CASE("iOptron iFR scan requires raw descriptors and stops after ttyUSB9",
     CHECK(missing_descriptor.commands().empty());
 }
 
+// Falsified by: storing probe results in a fixed-size vector instead of one entry per candidate.
+TEST_CASE("iOptron iFR scan retains the result after 42 connected siblings",
+          "[ioptron][ifr][unit][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    std::vector<alpacacore::util::SerialPortClaim> claims;
+    for (int i = 0; i < 42; ++i) {
+        const auto suffix = std::to_string(i);
+        const auto path = tree.add_port("held" + suffix, "067b", "Prolific", "USB-Serial", "usb-Prolific-" + suffix);
+        claims.push_back(alpacacore::util::SerialPortClaim::acquire(
+            path, alpacacore::util::SerialClaimKind::Link, "iOptron iFR"));
+        REQUIRE(claims.back().held());
+    }
+    FakeIoptronIfr last;
+    last.override_reply(":DeviceInfo#", "000107052567#");
+    tree.add_linked_port("ttyUSB0", last.slave_path(), "067b", "Prolific", "USB-Serial");
+
+    const auto ports = ifr::enumerate_ifr_ports(tree.roots());
+    REQUIRE(ports.size() == 43);
+    CHECK(ports.back().port_path == std::filesystem::canonical(last.slave_path()).string());
+    CHECK(ports.back().info.model == 5);
+    CHECK(ports.back().info.build == 2567);
+    CHECK(last.handshakes() == 1);
+}
+
 // Falsified by: ignoring a canonicalization error and adding the failed path to the probe queue.
 TEST_CASE("iOptron iFR skips serial paths that vanish during discovery",
           "[ioptron][ifr][unit][fake]") {
@@ -914,6 +952,41 @@ TEST_CASE("iOptron iFR session - an empty serial port reports the connection con
     CHECK(alpacacore::test::error_code_of([] { (void)ifr::IfrLink::acquire({}); }, &message) ==
           static_cast<int>(AlpacaError::NotConnected));
     CHECK(message == "iOptron iFR: no serial port to open. Set portPath, or use connectionType 'auto' to scan.");
+}
+
+// Falsified by: using a symlink as a distinct session key or dropping the path after canonicalization fails.
+TEST_CASE("iOptron iFR shares serial aliases and reports the path of a missing endpoint",
+          "[ioptron][ifr][unit][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeIoptronIfr fake;
+    const auto alias = tree.dev() / "ifr-alias";
+    std::filesystem::create_symlink(fake.slave_path(), alias);
+    const auto direct = ifr::IfrLink::acquire({fake.slave_path()});
+    const auto by_alias = ifr::IfrLink::acquire({alias.string()});
+    CHECK(direct == by_alias);
+    CHECK(fake.handshakes() == 1);
+
+    const auto missing = (tree.dev() / "removed-ifr-port").string();
+    const auto message = alpacacore::test::alpaca_error_message(
+        [&] { (void)ifr::IfrLink::acquire({missing}); }, AlpacaError::NotConnected);
+    CHECK(message.find(missing) != std::string::npos);
+
+    ifr::reset_ifr_link_registry_for_testing();
+    require_alpaca_error([&] { (void)ifr::IfrLink::acquire({alias.string()}); }, AlpacaError::NotConnected);
+    CHECK(direct->link_alive());  // clearing the registry does not release an existing holder's port
+}
+
+// Falsified by: sending a nonzero step for a negative angle that clamps to zero.
+TEST_CASE("iOptron iFR serial moves clamp negative positions to the zero wire step",
+          "[ioptron][ifr][unit][fake]") {
+    FakeIoptronIfr fake;
+    const auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    (void)link->rotator_move(-0.1);
+    (void)link->rotator_move(0.0);
+    (void)link->focuser_move(-1);
+    (void)link->focuser_move(0);
+    CHECK(fake.count(":RM000000000#") == 2);
+    CHECK(fake.count(":FM0000000#") == 2);
 }
 
 // Falsified by: always or never treating a cached serial endpoint as stale after the open fails.

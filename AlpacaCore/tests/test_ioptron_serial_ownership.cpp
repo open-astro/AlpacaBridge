@@ -52,6 +52,7 @@
 #include "device_location_test_dir.h"
 #include "driver_rig.h"
 #include "fake_ioptron_ieaf.h"
+#include "fake_ioptron_ifr.h"
 #include "fake_ioptron_mount.h"
 #include "fake_pty_write.h"
 #include "fake_usb_serial_tree.h"
@@ -261,22 +262,26 @@ TEST_CASE("iOptron iEAF discovery discards an old identity already queued on the
     CHECK(info.firmware == 100);
 }
 
-// Falsified by: dropping the discovery write or reversing the first and retry delays.
-TEST_CASE("iOptron iEAF discovery retries after its first identity request cannot be written",
-          "[ioptron][focuser][serial][probe-write]") {
-    alpacacore::test::FakeIoptronIeaf fake;
+namespace {
+
+std::chrono::steady_clock::duration probe_retry_delay(const std::function<void()>& probe, bool fail_first) {
     static std::atomic<int> write_attempts{0};
     static std::chrono::steady_clock::time_point first_write;
     static std::chrono::steady_clock::time_point retry_write;
+    static bool fail_first_write;
+    fail_first_write = fail_first;
     write_attempts.store(0);
     auto& syscall = alpacacore::util::tty_write_syscall_for_testing();
     const auto previous = syscall.exchange([](int fd, const void* data, std::size_t size) -> ssize_t {
         if (write_attempts.fetch_add(1) == 0) {
             first_write = std::chrono::steady_clock::now();
-            errno = EIO;
-            return -1;
+            if (fail_first_write) {
+                errno = EIO;
+                return -1;
+            }
+        } else {
+            retry_write = std::chrono::steady_clock::now();
         }
-        retry_write = std::chrono::steady_clock::now();
         return ::write(fd, data, size);
     });
     struct Restore {
@@ -284,12 +289,38 @@ TEST_CASE("iOptron iEAF discovery retries after its first identity request canno
         ~Restore() { alpacacore::util::tty_write_syscall_for_testing().store(previous); }
     } restore{previous};
 
-    ioptron::IeafDeviceInfo info;
-    REQUIRE(ioptron::probe_ieaf_port(fake.slave_path(), info));
+    probe();
     REQUIRE(write_attempts.load() == 2);
-    CHECK(retry_write - first_write >= std::chrono::milliseconds(750));
+    return retry_write - first_write;
+}
+
+}  // namespace
+
+// Falsified by: dropping the discovery write or reversing the first and retry delays.
+TEST_CASE("iOptron iEAF discovery retries after its first identity request cannot be written",
+          "[ioptron][focuser][serial][probe-write]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    ioptron::IeafDeviceInfo info;
+    const auto delay = probe_retry_delay([&] { REQUIRE(ioptron::probe_ieaf_port(fake.slave_path(), info)); }, true);
+    CHECK(delay >= std::chrono::milliseconds(750));
     CHECK(fake.connects() == 1);
     CHECK(info.model == 2);
+    CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
+}
+
+// Falsified by: dropping the write, reversing retry delays, or waiting for byte 33 of a discovery reply.
+TEST_CASE("iOptron iFR discovery retries a failed write or a full unterminated reply",
+          "[ioptron][ifr][serial][probe-write]") {
+    const bool fail_first = GENERATE(false, true);
+    CAPTURE(fail_first);
+    alpacacore::test::FakeIoptronIfr fake;
+    if (!fail_first) fake.override_reply(":DeviceInfo#", std::string(32, '0'));
+    ioptron::IfrDeviceInfo info;
+    const auto delay = probe_retry_delay([&] { REQUIRE(ioptron::probe_ifr_port(fake.slave_path(), info)); }, fail_first);
+    CHECK(delay >= std::chrono::milliseconds(750));
+    CHECK(delay < std::chrono::milliseconds(2500));  // the 32-byte cap ends the read before its 2-second timeout
+    CHECK(fake.handshakes() == (fail_first ? 1 : 2));
+    CHECK(info.model == 5);
     CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
 }
 

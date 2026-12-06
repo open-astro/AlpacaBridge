@@ -1386,6 +1386,96 @@
     ]
   },
   {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 105,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (units < 0) units = 0;",
+    "classification": "equivalent",
+    "reason": "Zero produces the same clamped wire value whether the branch runs or not. Exact ARM64 verifies both negative and zero inputs.",
+    "identity": [
+      1,
+      15,
+      0,
+      16,
+      "<="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 146,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!util::tty_write_all(fd, cmd, std::strlen(cmd))) continue;",
+    "classification": "misreport",
+    "reason": "Replacing the actual probe request with a successful constant leaves the fake with no identity requests. The exact ARM64 probe test fails.",
+    "identity": [
+      1,
+      43,
+      0,
+      59,
+      "((void)(cmd), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 228,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "workers.reserve(candidates.size());",
+    "classification": "equivalent",
+    "reason": "This changes only reserve capacity. Vector size grows on each emplace and discovery still returns the same 43 ports.",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 228,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "workers.reserve(candidates.size());",
+    "classification": "equivalent",
+    "reason": "This changes only reserve capacity. Vector size grows on each emplace and discovery still returns the same 43 ports.",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 379,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (lost_.load() || !link_open_locked()) {",
+    "classification": "equivalent",
+    "reason": "This identity forces the open-link operand true, retaining the lost latch. Before construction completes the object has no callers; after publication every closed port has first latched loss under the same I/O lock. The remaining check refuses exactly those commands.",
+    "identity": [
+      1,
+      30,
+      0,
+      48,
+      "true"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
+    "at": 534,
+    "mutator": "cxx_lt_to_le",
+    "line": "std::snprintf(cmd, sizeof(cmd), \":FM%07u#\", static_cast<unsigned>(position < 0 ? 0 : position));",
+    "classification": "equivalent",
+    "reason": "At the only changed boundary both branches emit zero. Exact ARM64 verifies both negative and zero inputs.",
+    "identity": [
+      1,
+      80,
+      0,
+      81,
+      "<="
+    ]
+  },
+  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
     "at": 149,
     "mutator": "cxx_remove_void_call",
