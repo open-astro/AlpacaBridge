@@ -65,6 +65,51 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 161,
+    "mutator": "cxx_init_const",
+    "line": "int slots = 0;",
+    "classification": "equivalent",
+    "reason": "slot_count().value_or(0) assigns slots under the mutex before the only use in the connection log. The exact ARM64 initializer edit passed.",
+    "identity": [
+      1,
+      25,
+      0,
+      26,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 268,
+    "mutator": "cxx_init_const",
+    "line": "std::int32_t previous_target = 0;",
+    "classification": "equivalent",
+    "reason": "The current target overwrites previous_target under the mutex before the move can reach the catch that reads it. The exact ARM64 initializer edit passed.",
+    "identity": [
+      1,
+      44,
+      0,
+      45,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 269,
+    "mutator": "cxx_init_const",
+    "line": "bool previous_moving = false;",
+    "classification": "equivalent",
+    "reason": "The current moving flag overwrites previous_moving under the mutex before the move can reach the catch that reads it. The exact ARM64 initializer edit passed.",
+    "identity": [
+      1,
+      36,
+      0,
+      41,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
     "at": 301,
     "mutator": "cxx_remove_void_call",
     "line": "slots_.set_offsets(offsets);",
@@ -106,6 +151,21 @@
       1,
       63,
       "((void)(protocol_), (void)(\"iEFW Position fault stood for \" + std::to_string(util::kLinkStalenessBound.count()) +\n                            \" s with no good reply: \" + fault))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 414,
+    "mutator": "cxx_init_const",
+    "line": "bool offsets_configured = false;",
+    "classification": "equivalent",
+    "reason": "A locked read of the configured offsets overwrites the flag before the branch that uses it. The exact ARM64 initializer edit passed.",
+    "identity": [
+      1,
+      35,
+      0,
+      40,
+      "1"
     ]
   },
   {
