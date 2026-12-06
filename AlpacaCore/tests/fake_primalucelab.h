@@ -10,7 +10,6 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-
 #pragma once
 
 // Hardware-free PrimaLuceLab focuser (ESATTO or SESTO SENSO 3) with an ARCO on its rotator port, behind a
@@ -242,7 +241,8 @@ private:
     }
 
     std::string reply_locked(const std::string& req) {
-        const std::string verb = has(req, "\"get\"") ? "get" : (has(req, "\"cmd\"") ? "cmd" : (has(req, "\"srv\"") ? "srv" : "set"));
+        const std::string verb =
+            has(req, "\"get\"") ? "get" : (has(req, "\"cmd\"") ? "cmd" : (has(req, "\"srv\"") ? "srv" : "set"));
         const std::string node = has(req, "\"MOT1\"") ? "MOT1" : (has(req, "\"MOT2\"") ? "MOT2" : "");
         auto value = [&](const std::string& key, const std::string& json) {
             return res(verb, node, "{" + quoted(key) + ":" + json + "}");
@@ -255,7 +255,8 @@ private:
         }
         if (verb == "get" && node.empty()) {
             if (has(req, "\"MODNAME\"")) return value("MODNAME", quoted(modname_));
-            if (has(req, "\"SWVERS\"")) return value("SWVERS", "{\"SWAPP\":" + quoted(firmware_) + ",\"SWWEB\":\"1.0\"}");
+            if (has(req, "\"SWVERS\""))
+                return value("SWVERS", "{\"SWAPP\":" + quoted(firmware_) + ",\"SWWEB\":\"1.0\"}");
             if (has(req, "\"LEDBLINKSTATUS\"")) return value("LEDBLINKSTATUS", quoted(led_status_));
             if (has(req, "\"ARCO_SN\"")) return value("ARCO_SN", "\"ARC00042\"");
             if (has(req, "\"ARCO\"")) return value("ARCO", arco_enabled_.load() ? "1" : "0");
@@ -267,8 +268,9 @@ private:
             if (has(req, "\"ABS_POS_STEP\"")) {
                 step_focuser_locked();  // the driver reads the position first: the frame then agrees with STATUS
                 if (two_key_gets_.load() && has(req, "\"STATUS\"")) {
-                    return res(verb, node, "{\"ABS_POS_STEP\":" + std::to_string(foc_pos_) + ",\"STATUS\":" +
-                                               focuser_status_locked() + "}");
+                    return res(verb, node,
+                               "{\"ABS_POS_STEP\":" + std::to_string(foc_pos_) +
+                                   ",\"STATUS\":" + focuser_status_locked() + "}");
                 }
                 return value("ABS_POS_STEP", std::to_string(foc_pos_));
             }
@@ -285,8 +287,8 @@ private:
             }
             if (has(req, "\"STATUS\"")) {
                 const bool moving = rot_delay_left_ <= 0 && rot_polls_left_ > 0;
-                return value("STATUS", std::string("{\"BUSY\":") + (moving ? "1" : "0") + ",\"MST\":" +
-                                           quoted(moving ? "CstSpeed" : "stop") + "}");
+                return value("STATUS", std::string("{\"BUSY\":") + (moving ? "1" : "0") +
+                                           ",\"MST\":" + quoted(moving ? "CstSpeed" : "stop") + "}");
             }
             return error("unknown key");
         }

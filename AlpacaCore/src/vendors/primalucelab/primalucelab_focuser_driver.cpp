@@ -10,7 +10,6 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/device_name.h>
@@ -83,9 +82,7 @@ public:
         return modname_.empty() ? std::string("PrimaLuceLab Focuser") : util::branded_name("PrimaLuceLab", modname_);
     }
     DeviceType get_device_type() const override { return DeviceType::Focuser; }
-    std::string fallback_unique_id() const override {
-        return "PRIMALUCELAB_FOCUSER_" + std::to_string(device_number_);
-    }
+    std::string fallback_unique_id() const override { return "PRIMALUCELAB_FOCUSER_" + std::to_string(device_number_); }
     std::string get_description() const override {
         std::lock_guard<std::mutex> lock(identity_mutex_);
         std::string d = "PrimaLuceLab focuser over USB serial";

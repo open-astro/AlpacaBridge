@@ -10,7 +10,6 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-
 #pragma once
 
 // PrimaLuceLab catalog field declarations, shared by primalucelab_schema.cpp (no vendor header, compiled in

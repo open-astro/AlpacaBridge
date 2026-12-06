@@ -47,7 +47,8 @@ public:
                 } catch (const AlpacaException& e) {
                     // Only a vanished node, or a port another kind of device now holds (#1202), is stale; a
                     // handshake miss on a present port is not, and must not start a scan.
-                    if (util::serial_endpoint_stale(cfg.serial_port)) throw util::StaleEndpoint(e.what(), e.error_code());
+                    if (util::serial_endpoint_stale(cfg.serial_port))
+                        throw util::StaleEndpoint(e.what(), e.error_code());
                     throw;
                 }
             },

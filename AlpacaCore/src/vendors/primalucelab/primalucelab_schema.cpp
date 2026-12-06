@@ -10,7 +10,6 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-
 // The PrimaLuceLab schema. No vendor header: compiles in every build, so GET /management/v1/devicecatalog reports
 // `available` only when the factory is built.
 

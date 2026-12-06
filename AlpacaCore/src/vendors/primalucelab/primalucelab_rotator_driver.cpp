@@ -10,7 +10,6 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/hold_window.h>
@@ -61,9 +60,7 @@ double angle_between(double a, double b) {
 
 // The ARCO's frame is -180..+180, positive counter-clockwise looking from behind (INDI). MechanicalPosition is
 // that angle in 0..360; Reverse mirrors it, as INDI's ReverseRotator does (the native REVERSE is not used).
-double mechanical_of(double device_degrees, bool reversed) {
-    return wrap(reversed ? -device_degrees : device_degrees);
-}
+double mechanical_of(double device_degrees, bool reversed) { return wrap(reversed ? -device_degrees : device_degrees); }
 
 // The ARCO angle a mechanical angle is at, inside its -180..+180 travel.
 double device_for_mechanical(double mechanical, bool reversed) {
@@ -98,9 +95,7 @@ public:
     int get_device_number() const override { return device_number_; }
     std::string get_name() const override { return "PrimaLuceLab ARCO"; }
     DeviceType get_device_type() const override { return DeviceType::Rotator; }
-    std::string fallback_unique_id() const override {
-        return "PRIMALUCELAB_ROTATOR_" + std::to_string(device_number_);
-    }
+    std::string fallback_unique_id() const override { return "PRIMALUCELAB_ROTATOR_" + std::to_string(device_number_); }
     std::string get_description() const override {
         std::lock_guard<std::mutex> lock(identity_mutex_);
         std::string d = "PrimaLuceLab ARCO rotator";
@@ -154,8 +149,8 @@ public:
             }
             arco_serial = link->arco_serial();
             const PrimaLuceRotatorStatus status = link->rotator_status();
-            ALPACA_LOG_INFO(kLog, "ARCO connected on " + link->port() + " at " +
-                                      std::to_string(status.device_degrees) + " deg (ARCO frame)");
+            ALPACA_LOG_INFO(kLog, "ARCO connected on " + link->port() + " at " + std::to_string(status.device_degrees) +
+                                      " deg (ARCO frame)");
         } catch (...) {
             link.reset();
             session_.close();
@@ -328,7 +323,8 @@ public:
 
 private:
     static void validate_angle(double position) {
-        if (!std::isfinite(position)) throw AlpacaException("Rotator position is not finite", AlpacaError::InvalidValue);
+        if (!std::isfinite(position))
+            throw AlpacaException("Rotator position is not finite", AlpacaError::InvalidValue);
     }
 
     void ensure_connected() const {
@@ -435,7 +431,7 @@ private:
     const int device_number_;
     detail::PrimaLuceSessionHolder session_;
     std::atomic<bool> connected_{false};
-    std::mutex transition_mutex_;  // set_connected() against set_connected() only (#528)
+    std::mutex transition_mutex_;        // set_connected() against set_connected() only (#528)
     mutable std::mutex identity_mutex_;  // leaf: the description's parts
     std::string host_;
     std::string port_;
@@ -447,7 +443,7 @@ private:
     mutable bool saw_moving_ = false;
     double target_position_ = 0.0;
     bool has_target_position_ = false;
-    bool reverse_ = false;     // the client's Reverse; kept across a reconnect, not across a restart
+    bool reverse_ = false;      // the client's Reverse; kept across a reconnect, not across a restart
     double sync_offset_ = 0.0;  // Position - MechanicalPosition; persisted by RotatorSyncOffsetStore
     mutable util::TtlStatusCache<PrimaLuceRotatorStatus> status_cache_;
 };

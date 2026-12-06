@@ -10,7 +10,6 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-
 // The PrimaLuceLab factories, compiled only under ALPACACORE_ENABLE_PRIMALUCELAB. The auto-detect path scans at
 // connect (create_*_by_index), never here (#659).
 

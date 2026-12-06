@@ -10,7 +10,6 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-
 // The PrimaLuceLab focuser (ESATTO, SESTO SENSO 3), and the serial session it shares with an ARCO, over
 // FakePrimaLuceLab (fake_primalucelab.h). Cases 3 and 4 and the disconnected out-of-range probe of case 6 come
 // from the contract sweep entry (contract_sweep.h, primalucelab_focuser).
@@ -132,7 +131,8 @@ TEST_CASE("PrimaLuceLab Focuser Driver - Temperature prefers the external probe"
     CHECK(driver->get_temperature() == Catch::Approx(18.25));
 }
 
-TEST_CASE("PrimaLuceLab Focuser Driver - StepSize only where the vendor publishes one", "[primalucelab][focuser][unit]") {
+TEST_CASE("PrimaLuceLab Focuser Driver - StepSize only where the vendor publishes one",
+          "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
     SECTION("the ESATTO 3.5\" LP") {
@@ -231,7 +231,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser
         driver->move(5000);
         CHECK(driver->get_is_moving() == true);  // running
         next_poll(clock);
-        CHECK(driver->get_position() == 4466);   // stopped 534 short
+        CHECK(driver->get_position() == 4466);  // stopped 534 short
         CHECK(fake.focuser_moving() == false);
         CHECK(driver->get_is_moving() == true);  // the pause, not the end
         next_poll(clock);
@@ -358,7 +358,7 @@ TEST_CASE("PrimaLuceLab - a disabled ARCO port refuses the rotator, not the focu
     CHECK(focuser->get_connected());
     CHECK(contains(refusal(*rotator), "ARCO port disabled"));
     CHECK(fake.count("\"set\"") == 0);  // nothing written to the unit
-    CHECK(focuser->get_connected());     // the rotator's refusal leaves the shared session open
+    CHECK(focuser->get_connected());    // the rotator's refusal leaves the shared session open
     CHECK(focuser->get_position() == 1000);
     focuser->set_connected(false);
 }
@@ -555,7 +555,8 @@ TEST_CASE("PrimaLuceLab Focuser Driver - an unanswered get is asked again", "[pr
 // SESTO SENSO 3 SC on the fork rig (2026-12-06): a get answered after the 400 ms first wait was asked again, both
 // answers came, and the second was read as the next get's answer (CAL_MAXPOS answered with SWVERS). Falsified by:
 // primalucelab_protocol_wrapper.cpp exchange_or_silence_locked() returning a reply that answers another request.
-TEST_CASE("PrimaLuceLab Focuser Driver - a late reply to an earlier request is skipped", "[primalucelab][focuser][unit]") {
+TEST_CASE("PrimaLuceLab Focuser Driver - a late reply to an earlier request is skipped",
+          "[primalucelab][focuser][unit]") {
     FakeTaskClock clock;
     FakePrimaLuceLab fake;
     auto driver = connected_focuser(fake, clock);

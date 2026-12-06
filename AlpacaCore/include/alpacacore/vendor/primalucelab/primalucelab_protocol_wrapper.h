@@ -59,11 +59,11 @@ bool primalucelab_firmware_accepted(const PrimaLuceModel& model, std::int32_t pa
 
 /// The unit's identity, read once when the link opens.
 struct PrimaLuceDeviceInfo {
-    std::string modname;    // "ESATTO2", as reported
-    std::string submodel;   // the SESTO SENSO 3's GET_MODEL_SUBMODEL ("SESTOSENSO3SC"), empty elsewhere
+    std::string modname;   // "ESATTO2", as reported
+    std::string submodel;  // the SESTO SENSO 3's GET_MODEL_SUBMODEL ("SESTOSENSO3SC"), empty elsewhere
     PrimaLuceModel model{};
-    std::string serial;     // SN, empty when the unit does not answer it
-    std::string firmware;   // SWVERS.SWAPP, "3.05.28"
+    std::string serial;    // SN, empty when the unit does not answer it
+    std::string firmware;  // SWVERS.SWAPP, "3.05.28"
 };
 
 /// MOT1 or MOT2: position and motion in one read.
@@ -161,7 +161,7 @@ private:
     std::unique_ptr<Impl> impl_;
     std::string port_;
     PrimaLuceDeviceInfo info_;
-    std::atomic<bool> move_abs_{false};  // this unit refused GOTO and took MOVE_ABS
+    std::atomic<bool> move_abs_{false};         // this unit refused GOTO and took MOVE_ABS
     std::atomic<int> external_probe_skips_{0};  // EXT_T reads to skip: no probe was plugged in at the last look
 };
 

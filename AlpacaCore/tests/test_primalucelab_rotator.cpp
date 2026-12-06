@@ -10,7 +10,6 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-
 // The PrimaLuceLab ARCO rotator over FakePrimaLuceLab (fake_primalucelab.h). Cases 3 and 4 and the disconnected
 // out-of-range probe of case 6 come from the contract sweep entry (contract_sweep.h, primalucelab_rotator).
 
@@ -89,7 +88,7 @@ TEST_CASE("PrimaLuceLab ARCO Rotator Driver - Device specifics once connected", 
 
     CHECK(driver->get_mechanical_position() == Catch::Approx(330.0));  // -30 in the ARCO's frame
     CHECK(driver->get_position() == Catch::Approx(330.0));             // no Sync yet
-    CHECK(driver->get_step_size() == Catch::Approx(1.0 / 3600.0));    // 1 arcsec per step
+    CHECK(driver->get_step_size() == Catch::Approx(1.0 / 3600.0));     // 1 arcsec per step
     CHECK(driver->get_reverse() == false);
     CHECK(driver->get_is_moving() == false);
     CHECK(driver->get_description().find("plugged into the ESATTO") != std::string::npos);

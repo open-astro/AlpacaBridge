@@ -162,7 +162,8 @@ bool status_moving(const json::Value& status) {
 
 std::optional<PrimaLuceModel> primalucelab_model_for(std::string_view modname) {
     const std::string m = without_spaces(upper(modname));
-    if (m.find("ESATTO") != std::string::npos) return PrimaLuceModel{PrimaLuceFamily::Esatto, "ESATTO", kEsattoFirmwareFloor};
+    if (m.find("ESATTO") != std::string::npos)
+        return PrimaLuceModel{PrimaLuceFamily::Esatto, "ESATTO", kEsattoFirmwareFloor};
     // The vendor driver lists the family as "...SENSO3"; INDI reads the SESTO SENSO 3's sub-model separately.
     // TODO(primalucelab): confirm the SESTO SENSO 3's exact MODNAME on the rig.
     if (m.find("SENSO3") != std::string::npos) {
@@ -197,8 +198,8 @@ const std::vector<std::string>& primalucelab_usb_tokens() {
     // The ESATTO's USB-UART bridge is a Silicon Labs CP210x (the vendor package ships its VCP driver); the brand
     // tokens cover a unit whose descriptor names PrimaLuceLab. A CP210x is common, so MODNAME decides.
     // TODO(primalucelab): confirm the descriptor of the ESATTO and the SESTO SENSO 3 on the rig.
-    static const std::vector<std::string> tokens{"10c4", "CP210", "Silicon_Labs", "Silicon Labs",
-                                                 "PrimaLuce", "Primaluca", "ESATTO", "SESTO"};
+    static const std::vector<std::string> tokens{"10c4",      "CP210",     "Silicon_Labs", "Silicon Labs",
+                                                 "PrimaLuce", "Primaluca", "ESATTO",       "SESTO"};
     return tokens;
 }
 
@@ -257,8 +258,7 @@ bool probe_primalucelab_port(const std::string& port_path, std::string& modname)
     }
     for (int attempt = 0; attempt < 2; ++attempt) {
         std::this_thread::sleep_for(std::chrono::milliseconds(attempt == 0 ? 100 : 500));
-        const auto reply =
-            probe_exchange(link.fd(), request("get", "", get_inner("MODNAME")), kHandshakeReadTimeoutMs);
+        const auto reply = probe_exchange(link.fd(), request("get", "", get_inner("MODNAME")), kHandshakeReadTimeoutMs);
         if (!reply) continue;
         const auto name = modname_of(*reply);
         if (!name) continue;
@@ -383,8 +383,8 @@ public:
                 }
             } catch (const AlpacaException& e) {
                 if (!link_open_locked()) throw;  // the port went away during the handshake
-                ALPACA_LOG_WARN(kLog, "Handshake attempt " + std::to_string(attempt + 1) + " on " + port +
-                                          " failed: " + e.what());
+                ALPACA_LOG_WARN(
+                    kLog, "Handshake attempt " + std::to_string(attempt + 1) + " on " + port + " failed: " + e.what());
             }
         }
         if (!answered) {
@@ -469,7 +469,8 @@ public:
                 const json::Value* va = scope ? scope->find(a) : nullptr;
                 const json::Value* vb = scope ? scope->find(b) : nullptr;
                 if (va && vb) {
-                    if (mode.exchange(1) != 1) ALPACA_LOG_INFO(kLog, std::string(node) + " status reads one request a frame");
+                    if (mode.exchange(1) != 1)
+                        ALPACA_LOG_INFO(kLog, std::string(node) + " status reads one request a frame");
                     return {*va, *vb};
                 }
                 if (mode.load() == 1) {
@@ -624,7 +625,8 @@ private:
     std::string exchange_get_locked(const std::string& req, int timeout_ms) {
         std::optional<std::string> reply = exchange_or_silence_locked(req, std::min(timeout_ms, kGetFirstTryMs));
         if (!reply) {
-            ALPACA_LOG_WARN(kLog, "No reply to " + req + " within " + std::to_string(kGetFirstTryMs) + " ms; asking again");
+            ALPACA_LOG_WARN(kLog,
+                            "No reply to " + req + " within " + std::to_string(kGetFirstTryMs) + " ms; asking again");
             return exchange_locked(req, timeout_ms);
         }
         if (reply->find("Error:") == std::string::npos && !json::parse(*reply)) {
@@ -693,7 +695,8 @@ private:
     // the SC and LS variants. For the Name only, so a unit that does not answer it still connects.
     std::string read_submodel_locked() {
         try {
-            const std::string reply = exchange_locked(request("srv", "", get_inner("GET_MODEL_SUBMODEL")), kReplyTimeoutMs);
+            const std::string reply =
+                exchange_locked(request("srv", "", get_inner("GET_MODEL_SUBMODEL")), kReplyTimeoutMs);
             const auto doc = json::parse(reply);
             const json::Value* res = doc ? doc->find("res") : nullptr;
             const json::Value* srv = res ? res->find("srv") : nullptr;

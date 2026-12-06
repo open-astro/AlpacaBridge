@@ -3131,8 +3131,16 @@ Tier2Host tier2_host_deepskydad_covercalibrator() {
 // The PrimaLuceLab focuser and ARCO: both rows over FakePrimaLuceLab, each device on its own fake (one session per
 // fake), as the iFR rows.
 Tier2Host tier2_host_primalucelab_focuser() {
-    Tier2Host h{"primalucelab_focuser", "primalucelab", "focuser", "fake_primalucelab.h", DeviceType::Focuser,
-                "primalucelab_focuser", {}, true, {}, ""};
+    Tier2Host h{"primalucelab_focuser",
+                "primalucelab",
+                "focuser",
+                "fake_primalucelab.h",
+                DeviceType::Focuser,
+                "primalucelab_focuser",
+                {},
+                true,
+                {},
+                ""};
     h.connectable = [](bool hold) {
         auto fake = std::make_shared<alpacacore::test::FakePrimaLuceLab>();
         if (hold) fake->hold_next_reply(kHold);  // the MODNAME handshake read waits
@@ -3148,8 +3156,16 @@ Tier2Host tier2_host_primalucelab_focuser() {
     return h;
 }
 Tier2Host tier2_host_primalucelab_rotator() {
-    Tier2Host h{"primalucelab_rotator", "primalucelab", "rotator", "fake_primalucelab.h", DeviceType::Rotator,
-                "primalucelab_rotator", {}, true, {}, ""};
+    Tier2Host h{"primalucelab_rotator",
+                "primalucelab",
+                "rotator",
+                "fake_primalucelab.h",
+                DeviceType::Rotator,
+                "primalucelab_rotator",
+                {},
+                true,
+                {},
+                ""};
     h.connectable = [](bool hold) {
         auto fake = std::make_shared<alpacacore::test::FakePrimaLuceLab>();
         if (hold) fake->hold_next_reply(kHold);

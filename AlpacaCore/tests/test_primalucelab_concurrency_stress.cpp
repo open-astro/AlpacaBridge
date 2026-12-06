@@ -11,11 +11,11 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // Connect/disconnect/operate concurrency stress for the PrimaLuceLab focuser and ARCO rotator, both CONNECTED over
-// FakePrimaLuceLab (a pty fake answering the PrimaLuceLab JSON protocol), so the storm reaches the post-connect paths and
-// the shared serial session (PrimaLuceLink). The case that only this unit has: one device's connect/disconnect storm
-// while the other device keeps using the same session, which is where a session closed under a live holder, or
-// an acquire that opens the port twice, would show. Run under TSan (sanitizers-tsan, RUN_TSAN=1 pre-flight).
-// The explicit-port factories: the by-index ones scan real /dev/ttyUSB* adapters at connect and never find a pty.
+// FakePrimaLuceLab (a pty fake answering the PrimaLuceLab JSON protocol), so the storm reaches the post-connect paths
+// and the shared serial session (PrimaLuceLink). The case that only this unit has: one device's connect/disconnect
+// storm while the other device keeps using the same session, which is where a session closed under a live holder, or an
+// acquire that opens the port twice, would show. Run under TSan (sanitizers-tsan, RUN_TSAN=1 pre-flight). The
+// explicit-port factories: the by-index ones scan real /dev/ttyUSB* adapters at connect and never find a pty.
 
 #ifndef _WIN32
 
