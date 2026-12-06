@@ -1848,7 +1848,7 @@ TEST_CASE("Gemini PDH wire - a named hub is tried promptly and given time to boo
 TEST_CASE("Gemini PDH wire - opening the hub flushes only its own tty input", "[gemini][switch][unit][fake]") {
     const int fd = GENERATE(0, 42);
     alpacacore::test::PtyPair unrelated("Gemini PDH unrelated tty");
-    struct termios mode{};
+    struct termios mode {};
     REQUIRE(tcgetattr(unrelated.keepalive_fd(), &mode) == 0);
     cfmakeraw(&mode);
     REQUIRE(tcsetattr(unrelated.keepalive_fd(), TCSANOW, &mode) == 0);

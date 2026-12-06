@@ -1356,7 +1356,7 @@ TEST_CASE("Gemini flat panel wrapper - handshake flushes leave unrelated tty inp
           "[gemini][flatpanel][unit][fake]") {
     const int fd = GENERATE(0, 42);
     alpacacore::test::PtyPair unrelated("Gemini flat panel unrelated tty");
-    struct termios mode{};
+    struct termios mode {};
     REQUIRE(tcgetattr(unrelated.keepalive_fd(), &mode) == 0);
     cfmakeraw(&mode);
     REQUIRE(tcsetattr(unrelated.keepalive_fd(), TCSANOW, &mode) == 0);
