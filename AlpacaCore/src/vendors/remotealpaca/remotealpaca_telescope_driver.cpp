@@ -764,7 +764,7 @@ public:
         });
     }
 
-    // The synced position is the targets this server holds (written through, or read at Connect or after a slew).
+    // The synced position is the targets held: written through, or read at Connect and after a coordinate slew or sync.
     void sync_to_target() override {
         require_frame();
         run([this](util::OperationContext& ctx) {

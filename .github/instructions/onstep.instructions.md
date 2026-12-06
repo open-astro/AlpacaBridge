@@ -12,7 +12,7 @@ No vendor SDK — OnStep is open-source LX200-protocol firmware (Arduino Mega/Du
 ESP32, STM32) for DIY/retrofit mounts. The protocol reference is the firmware's own OnStepX
 command reference, kept unmodified in [`AlpacaCore/external/OnStep/`](../../AlpacaCore/external/OnStep/README.md)
 (GPL-3.0, with its license; upstream
-[at the same commit](https://github.com/hjd1964/OnStepX/blob/66a4b3220371661d40d3df9f6e5e1203068842e4/docs/COMMAND_REFERENCE.md),
+[at the same commit](https://github.com/hjd1964/OnStepX/blob/181e26dae21b7693122e745ec1f138301cf170c5/docs/reference/COMMAND_REFERENCE.md),
 the one read for the table below), then the firmware source itself
 ([OnStepX](https://github.com/hjd1964/OnStepX), and [OnStep](https://github.com/hjd1964/OnStep)
 `Command.ino` for the older firmware). Check a reply format there before a driver change or a
@@ -95,8 +95,9 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 
 `:MS#` refusal digits (OnStepX `Goto.command.cpp`, OnStep `Command.ino`; the same digits follow
 `E` in a `:CM#` failure): `1` below the horizon limit, `2` above the overhead limit, `3` controller
-in standby, `4` parked, `5` GOTO in progress (OnStepX also stops the running GOTO), `6` outside
-limits, `7` hardware fault, `8` already in motion, `9` unspecified.
+in standby, `4` parked or parking (OnStepX leaves the park running), `5` GOTO in progress (OnStepX
+also stops the running GOTO), `6` outside limits, `7` hardware fault, `8` already in motion, `9`
+unspecified.
 
 `:GE#` codes the driver acts on (the full list is in the command reference): `00` none and `25`
 true are success; `22` in motion makes Park/FindHome wait for the mount to be still and retry for
@@ -932,8 +933,13 @@ command channel. Nothing scans the network; the host is typed in.
     `:GE#` right after a refused `:hP#` and after every `:hC#` (any later command replaces the code;
     checked on the HM-17: `22` during braking, `25` after an accepted park, `00` after an accepted
     home), and returns. A park answered `9` (already parked) is ASCOM's no-op and a home answered
-    `18` (mount parked) is `InvalidWhileParked`, as when the call's `:GU#` read shows the mount parked:
-    OnStep 4.x gives them (`Park.ino` `park()`, `Home.ino` `goHome()`) when it parked after that read;
+    `18` (mount parked or parking) is `InvalidWhileParked`, as when the call's `:GU#` read shows the
+    mount parked: OnStep 4.x gives them (`Park.ino` `park()`, `Home.ino` `goHome()`) when it parked
+    after that read. A park still on its GOTO (`I` without `N`) is a slew: the stops below end it and
+    the home follows. When that read shows a park past its GOTO (`I` with `N`), OnStepX refuses the
+    home with `18` and the park runs on (`181e26da` reference), so the call throws `InvalidOperation`
+    and sends no stop; a GOTO refused with reply `4` while the frame shows `I` is `InvalidOperation`
+    too, and a GOTO sends no stop (#3018);
     OnStepX takes a park of a parked mount as done (`Park::request()`); a refusal a retry cannot change (no park position set, outside limits)
     throws `InvalidOperation` with the reason from the call (HM-17: 0.15 s).
   - **When the mount moves** (the driver's `MoveAxis` flags, or `:GU#` showing `g`, `G`, a GOTO or

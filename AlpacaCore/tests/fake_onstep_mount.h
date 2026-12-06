@@ -29,8 +29,8 @@
 //   - :MS# is refused with the firmware's digit: 1 below the horizon limit (0 degrees here), 4 parked, 5 a GOTO already
 //     running (which it also stops), 8 an axis already in motion;
 //   - on a parked mount :Te# and :ST<rate># (tracking on), :hP# and :hQ# are refused with code 9 (already parked),
-//     and :CM# ("E4#") and :hC# with code 18 (mount parked, no home starts); :ST0# (tracking off) is accepted, as
-//     ASCOM requires;
+//     and :CM# ("E4#") and :hC# with code 18 (mount parked or parking, no home starts); :ST0# (tracking off) is
+//     accepted, as ASCOM requires;
 //   - :hP# and :hC# while moving, :hQ# during a GOTO or a guide move (code 22), and :hR# on an unparked mount (code
 //     11) are refused;
 //   - a MoveAxis (:Mn#, :Ms#, :Me#, :Mw#) ends on its own kGuideTimeLimit after its last command, so a driver that
@@ -167,7 +167,7 @@ private:
         kParked = 9,  // "already parked"
         kNotParked = 11,
         kBelowHorizon = 15,
-        kSlewInPark = 18,  // "mount parked"
+        kSlewInPark = 18,  // "mount parked or parking"
         kGotoInProgress = 19,
         kInMotion = 22
     };

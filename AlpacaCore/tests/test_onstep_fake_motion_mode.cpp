@@ -299,7 +299,7 @@ TEST_CASE("FakeOnStepMount - Park is reached after its travel time, tracking goe
     CHECK(rig.ask(":ST0#") == "1");  // disabling a stopped mount is a no-op, as ASCOM requires of Tracking = false
     CHECK(rig.last_error() == 0);
     CHECK(rig.ask(":MS#") == "4");
-    CHECK(rig.last_error() == 18);  // digit 4 is code 18, "mount parked"
+    CHECK(rig.last_error() == 18);  // digit 4 is code 18, "mount parked or parking"
     CHECK(rig.ask(":CM#") == "E4#");
     CHECK(rig.last_error() == 18);
     CHECK(rig.ask(":hC#").empty());  // a home of a parked mount: code 18, nothing starts

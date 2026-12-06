@@ -1163,6 +1163,7 @@ TEST_CASE("SynScan case A - refused park GOTO must not report AtPark", "[park][s
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread park_body;
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const auto wall = std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)};
@@ -1170,8 +1171,9 @@ TEST_CASE("SynScan case A - refused park GOTO must not report AtPark", "[park][s
     driver->set_park();                      // RA 0, Dec 0
     st->set_position("00000000,0AAAAAAB#");  // Dec +30 deg
     st->no_motion.store(true);
+    park_body.install(*driver);
     driver->park();
-    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
+    REQUIRE(park_body.finish(clock));
     alpacacore::test::require_alpaca_error([&] { (void)driver->get_slewing(); },
                                            alpacacore::AlpacaError::DriverException);
     bool at_park = false;
@@ -1189,14 +1191,16 @@ TEST_CASE("SynScan case B - already at park target still parks", "[park][synscan
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread park_body;
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const auto wall = std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)};
     alpacacore::vendor::synscan::set_sidereal_wall_clock_for_testing(*driver, [wall] { return wall; });
     driver->set_park();
     st->no_motion.store(true);
+    park_body.install(*driver);
     driver->park();
-    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
+    REQUIRE(park_body.finish(clock));
     bool at_park = false;
     try {
         at_park = driver->get_at_park();
@@ -1441,6 +1445,7 @@ TEST_CASE("SynScan - a park GOTO the handset ends 49 arcmin off is repeated once
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread park_body;
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const auto wall = std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)};
@@ -1448,8 +1453,9 @@ TEST_CASE("SynScan - a park GOTO the handset ends 49 arcmin off is repeated once
     driver->set_park();
     move_mount_away(clock, *driver, *st);
     st->miss_gotos.store(1);
+    park_body.install(*driver);
     driver->park();
-    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
+    REQUIRE(park_body.finish(clock));
     CHECK(driver->get_at_park());
     CHECK(st->goto_count.load() == 2);
     driver->set_connected(false);
@@ -1460,6 +1466,7 @@ TEST_CASE("SynScan - a park that misses by 49 arcmin twice fails", "[park][synsc
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread park_body;
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const auto wall = std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)};
@@ -1467,8 +1474,40 @@ TEST_CASE("SynScan - a park that misses by 49 arcmin twice fails", "[park][synsc
     driver->set_park();
     move_mount_away(clock, *driver, *st);
     st->miss_gotos.store(2);
+    park_body.install(*driver);
     driver->park();
-    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
+    REQUIRE(park_body.finish(clock));
+    alpacacore::test::require_alpaca_error([&] { (void)driver->get_slewing(); },
+                                           alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(driver->get_at_park());
+    CHECK(st->goto_count.load() == 2);
+    driver->set_connected(false);
+}
+
+// #3158: the double miss with the handset slow to answer each GOTO, as a loaded host makes the Park body slow. The
+// paused poll still waits on the clock but no longer queues behind the body on the link, so a wait that counts any
+// waiter steps virtual time while the body is still on the wire. The wait steps only while the body waits on the clock.
+TEST_CASE("SynScan - a park that misses by 49 arcmin twice fails with each GOTO reply delayed", "[park][synscan]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->before_reply = [](const std::string& command) {
+        // Real time: the reply is late on the wire, which no virtual clock step can hurry.
+        if (!command.empty() && (command[0] == 'r' || command[0] == 'R')) std::this_thread::sleep_for(200ms);
+    };
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const auto wall = std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)};
+    alpacacore::vendor::synscan::set_sidereal_wall_clock_for_testing(*driver, [wall] { return wall; });
+    driver->set_park();
+    move_mount_away(clock, *driver, *st);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    st->miss_gotos.store(2);
+    park_body.install(*driver);
+    driver->park();
+    REQUIRE(park_body.finish(clock));
     alpacacore::test::require_alpaca_error([&] { (void)driver->get_slewing(); },
                                            alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(driver->get_at_park());
@@ -1525,13 +1564,15 @@ TEST_CASE("SynScan - an alt-az park the mount does not reach fails and one it re
         st->set_position("40000000,20000000#");
         alpacacore::test::FakeMountServer server(st->responder());
         REQUIRE(server.ok());
+        ParkBodyThread park_body;
         auto driver = mk(server.port(), clock);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
         driver->set_park();  // az 90, alt 45
         st->set_position("00000000,00000000#");
         st->no_motion.store(!moves);
+        park_body.install(*driver);
         driver->park();
-        REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
+        REQUIRE(park_body.finish(clock));
         if (moves) {
             CHECK(driver->get_at_park());
         } else {
@@ -1549,12 +1590,14 @@ TEST_CASE("SynScan - a park whose position check cannot read the mount fails wit
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread park_body;
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     driver->set_park();
     st->silent_position.store(true);
+    park_body.install(*driver);
     driver->park();
-    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
+    REQUIRE(park_body.finish(clock));
     alpacacore::test::require_alpaca_error([&] { (void)driver->get_slewing(); },
                                            alpacacore::AlpacaError::DriverException);
     // Whether the three unread positions have latched the link fault yet is timing: AtPark is false, or the fault.
@@ -1613,6 +1656,7 @@ TEST_CASE("SynScan - a park GOTO the mount never moves for, or a limit stops hal
         auto st = make_handset(clock);
         alpacacore::test::FakeMountServer server(st->responder());
         REQUIRE(server.ok());
+        ParkBodyThread park_body;
         auto driver = mk(server.port(), clock);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
         const auto wall = std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)};
@@ -1624,8 +1668,9 @@ TEST_CASE("SynScan - a park GOTO the mount never moves for, or a limit stops hal
         } else {
             st->goto_fraction.store(0.5);
         }
+        park_body.install(*driver);
         driver->park();
-        REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
+        REQUIRE(park_body.finish(clock));
         try {
             static_cast<void>(driver->get_slewing());
             FAIL("Slewing must raise the failed Park");
@@ -1650,6 +1695,7 @@ TEST_CASE("SynScan - a park GOTO a limit stops in the last quarter is not repeat
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread park_body;
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const auto wall = std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)};
@@ -1657,8 +1703,9 @@ TEST_CASE("SynScan - a park GOTO a limit stops in the last quarter is not repeat
     driver->set_park();
     move_mount_away(clock, *driver, *st);
     st->goto_fraction.store(0.9);
+    park_body.install(*driver);
     driver->park();
-    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
+    REQUIRE(park_body.finish(clock));
     try {
         static_cast<void>(driver->get_slewing());
         FAIL("Slewing must raise the failed Park");
