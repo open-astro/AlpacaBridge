@@ -102,3 +102,13 @@ that the ARCO cannot rotate reliably on USB power.
   reads a stop short of the target as that pause for 1.5 s before it ends the move.
 - One status exchange takes about 30 ms. The driver asks for ABS_POS_STEP and STATUS in one get where
   the unit answers both keys, and otherwise asks one key a request (unconfirmed which the ESATTO does).
+
+## Observed on a SESTO SENSO 3 SC and an ESATTO 2" (fork rig, 2026-12-06)
+
+- Both units sit behind a Silicon Labs CP2102N bridge whose USB descriptor names no PrimaLuceLab product; the
+  model comes only from the JSON identity reply. The SESTO SENSO 3 SC identifies as `SESTOSENSO3SC`, firmware
+  1.0.3; the ESATTO 2" as `ESATTO2`, firmware 3.05.28.
+- Without its 12 V supply the SESTO SENSO 3 SC answers a CAL_MAXPOS get with `"ERROR":"12V_PowerSupply_Error"`.
+- The ESATTO 2" once sent a reply with its first 65 bytes missing, once left a status get unanswered during a
+  move, and once stopped answering altogether until its 12 V was power-cycled. A get answered late by any unit
+  can reach the driver after it has asked again; replies are matched to the request they answer.

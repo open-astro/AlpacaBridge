@@ -543,6 +543,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 |--------------|------------|------------------|--------|
 | ESATTO 2" | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ESATTO%202/) |
 | ESATTO 2" LP | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ESATTO%202%20LP/) |
+| SESTO SENSO 3 SC | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/SESTO%20SENSO%203%20SC/) |
 
 <details>
 <summary><strong>PrimaLuceLab Focuser Driver Notes</strong></summary>
@@ -551,6 +552,8 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 - **Capabilities**: absolute moves within the calibrated travel (`MaxStep` is the unit's calibrated maximum; a connect is refused on an uncalibrated unit), halt, temperature (external probe when plugged in, else the internal sensor). No temperature compensation; `StepSize` is not reported for the ESATTO 2" LP.
 - **Two-stage finish**: the ESATTO stops a few hundred steps short of the target, pauses under 0.2 s, then makes its final approach; the driver reads a stop short of the target as that pause for 1.5 s before it ends the move.
 - **Tested models**: ESATTO 2" LP and ESATTO 2" (firmware 3.05.28, external temperature probe plugged in) on Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1: 0 errors, 0 issues, 0 timing issues (DeviceState 81 ms and 80 ms against the 100 ms FAST target).
+- **SESTO SENSO 3 SC**: identifies itself as `SESTOSENSO3SC` (firmware 1.0.3) over the same CP2102N bridge as the ESATTO; it needs its 12 V supply plugged in (without it the unit refuses its travel, and the connect says to plug it in). PrimaLuceLab publishes no step size for it, so `StepSize` is not implemented. Validated on Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1: 0 errors, 0 issues, 0 timing issues (DeviceState 87 ms).
+- **Late replies**: a reply that names none of the values asked for (the late answer to a request already asked again) is skipped.
 - **Lost and garbled replies**: the tested ESATTO 2" once answered a status read with the first 65 bytes missing and once left one unanswered during a move; a read whose reply is not JSON, or that has no reply within 400 ms, is asked once more. The same unit later stopped answering altogether until its 12 V was power-cycled.
 
 </details>
