@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::celestron {
@@ -69,5 +70,9 @@ enum class CelestronDewHeaterConnection : std::uint8_t {
  */
 std::unique_ptr<SwitchDriver> create_celestron_dew_heater_switch(int device_number, const std::string& port_path,
                                                                  CelestronDewHeaterConnection connection);
+
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
 
 }  // namespace alpacacore::vendor::celestron

@@ -583,7 +583,7 @@ public:
      *
      * OnStepX and OnStep 4.x keep it per serial channel with the same codes
      * (0 no error, 22 mount in motion, 12 no park position set, ...;
-     * OnStepX adds 25 for an explicit success: docs/COMMAND_REFERENCE.md,
+     * OnStepX adds 25 for an explicit success: docs/reference/COMMAND_REFERENCE.md,
      * OnStep Globals.h CommandErrors). Any later command replaces it, so read
      * it right after the command it is about. Empty when the reply is not a
      * two-digit code (firmware without :GE#); waits at most 1 s.

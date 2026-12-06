@@ -871,3 +871,43 @@ TEST_CASE("Gemini Focuser Snapshot - a failed temperature poll that a Halt dropp
     CHECK(rig.driver().get_temperature() == Catch::Approx(12.5));
     CHECK(rig.fake().count(":27#") == 1);
 }
+
+// Falsified by: gemini_focuser_driver.cpp:73 delete the link_lost_at_.note(clock_.now()) call (no stamp at the loss);
+// gemini_focuser_driver.cpp:190 delete the link_lost_at_.consume() call (the relink keeps the stamp).
+TEST_CASE("Gemini Focuser Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[gemini][focuser][snapshot][unit][fake][link-lost]") {
+    using alpacacore::test::require_alpaca_error;
+    using alpacacore::vendor::gemini::consume_link_lost_at_for_testing;
+    GeminiRig rig;
+    REQUIRE(rig.connect());
+    CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());
+
+    // Three failed polls latch the fault; the fault standing past the bound is the loss, found by the poll.
+    rig.fake().set_garbage_state_replies(true);
+    for (int i = 0; i < 3; ++i) {
+        rig.tick();
+    }
+    rig.clock().advance(31s);
+    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+    REQUIRE_FALSE(rig.driver().get_connected());
+    const auto lost_at = rig.clock().now();
+    rig.clock().advance(5min);
+    require_alpaca_error([&] { (void)rig.driver().get_position(); }, alpacacore::AlpacaError::NotConnected);  // again
+    CHECK(consume_link_lost_at_for_testing(rig.driver()) == lost_at);
+
+    // A loss that stands unconsumed is cleared by the relink's Connect.
+    rig.fake().set_garbage_state_replies(false);
+    REQUIRE(rig.connect());
+    REQUIRE(rig.driver().get_connected());
+    rig.fake().set_garbage_state_replies(true);
+    for (int i = 0; i < 3; ++i) {
+        rig.tick();
+    }
+    rig.clock().advance(31s);
+    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+    REQUIRE_FALSE(rig.driver().get_connected());
+    rig.fake().set_garbage_state_replies(false);
+    REQUIRE(rig.connect());
+    REQUIRE(rig.driver().get_connected());
+    CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());
+}

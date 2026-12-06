@@ -97,7 +97,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 <details>
 <summary><strong>iOptron Camera Driver Notes</strong></summary>
 
-- **Backend**: the iCAM cameras are rebadged Player One cameras (iCAM178M = USB `a0a0:178b`, iCAM462C = `a0a0:462a`, iCAM464C = `a0a0:464a`; the Player One SDK enumerates them by their iCAM names). It is served by the Player One camera driver (Player One Camera SDK v3.10.1) and needs the `ALPACACORE_ENABLE_PLAYERONE` build flag; iOptron publishes no camera SDK.
+- **Backend**: the iCAM cameras are rebadged Player One cameras (iCAM178M = USB `a0a0:178b`, iCAM462C = `a0a0:462a`, iCAM464C = `a0a0:464a`; the Player One SDK enumerates them by their iCAM names). It is served by the Player One camera driver (Player One Camera SDK v3.11.0) and needs the `ALPACACORE_ENABLE_PLAYERONE` build flag; iOptron publishes no camera SDK.
 - **Configuration**: select vendor iOptron, device type Camera, and the Player One SDK camera index. The index is shared with any Player One-branded cameras on the same system.
 - **Behavior**: identical to the Player One camera driver (see Player One Driver Notes below), including dew heater and fan Actions on cooled models.
 - **Validated**: ConformU 4.5.0 on iCAM178M (mono), iCAM462C (color, RGGB) and iCAM464C (color) hardware (Raspberry Pi, Linux arm64, 2026-08-26): 0 errors, 0 issues, all members within timing targets on all three.
@@ -119,7 +119,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 <details>
 <summary><strong>Player One Driver Notes</strong></summary>
 
-- **SDK**: Player One Camera SDK v3.10.1 (build target)
+- **SDK**: Player One Camera SDK v3.11.0 (build target)
 - **Connection**: USB (requires udev rules `99-player_one_astronomy.rules`)
 - **Tested models**: Ceres 462M (uncooled), Mars-C II (uncooled guide camera, IMX290), and Uranus-C PRO (cooled, IMX585) on Linux arm64.
 - **Uranus-C PRO ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, AlpacaBridge 6.0.0-beta.6 on the ASIAIR Pro (Raspberry Pi 4, Debian 13 trixie arm64, localhost, USB 3), 2026-11-28; this is the linked report. On that rig a bare USB pull left `Connected` true (Player One has no decision 0009 loss state yet, #2717), and `CCDTemperature` read `-300.0` with no error until the camera was reopened; one Disconnect and Connect from every client recovered it after the replug.

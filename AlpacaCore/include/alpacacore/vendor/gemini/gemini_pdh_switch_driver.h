@@ -16,6 +16,7 @@
 #include <alpacacore/util/task_clock.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::gemini {
@@ -57,5 +58,9 @@ std::unique_ptr<SwitchDriver> create_gemini_pdh_switch(int device_number, const 
  */
 std::unique_ptr<SwitchDriver> create_gemini_pdh_switch_by_index(int device_number, int hub_index = 0,
                                                                 util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
 
 }  // namespace alpacacore::vendor::gemini

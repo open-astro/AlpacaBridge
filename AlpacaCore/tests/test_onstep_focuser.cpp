@@ -17,6 +17,7 @@
 
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/vendor/onstep/onstep_focuser_driver.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
 #include <alpacacore/vendor/onstep/onstep_telescope_driver.h>
@@ -1010,4 +1011,65 @@ TEST_CASE("OnStep Focuser, Rotator and Switch - a deferred factory without a res
     require_alpaca_error([] { (void)onstep::create_onstep_focuser_deferred(0, {}, 1); }, AlpacaError::InvalidValue);
     require_alpaca_error([] { (void)onstep::create_onstep_rotator_deferred(0, {}); }, AlpacaError::InvalidValue);
     require_alpaca_error([] { (void)onstep::create_onstep_switch_deferred(0, {}); }, AlpacaError::InvalidValue);
+}
+
+// Decision 0009 rule 3: the driver stamps the loss it finds on its own task clock (the shared wrapper's stamp reads the
+// telescope's clock or the process clock, and no Connect of this device clears it). A hangup is the loss; the second
+// failure while lost does not move the stamp; the next Connect consumes it.
+// Falsified by: onstep_focuser_driver.cpp link_up() delete the link_lost_at_.note(clock_.now()) call (no stamp at the
+// loss), or set_connected() not consuming the stamp on Connect (the last case finds the second loss's stamp).
+TEST_CASE("OnStep Focuser Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[onstep][focuser][unit][link]") {
+    using onstep::consume_link_lost_at_for_testing;
+    alpacacore::test::FakeTaskClock clock;  // first: it outlives the driver
+    Controller controller;
+    auto driver = onstep::create_onstep_focuser(0, controller.info(), 1, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_focuser_poll_paused_for_testing(*driver, true);
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // a Connect stamps nothing
+
+    const auto lost_at = clock.now();
+    REQUIRE(controller.server.drop_connections());
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // Connected reads the loss, never stamps
+    require_alpaca_error([&] { (void)driver->get_max_step(); }, AlpacaError::NotConnected);  // an operation stamps it
+    clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { (void)driver->get_max_step(); }, AlpacaError::NotConnected);  // the second sight
+    CHECK(consume_link_lost_at_for_testing(*driver) == lost_at);  // the second sight did not move it
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_focuser_poll_paused_for_testing(*driver, true);
+    REQUIRE(controller.server.drop_connections());
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    require_alpaca_error([&] { (void)driver->get_max_step(); }, AlpacaError::NotConnected);  // an operation stamps it
+    driver->set_connected(true);                                         // the relink after a second loss, stamped
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
+    driver->set_connected(false);
+}
+
+// Decision 0009 rule 3: a loss the poll declares (no frame for util::kLinkStalenessBound) is stamped when the poll
+// finds it, not when a client next reads Connected, and a read of Connected after it does not move the stamp. Falsified
+// by: onstep_focuser_driver.cpp lose_shared_link() delete the link_lost_at_.note(clock_.now()) call (no stamp at the
+// poll's loss).
+TEST_CASE("OnStep Focuser Driver - a stale poll loss is stamped at the poll on the task clock",
+          "[onstep][focuser][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it outlives the driver
+    Controller controller;
+    auto driver = onstep::create_onstep_focuser(0, controller.info(), 1, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_focuser_poll_paused_for_testing(*driver, true);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->focusers.clear();  // the controller no longer answers for the focuser: every poll fails
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    const auto lost_at = clock.now();
+    onstep::poll_onstep_focuser_now_for_testing(*driver);  // the loss
+    clock.advance(std::chrono::seconds(5));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(onstep::consume_link_lost_at_for_testing(*driver) == lost_at);
+    driver->set_connected(false);
 }

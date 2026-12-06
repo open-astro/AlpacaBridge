@@ -489,6 +489,7 @@ public:
             lost_reason_.clear();
         }
         connect_hangup_errno_.store(0);
+        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
 
         // The reader thread owns every read from here on (handshake included),
         // so an unsolicited status frame arriving mid-handshake is routed to
@@ -602,6 +603,8 @@ public:
     }
 
     bool link_alive() const noexcept { return !link_lost_.load(); }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return link_lost_at_.consume(); }
 
     PdhState get_state() const {
         std::lock_guard<std::mutex> lock(state_mutex_);
@@ -729,6 +732,8 @@ private:
             lost_reason_ = reason;
             link_lost_.store(true);
         }
+        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
+        link_lost_at_.note(clock_.now());
         connected_ = false;
         ALPACA_LOG_ERROR("Gemini", "Power hub link lost on " + config_.serial_port + ": " + reason +
                                        " (port released; Connect again once the hub is back)");
@@ -1036,6 +1041,7 @@ private:
     // the link's (util::SerialLink, #2262).
     std::string lost_reason_;
     std::atomic<bool> link_lost_{false};        // lock-free for link_alive(); set under both mutexes
+    util::LinkLostStamp link_lost_at_;          // decision 0009 rule 3; consumed by the next connect()
     std::atomic<int> connect_hangup_errno_{0};  // a hangup seen before connected_, set under io_mutex_
 
     std::mutex request_mutex_;  // one in-flight request at a time
@@ -1066,6 +1072,10 @@ void GeminiPdhProtocolWrapper::clear_firmware() { impl_->clear_firmware(); }
 bool GeminiPdhProtocolWrapper::is_connected() const { return impl_->is_connected(); }
 
 bool GeminiPdhProtocolWrapper::link_alive() const noexcept { return impl_->link_alive(); }
+
+std::optional<util::TaskClock::clock::time_point> GeminiPdhProtocolWrapper::consume_link_lost_at() {
+    return impl_->consume_link_lost_at();
+}
 
 PdhState GeminiPdhProtocolWrapper::get_state() const { return impl_->get_state(); }
 

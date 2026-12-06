@@ -116,7 +116,7 @@ constexpr auto kStopSettleTimeout = std::chrono::seconds(6);
 constexpr auto kStopSettlePoll = std::chrono::milliseconds(100);
 constexpr auto kInMotionRetryWindow = std::chrono::seconds(3);
 constexpr auto kInMotionRetryPoll = std::chrono::milliseconds(200);
-// OnStepX :GE# codes (docs/COMMAND_REFERENCE.md, "Command Error Codes").
+// OnStepX :GE# codes (docs/reference/COMMAND_REFERENCE.md, "Command Error Codes").
 constexpr int kCeNone = 0;
 // The longest PulseGuide the :Mg[nsew]#### command can carry (#1478).
 constexpr int kMaxPulseGuideMs = 9999;
@@ -161,7 +161,7 @@ constexpr int kCeSlewInMotion = 22;
 constexpr int kCeTrue = 25;
 constexpr int kCeNotParked = 11;
 constexpr int kCeParked = 9;       // "already parked" (OnStep 4.x answers a park of a parked mount with it)
-constexpr int kCeSlewInPark = 18;  // "mount parked" (OnStep 4.x answers a home of a parked mount with it)
+constexpr int kCeSlewInPark = 18;  // "mount parked or parking" (OnStep 4.x answers a home of a parked mount with it)
 
 std::string describe_onstepx_error(int code) {
     switch (code) {
@@ -184,7 +184,7 @@ std::string describe_onstepx_error(int code) {
         case 17:
             return "controller in standby";
         case 18:
-            return "mount parked";
+            return "mount parked or parking";
         case 19:
             return "goto already active";
         case 20:
@@ -3302,6 +3302,9 @@ private:
             return ParkHomeTry::AlreadyParked;
         }
         if (home && code == kCeSlewInPark) {
+            if (frame_status_locked().is_parking) {
+                throw mount_refused(who, code);  // #3018: OnStepX, a park runs on; not parked yet
+            }
             throw AlpacaException(std::string(who) + " is not allowed while parked", AlpacaError::InvalidWhileParked);
         }
         if (code != kCeSlewInMotion && !(code < 0 && !home)) {
@@ -4070,15 +4073,18 @@ private:
 
     // The :MS# refusal digit (OnStepX Goto.command.cpp) as the error the client sees (#1379).
     // `command`: the GOTO command that was refused (:MS#, or :MNe#/:MNw# for the SideOfPier flip; same digits).
-    static AlpacaException slew_refused(const char* who, const std::string& reply, const char* command = ":MS#") {
-        return digit_refused(who, RefusedCommand::Goto, reply.empty() ? '?' : reply[0], reply, command);
+    // `parking`: the frame shows a park running, so a '4' is not InvalidWhileParked (#3018: OnStepX refuses a GOTO
+    // during a park and the park runs on).
+    static AlpacaException slew_refused(const char* who, const std::string& reply, const char* command = ":MS#",
+                                        bool parking = false) {
+        return digit_refused(who, RefusedCommand::Goto, reply.empty() ? '?' : reply[0], reply, command, parking);
     }
 
     // The :MS# digits, also behind the E of a :CM# refusal (OnStep Command.ino).
     enum class RefusedCommand : std::uint8_t { Goto, Sync };  // :MS# and :CM#
 
     static AlpacaException digit_refused(const char* who, RefusedCommand refused, char code, const std::string& reply,
-                                         const char* goto_command = ":MS#") {
+                                         const char* goto_command = ":MS#", bool parking = false) {
         const bool is_goto = refused == RefusedCommand::Goto;
         const char* what = is_goto ? "GOTO" : "sync";
         const char* command = is_goto ? goto_command : ":CM#";
@@ -4094,7 +4100,7 @@ private:
                 why = "the controller is in standby";
                 break;
             case '4':
-                why = "the mount is parked";
+                why = "the mount is parked or parking";
                 break;
             case '5':
                 why = is_goto ? "a GOTO was already running, and the mount stopped it" : "a GOTO is running";
@@ -4114,9 +4120,10 @@ private:
             default:
                 break;
         }
-        return AlpacaException(std::string(who) + ": the mount refused the " + what + ": " + why + " (" + command +
-                                   " reply '" + reply + "')",
-                               code == '4' ? AlpacaError::InvalidWhileParked : AlpacaError::InvalidOperation);
+        return AlpacaException(
+            std::string(who) + ": the mount refused the " + what + ": " + why + " (" + command + " reply '" + reply +
+                "')",
+            code == '4' && !parking ? AlpacaError::InvalidWhileParked : AlpacaError::InvalidOperation);
     }
 
     // Tracking as the getter serves it (the frame, a write-through included). Every caller (SideOfPier and the slew
@@ -4394,7 +4401,7 @@ private:
             if (reply.empty()) {
                 stop_unconfirmed_goto_locked(context);  // no digit: the mount may have started it
             }
-            throw slew_refused(context, reply, command);
+            throw slew_refused(context, reply, command, frame_status_locked().is_parking);
         }
         goto_deadline_ = clock_.now() + kGotoTimeout;
         clear_manual_motion_locked();

@@ -2125,6 +2125,7 @@ struct ParkHomeFake {
             guide_active = false;
             goto_active = false;
             homing = false;
+            parking = false;  // OnStepX: :Q# aborts a park (Park::requestAborted())
             pulse_active = false;
             stopping = false;
         }
@@ -2148,6 +2149,7 @@ struct ParkHomeFake {
     }
     // Refusal for :hP#/:hC#, or 0 when accepted.
     int refusal_locked() {
+        if (parking) return 18;  // OnStepX: a home during a park, "mount parked or parking"; the park runs on
         if (g_locked() || goto_active || homing || pulse_active) return 22;
         if (refuse_in_motion > 0) {
             --refuse_in_motion;
@@ -2177,13 +2179,14 @@ struct ParkHomeFake {
                    (homing ? "h" : "") + "EW180#";
         }
         if (chunk.rfind(":Q", 0) == 0) {
-            if ((guide_active || goto_active || homing || pulse_active) && !stopping) {
+            if ((guide_active || goto_active || homing || parking || pulse_active) && !stopping) {
                 stopping = true;
                 stop_at = clock.now();
             }
             return "";
         }
         if (chunk.rfind(":MS", 0) == 0) {
+            if (parking) return "4";  // OnStepX: a GOTO during a park is refused and the park runs on
             goto_active = goto_reply == '0';
             return std::string(1, goto_reply);  // a bare digit: '0' accepted
         }
@@ -2701,7 +2704,7 @@ TEST_CASE("OnStep Telescope Driver - Park names every OnStepX refusal code", "[o
         {15, "target below the horizon limit"},
         {16, "target above the overhead limit"},
         {17, "controller in standby"},
-        {18, "mount parked"},
+        {18, "mount parked or parking"},
         {19, "goto already active"},
         {20, "outside configured limits"},
         {21, "hardware fault"},
@@ -4353,7 +4356,7 @@ TEST_CASE("OnStep Telescope Driver - a refused GOTO reports the mount's reason",
         for (const Case& c : {Case{"1", alpacacore::AlpacaError::InvalidOperation, "below the horizon limit"},
                               Case{"2", alpacacore::AlpacaError::InvalidOperation, "above the overhead limit"},
                               Case{"3", alpacacore::AlpacaError::InvalidOperation, "in standby"},
-                              Case{"4", alpacacore::AlpacaError::InvalidWhileParked, "the mount is parked"},
+                              Case{"4", alpacacore::AlpacaError::InvalidWhileParked, "the mount is parked or parking"},
                               Case{"5", alpacacore::AlpacaError::InvalidOperation, "the mount stopped it"},
                               Case{"6", alpacacore::AlpacaError::InvalidOperation, "outside the limits"},
                               Case{"7", alpacacore::AlpacaError::InvalidOperation, "a hardware fault"},
@@ -4381,6 +4384,55 @@ TEST_CASE("OnStep Telescope Driver - a refused GOTO reports the mount's reason",
         CHECK(error.second.find("reply 'X'") != std::string::npos);
     }
 
+    driver->set_connected(false);
+}
+
+// #3018: OnStepX refuses a GOTO (reply 4) or a home (code 18) while a park runs, and the park runs on. The mount is
+// not parked yet, so the refusal is InvalidOperation, not InvalidWhileParked, and nothing stops the park.
+TEST_CASE("OnStep Telescope Driver - a GOTO or FindHome refused during a park is InvalidOperation and the park runs on",
+          "[onstep][telescope][unit]") {
+    auto mount = std::make_shared<ParkHomeFake>();
+    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    REQUIRE(server.ok());
+    auto driver = connect_park_home_fake(server, *mount);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    {
+        std::lock_guard<std::mutex> lock(mount->mutex);
+        mount->parking = true;
+    }
+
+    const auto home = alpaca_error_of([&] { on_clock(*mount, *driver, [&] { driver->find_home(); }); });
+    INFO("FindHome: " << home.second);
+    CHECK(home.first == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(home.second.find("(mount parked or parking)") != std::string::npos);
+
+    const auto slew = alpaca_error_of([&] { driver->slew_to_coordinates_async(12.0, 45.0); });
+    INFO("SlewToCoordinatesAsync: " << slew.second);
+    CHECK(slew.first == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(slew.second.find("the mount is parked or parking") != std::string::npos);
+
+    CHECK(mount->count(":Q") == 0);  // the park is left running
+    driver->set_connected(false);
+}
+
+// #3018: while the park still runs its GOTO ('I' without 'N'), FindHome supersedes it as it does any slew: AbortSlew's
+// stops end the park, and the home goes out once the mount is still.
+TEST_CASE("OnStep Telescope Driver - FindHome during a park's GOTO stops the park and homes",
+          "[onstep][telescope][unit]") {
+    auto mount = std::make_shared<ParkHomeFake>();
+    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    REQUIRE(server.ok());
+    auto driver = connect_park_home_fake(server, *mount);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    {
+        std::lock_guard<std::mutex> lock(mount->mutex);
+        mount->parking = true;
+        mount->goto_active = true;
+    }
+
+    REQUIRE_NOTHROW(on_clock(*mount, *driver, [&] { driver->find_home(); }));
+    CHECK(mount->first(":Q#") < mount->first(":hC#"));
+    CHECK(mount->count(":hC#") >= 1);
     driver->set_connected(false);
 }
 

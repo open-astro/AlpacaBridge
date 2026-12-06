@@ -1,5 +1,8 @@
 # OnStepX Command Reference
 
+For setup and operation, use the [setup guide](../COMMAND_REFERENCE.md).
+[Technical reference index](README.md) | [All setup guides](../README.md)
+
 This reference is derived from the current command handlers in the source tree, primarily the `*.command.cpp` files plus the shared command processor in `src/libApp/commands/ProcessCmds.cpp`.
 
 Scope notes:
@@ -59,7 +62,7 @@ These are the codes returned by `:GE#`:
 | 15 | `CE_SLEW_ERR_BELOW_HORIZON` | Target below horizon limit |
 | 16 | `CE_SLEW_ERR_ABOVE_OVERHEAD` | Target above overhead limit |
 | 17 | `CE_SLEW_ERR_IN_STANDBY` | Controller in standby |
-| 18 | `CE_SLEW_ERR_IN_PARK` | Mount parked |
+| 18 | `CE_SLEW_ERR_IN_PARK` | Mount parked or parking |
 | 19 | `CE_SLEW_IN_SLEW` | Goto already active |
 | 20 | `CE_SLEW_ERR_OUTSIDE_LIMITS` | Outside configured limits |
 | 21 | `CE_SLEW_ERR_HARDWARE_FAULT` | Hardware fault |
@@ -217,14 +220,14 @@ Available when `MOUNT_PRESENT` is enabled.
 | `:GXFF#` | `n.nnnnnn#` | Axis1 index position |
 | `:GXFG#` | `n.nnnnnn#` | Axis2 index position |
 | `:STn.n#` | `0/1` | Set tracking rate in Hz. `0` stops tracking. |
-| `:SEO#` | `0/1` | Save absolute encoder origin, or initialize mount coordinate memory at home, when supported; see [soft-limits-disabled motion safety](STARTUP_AUTHORITY_NOTES.md#motion-safety-whenever-soft-limits-are-disabled) |
+| `:SEO#` | `0/1` | Save absolute encoder origin, or initialize mount coordinate memory at home, when supported; see [soft-limits-disabled motion safety](../STARTUP_AUTHORITY_NOTES.md#motion-safety-whenever-soft-limits-are-disabled) |
 | `:SX40,n#` | `0/1` | Stage encoder axis1 angle in degrees |
 | `:SX41,n#` | `0/1` | Stage encoder axis2 angle in degrees |
 | `:SX42,1#` | `0/1` | Sync mount from staged encoder axis values |
 | `:SX43,0#` | `0/1` | Allow SWS to control sync mode |
 | `:SX44,deg1,deg2[a]#` | `0/1` | Stage and sync both encoder axes, append `a` when both SWS encoder values are absolute and trusted |
-| `:GXSGn#` | `sg,trip,badMs,armed,latched#` | Live StallGuard telemetry for axis `n`, when supported |
-| `:SXEM,n#` | `0/1` | Set mount type for next restart: 0 default, 1 GEM, 2 FORK, 3 ALTAZM, 5 TRACKER; TRACKER requires step/dir RA, step/dir or OFF Dec, alternate orientation, sector gear, and tangent arm OFF, and a non-ALTALT build |
+| `:GXSGn#` | `sg,trip,badMs,armed,latched#` | Live TMCStepper StallGuard load/detection telemetry for supported axis `n`, when built in |
+| `:SXEM,n#` | `0/1` | Set mount type for next restart: 0 default, 1 GEM, 2 FORK, 3 ALTAZM |
 | `:SXTD,n.n#` | `0/1` | Set Dec tracking rate offset, arcsec per sidereal second |
 | `:SXTR,n.n#` | `0/1` | Set RA tracking rate offset, arcsec per sidereal second |
 | `:TS#` | none | Solar tracking rate |
@@ -309,12 +312,19 @@ Current core constants are:
 | `1` | Below horizon limit |
 | `2` | Above overhead limit |
 | `3` | Controller in standby |
-| `4` | Mount parked |
+| `4` | Mount parked or parking |
 | `5` | Goto already in progress |
 | `6` | Outside limits |
 | `7` | Hardware fault |
 | `8` | Already in motion |
 | `9` | Unspecified error |
+
+While parking, goto requests return `4` without interrupting parking. Use `:Q#`
+to explicitly abort the park slew.
+
+During a goto-based home slew or home-switch search, goto requests are rejected
+without interrupting homing (normally `8`, already in motion; coordinate trust
+checks can reject them earlier). Use `:Q#` to explicitly abort homing.
 
 ### Alignment Model Extended Commands
 
@@ -420,10 +430,18 @@ Current core constants are:
 | `:hC2,n#` | none | Set axis2 home offset in arcsec |
 | `:hF#` | none | Reset mount at home/cold-start position |
 
+Repeated `:hC#` requests while homing leave the current operation running and
+report `CE_SLEW_IN_MOTION` through the last-error mechanism. They do not act as a
+stop command; use `:Q#` to abort.
+
+Home requests during parking or while parked return `CE_SLEW_ERR_IN_PARK`.
+Park requests during homing return `CE_SLEW_IN_MOTION`. Both leave the active
+operation running.
+
 ### Limits
 
 For a visual explanation of confusing GEM east/west pier-side limit geometry,
-see [GOTO_NOTES.md](GOTO_NOTES.md#workflow-4-reachability-and-target-unwinding).
+see [orientation and wrapping](MOUNT_CONTROL.md#orientation-and-wrapping).
 
 | Command | Reply | Description |
 | --- | --- | --- |
@@ -543,6 +561,12 @@ Object type codes written/read by library commands are:
 ## PEC
 
 Available when PEC support is enabled for axis 1.
+
+PEC table reads, writes, and NV saves use the unsmoothed recording averages.
+Playback applies a circular binomial smoothing filter and removes the table mean
+without changing those stored values. `PEC_FILTER` sets the radius from 0 to 5
+sidereal seconds (default 4); 0 bypasses smoothing while retaining mean correction
+and rate limiting. Previously saved tables remain usable.
 
 | Command | Reply | Description |
 | --- | --- | --- |
@@ -838,7 +862,7 @@ Locale-backed axis parameter name tokens currently used by firmware:
 ## CAN Remote-Node Variants
 
 For architecture, configuration, and current scope, see
-[CAN_NOTES.md](CAN_NOTES.md).
+[CAN_NOTES.md](CONNECTIONS.md).
 
 The following files implement the same logical command families over packed CAN messages rather than the ASCII LX200-style transport:
 

@@ -956,3 +956,39 @@ TEST_CASE("iOptron iGuider Camera Driver - an unplug during an exposure ends it 
     require_alpaca_error([&] { (void)c.get_image_ready(); }, AlpacaError::NotConnected);
     CHECK(c.get_link_fault().find("No such device") != std::string::npos);
 }
+
+// Decision 0009 rule 3 (#3251): the stamp is set at the loss, a second failure while lost does not move it, and
+// the next Connect clears it.
+// Falsified by: ioptron_iguider_camera_driver.cpp lose_link() delete the link_lost_at_.note(clock_.now()) call (no
+// stamp at the loss); the (void)link_lost_at_.consume() call in set_connected() (the stamp survives the Connect).
+TEST_CASE(
+    "iOptron iGuider Camera Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+    "[ioptron][iguider][camera][unit][link-lost]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    const auto one = std::chrono::seconds(1);
+    alpacacore::test::FakeTaskClock clock;
+    Rig rig("", clock);
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    REQUIRE(rig.fake.wait_for_frames(3, std::chrono::seconds(2)));
+    CHECK_FALSE(ioptron::consume_iguider_link_lost_at_for_testing(c).has_value());  // a live link has no stamp
+
+    clock.advance(one);
+    const auto lost_at = clock.now();
+    rig.fake.unplugged = true;
+    REQUIRE(wait_until([&] { return !c.get_connected(); }));  // the stamp is set before Connected reads false
+    clock.advance(10 * one);
+    require_alpaca_error([&] { c.start_exposure(0.01, true); }, AlpacaError::NotConnected);  // fails again, lost
+    CHECK(ioptron::consume_iguider_link_lost_at_for_testing(c) == lost_at);
+
+    rig.fake.unplugged = false;
+    c.set_connected(true);
+    REQUIRE(c.get_connected());
+    clock.advance(one);
+    rig.fake.unplugged = true;
+    REQUIRE(wait_until([&] { return !c.get_connected(); }));
+    rig.fake.unplugged = false;
+    c.set_connected(true);  // the stamp of the second loss is still held: this Connect consumes it
+    REQUIRE(c.get_connected());
+    CHECK_FALSE(ioptron::consume_iguider_link_lost_at_for_testing(c).has_value());
+}

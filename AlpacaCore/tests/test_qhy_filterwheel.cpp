@@ -1164,3 +1164,35 @@ TEST_CASE("QHY Filter Wheel Driver - a connect whose slot publish fails keeps no
     CHECK(fake.ref_count("fake-qhy-0") == 0);       // the connect's open was rolled back
     CHECK(driver->get_unique_id() == "QHY_CFW_0");  // no camera id kept from the failed connect
 }
+
+// Falsified by: qhy_filterwheel_driver.cpp on_link() not calling link_lost_at_.note() (no stamp), or
+// connect_locked() not consuming the stamp (the last check finds the second loss's stamp).
+TEST_CASE("QHY Filter Wheel Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[qhy][filterwheel][unit]") {
+    using alpacacore::vendor::qhy::consume_integrated_wheel_link_lost_at_for_testing;
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    driver->set_connected(true);
+    CHECK_FALSE(consume_integrated_wheel_link_lost_at_for_testing(*driver).has_value());
+
+    clock.advance(std::chrono::seconds(1));
+    const auto lost_at = clock.now();
+    fake.remove_from.insert("move_cfw");
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::NotConnected);  // the loss
+    clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(consume_integrated_wheel_link_lost_at_for_testing(*driver) == lost_at);  // not moved
+
+    fake.remove_from.clear();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    fake.remove_from.insert("move_cfw");
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::NotConnected);  // stamped
+    fake.remove_from.clear();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(consume_integrated_wheel_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
+    driver->set_connected(false);
+}

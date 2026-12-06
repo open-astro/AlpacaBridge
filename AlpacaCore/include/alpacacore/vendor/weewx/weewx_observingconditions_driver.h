@@ -86,4 +86,8 @@ std::unique_ptr<ObservingConditionsDriver> create_weewx_observingconditions(int 
 void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
                                 std::function<std::thread(std::function<void()>)> spawn);
 
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(ObservingConditionsDriver& driver);
+
 } // namespace alpacacore::vendor::weewx

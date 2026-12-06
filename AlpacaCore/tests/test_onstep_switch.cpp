@@ -674,3 +674,39 @@ TEST_CASE("OnStep Switch Driver - a destructor whose disconnect throws logs it a
     CHECK(log.saw("Error during OnStep switch destruction: log sink refused"));
     CHECK(onstep::detail::registered_link_for_testing(controller.info()) == nullptr);
 }
+
+// Decision 0009 rule 3: the driver stamps the loss it finds on its own task clock (the shared wrapper's stamp reads the
+// telescope's clock or the process clock, and no Connect of this device clears it). A hangup is the loss; the second
+// failure while lost does not move the stamp; the next Connect consumes it.
+// Falsified by: onstep_switch_driver.cpp link_up() delete the link_lost_at_.note(clock_.now()) call (no stamp at the
+// loss), or set_connected() not consuming the stamp on Connect (the last case finds the second loss's stamp).
+TEST_CASE("OnStep Switch Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[onstep][switch][unit][link]") {
+    using onstep::consume_link_lost_at_for_testing;
+    alpacacore::test::FakeTaskClock clock;  // first: it outlives the driver
+    Controller controller;
+    auto driver = onstep::create_onstep_switch(0, controller.info(), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_switch_poll_paused_for_testing(*driver, true);
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // a Connect stamps nothing
+
+    const auto lost_at = clock.now();
+    REQUIRE(controller.server.drop_connections());
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // Connected reads the loss, never stamps
+    require_alpaca_error([&] { (void)driver->get_max_switch(); }, AlpacaError::NotConnected);  // an operation stamps it
+    clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { (void)driver->get_max_switch(); }, AlpacaError::NotConnected);  // the second sight
+    CHECK(consume_link_lost_at_for_testing(*driver) == lost_at);  // the second sight did not move it
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_switch_poll_paused_for_testing(*driver, true);
+    REQUIRE(controller.server.drop_connections());
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    require_alpaca_error([&] { (void)driver->get_max_switch(); }, AlpacaError::NotConnected);  // an operation stamps it
+    driver->set_connected(true);                                         // the relink after a second loss, stamped
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
+    driver->set_connected(false);
+}

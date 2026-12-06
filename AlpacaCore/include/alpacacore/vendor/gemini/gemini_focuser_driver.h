@@ -18,6 +18,7 @@
 #include <alpacacore/vendor/gemini/gemini_protocol_wrapper.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::gemini {
@@ -65,5 +66,9 @@ ConnectionConfig resolve_gemini_focuser_by_index(int focuser_index);
  */
 std::unique_ptr<FocuserDriver> create_gemini_focuser_by_index(int device_number,
                                                                int focuser_index = 0);
+
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
 
 } // namespace alpacacore::vendor::gemini

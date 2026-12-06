@@ -724,3 +724,20 @@ TEST_CASE("Remote Alpaca Focuser Driver - a write checked before a Disconnect ch
     }
     CHECK(inside);
 }
+
+// Decision 0009 rule 3: a loss a getter latched is stamped when the poll takes the link down (on_lost), on the task
+// clock. Falsified by: upstream_proxy.h on_lost() delete the link_lost_at_.note(clock_.now()) call (no stamp at the
+// poll).
+TEST_CASE("Remote Alpaca Focuser Driver - a loss a getter latched is stamped when the poll takes the link down",
+          "[remotealpaca][focuser][unit][link]") {
+    Rig rig;
+    rig.connect();
+    remote::set_poll_paused_for_testing(*rig.driver, true);
+    rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)rig.driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(remote::consume_link_lost_at_for_testing(*rig.driver).has_value());  // no poll has run since
+    remote::set_poll_paused_for_testing(*rig.driver, false);
+    rig.poll();
+    const auto lost_at = rig.clock.now();
+    CHECK(remote::consume_link_lost_at_for_testing(*rig.driver) == lost_at);
+}

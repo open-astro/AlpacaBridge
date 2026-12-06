@@ -498,6 +498,48 @@ TEST_CASE("SynScan snapshot - past the staleness bound DeviceState is empty with
     driver->set_connected(false);
 }
 
+// Falsified by: synscan_telescope_driver.cpp: delete the link_lost_at_.note(clock_.now()) call in the poll's on_lost
+// (no stamp at the loss), and the link_lost_at_.consume() call in set_connected() before connect_session() (the stamp
+// outlives the relink).
+TEST_CASE("SynScan snapshot - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[synscan][telescope][snapshot][link-lost]") {
+    TcpRig rig;
+    auto* const driver = &rig.driver();
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    CHECK_FALSE(sc::consume_link_lost_at_for_testing(*driver).has_value());  // a young link has no stamp
+
+    const auto lose = [&] {
+        rig.fake().st->mute = true;
+        for (int i = 0; i < 3; ++i) rig.poll_now();
+        rig.clock().advance(alpacacore::util::kLinkStalenessBound + seconds(1));
+        const auto lost_at = rig.clock().now();
+        rig.poll_now();
+        REQUIRE_FALSE(driver->get_connected());
+        return lost_at;
+    };
+
+    // The loss is stamped; the Connect that relinks consumes it.
+    lose();
+    rig.clock().advance(seconds(5));
+    rig.poll_now();
+    rig.fake().st->mute = false;
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    CHECK_FALSE(sc::consume_link_lost_at_for_testing(*driver).has_value());
+
+    // The first detection wins: a later poll while lost does not move the stamp.
+    const auto lost_at = lose();
+    rig.clock().advance(seconds(5));
+    rig.poll_now();
+    CHECK(sc::consume_link_lost_at_for_testing(*driver) == lost_at);
+    CHECK_FALSE(sc::consume_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+}
+
 namespace {
 
 // Mutes the handset until the latched fault outlives the staleness bound: Connected false, the fault text kept.

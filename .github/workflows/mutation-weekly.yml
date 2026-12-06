@@ -40,14 +40,17 @@ on:
 
 permissions: {}
 
+# Main only, one run at a time: a newer run on main cancels the older one. A run on
+# any other ref gets its own group (so it cannot cancel main's run) and every job
+# skips it.
 concurrency:
-  group: mutation-weekly
-  cancel-in-progress: false
+  group: mutation-weekly-${{ github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   mull:
     name: Mull on ${{ matrix.vendor }} ${{ matrix.shard }}
-    if: github.repository == 'open-astro/AlpacaBridge'
+    if: github.repository == 'open-astro/AlpacaBridge' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04-arm
     # Estimated at about 40 minutes for WeeWX on the runner's 4 cores (16
     # minutes on 10 x86_64 workers); the bound leaves room for slow runners
@@ -447,8 +450,17 @@ jobs:
         # its mutants too. --allow-surviving: the compare step decides.
         # --timeout: the build step's MULL_CONFIG export does not reach this
         # step, so the bound is passed again here.
+        # The memory scope: a mutant that allocates without end (gphoto's
+        # zero-length bulb poll passed 20 GB before Mull's timeout, #3259) took
+        # the 16 GB runner down and lost every report. Mull and its test runs
+        # share a 12 GB cgroup; past it the kernel kills the largest process
+        # (the mutant, which counts as killed) and OOMPolicy=continue keeps
+        # Mull running. Not `ulimit -d`: it counts reserved address space, and
+        # Bisque's binary reserves about 7 GB with under 60 MB resident.
         working-directory: AlpacaCore/build-mull/tests
         run: |
+          sudo systemd-run --quiet --scope -p MemoryMax=12G -p MemorySwapMax=0 -p OOMPolicy=continue \
+            --uid="$(id -u)" --gid="$(id -g)" \
           mull-runner-18 --workers "$(nproc)" --timeout "${MUTANT_TIMEOUT_MS}" --allow-surviving \
             --reporters IDE --reporters Elements \
             --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${REPORT_NAME}" \
@@ -470,7 +482,7 @@ jobs:
     name: Compare the survivors with the baselines
     needs: mull
     # always(): a failed row must still reach the check that reports it.
-    if: ${{ always() && github.repository == 'open-astro/AlpacaBridge' }}
+    if: ${{ always() && github.repository == 'open-astro/AlpacaBridge' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:

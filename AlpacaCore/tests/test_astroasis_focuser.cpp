@@ -1466,3 +1466,48 @@ TEST_CASE("Astroasis protocol wrapper - a reply of exactly the expected length i
     state->reply_bytes = 15;
     require_alpaca_error([&] { (void)wrapper->get_status(); }, alpacacore::AlpacaError::DriverException);
 }
+
+// Falsified by: astroasis_focuser_driver.cpp:345 and :354 delete the link_lost_at_.note(clock_.now()) calls (no stamp
+// at the loss; the on_lost note at :65 covers the silence loss and no case here reaches it);
+// astroasis_focuser_driver.cpp:145 delete the link_lost_at_.consume() call (the relink keeps the stamp).
+TEST_CASE("Astroasis Focuser Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[astroasis][focuser][snapshot][unit]") {
+    using alpacacore::vendor::astroasis::consume_link_lost_at_for_testing;
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    (void)rig.connect();
+    REQUIRE(rig.driver().get_connected());
+    CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());
+
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->removed = true;
+    }
+    rig.tick();  // the first poll that meets the removed node
+    REQUIRE_FALSE(rig.driver().get_connected());
+    const auto lost_at = rig.clock().now();
+    rig.tick();  // a second failed poll while lost
+    rig.tick();
+    CHECK(consume_link_lost_at_for_testing(rig.driver()) == lost_at);
+
+    // A loss that stands unconsumed is cleared by the relink's Connect.
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->removed = false;
+    }
+    REQUIRE(rig.connect());
+    REQUIRE(rig.driver().get_connected());
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->removed = true;
+    }
+    rig.tick();
+    REQUIRE_FALSE(rig.driver().get_connected());
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->removed = false;
+    }
+    REQUIRE(rig.connect());
+    REQUIRE(rig.driver().get_connected());
+    CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());
+}
