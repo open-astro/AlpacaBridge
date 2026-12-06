@@ -483,6 +483,21 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - concurrent set_position calls leav
     CHECK(position == wheel.fake.wheel_slot());
 }
 
+// Falsified by: ioptron_filterwheel_driver.cpp publish_connect_state() treating configured offsets as absent.
+TEST_CASE("iOptron iEFW Filter Wheel Driver - configured offsets skip hardware offset reads",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path());
+    const std::vector<int> configured{11, 22, 33, 44, 55};
+    driver->set_focus_offsets(configured);
+
+    driver->set_connected(true);
+
+    CHECK(driver->get_focus_offsets() == configured);
+    CHECK(fake.count(":WF") == 0);
+}
+
 // A FocusOffsets write that lands while the connect reads the wheel's stored offsets is kept, not replaced by them.
 // Falsified by: ioptron_filterwheel_driver.cpp publish_connect_state() overwriting the offsets with the stored
 // offsets without re-checking under mutex_ that they are still empty (Offsets read back as zeros).
@@ -1084,11 +1099,20 @@ TEST_CASE("iOptron iEFW - a recognized hardware model supplies the slot count de
     fake.set_model(reports_eight_slots ? 98 : 99);
     auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(
         0, fake.slave_path(), reports_eight_slots ? "iefw15" : "iefw18", clock);
-    driver->set_connected(true);
+    std::vector<std::string> messages;
+    {
+        alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Info,
+            [&](alpacacore::logging::LogLevel, std::string_view message) { messages.emplace_back(message); });
+        driver->set_connected(true);
+    }
 
     REQUIRE(driver->get_connected());
     CHECK(driver->get_names().size() == (reports_eight_slots ? 8 : 5));
     CHECK(driver->get_name() == (reports_eight_slots ? "iOptron iEFW-15" : "iOptron iEFW-18"));
+    const std::string expected_message = reports_eight_slots ? "iEFW-15 filter wheel connected (8 slots)"
+                                                             : "iEFW-18 filter wheel connected (5 slots)";
+    CHECK(std::find(messages.begin(), messages.end(), expected_message) != messages.end());
     driver->set_connected(false);
 }
 
