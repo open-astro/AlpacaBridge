@@ -1634,3 +1634,36 @@ TEST_CASE("iOptron iEFW protocol wrapper - a write that fails without losing the
     CHECK(wrapper.link_alive());
     wrapper.disconnect();
 }
+
+// Falsified by: ioptron_filterwheel_driver.cpp restoring the wrong target or moving flag after a failed write.
+TEST_CASE("iOptron iEFW Filter Wheel Driver - a failed replacement move preserves the previous motion state",
+          "[ioptron][filterwheel][unit]") {
+    const bool moving = GENERATE(false, true);
+    CAPTURE(moving);
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    fake.set_wheel_slot(2);
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path());
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    driver->set_connected(true);
+    if (moving) {
+        fake.set_wheel_moving_polls(1);
+        driver->set_position(3);
+    }
+    REQUIRE(driver->get_position() == (moving ? -1 : 2));
+
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+    struct SavedFd {
+        int fd;
+        ~SavedFd() { close(fd); }
+    } backup{fcntl(fd, F_DUPFD_CLOEXEC, 0)};
+    REQUIRE(backup.fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE(driver->get_connected());
+    REQUIRE(dup3(backup.fd, fd, O_CLOEXEC) == fd);
+
+    CHECK(fake.count(":WM01#") == 0);
+    CHECK(driver->get_position() == (moving ? 3 : 2));
+}
