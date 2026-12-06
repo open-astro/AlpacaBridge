@@ -12,7 +12,7 @@ No vendor SDK — OnStep is open-source LX200-protocol firmware (Arduino Mega/Du
 ESP32, STM32) for DIY/retrofit mounts. The protocol reference is the firmware's own OnStepX
 command reference, kept unmodified in [`AlpacaCore/external/OnStep/`](../../AlpacaCore/external/OnStep/README.md)
 (GPL-3.0, with its license; upstream
-[at the same commit](https://github.com/hjd1964/OnStepX/blob/66a4b3220371661d40d3df9f6e5e1203068842e4/docs/COMMAND_REFERENCE.md),
+[at the same commit](https://github.com/hjd1964/OnStepX/blob/181e26dae21b7693122e745ec1f138301cf170c5/docs/reference/COMMAND_REFERENCE.md),
 the one read for the table below), then the firmware source itself
 ([OnStepX](https://github.com/hjd1964/OnStepX), and [OnStep](https://github.com/hjd1964/OnStep)
 `Command.ino` for the older firmware). Check a reply format there before a driver change or a
@@ -95,8 +95,9 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 
 `:MS#` refusal digits (OnStepX `Goto.command.cpp`, OnStep `Command.ino`; the same digits follow
 `E` in a `:CM#` failure): `1` below the horizon limit, `2` above the overhead limit, `3` controller
-in standby, `4` parked, `5` GOTO in progress (OnStepX also stops the running GOTO), `6` outside
-limits, `7` hardware fault, `8` already in motion, `9` unspecified.
+in standby, `4` parked or parking (OnStepX leaves the park running), `5` GOTO in progress (OnStepX
+also stops the running GOTO), `6` outside limits, `7` hardware fault, `8` already in motion, `9`
+unspecified.
 
 `:GE#` codes the driver acts on (the full list is in the command reference): `00` none and `25`
 true are success; `22` in motion makes Park/FindHome wait for the mount to be still and retry for

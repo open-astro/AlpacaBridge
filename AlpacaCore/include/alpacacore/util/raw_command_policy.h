@@ -118,7 +118,7 @@ inline constexpr std::array<std::string_view, 40> kZwoAmReads = {
 };
 
 // OnStep, both firmwares. "ref:" cites the OnStepX command reference (AlpacaCore/external/OnStep/COMMAND_REFERENCE.md,
-// upstream 66a4b322). OnStep 4.x has no command reference; its commands are documented only in the firmware source,
+// upstream 181e26da). OnStep 4.x has no command reference; its commands are documented only in the firmware source,
 // which is cited here and not vendored (#2859): "C4:" is OnStep 4.24 Command.ino and "F4:" its Features.ino, both at
 // the release-4.24 tip 285e196a:
 //   https://github.com/hjd1964/OnStep/blob/285e196a1bf48ea8064904d237d8887052fe0d51/Command.ino

@@ -53,7 +53,7 @@
     {"name": "ascom-alpaca-management-api", "check": {"provider": "hash", "url": "https://ascom-standards.org/api/AlpacaManagementAPI_v1.yaml"}, "baseline": "bafa24883572ad0b31efb31aa2e39aa81a945e0f4e449baab376f6c85d18aa84", "path": ".claude/skills/ascom-alpaca-protocol/references/version-and-sources.md"},
     {"name": "ascom-alpaca-api-reference", "check": {"provider": "hash", "url": "https://ascom-standards.org/AlpacaDeveloper/ASCOMAlpacaAPIReference.html"}, "baseline": "4e006dfd8956a2a4bf96eb63453adb70270a7b4278d2c166f37102018183299b", "path": ".claude/skills/ascom-alpaca-protocol/references/version-and-sources.md"},
     {"name": "indi-onstep", "check": {"provider": "github-file", "repo": "indilib/indi", "file": "drivers/telescope/lx200_OnStep.cpp"}, "baseline": "bf9abb7e0b34bb66bf9f48c4efc63041810a370a"},
-    {"name": "onstepx-command-reference", "check": {"provider": "github-file", "repo": "hjd1964/OnStepX", "file": "docs/COMMAND_REFERENCE.md"}, "baseline": "66a4b3220371661d40d3df9f6e5e1203068842e4", "path": "AlpacaCore/external/OnStep/COMMAND_REFERENCE.md"},
+    {"name": "onstepx-command-reference", "check": {"provider": "github-file", "repo": "hjd1964/OnStepX", "file": "docs/reference/COMMAND_REFERENCE.md"}, "baseline": "181e26dae21b7693122e745ec1f138301cf170c5", "path": "AlpacaCore/external/OnStep/COMMAND_REFERENCE.md"},
     {"name": "gphoto2-cli", "check": {"provider": "github-release", "repo": "gphoto/gphoto2"}, "baseline": "2.5.32"}
   ],
   "no_upstream": [
