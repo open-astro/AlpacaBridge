@@ -2574,5 +2574,20 @@
       30,
       ""
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
+    "at": 104,
+    "mutator": "cxx_remove_void_call",
+    "line": "~LossStamp() { session.note_if_lost(); }",
+    "classification": "misreport",
+    "reason": "Exact ARM64 removal of session.note_if_lost() from the shared scope guard fails both the rotator and focuser link-loss timestamp cases.",
+    "identity": [
+      1,
+      24,
+      0,
+      46,
+      "(void)(session)"
+    ]
   }
 ]
