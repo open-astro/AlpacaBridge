@@ -1404,5 +1404,35 @@
     "line": "catalog.add(std::move(ifr));",
     "classification": "misreport",
     "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron iFR exposes both device halves and validates their configuration\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_switch_driver.cpp",
+    "at": 50,
+    "mutator": "cxx_assign_const",
+    "line": "port.has_line = p.has_line;",
+    "classification": "equivalent",
+    "reason": "SoftPwmPorts construction rejects a writable port without a GPIO line. Every accepted configuration therefore has a line for each writable port. The candidate and the exact ARM64 variant both reject a writable pass-through.",
+    "identity": [
+      1,
+      23,
+      0,
+      24,
+      "= true;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_switch_driver.cpp",
+    "at": 75,
+    "mutator": "cxx_remove_void_call",
+    "line": "ports.ports.push_back({p.name, line, p.writable, p.pwm_enabled});",
+    "classification": "misreport",
+    "reason": "Removing the GPIO port registration causes construction to reject an empty port configuration. The existing ARM64 case that connects and reads the port levels fails the exact source replay.",
+    "identity": [
+      1,
+      9,
+      0,
+      73,
+      "((void)(ports.ports), (void)(p.name), (void)(line), (void)(p.writable), (void)(p.pwm_enabled))"
+    ]
   }
 ]
