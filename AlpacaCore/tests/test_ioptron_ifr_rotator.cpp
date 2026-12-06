@@ -515,8 +515,11 @@ TEST_CASE("iOptron iFR rotator - a lost link is stamped once on the task clock a
     FakeIoptronIfr third;
     alpacacore::test::ReplugPort port(first);
     auto driver = ifr::create_ifr_rotator(0, port.path.string(), "ifr3", clock);
+    auto focuser = ifr::create_ifr_focuser(0, port.path.string(), "ifr3", clock);
     driver->set_connected(true);
+    focuser->set_connected(true);
     REQUIRE(driver->get_connected());
+    CHECK(driver->get_position() == Catch::Approx(35.0));
     CHECK_FALSE(ifr::consume_ifr_rotator_link_lost_at_for_testing(*driver).has_value());  // a live link has no stamp
 
     clock.advance(one);
@@ -526,6 +529,11 @@ TEST_CASE("iOptron iFR rotator - a lost link is stamped once on the task clock a
     clock.advance(10 * one);
     require_alpaca_error([&] { driver->move_absolute(10.0); }, AlpacaError::NotConnected);  // fails again, lost
     CHECK(ifr::consume_ifr_rotator_link_lost_at_for_testing(*driver) == lost_at);
+    CHECK_FALSE(focuser->get_connected());
+    CHECK_FALSE(ifr::consume_ifr_focuser_link_lost_at_for_testing(*focuser).has_value());
+    require_alpaca_error([&] { (void)focuser->get_step_size(); }, AlpacaError::NotConnected);
+    CHECK(ifr::consume_ifr_focuser_link_lost_at_for_testing(*focuser) == clock.now());
+    focuser->set_connected(false);
 
     port.replug(second);
     driver->set_connected(true);

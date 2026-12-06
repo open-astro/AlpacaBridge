@@ -573,10 +573,11 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a refused move invalidates the cac
 
     wheel.fake.unplug();  // the :WM write fails
     require_alpaca_error([&] { wheel.driver->set_position(4); }, alpacacore::AlpacaError::NotConnected);
-    const auto cache_reads = wheel.clock.now_calls();
+    const auto clock_reads = wheel.clock.now_calls();
     require_alpaca_error([&] { (void)wheel.driver->get_position(); },
                          static_cast<int>(alpacacore::AlpacaError::NotConnected));  // not the cached frame
-    CHECK(wheel.clock.now_calls() == cache_reads);
+    // The loss guard reads the clock as the error unwinds. The position cache would read it again.
+    CHECK(wheel.clock.now_calls() == clock_reads + 1);
 }
 
 // A wheel that drops off the bus between the command and its reply: the wrapper reports the hangup and the
@@ -1985,6 +1986,7 @@ TEST_CASE("iOptron iEFW - a lost link is stamped once on the task clock and the 
     auto driver = ioptron::create_iefw_filterwheel(0, port.path.string(), "iefw15", clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    REQUIRE_NOTHROW(driver->get_position());
     CHECK_FALSE(ioptron::consume_iefw_link_lost_at_for_testing(*driver).has_value());  // a live link has no stamp
 
     clock.advance(one);  // past the status cache TTL, so the next read goes to the wheel
@@ -2006,4 +2008,6 @@ TEST_CASE("iOptron iEFW - a lost link is stamped once on the task clock and the 
     REQUIRE(driver->get_connected());
     CHECK_FALSE(ioptron::consume_iefw_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(false);
+    alpacacore::test::require_alpaca_error([&] { (void)driver->get_position(); }, kNotConnected);
+    CHECK_FALSE(ioptron::consume_iefw_link_lost_at_for_testing(*driver).has_value());
 }

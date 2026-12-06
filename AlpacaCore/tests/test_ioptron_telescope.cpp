@@ -1223,6 +1223,7 @@ TEST_CASE("iOptron Link - a loss during Connect fails it with NotConnected and k
     REQUIRE(mount.unplugged());
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
+    CHECK_FALSE(io::consume_mount_link_lost_at_for_testing(*driver).has_value());
     CHECK_FALSE(io::iOptronProtocolWrapper::instance().is_connected());
 }
 
@@ -1295,6 +1296,7 @@ TEST_CASE("iOptron Link - a lost link is stamped once on the task clock and the 
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     wait_for_ioptron_connect_parked(clock);
+    driver->set_tracking(false);
     CHECK_FALSE(io::consume_mount_link_lost_at_for_testing(*driver).has_value());  // a live link has no stamp
 
     advance_polling(clock, one);

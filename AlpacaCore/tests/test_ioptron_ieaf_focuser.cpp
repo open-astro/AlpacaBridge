@@ -1210,6 +1210,7 @@ TEST_CASE("iOptron iEAF - a lost link is stamped once on the task clock and the 
     auto driver = ioptron::create_ieaf_focuser(0, port.path.string(), "ieaf", clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    REQUIRE_NOTHROW(driver->get_position());
     CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());  // a live link has no stamp
 
     clock.advance(one);
@@ -1231,4 +1232,7 @@ TEST_CASE("iOptron iEAF - a lost link is stamped once on the task clock and the 
     REQUIRE(driver->get_connected());
     CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_position(); }, kNotConnected);
+    CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
 }
