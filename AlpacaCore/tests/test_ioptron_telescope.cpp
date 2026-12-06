@@ -914,7 +914,8 @@ io::ConnectionInfo serial_endpoint(const std::string& path) {
     return info;
 }
 
-std::unique_ptr<alpacacore::TelescopeDriver> link_driver(const io::ConnectionInfo& info, FakeTaskClock& clock) {
+std::unique_ptr<alpacacore::TelescopeDriver> link_driver(const io::ConnectionInfo& info,
+                                                         alpacacore::util::TaskClock& clock) {
     return io::create_ioptron_telescope_with_site(0, info, std::nullopt, std::nullopt, std::nullopt,
                                                   /*sync_time_on_connect=*/false, clock);
 }
@@ -1319,6 +1320,29 @@ TEST_CASE("iOptron Link - a lost link is stamped once on the task clock and the 
     port.replug(third);
     driver->set_connected(true);  // the stamp of the second loss is still held: this Connect consumes it
     REQUIRE(driver->get_connected());
+    CHECK_FALSE(io::consume_mount_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron Link - an exchange that starts after link loss does not stamp it",
+          "[ioptron][telescope][unit][fake][link-lost]") {
+    alpacacore::test::TaskClockWithReadHook clock;
+    PtyIoptronMount mount;
+    auto driver = link_driver(serial_endpoint(mount.slave_path()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock.inner);
+
+    // After the driver's initial connection check, close the shared wire before Sync can use it.
+    bool lost_before_exchange = false;
+    clock.on_now = [&] {
+        clock.on_now = {};
+        io::iOptronProtocolWrapper::instance().lose_link("Link went away before the Sync exchange");
+        lost_before_exchange = true;
+    };
+    require_alpaca_error([&] { driver->sync_to_coordinates(0.0, 0.0); }, AlpacaError::NotConnected);
+    REQUIRE(lost_before_exchange);
+    CHECK_FALSE(driver->get_connected());
     CHECK_FALSE(io::consume_mount_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(false);
 }
