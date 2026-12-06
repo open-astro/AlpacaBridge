@@ -419,8 +419,13 @@ void require_lost(alpacacore::FocuserDriver& driver, const std::string& old_pts)
     require_alpaca_error([&] { (void)driver.get_is_moving(); }, kNotConnected);
     require_alpaca_error([&] { (void)driver.get_temperature(); }, kNotConnected);
     require_alpaca_error([&] { (void)driver.get_max_step(); }, kNotConnected);
-    require_alpaca_error([&] { driver.move(1200); }, kNotConnected);
-    require_alpaca_error([&] { driver.halt(); }, kNotConnected);
+    constexpr std::string_view reconnect = "Focuser link lost; Connect again once the focuser is back";
+    const auto lost_message = [](const auto& call) {
+        return alpacacore::test::alpaca_error_message(call, alpacacore::AlpacaError::NotConnected);
+    };
+    CHECK(lost_message([&] { driver.move(1200); }) == reconnect);
+    CHECK(lost_message([&] { driver.halt(); }) == reconnect);
+    CHECK(lost_message([&] { (void)driver.action("SetZero", ""); }) == reconnect);
     // The wrapper released the port: no claim is left on the dead node. Connected reads the wrapper's lock-free
     // lost latch, which the read sets before the thread that met the hangup closes the port, so wait for the
     // release (#2466, as the Gemini flat panel's #2402).
