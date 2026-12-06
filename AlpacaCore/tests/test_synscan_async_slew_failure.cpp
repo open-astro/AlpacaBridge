@@ -3069,6 +3069,159 @@ TEST_CASE("SynScan MoveAxis - a cap stop on one axis verifies while the other ax
     CHECK(rig.warns.load() == 0);
 }
 
+// The cap's verification reads the stopped axis's own alt-az coordinate: azimuth for axis 0, altitude for axis 1. An
+// axis that keeps moving after the stop fails the stop, whatever the other coordinate does.
+TEST_CASE("SynScan MoveAxis - an alt-az cap stop whose axis keeps moving is resent and fails after 3 stops",
+          "[synscan][telescope][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    const int motor = axis == 0 ? kRaMotor : kDecMotor;
+    MoveAxisBoundRig rig(160);
+    std::atomic<unsigned> reads{0};  // before the cleanup: the hook uses it until the cleanup clears the hook
+    struct Cleanup {
+        MoveAxisBoundRig& rig;
+        ~Cleanup() {
+            std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+            rig.st->before_reply = nullptr;
+        }
+    } cleanup{rig};
+    rig.start_move(axis);
+    {
+        std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = [&](const std::string& chunk) {
+            if (chunk.empty() || chunk[0] != 'z') return;
+            const unsigned moved = 0x10000000u + (++reads) * 0x00100000u;  // about 316 arcsec a read
+            char reply[32];
+            std::snprintf(reply, sizeof(reply), "%08X,%08X#", axis == 0 ? moved : 0x40000000u,
+                          axis == 0 ? 0x40000000u : moved);
+            rig.st->set_position(reply);
+        };
+    }
+    rig.advance(std::chrono::seconds(70));
+    CHECK(rig.stops(motor) == 3 * kStopCommands);
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("still reports motion after 3 stops") != std::string::npos);
+}
+
+// A reading that jitters by 10 arcsec is still: the azimuth is compared in degrees, not scaled by 15 twice.
+TEST_CASE("SynScan MoveAxis - an alt-az cap stop verifies an azimuth that jitters within the stillness tolerance",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig(160);
+    std::atomic<unsigned> reads{0};
+    struct Cleanup {
+        MoveAxisBoundRig& rig;
+        ~Cleanup() {
+            std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+            rig.st->before_reply = nullptr;
+        }
+    } cleanup{rig};
+    rig.start_move(0);
+    {
+        std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = [&](const std::string& chunk) {
+            if (chunk.empty() || chunk[0] != 'z') return;
+            const unsigned azimuth = 0x40000000u + (++reads % 3) * 0x00004000u;  // up to 128 counts, about 10 arcsec
+            char reply[32];
+            std::snprintf(reply, sizeof(reply), "%08X,%08X#", azimuth, 0x40000000u);
+            rig.st->set_position(reply);
+        };
+    }
+    rig.advance(std::chrono::seconds(65));
+    CHECK(rig.stops(kRaMotor) == kStopCommands);  // one stop, verified: never resent
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("ran 60 s, the longest allowed; the driver stopped it") != std::string::npos);
+    CHECK(rig.warns.load() == 0);
+}
+
+// The GOTO flag is the whole mount's and reads false during a jog; a handset that reports it set after the cap's stop
+// has not stopped.
+TEST_CASE("SynScan MoveAxis - a cap stop the handset still reports as slewing fails after 3 stops",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    rig.start_move(0);
+    rig.st->report_slewing.store(true);
+    rig.advance(std::chrono::seconds(70));
+    CHECK(rig.stops(kRaMotor) == 3 * kStopCommands);
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("still reports motion after 3 stops") != std::string::npos);
+    rig.st->report_slewing.store(false);
+}
+
+// The cap stop puts RA's tracking mode back after its rate-0 stop and Tracking reads true; a Dec stop writes none.
+TEST_CASE("SynScan MoveAxis - a cap stop restores the RA tracking mode and a Dec cap stop writes none",
+          "[synscan][telescope][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    MoveAxisBoundRig rig;
+    rig.start_move(axis);
+    const int writes = rig.st->command_count('T');
+    rig.advance(std::chrono::seconds(65));
+    CHECK(rig.stops(axis == 0 ? kRaMotor : kDecMotor) == kStopCommands);
+    CHECK(rig.st->command_count('T') == writes + (axis == 0 ? 1 : 0));
+    CHECK(rig.st->tracking_mode.load() == 1);
+    CHECK(rig.driver->get_tracking());
+}
+
+// A time limit that cannot start stops the axis it just started; Dec has no tracking mode to put back.
+TEST_CASE("SynScan MoveAxis - a Dec time limit that cannot start stops the axis and leaves Tracking on",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    sc_bound::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    const int writes = rig.st->command_count('T');
+    CHECK_THROWS_AS(rig.driver->move_axis(1, 1.0), alpacacore::AlpacaException);
+    CHECK(rig.stops(kDecMotor) == kStopCommands);
+    CHECK(rig.st->command_count('T') == writes);
+    sc_bound::poll_status_now_for_testing(*rig.driver);
+    CHECK(rig.driver->get_tracking());
+}
+
+// Decision 0016 rule 6: a cap body that finds at its wire turn that a newer MoveAxis owns the axis sends no stop. The
+// renewal sets its flags and queues behind the body's ticket while the body waits for its turn.
+TEST_CASE("SynScan MoveAxis - a renewal that lands before the cap stop takes its turn leaves the stop unsent",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    rig.start_move(0);
+    const std::thread::id cap = rig.bound_thread.load();
+    std::promise<void> renewal_queued;
+    std::atomic<bool> queued_in_time{false};
+    std::atomic<bool> fired{false};
+    std::atomic<bool> signalled{false};
+    std::atomic<std::thread::id> renewer_id{};
+    std::thread renewer;
+    struct Cleanup {
+        MoveAxisBoundRig& rig;
+        std::thread& renewer;
+        ~Cleanup() {
+            sc_bound::set_wire_turn_wait_hook_for_testing(*rig.driver, nullptr);
+            if (renewer.joinable()) renewer.join();
+        }
+    } cleanup{rig, renewer};
+    sc_bound::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] {
+        const auto self = std::this_thread::get_id();
+        if (self == cap && !fired.exchange(true)) {
+            // The cap body waits for its turn: land a renewal, and wait until it waits behind it, its flags set.
+            renewer = std::thread([&] {
+                renewer_id.store(std::this_thread::get_id());
+                (void)rig.driver->move_axis(0, 2.0);
+            });
+            queued_in_time.store(renewal_queued.get_future().wait_for(std::chrono::seconds(5)) ==
+                                 std::future_status::ready);
+        } else if (self == renewer_id.load() && !signalled.exchange(true)) {
+            renewal_queued.set_value();
+        }
+    });
+    const int starts = rig.starts(kRaMotor);
+    rig.advance(std::chrono::seconds(61));
+    renewer.join();
+    CHECK(queued_in_time.load());
+    CHECK(rig.stops(kRaMotor) == 0);                        // the old body sent nothing
+    CHECK(rig.starts(kRaMotor) == starts + 1);              // the renewal's rate went out
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);  // the renewed move, not the stopped one
+}
+
 // #2412 follow-up: the verified AbortSlew, the GOTO that never starts, the 16-bit (V3) landing check and the Sync
 // bound (util/motion_guards.h, #2405).
 namespace {
@@ -4084,6 +4237,47 @@ TEST_CASE("SynScan MoveAxis - a start that threw is still bounded", "[synscan][t
     fault.disarm();
 }
 
+// The cap that watches a start whose rate command threw runs its own full time limit from that moment.
+TEST_CASE("SynScan MoveAxis - a start that threw is stopped at 60 s and not before",
+          "[synscan][telescope][goto-safety][send-fault]") {
+    MoveAxisBoundRig rig;
+    {
+        SynScanSendFault fault(EHOSTUNREACH, [](const std::string&) { return true; });
+        fault.arm();
+        CHECK_THROWS_AS(rig.driver->move_axis(1, 1.0), alpacacore::AlpacaException);
+        fault.disarm();
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (rig.bound_thread.load() == std::thread::id{} && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(rig.bound_thread.load() != std::thread::id{});
+    REQUIRE(rig.clock.wait_for_waiter_thread(rig.bound_thread.load(), std::chrono::seconds(5)));
+    rig.advance(std::chrono::seconds(59));
+    CHECK(rig.stops(kDecMotor) == 0);
+    rig.advance(std::chrono::seconds(2));
+    CHECK(rig.stops(kDecMotor) == kStopCommands);
+}
+
+// An AZ-EQ mount whose geometry the driver cannot name verifies on RA and Dec: the cap body never asks for the alt/az
+// pair (the status poll does). The fake's command log does not record `z`, so the cap body's sends are counted at the
+// wire.
+TEST_CASE("SynScan MoveAxis - a cap stop on an AZ-EQ mount with an unknown geometry reads RA and Dec",
+          "[synscan][telescope][goto-safety][send-fault]") {
+    MoveAxisBoundRig rig(5);
+    std::atomic<int> alt_az_reads{0};
+    SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& cmd) {
+        if (std::this_thread::get_id() == rig.bound_thread.load() && (cmd == "z" || cmd == "Z")) ++alt_az_reads;
+        return false;
+    });
+    observe.arm();
+    rig.start_move(0);
+    rig.advance(std::chrono::seconds(65));
+    observe.disarm();
+    CHECK(rig.stops(kRaMotor) == kStopCommands);
+    CHECK(alt_az_reads.load() == 0);
+}
+
 // The same for a stop: MoveAxis(axis, 0) that threw may not have stopped the axis, so it stays watched.
 TEST_CASE("SynScan MoveAxis - a stop that threw leaves the axis bounded",
           "[synscan][telescope][goto-safety][send-fault]") {
@@ -4483,4 +4677,71 @@ TEST_CASE("SynScan MoveAxis - renewing after the old cap's final sample keeps th
     alpacacore::test::call_stepping(clock.inner, [&] { driver->abort_slew(); });
     CHECK(read_slewing(*driver) == SlewingRead::False);
     driver->set_connected(false);
+}
+
+// The cap body's verification exchanges end at a disconnect: its status and position reads send nothing once the
+// driver is closing, even when the body took its poll step before the slot cancelled it.
+TEST_CASE("SynScan MoveAxis - a Disconnect during a cap stop sends none of its verification reads",
+          "[synscan][telescope][goto-safety]") {
+    ReplyStampClock clock;
+    auto handset = make_handset(clock.inner);
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    alpacacore::test::Latch stamp;
+    std::atomic<std::thread::id> cap{};
+    std::atomic<bool> stamp_next{false};
+    std::atomic<bool> held{false};
+    std::atomic<bool> closing{false};
+    std::atomic<int> late_reads{0};
+    clock.on_stamp = [&] {
+        if (cap.load() == std::this_thread::get_id() && stamp_next.exchange(false)) {
+            held = true;
+            stamp.block();
+        }
+    };
+    SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& cmd) {
+        if (cap.load() != std::this_thread::get_id()) return false;
+        if (is_variable_rate_command(cmd, kDecMotor) && is_zero_rate_command(cmd)) stamp_next = true;
+        if (closing && (cmd == "L" || cmd == "e")) ++late_reads;
+        return false;
+    });
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            cap = std::this_thread::get_id();
+            body();
+        });
+    });
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [&] {
+        closing = true;
+        stamp.release();
+        // The body takes its next poll step: step the clock so it reads while the driver is closing.
+        if (clock.inner.wait_for_waiter_thread(cap.load(), 5s)) {
+            clock.inner.advance(250ms);
+            clock.inner.wait_for_woken_settled(5s);
+        }
+    });
+    observe.arm();
+    driver->move_axis(1, 1.0);
+    const bool saw_stop = wait_until(
+        [&] {
+            if (held.load()) return true;
+            if (clock.inner.wait_for_waiter_thread(cap.load(), 5ms)) clock.inner.advance(60s);
+            return held.load();
+        },
+        10s);
+    std::atomic<bool> disconnected{false};
+    std::jthread disconnect([&] {
+        driver->set_connected(false);
+        disconnected = true;
+    });
+    const bool closed = clock.inner.drain_until([&] { return disconnected.load(); }, 250ms, 10s);
+    disconnect.join();
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, {});
+    REQUIRE(saw_stop);
+    CHECK(closed);
+    CHECK(closing.load());
+    CHECK(late_reads.load() == 0);
 }
