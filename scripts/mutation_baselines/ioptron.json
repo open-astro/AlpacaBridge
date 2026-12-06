@@ -1146,6 +1146,141 @@
     ]
   },
   {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_focuser_driver.cpp",
+    "at": 125,
+    "mutator": "cxx_remove_void_call",
+    "line": "link.reset();",
+    "classification": "equivalent",
+    "reason": "The session has not published the acquired link. Destruction of the local shared pointer releases it during unwind even without the explicit reset. The native case proves a retry starts a fresh handshake.",
+    "identity": [
+      1,
+      13,
+      0,
+      25,
+      "(void)(link)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_focuser_driver.cpp",
+    "at": 130,
+    "mutator": "cxx_remove_void_call",
+    "line": "session_.publish(std::move(link));",
+    "classification": "misreport",
+    "reason": "Exact ARM64 removal leaves the connected focuser without a live session and fails the firmware and connection case.",
+    "identity": [
+      1,
+      9,
+      0,
+      42,
+      "((void)(session_), (void)(std::move(link)))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
+    "at": 149,
+    "mutator": "cxx_remove_void_call",
+    "line": "link.reset();",
+    "classification": "equivalent",
+    "reason": "The acquired link is local and has not been published. Unwinding destroys the local shared pointer before returning the error. The native case verifies a fresh handshake on retry.",
+    "identity": [
+      1,
+      13,
+      0,
+      25,
+      "(void)(link)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
+    "at": 154,
+    "mutator": "cxx_remove_void_call",
+    "line": "session_.publish(std::move(link));",
+    "classification": "misreport",
+    "reason": "Exact ARM64 removal leaves the connected rotator without a live session and fails the firmware and connection case.",
+    "identity": [
+      1,
+      9,
+      0,
+      42,
+      "((void)(session_), (void)(std::move(link)))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
+    "at": 38,
+    "mutator": "cxx_remove_void_call",
+    "line": "close();",
+    "classification": "equivalent",
+    "reason": "The two production callers already call teardown_locked, which closes the prior session before calling open. Exact ARM64 replay passes shared connection and deferred reconnection.",
+    "identity": [
+      1,
+      9,
+      0,
+      16,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
+    "at": 49,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "throw util::StaleEndpoint(e.what(), e.error_code());",
+    "classification": "misreport",
+    "reason": "The exact ARM64 true substitution rescans a present device that refused the handshake and loses the original error.",
+    "identity": [
+      1,
+      61,
+      0,
+      75,
+      "((void)(e), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
+    "at": 49,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "throw util::StaleEndpoint(e.what(), e.error_code());",
+    "classification": "misreport",
+    "reason": "The exact ARM64 false substitution never resolves the replacement endpoint after the previous device node vanishes.",
+    "identity": [
+      1,
+      61,
+      0,
+      75,
+      "((void)(e), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
+    "at": 58,
+    "mutator": "cxx_remove_void_call",
+    "line": "void publish(std::shared_ptr<IfrLink> link) { link_.store(std::move(link)); }",
+    "classification": "misreport",
+    "reason": "Both native driver objects built with the exact header removal fail to report a live connection after the shared link is acquired.",
+    "identity": [
+      1,
+      51,
+      0,
+      79,
+      "((void)(link_), (void)(std::move(link)))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
+    "at": 65,
+    "mutator": "cxx_remove_void_call",
+    "line": "old.reset();",
+    "classification": "equivalent",
+    "reason": "After exchanging the published pointer for null, destruction of the local shared pointer at the end of close releases the previous link, exactly as the explicit reset does.",
+    "identity": [
+      1,
+      9,
+      0,
+      20,
+      "(void)(old)"
+    ]
+  },
+  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
     "at": 52,
     "mutator": "cxx_gt_to_ge",

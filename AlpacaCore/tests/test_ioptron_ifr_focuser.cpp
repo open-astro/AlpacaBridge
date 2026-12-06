@@ -293,6 +293,14 @@ TEST_CASE("iOptron iFR Focuser Driver - State machine", "[ioptron][ifr][focuser]
         CHECK(driver->get_is_moving() == false);
     }
 
+    SECTION("a frame already at the requested target clears the hold") {
+        fake.set_start_delay_polls(1 << 20);
+        driver->move(4000);
+        fake.set_focuser_position(4000);
+        CHECK(driver->get_position() == 4000);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+
     SECTION("Halt ends the hold and stops the motor") {
         fake.set_start_delay_polls(1 << 20);
         driver->move(4000);
@@ -309,6 +317,36 @@ TEST_CASE("iOptron iFR Focuser Driver - State machine", "[ioptron][ifr][focuser]
         CHECK_FALSE(driver->get_is_moving());
         CHECK(driver->get_position() == 3500);
     }
+}
+
+// Falsified by: warning for a matching model size or neglecting to warn for a mismatch.
+TEST_CASE("iOptron iFR warns on both axes when the configured size differs from the hardware",
+          "[ioptron][ifr][focuser][rotator][unit]") {
+    const bool mismatch = GENERATE(false, true);
+    CAPTURE(mismatch);
+    FakeIoptronIfr fake;
+    fake.set_rotator_size(mismatch ? 40 : 30);
+    FakeTaskClock clock;
+    auto focuser = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
+    auto rotator = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
+    std::vector<std::string> warnings;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                           [&](auto, std::string_view message) {
+                                               if (message.starts_with("iFR configured as the")) {
+                                                   warnings.emplace_back(message);
+                                               }
+                                           });
+    focuser->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    CHECK(warnings.size() == (mismatch ? 1 : 0));
+    rotator->set_connected(true);
+    REQUIRE(rotator->get_connected());
+    CHECK(warnings.size() == (mismatch ? 2 : 0));
+    for (const auto& warning : warnings) {
+        CHECK(warning.find("check the Model setting") != std::string::npos);
+    }
+    rotator->set_connected(false);
+    focuser->set_connected(false);
 }
 
 TEST_CASE("iOptron iFR Focuser Driver - Unsupported members", "[ioptron][ifr][focuser][unit]") {
@@ -759,6 +797,41 @@ TEST_CASE("iOptron iFR session - an empty serial port reports the connection con
     CHECK(alpacacore::test::error_code_of([] { (void)ifr::IfrLink::acquire({}); }, &message) ==
           static_cast<int>(AlpacaError::NotConnected));
     CHECK(message == "iOptron iFR: no serial port to open. Set portPath, or use connectionType 'auto' to scan.");
+}
+
+// Falsified by: always or never treating a cached serial endpoint as stale after the open fails.
+TEST_CASE("iOptron iFR rescans a vanished serial port and preserves a present port refusal",
+          "[ioptron][ifr][focuser][unit]") {
+    const bool vanished = GENERATE(false, true);
+    CAPTURE(vanished);
+    FakeIoptronIfr first;
+    FakeIoptronIfr replacement;
+    FakeTaskClock clock;
+    const auto first_port = first.slave_path();
+    int resolutions = 0;
+    auto driver = ifr::create_ifr_focuser_deferred(
+        0, [&] { return ifr::IfrConnectionConfig{++resolutions == 1 ? first_port : replacement.slave_path()}; },
+        "ifr3", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(resolutions == 1);
+    driver->set_connected(false);
+
+    if (vanished) {
+        first.unplug();
+        REQUIRE_FALSE(std::filesystem::exists(first_port));
+        driver->set_connected(true);
+        CHECK(driver->get_connected());
+        CHECK(resolutions == 2);
+        CHECK(replacement.handshakes() == 1);
+    } else {
+        first.set_model(2);  // the port is present, but the identity belongs to an iEAF
+        require_alpaca_error([&] { driver->set_connected(true); }, AlpacaError::NotConnected);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(resolutions == 1);
+        CHECK(replacement.handshakes() == 0);
+    }
+    driver->set_connected(false);
 }
 
 TEST_CASE("iOptron iFR session - an unparsable or overlong status and a garbled ack are refused and the link is kept",
