@@ -289,6 +289,17 @@ TEST_CASE("Mount connect cancel - iOptron: the network probe reads the model and
     CHECK(took >= 2400ms);
     CHECK(took < 4000ms);
 }
+
+TEST_CASE("iOptron network discovery rejects malformed model replies", "[ioptron][network][issue2712]") {
+    using alpacacore::test::FakeMountServer;
+    const auto reply = GENERATE(std::string("A036"), std::string("\r0036"), std::string("003\n6"));
+    CAPTURE(reply);
+    FakeMountServer server([&reply](const std::string& chunk) {
+        return chunk.find(":MountInfo#") != std::string::npos ? reply : std::string();
+    });
+    REQUIRE(server.ok());
+    CHECK(iop::probe_ioptron_network_host("127.0.0.1", server.port()).empty());
+}
 #endif  // ALPACACORE_ENABLE_IOPTRON
 
 #ifdef ALPACACORE_ENABLE_ONSTEP

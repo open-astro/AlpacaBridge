@@ -504,10 +504,11 @@ TEST_CASE("iOptron Telescope Driver - HAE16 EQ (0012) GOTO settle is closed by t
     CAPTURE(rate);
     mount.set_guide_rate_reply(rate);
     alpacacore::test::FakeTaskClock clock;
-    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(3, loopback_endpoint(mount.port()), clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     CHECK(driver->get_name() == "iOptron HAE16 EQ");
+    CHECK(driver->get_unique_id() == "iOptron_0012_3");
 
     REQUIRE(slew_and_settle(*driver, clock, mount));
 
