@@ -246,12 +246,11 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - an expired read window checks li
     config.serial_port = box.slave_path();
     wrapper.connect(config);
     REQUIRE(wrapper.get_state().valid);
-    box.set_muted(true);
-    REQUIRE(streams::drain_after_mute(box, clock));
     box.set_frame("!A?~A");
-    box.set_muted(false);
-    REQUIRE(rig::wait_until([&] { return valid_at_next_byte.load().has_value(); }, 3s));
-    box.set_muted(true);
+    const bool observed_next_byte = rig::wait_until([&] { return valid_at_next_byte.load().has_value(); }, 3s);
+    // Closing the PTY also lets teardown finish if a broken read loop ignores its deadline.
+    box.sever_link();
+    REQUIRE(observed_next_byte);
     CHECK(valid_at_next_byte.load() == false);
 }
 
@@ -282,7 +281,9 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - an expired read window keeps
     monitoring.store(true);
     wrapper.move_relative(2.0);
     rotator.push("1.0A2.0A");
-    REQUIRE(rig::wait_until([&] { return !wrapper.get_state().moving; }, 3s));
+    const bool finished = rig::wait_until([&] { return !wrapper.get_state().moving; }, 3s);
+    if (!finished) rotator.unplug();  // Bound teardown if the monitor never leaves its read window.
+    REQUIRE(finished);
     CHECK(wrapper.get_state().mechanical_angle == 1.0);
     CHECK_FALSE(wrapper.get_state().completion_missing);
 }
