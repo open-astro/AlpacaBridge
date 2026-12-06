@@ -244,17 +244,15 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so it
   shares a row only with the small files. Measure a shard's wall time on the first weekly run and move a boundary if
   it nears 360 minutes.
-- OnStep (9 rows), Celestron (13), Sky-Watcher (10) and ZWO (13) have rows but no baseline yet (#3166): each row
-  holds at most 1250 source lines (1100 with a protocol wrapper), about 0.14 minutes per line, so an estimated 175
-  minutes and 262 at 1.5 times slower. `compare` only visits drivers that have a file in
-  `scripts/mutation_baselines/`, so their reports stay as `mull-report-<vendor>-<shard>` artifacts for the
-  triage that makes the baseline. A manual run takes a `vendors` input (space-separated vendor names, empty
-  for every row); a row of another vendor finishes at once, doing nothing.
-  Their binaries are slow: a single-vendor `alpacacore_tests` ran 803 s (OnStep), 935 s (Celestron) and
-  1205 s (Sky-Watcher) on a 12-core x86_64 host, so `mutant_timeout_ms` is about three times that (Mull's
-  timeout also bounds the warm-up run, which the first run overran), and the 175-minute estimate above, which
-  assumed a binary of about a minute, is not a measured figure for them. The ZWO rows build libgpiod 2 from
-  the vendored tarball first (the runner's apt has 1.6), as `nightly-build.yml` does.
+- OnStep, Celestron, Sky-Watcher and ZWO have no weekly rows and no baseline (#3166, #3255). Mull runs the whole
+  single-vendor test binary once per mutant, and those binaries take 13 to 20 minutes each (803 s OnStep, 935 s
+  Celestron, 1205 s Sky-Watcher on a 12-core x86_64 host with the clang 18 Mull flags; OnStep did 2091 mutants in
+  28.8 h on 20 workers). About 350 mutants per shard on 4 workers need about 19 h, far past the 360-minute hosted
+  job limit, and a job that times out writes no report. Add rows for them only once their binaries are faster or a
+  shard fits the limit.
+  A manual run takes a `vendors` input (space-separated vendor names, empty for every row); a row of another
+  vendor finishes at once, doing nothing. `compare` only visits drivers that have a file in
+  `scripts/mutation_baselines/`.
 - Bisque has four rows and RemoteAlpaca five: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
   on a loaded x86_64 host, which divide by four and five to fit even at 1.5 times slower on the arm64 runner.
 
