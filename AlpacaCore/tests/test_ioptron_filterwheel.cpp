@@ -1345,6 +1345,24 @@ TEST_CASE("iOptron iEFW protocol wrapper - a refused ack is logged and an overlo
     wheel.disconnect();
 }
 
+TEST_CASE("iOptron iEFW protocol wrapper - three malformed handshakes release the serial port",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    fake.override_reply(":DeviceInfo#", "00000399#", 4);
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wheel;
+    alpacacore::vendor::ioptron::IefwConnectionConfig config;
+    config.serial_port = fake.slave_path();
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)wheel.connect(config); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::NotConnected));
+    CHECK(message == "iEFW handshake failed after 3 attempts");
+    CHECK(fake.connects() == 3);
+    CHECK_FALSE(wheel.is_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
 TEST_CASE("iOptron iEFW protocol wrapper - reconnect and explicit disconnect clear a lost link reason",
           "[ioptron][filterwheel][unit]") {
     alpacacore::test::FakeIoptronIeaf fake;
