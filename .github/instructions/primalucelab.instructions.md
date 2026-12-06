@@ -13,6 +13,9 @@ into. Catalog vendor `primalucelab`, both devices with the same three fields (`c
 `primaluceIndex`, 0 to INT_MAX). Each port opens under its own lock (`PrimaLuceLink::acquire()`), so a unit in its
 handshake never holds up a Connect on another port.
 
+A third device, the ALTO telescope cover motor, is a CoverCalibrator on its own USB port and its own link
+(`primalucelab_alto_driver.cpp`, `primalucelab_alto_link.cpp`), with the same three fields; see "ALTO" below.
+
 Protocol summary, sources and what is unconfirmed: `AlpacaCore/external/PrimaLuceLab/ESATTO-ARCO-protocol.md`.
 The focuser side comes from PrimaLuceLab's own ASCOM driver 3.7 (read from the IL) cross-checked with INDI; the ARCO
 side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-rc.1 (Raspberry Pi, Debian 13 arm64),
@@ -84,3 +87,20 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   not the `FW` string, and a packet without `T1`..`T3` reads `T5`..`T7` (firmware 1.0, unconfirmed). An unplugged probe still sends a temperature, so the `eccoprobes` action serves `null` for any
   probe whose `St` bits are not clear. Fake: `tests/fake_primalucelab_ecco.h`; cases: `test_primalucelab_ecco.cpp`
   (in `alpacacore_primalucelab_tests`).
+- **Request handling** (`primalucelab_transport.{h,cpp}`, private): the framing, the marker and `ERR:` handling, the
+  400 ms get retry, the two-key status get, the command answers and the concurrent port scan, shared by the focuser
+  session and the ALTO link. Each user passes its own names (owner, device, noun), so every error and log line
+  names the device it is about. A change there is a change to both devices: run both test files.
+- **ALTO** (`primalucelab_alto_{link,driver}.cpp`): protocol summary, sources and what is unconfirmed in
+  `AlpacaCore/external/PrimaLuceLab/ALTO-protocol.md` (INDI `alto.cpp` and the ALTO manual; no vendor driver read).
+  A CoverCalibrator with a cover and no calibrator: the calibrator members check the connection, then answer
+  `PropertyNotImplemented` / `MethodNotImplemented`, and `CalibratorState` is `NotPresent` (the Gemini Flat Panel
+  Lite's shape). A GIOTTO panel plugged through the ALTO's passthrough is a separate USB serial device with its own
+  port and its own driver, never reached through the ALTO. Open is `set MOT1 POSITION 100`, close 0, halt
+  `MOT_STOP`; the cover is Open or Closed at 100 or 0 with the motor still, Unknown part-way, and a move that stops
+  short after a 3 s start grace, or runs past 120 s, is Error until the next command (the Deep Sky Dad shape).
+  `CAL_ALTO` is never sent, and nothing is written at connect. The ALTO link claims its port under its own owner name
+  `PrimaLuceLab ALTO` (decision 0017 rule 4): the focuser scan skips a connected ALTO's port instead of counting it as
+  its sibling, and the ALTO scan counts it without a probe. A `MODNAME` without `ALTO` is refused. Fake:
+  `tests/fake_primalucelab_alto.h` (moves advance on the `POSITION` read, or run until `finish_move()`); cases in
+  `test_primalucelab_alto.cpp`, in `alpacacore_primalucelab_tests`.

@@ -145,11 +145,13 @@
 #include "fake_deepskydad_flatpanel.h"
 #endif
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+#include <alpacacore/vendor/primalucelab/primalucelab_alto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
 
 #include "fake_primalucelab.h"
+#include "fake_primalucelab_alto.h"
 #include "fake_primalucelab_ecco.h"
 #endif
 #ifdef ALPACACORE_ENABLE_ASTROASIS
@@ -515,6 +517,10 @@ const std::vector<ProbeExemption> kProbeExemptions = {
     {"iguider_camera", kExposing, "set_set_ccd_temperature(NaN)", kPermanent, "no cooler: SetCCDTemperature is not implemented"},
     {"iguider_camera", kExposing, "set_set_ccd_temperature(+inf)", kPermanent, "no cooler: SetCCDTemperature is not implemented"},
     {"iguider_camera", kExposing, "set_set_ccd_temperature(-inf)", kPermanent, "no cooler: SetCCDTemperature is not implemented"},
+
+    // PrimaLuceLab ALTO: a cover motor with no calibrator, so CalibratorOn is not implemented and keeps its answer.
+    {"primalucelab_covercalibrator", kOff, "calibrator_on(-1)", kPermanent, "no calibrator: CalibratorOn is not implemented"},
+    {"primalucelab_covercalibrator", kOn, "calibrator_on(-1)", kPermanent, "no calibrator: CalibratorOn is not implemented"},
 
     // Celestron NexStar: the guide rate needs the autoguider port, known only once connected.
     {"celestron_telescope", kOff, "set_guide_rate_right_ascension(-1)", kPermanent,
@@ -3208,6 +3214,33 @@ Tier2Host tier2_host_primalucelab_observingconditions() {
     };
     return h;
 }
+
+// The ALTO cover motor: its own port and its own fake.
+Tier2Host tier2_host_primalucelab_covercalibrator() {
+    Tier2Host h{"primalucelab_covercalibrator",
+                "primalucelab",
+                "covercalibrator",
+                "fake_primalucelab_alto.h",
+                DeviceType::CoverCalibrator,
+                "primalucelab_covercalibrator",
+                {},
+                true,
+                {},
+                ""};
+    h.connectable = [](bool hold) {
+        auto fake = std::make_shared<alpacacore::test::FakePrimaLuceAlto>();
+        if (hold) fake->hold_next_reply(kHold);  // the MODNAME handshake read waits
+        return host_over(fake, [](const alpacacore::test::FakePrimaLuceAlto& f) -> std::unique_ptr<AlpacaDriver> {
+            return alpacacore::vendor::primalucelab::create_primalucelab_alto(0, f.slave_path());
+        });
+    };
+    h.failing = []() {
+        Hosted hosted;
+        hosted.driver = alpacacore::vendor::primalucelab::create_primalucelab_alto(0, kAbsentPort);
+        return hosted;
+    };
+    return h;
+}
 #endif
 
 #ifdef ALPACACORE_ENABLE_ASTROASIS
@@ -4460,7 +4493,7 @@ Tier2Host tier2_host_wandererastro_rotator() {
 #define CS2_GEMINI(X)
 #endif
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
-#define CS2_PRIMALUCELAB(X) X(primalucelab_focuser, NPR) X(primalucelab_rotator, PRB) X(primalucelab_observingconditions, PRB)
+#define CS2_PRIMALUCELAB(X) X(primalucelab_focuser, NPR) X(primalucelab_rotator, PRB) X(primalucelab_observingconditions, PRB) X(primalucelab_covercalibrator, PRB)
 #else
 #define CS2_PRIMALUCELAB(X)
 #endif

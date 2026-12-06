@@ -15,13 +15,16 @@
 // and the shared serial session (PrimaLuceLink). The case that only this unit has: one device's connect/disconnect
 // storm while the other device keeps using the same session, which is where a session closed under a live holder, or an
 // acquire that opens the port twice, would show. Run under TSan (sanitizers-tsan, RUN_TSAN=1 pre-flight). The
-// explicit-port factories: the by-index ones scan real /dev/ttyUSB* adapters at connect and never find a pty.
+// explicit-port factories: the by-index ones scan real /dev/ttyUSB* adapters at connect and never find a pty. The ALTO
+// cover motor has its own port and its own fake (FakePrimaLuceAlto), and its own storm.
 
 #ifndef _WIN32
 
+#include <alpacacore/covercalibrator_driver.h>
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/rotator_driver.h>
+#include <alpacacore/vendor/primalucelab/primalucelab_alto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
@@ -32,6 +35,7 @@
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
 #include "fake_primalucelab.h"
+#include "fake_primalucelab_alto.h"
 #include "fake_primalucelab_ecco.h"
 #include "rotator_sync_offset_test_dir.h"
 
@@ -67,6 +71,17 @@ void ecco_operate(alpacacore::test::StressCallGuard& guard, alpacacore::Observin
     guard([&] { static_cast<void>(ecco.get_time_since_last_update("")); });
     guard([&] { static_cast<void>(ecco.action("eccoprobes", "")); });
     guard([&] { ecco.refresh(); });
+}
+
+// The calibrator members are left out: they answer PropertyNotImplemented / MethodNotImplemented once connected.
+void alto_operate(alpacacore::test::StressCallGuard& guard, alpacacore::CoverCalibratorDriver& alto) {
+    guard([&] { static_cast<void>(alto.get_cover_state()); });
+    guard([&] { static_cast<void>(alto.get_cover_moving()); });
+    guard([&] { static_cast<void>(alto.get_calibrator_state()); });
+    guard([&] { static_cast<void>(alto.get_device_state()); });
+    guard([&] { alto.open_cover(); });
+    guard([&] { alto.halt_cover(); });
+    guard([&] { alto.close_cover(); });
 }
 
 }  // namespace
@@ -234,6 +249,41 @@ TEST_CASE("PrimaLuceLab ECCO - destruction races an in-flight connect",
         []() { return std::make_unique<alpacacore::test::FakePrimaLuceLabEcco>(); },
         [](alpacacore::test::FakePrimaLuceLabEcco& fake) -> std::unique_ptr<AlpacaDriver> {
             return alpacacore::vendor::primalucelab::create_primalucelab_ecco(0, fake.slave_path());
+        },
+        25);
+}
+
+TEST_CASE("PrimaLuceLab ALTO - concurrent connect/disconnect/operate stress",
+          "[primalucelab][covercalibrator][stress]") {
+    alpacacore::test::FakePrimaLuceAlto fake;
+    auto driver = alpacacore::vendor::primalucelab::create_primalucelab_alto(0, fake.slave_path());
+    REQUIRE(alpacacore::test::settle_connected(*driver, true));
+
+    // Every move is to 0 or 100, inside the fake's travel, so only a racing disconnect is expected.
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
+    alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) {
+        alto_operate(guard, static_cast<alpacacore::CoverCalibratorDriver&>(d));
+    });
+    CHECK(alpacacore::test::settle_connected(*driver, false));
+
+    INFO(guard.report());
+    CHECK(guard.unexpected_count() == 0);
+    CHECK(guard.total_calls() > 0);
+}
+
+TEST_CASE("PrimaLuceLab ALTO - a racing disconnect is never dropped", "[primalucelab][covercalibrator][stress]") {
+    alpacacore::test::FakePrimaLuceAlto fake;
+    auto driver = alpacacore::vendor::primalucelab::create_primalucelab_alto(0, fake.slave_path());
+    CHECK_FALSE(alpacacore::test::connect_then_disconnect_settles_disconnected(*driver));
+    CHECK_FALSE(alpacacore::test::connected_then_connect_disconnect_settles_disconnected(*driver, false));
+    CHECK_FALSE(alpacacore::test::connected_then_connect_disconnect_settles_disconnected(*driver, true));
+}
+
+TEST_CASE("PrimaLuceLab ALTO - destruction races an in-flight connect", "[primalucelab][covercalibrator][stress]") {
+    alpacacore::test::run_destruction_during_connect_stress_fresh_fake(
+        []() { return std::make_unique<alpacacore::test::FakePrimaLuceAlto>(); },
+        [](alpacacore::test::FakePrimaLuceAlto& fake) -> std::unique_ptr<AlpacaDriver> {
+            return alpacacore::vendor::primalucelab::create_primalucelab_alto(0, fake.slave_path());
         },
         25);
 }

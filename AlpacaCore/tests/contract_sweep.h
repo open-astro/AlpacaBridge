@@ -143,6 +143,7 @@
 #include <alpacacore/vendor/wandererastro/wandererastro_rotator_driver.h>
 #endif
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+#include <alpacacore/vendor/primalucelab/primalucelab_alto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
@@ -1083,6 +1084,15 @@ inline ContractEntry contract_entry_primalucelab_observingconditions() {
     entry.actions = {"eccoprobes"};
     return entry;
 }
+
+inline ContractEntry contract_entry_primalucelab_covercalibrator() {
+    return make_entry(
+        "primalucelab_covercalibrator", "primalucelab", "covercalibrator", DeviceType::CoverCalibrator,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            return vendor::primalucelab::create_primalucelab_alto(n, "/dev/ttyUSB0");
+        },
+        kSrcAgents);
+}
 #endif
 
 #ifdef ALPACACORE_ENABLE_ASTROASIS
@@ -1236,7 +1246,8 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #define CS_WANDERERASTRO(X)
 #endif
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
-#define CS_PRIMALUCELAB(X) X(primalucelab_focuser) X(primalucelab_rotator) X(primalucelab_observingconditions)
+#define CS_PRIMALUCELAB(X) \
+    X(primalucelab_focuser) X(primalucelab_rotator) X(primalucelab_observingconditions) X(primalucelab_covercalibrator)
 #else
 #define CS_PRIMALUCELAB(X)
 #endif
@@ -1347,6 +1358,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"primalucelab", "focuser", "fake_primalucelab.h"},
     {"primalucelab", "rotator", "fake_primalucelab.h"},
     {"primalucelab", "observingconditions", "fake_primalucelab_ecco.h"},
+    {"primalucelab", "covercalibrator", "fake_primalucelab_alto.h"},
     {"remotealpaca", "observingconditions", "fake_http_client.h"},  // a scripted upstream (alpaca_upstream_script.h)
     {"remotealpaca", "safetymonitor", "fake_http_client.h"},        // the same, as a SafetyMonitor
     {"remotealpaca", "rotator", "fake_http_client.h"},              // the same, as a Rotator
