@@ -253,8 +253,12 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   A manual run takes a `vendors` input (space-separated vendor names, empty for every row); a row of another
   vendor finishes at once, doing nothing. `compare` only visits drivers that have a file in
   `scripts/mutation_baselines/`.
-- Bisque has four rows and RemoteAlpaca five: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
+- Bisque has four rows and RemoteAlpaca six: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
   on a loaded x86_64 host, which divide by four and five to fit even at 1.5 times slower on the arm64 runner.
+  RemoteAlpaca's third row then ran out of time on the arm64 runner and split in two (#3259).
+- A row that hits 360 minutes writes no report, but its log keeps Mull's progress lines (`986/1114. 354m42.4s`).
+  Scale the elapsed time by total over done to estimate the whole row, then split its files or line ranges into
+  rows of about 200 minutes or less. Run 47633472569 (#3259) re-sharded ten rows this way.
 
 Each driver that has a baseline keeps it in `scripts/mutation_baselines/<vendor>.json`. It lists every survivor a person
 has triaged and accepted, each with a `classification` and a one-line `reason`:

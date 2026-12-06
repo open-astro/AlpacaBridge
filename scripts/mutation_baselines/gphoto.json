@@ -513,32 +513,8 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
-    "at": 96,
-    "mutator": "cxx_init_const",
-    "line": "int count = gp_list_count(list);",
-    "classification": "misreport",
-    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
     "at": 97,
     "mutator": "cxx_init_const",
-    "line": "for (int i = 0; i < count; ++i) {",
-    "classification": "misreport",
-    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
-    "at": 97,
-    "mutator": "cxx_lt_to_ge",
-    "line": "for (int i = 0; i < count; ++i) {",
-    "classification": "misreport",
-    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
-    "at": 97,
-    "mutator": "cxx_lt_to_le",
     "line": "for (int i = 0; i < count; ++i) {",
     "classification": "misreport",
     "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"

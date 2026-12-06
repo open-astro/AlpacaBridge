@@ -57,9 +57,9 @@ jobs:
     # and mutants that hit Mull's 30 s timeout. Measure it on the first run.
     # SVBONY: its binary runs about 60 s and it has 680 mutants, estimated at
     # about 3 hours on 4 cores (47 minutes on 20 x86_64 workers).
-    # ToupTek: its binary runs about 68 s and it has 1137 mutants (285 minutes on
-    # 6 shared x86_64 workers), estimated at 5 to 7 hours on 4 cores, so the
-    # bound is the 360 minutes a hosted job may run; measure it on the first run.
+    # ToupTek: its binary runs about 68 s and it has 1137 mutants; on the arm64
+    # runner one row reached 986 of 1114 mutants in 355 minutes (run 47633472569,
+    # #3259), so it has two rows of about 200 minutes each.
     # Player One: its binary runs about 52 s and it has 893 mutants, estimated
     # at about 3.2 hours on 4 cores (200 minutes on 6 shared x86_64 workers).
     timeout-minutes: ${{ matrix.minutes }}
@@ -89,11 +89,40 @@ jobs:
             packages: ""
             mutant_timeout_ms: 190000
             minutes: 330
+          # Re-sharded after run 47633472569 (#3259), where these rows hit 360 minutes:
+          # each row's last Mull progress line (done/total at elapsed minutes) gave the
+          # whole row's time, and the line boundaries split its mutants (from the
+          # 2026-12-01 full run, timeouts counted 2.5 times) into rows of about 140 to
+          # 200 minutes. pdh-wire 763 min (4 rows), flatpanel-wire 578 (3),
+          # flatpanel-driver 434 (3), focuser-wire 468 (3); QHY camera 957 (5), QHY
+          # focuser-wire 521 (3), ToupTek 401 (2), RemoteAlpaca 3 366 (3 and 6),
+          # WandererAstro cover 363 and wheel 355 (2 each).
           - vendor: gemini
-            shard: pdh-wire
-            scope: 'vendors/gemini/gemini_pdh_protocol_wrapper[.]cpp$'
+            shard: pdh-wire-1
             option: GEMINI
             packages: ""
+            ranges: "gemini_pdh_protocol_wrapper.cpp:1-300"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: pdh-wire-2
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_pdh_protocol_wrapper.cpp:301-477"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: pdh-wire-3
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_pdh_protocol_wrapper.cpp:478-783"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: pdh-wire-4
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_pdh_protocol_wrapper.cpp:784-999999"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
@@ -104,24 +133,66 @@ jobs:
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
-            shard: flatpanel-wire
-            scope: 'vendors/gemini/gemini_flatpanel_protocol_wrapper[.]cpp$'
+            shard: flatpanel-wire-1
             option: GEMINI
             packages: ""
+            ranges: "gemini_flatpanel_protocol_wrapper.cpp:1-197"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
-            shard: flatpanel-driver
-            scope: 'vendors/gemini/gemini_flatpanel_driver[.]cpp$'
+            shard: flatpanel-wire-2
             option: GEMINI
             packages: ""
+            ranges: "gemini_flatpanel_protocol_wrapper.cpp:198-489"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
-            shard: focuser-wire
-            scope: 'vendors/gemini/gemini_protocol_wrapper[.]cpp$'
+            shard: flatpanel-wire-3
             option: GEMINI
             packages: ""
+            ranges: "gemini_flatpanel_protocol_wrapper.cpp:490-999999"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: flatpanel-driver-1
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_flatpanel_driver.cpp:1-532"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: flatpanel-driver-2
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_flatpanel_driver.cpp:533-917"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: flatpanel-driver-3
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_flatpanel_driver.cpp:918-999999"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: focuser-wire-1
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_protocol_wrapper.cpp:1-292"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: focuser-wire-2
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_protocol_wrapper.cpp:293-541"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: focuser-wire-3
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_protocol_wrapper.cpp:542-999999"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
@@ -144,8 +215,17 @@ jobs:
             mutant_timeout_ms: 240000
             minutes: 120
           - vendor: touptek
+            shard: 1
             option: TOUPTEK
             packages: ""
+            ranges: "touptek_camera_driver.cpp touptek_camera_listing.cpp touptek_catalog.cpp"
+            mutant_timeout_ms: 205000
+            minutes: 360
+          - vendor: touptek
+            shard: 2
+            option: TOUPTEK
+            packages: ""
+            ranges: "toupcam_family_sdk.h touptek_fields.h touptek_schema.cpp touptek_sdk_wrapper.cpp touptek_filterwheel_driver.cpp touptek_focuser_driver.cpp touptek_switch_driver.cpp touptek_thermal_listing.cpp touptek_thermal_switch_driver.cpp"
             mutant_timeout_ms: 205000
             minutes: 360
           - vendor: playerone
@@ -201,17 +281,31 @@ jobs:
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: wandererastro
-            shard: cover
-            scope: 'vendors/wandererastro/wandererastro_(protocol_wrapper|covercalibrator_driver)[.]cpp$'
+            shard: cover-1
             option: WANDERERASTRO
             packages: ""
+            ranges: "wandererastro_protocol_wrapper.cpp:1-543"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: wandererastro
-            shard: wheel
-            scope: 'vendors/wandererastro/wandererastro_filterwheel_(protocol_wrapper|driver)[.]cpp$'
+            shard: cover-2
             option: WANDERERASTRO
             packages: ""
+            ranges: "wandererastro_protocol_wrapper.cpp:544-999999 wandererastro_covercalibrator_driver.cpp"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: wandererastro
+            shard: wheel-1
+            option: WANDERERASTRO
+            packages: ""
+            ranges: "wandererastro_filterwheel_protocol_wrapper.cpp:1-552"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: wandererastro
+            shard: wheel-2
+            option: WANDERERASTRO
+            packages: ""
+            ranges: "wandererastro_filterwheel_protocol_wrapper.cpp:553-999999 wandererastro_filterwheel_driver.cpp"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: wandererastro
@@ -257,7 +351,14 @@ jobs:
             shard: 3
             option: REMOTEALPACA
             packages: ""
-            ranges: "remote_alpaca_client.cpp remotealpaca_switch_driver.cpp remotealpaca_schema.cpp"
+            ranges: "remote_alpaca_client.cpp:1-456"
+            mutant_timeout_ms: 240000
+            minutes: 360
+          - vendor: remotealpaca
+            shard: 6
+            option: REMOTEALPACA
+            packages: ""
+            ranges: "remote_alpaca_client.cpp:457-999999 remotealpaca_switch_driver.cpp remotealpaca_schema.cpp"
             mutant_timeout_ms: 240000
             minutes: 360
           - vendor: remotealpaca
@@ -282,10 +383,38 @@ jobs:
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
-            shard: camera
-            scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
+            shard: camera-1
             option: QHY
             packages: ""
+            ranges: "qhy_camera_driver.cpp:1-574"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: camera-2
+            option: QHY
+            packages: ""
+            ranges: "qhy_camera_driver.cpp:575-1139"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: camera-3
+            option: QHY
+            packages: ""
+            ranges: "qhy_camera_driver.cpp:1140-1626"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: camera-4
+            option: QHY
+            packages: ""
+            ranges: "qhy_camera_driver.cpp:1627-2062"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: camera-5
+            option: QHY
+            packages: ""
+            ranges: "qhy_camera_driver.cpp:2063-999999"
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
@@ -317,10 +446,24 @@ jobs:
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
-            shard: focuser-wire
-            scope: 'vendors/qhy/qhy_qfocuser_protocol_wrapper[.]cpp$'
+            shard: focuser-wire-1
             option: QHY
             packages: ""
+            ranges: "qhy_qfocuser_protocol_wrapper.cpp:1-223"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: focuser-wire-2
+            option: QHY
+            packages: ""
+            ranges: "qhy_qfocuser_protocol_wrapper.cpp:224-421"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: focuser-wire-3
+            option: QHY
+            packages: ""
+            ranges: "qhy_qfocuser_protocol_wrapper.cpp:422-999999"
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
