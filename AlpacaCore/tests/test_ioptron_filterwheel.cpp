@@ -2011,3 +2011,38 @@ TEST_CASE("iOptron iEFW - a lost link is stamped once on the task clock and the 
     alpacacore::test::require_alpaca_error([&] { (void)driver->get_position(); }, kNotConnected);
     CHECK_FALSE(ioptron::consume_iefw_link_lost_at_for_testing(*driver).has_value());
 }
+
+// Falsified by: stamping a lost wheel after Disconnect has cleared its connection flag.
+TEST_CASE("iOptron iEFW - a Position call during teardown cannot stamp the old loss",
+          "[ioptron][filterwheel][unit][fake][link-lost]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    auto driver = ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw15", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    fake.unplug();
+
+    // Hold the failing refill after the wrapper latched the loss. Disconnect clears
+    // Connected, then waits for this cache refill before it clears the old loss.
+    alpacacore::test::Latch refill;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view text) {
+        if (text.starts_with("iOptron iEFW status read failed:")) refill.block();
+    });
+    auto read = std::async(std::launch::async,
+                           [&] { return alpacacore::test::error_code_of([&] { (void)driver->get_position(); }); });
+    REQUIRE(refill.wait_entered());
+    REQUIRE(driver->get_link_fault() == kLostReason);
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    const auto position_error = [&] { return alpaca_what_of([&] { (void)driver->get_position(); }); };
+    CHECK(alpacacore::test::wait_until([&] { return position_error() == "Filter wheel not connected"; }, 1s));
+    CHECK(disconnect.wait_for(0s) == std::future_status::timeout);
+    // A probe made before teardown began may legitimately have stamped the loss.
+    (void)ioptron::consume_iefw_link_lost_at_for_testing(*driver);
+    CHECK(position_error() == "Filter wheel not connected");
+    CHECK_FALSE(ioptron::consume_iefw_link_lost_at_for_testing(*driver).has_value());
+    refill.release();
+    CHECK(read.get() == kNotConnected);
+    disconnect.get();
+}
