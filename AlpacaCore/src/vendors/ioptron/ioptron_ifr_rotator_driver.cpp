@@ -319,6 +319,7 @@ private:
     void ensure_connected() const {
         if (!connected_.load()) throw AlpacaException("Rotator not connected", AlpacaError::NotConnected);
         if (!session_.alive()) {
+            session_.note_if_lost();
             throw AlpacaException("iFR link lost; Connect again once the unit is back", AlpacaError::NotConnected);
         }
     }

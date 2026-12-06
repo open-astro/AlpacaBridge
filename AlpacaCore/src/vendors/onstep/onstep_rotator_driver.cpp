@@ -171,7 +171,7 @@ public:
 
     // Lock-free (decision 0016): the shared link is atomic, its liveness is a stat()/poll() with no wait, and the
     // poll's loss latch is atomic. A loss of the link, found by any device on it, reads here at once (decision 0009).
-    bool get_connected() const override { return connected_.load() && link_up(); }
+    bool get_connected() const override { return connected_.load() && link_live(); }
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
@@ -574,7 +574,13 @@ private:
     }
 
     // A held link that reads dead while this driver is connected is its loss (a removed node, a TCP hangup, a fd error,
-    // another device's declaration, the poll's latch); the first sight stamps it (decision 0009 rule 3).
+    // another device's declaration, the poll's latch); the first sight by an operation, a Connect or the poll stamps it
+    // (decision 0009 rule 3). Connected reads link_live() and never stamps, so it stays lock-free (decision 0016).
+    bool link_live() const {
+        const auto link = link_.load();
+        return link && link->link_alive() && !state_.link_lost();
+    }
+
     bool link_up() const {
         const auto link = link_.load();
         const bool up = link && link->link_alive() && !state_.link_lost();

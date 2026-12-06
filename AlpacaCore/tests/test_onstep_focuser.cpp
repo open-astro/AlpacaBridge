@@ -1032,8 +1032,10 @@ TEST_CASE("OnStep Focuser Driver - a lost link is stamped once on the task clock
     const auto lost_at = clock.now();
     REQUIRE(controller.server.drop_connections());
     CHECK(alpacacore::test::wait_until([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // Connected reads the loss, never stamps
+    require_alpaca_error([&] { (void)driver->get_max_step(); }, AlpacaError::NotConnected);  // an operation stamps it
     clock.advance(std::chrono::seconds(5));
-    CHECK_FALSE(driver->get_connected());                         // the second sight of the loss
+    require_alpaca_error([&] { (void)driver->get_max_step(); }, AlpacaError::NotConnected);  // the second sight
     CHECK(consume_link_lost_at_for_testing(*driver) == lost_at);  // the second sight did not move it
 
     driver->set_connected(true);
@@ -1041,6 +1043,7 @@ TEST_CASE("OnStep Focuser Driver - a lost link is stamped once on the task clock
     onstep::set_onstep_focuser_poll_paused_for_testing(*driver, true);
     REQUIRE(controller.server.drop_connections());
     CHECK(alpacacore::test::wait_until([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    require_alpaca_error([&] { (void)driver->get_max_step(); }, AlpacaError::NotConnected);  // an operation stamps it
     driver->set_connected(true);                                         // the relink after a second loss, stamped
     CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
     driver->set_connected(false);

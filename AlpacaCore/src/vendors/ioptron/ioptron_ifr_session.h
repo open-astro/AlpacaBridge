@@ -77,21 +77,22 @@ public:
     /// The held session, possibly lost. Never waits on the wire.
     std::shared_ptr<IfrLink> current() const { return link_.load(); }
 
-    /// Held and not lost. Finding the held session lost stamps it (note_if_lost()).
+    /// Held and not lost. Lock-free and never stamps: Connected reads it (decision 0016 rule 3).
     bool alive() const {
         const auto link = link_.load();
-        if (!link) return false;
-        if (link->link_alive()) return true;
-        // Stamp only a session still held: close() drops it under the same lock before the relink consumes.
-        std::lock_guard<std::mutex> lock(stamp_mutex_);
-        if (link_.load() == link) link_lost_at_.note(clock_.now());
-        return false;
+        return link && link->link_alive();
     }
 
     /// Decision 0009 rule 3: this device's loss stamp, on the task clock, first detection wins. Each device holds
-    /// its own, so the sibling's loss of the shared session is stamped by this device too, when it next finds the
-    /// session lost. A session this holder no longer holds (a Disconnect or a relink dropped it) never stamps.
-    void note_if_lost() const { (void)alive(); }
+    /// its own, so the sibling's loss of the shared session is stamped by this device too, when one of its operations
+    /// next finds the session lost. A session this holder no longer holds (a Disconnect or a relink dropped it) never
+    /// stamps: close() drops it under the same lock before the relink consumes.
+    void note_if_lost() const {
+        const auto link = link_.load();
+        if (!link || link->link_alive()) return;
+        std::lock_guard<std::mutex> lock(stamp_mutex_);
+        if (link_.load() == link) link_lost_at_.note(clock_.now());
+    }
 
     /// The relink consumes the stamp (Connect, after the old session is dropped).
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return link_lost_at_.consume(); }
@@ -114,7 +115,7 @@ private:
     util::ConnectionResolver<IfrConnectionConfig> resolver_;
     util::TaskClock& clock_;
     mutable util::LinkLostStamp link_lost_at_;
-    // Leaf: orders alive()'s stamp against close(); only link_lost_at_'s own lock is taken under it.
+    // Leaf: orders note_if_lost()'s stamp against close(); only link_lost_at_'s own lock is taken under it.
     mutable std::mutex stamp_mutex_;
     bool resolved_ = false;  // under the driver's transition_mutex_
     std::atomic<std::shared_ptr<IfrLink>> link_;

@@ -693,8 +693,11 @@ TEST_CASE("iOptron iFR focuser - a lost link is stamped once on the task clock a
     clock.advance(10 * one);
     require_alpaca_error([&] { driver->halt(); }, AlpacaError::NotConnected);  // fails again, lost
     CHECK(ifr::consume_ifr_focuser_link_lost_at_for_testing(*driver) == lost_at);
-    // The rotator shares the session but not the stamp: it stamps when it first finds the session lost.
+    // The rotator shares the session but not the stamp: it stamps when one of its operations first finds the session
+    // lost. Connected reads the loss without stamping (decision 0016 rule 3).
     CHECK_FALSE(rotator->get_connected());
+    CHECK_FALSE(ifr::consume_ifr_rotator_link_lost_at_for_testing(*rotator).has_value());
+    require_alpaca_error([&] { rotator->halt(); }, AlpacaError::NotConnected);
     CHECK(ifr::consume_ifr_rotator_link_lost_at_for_testing(*rotator) == clock.now());
 
     port.replug(second);
