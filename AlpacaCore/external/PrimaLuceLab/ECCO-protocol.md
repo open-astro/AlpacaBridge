@@ -11,9 +11,11 @@ publishes no protocol document, and INDI has no ECCO driver (neither `indilib/in
   carries Inno's x86 call filter, which has to be undone before the .NET metadata parses.
 - **ECCO2 manual** (EN, version 1.2, in the same package): what the module is, how it connects, the EAGLE
   relationship, calibration and dark mode.
+- **Rig** (2026-12-07): one `#GW!` to Robert's ECCO2 (firmware 2.0, all three probe ports reading, on Windows as an FTDI
+  "USB Serial Port"), reply captured byte for byte. Nothing else was sent. Marked **rig** below.
 
 Nothing here is shared with the ESATTO/ARCO JSON framing: the ECCO2 speaks short `#XX!` text commands. Everything
-marked **unconfirmed** waits for the rig (Robert's ECCO).
+marked **unconfirmed** waits for more time on the rig.
 
 ## What the module is
 
@@ -27,11 +29,13 @@ marked **unconfirmed** waits for the rig (Robert's ECCO).
 
 ## Link
 
-- USB-C to the PC. The package ships FTDI's USB serial driver (`ftdibus`/`ftdiport`), so the bridge is an FTDI part
-  (the exact chip and its USB IDs are **unconfirmed**).
+- USB-C to the PC through an FTDI FT-X bridge, USB ID `0403:6015` (**rig**; the package ships FTDI's driver). On
+  Linux that is `ftdi_sio`, a `ttyUSB*` node. The rig carries a second, unrelated `0403:6015` device, so the USB ID
+  alone never decides.
 - 9600 8N1, no handshake, read and write timeouts 1000 ms (the vendor driver's `SerialPort` settings).
-- A request is the command plus CR. The reply is one line read up to CR, then trimmed; a trailing LF would be trimmed
-  off the start of the next line, so CR or CRLF both work (which the unit sends is **unconfirmed**).
+- A request is the command plus CR. The reply is one line ending `!` then CRLF (**rig**). The vendor reads up to CR and
+  trims, so the LF is left over and trimmed off the next reply; a driver should read to LF (or either terminator)
+  and drop empty lines.
 - One request at a time: the vendor driver refuses a second request while one is waiting for its reply.
 - The vendor driver caches a read for 500 ms.
 - FTDI bridges are common, so a port scan has to probe: a `#GW!` whose reply's first field contains `#ECCO`.
@@ -50,8 +54,14 @@ The vendor driver writes nothing at connect: it opens the port and sends `#GW!`.
 
 Fields are split on `;`. The first field must contain `#ECCO`: `#ECCO2` marks an ECCO2, anything else containing
 `#ECCO` an earlier model. Every other field is found by its key (the vendor matches the first field that *contains*
-the key, then removes the key from it; a driver should match the key as a prefix). Example shape, **unconfirmed**:
-`#ECCO2;FW2.0;Sn...;Ta2153;Ha4520;Pa101325;T1...;T2...;T3...;Ls1;St0`.
+the key, then removes the key from it and trims). The **rig** reply, serial number elided, CRLF not shown:
+
+`#ECCO2;FW 2.0;Ls 1;Sn ECCO2....;St 0;Ta 2212;Ha 3951;Pa 97226;T1 2115;T2 2236;T3 2203; ER 0000 0000 0000!`
+
+- A space separates each key from its value, and the last field starts with one: a driver should trim each field,
+  then match the key as a prefix followed by a space.
+- The order on the rig is `FW`, `Ls`, `Sn`, `St`, `Ta`, `Ha`, `Pa`, `T1`..`T3`, `ER`. Find fields by key, not position.
+- The `!` is stuck to the last field (`ER`), not to `St`. Strip a trailing `!` before parsing.
 
 | Key | Meaning |
 | --- | --- |
@@ -64,16 +74,18 @@ the key, then removes the key from it; a driver should match the key as a prefix
 | `T5` `T6` `T7` | probes 5, 6 and 7 with firmware `1.0` |
 | `Ls` | LED state, `1` on. The vendor reads it once, on the first packet, to set its dark-mode switch |
 | `St` | probe status, below |
+| `ER` | three groups of four digits, `0000 0000 0000` on the rig. Not read by the vendor driver; perhaps one error code per probe (**unconfirmed**) |
 
 - **Number format**: temperatures, `Ha` and `Pa` are integers in hundredths; the vendor inserts the decimal point two
-  characters from the end (`2153` is 21.53). How a value under 10 (fewer than three digits) or a negative one is sent
-  is **unconfirmed**: the vendor code assumes at least two digits.
+  characters from the end. On the rig `Ta 2212` is 22.12 degC, `Ha 3951` 39.51 %, and `Pa 97226` 972.26 hPa, the
+  station pressure (not reduced to sea level), which is what ASCOM's `Pressure` asks for. A driver should divide the
+  integer by 100 rather than insert a point. How a value under 10 (fewer than three digits) or a negative one is
+  sent is **unconfirmed**: the vendor code assumes at least two digits.
+- The firmware `2.0` unit sends `T1`..`T3`, as the vendor code expects (**rig**).
 - **No reading**: `N.A.`, `--` or `---`.
 - On the serial path every temperature is degC. The vendor's degF conversion applies only to EagleManager's data.
 - **Dew point is not sent**: the vendor driver computes it on the PC from `Ta` and `Ha`. AlpacaBridge computes its
   own (Magnus formula), it does not copy the vendor's.
-- Whether the packet ends with `!`, and which field is last, is **unconfirmed**. `St` is parsed as a plain integer,
-  so a `!` stuck to it would break the vendor's status decoding.
 
 ## Probe status (`St`)
 
@@ -89,6 +101,9 @@ Each probe gets one of three states:
 The vendor UI paints state 0 red, 1 green and 2 orange, and shows a probe's temperature only in state 1 ("--"
 otherwise). The manual says a probe with no data and an orange circle needs calibrating, hence the names; that 0
 means "no probe plugged in" is **unconfirmed**. The other bits are unused by the vendor driver.
+
+On the **rig**, `St 0` with all three probe ports reading: every probe OK, as the table predicts. The values
+with a probe unplugged or uncalibrated are **unconfirmed**.
 
 ## What the vendor's ASCOM driver exposes
 
