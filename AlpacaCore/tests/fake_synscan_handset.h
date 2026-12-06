@@ -130,6 +130,9 @@ public:
     /// The `T` mode the handset holds: `t` reads it back, `T` writes it. A test sets it directly to stand in for the
     /// keypad changing it outside the driver.
     std::atomic<int> tracking_mode{1};
+    /// When >= 0, what `t` answers instead of the mode: a SynScan V4 handset (firmware 6.04) reads 0 just after the
+    /// tracking restore of an RA stop and 1 while a Dec move runs (rig TRACE, 2026-12-05).
+    std::atomic<int> tracking_read_override{-1};
     /// The `m` reply: 50 is the EQM-35 Pro (equatorial), 5/6 AZ-EQ mounts, 128 an AZ GOTO.
     std::atomic<unsigned char> model_id{50};
     /// The `p` reply ('E' or 'W', protocol v3.3 "Get Mount Pointing State"); 'E' is a northern mount, not flipped.
@@ -410,7 +413,9 @@ private:
             case 't':  // tracking mode: chr(mode) & "#"
                 if (reject_tracking_read.load()) return "";
                 hold_for(gate_t_ms, &gate_t_entered, nullptr);
-                return std::string(1, static_cast<char>(tracking_mode.load())) + "#";
+                return std::string(1, static_cast<char>(tracking_read_override.load() >= 0 ? tracking_read_override.load()
+                                                                                          : tracking_mode.load())) +
+                       "#";
             case 'T':  // set tracking mode: "T" & chr(mode) -> "#"
                 if (reject_tracking.load()) return "";
                 if (reject_tracking_stop.load() && chunk.size() > 1 && chunk[1] == 0) {
