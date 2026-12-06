@@ -74,7 +74,7 @@ the key, then removes the key from it and trims). The **rig** reply, serial numb
 | `T5` `T6` `T7` | probes 5, 6 and 7 with firmware `1.0` |
 | `Ls` | LED state, `1` on. The vendor reads it once, on the first packet, to set its dark-mode switch |
 | `St` | probe status, below |
-| `ER` | three groups of four digits, `0000 0000 0000` on the rig. Not read by the vendor driver; perhaps one error code per probe (**unconfirmed**) |
+| `ER` | `St` again, as twelve binary digits in three groups of four, most significant first (**rig**: `St 72` came with `ER 0000 0100 1000`, `St 0` with all zeros). Not read by the vendor driver; at most a cross-check |
 
 - **Number format**: temperatures, `Ha` and `Pa` are integers in hundredths; the vendor inserts the decimal point two
   characters from the end. On the rig `Ta 2212` is 22.12 degC, `Ha 3951` 39.51 %, and `Pa 97226` 972.26 hPa, the
@@ -82,7 +82,8 @@ the key, then removes the key from it and trims). The **rig** reply, serial numb
   integer by 100 rather than insert a point. How a value under 10 (fewer than three digits) or a negative one is
   sent is **unconfirmed**: the vendor code assumes at least two digits.
 - The firmware `2.0` unit sends `T1`..`T3`, as the vendor code expects (**rig**).
-- **No reading**: `N.A.`, `--` or `---`.
+- **No reading**: the vendor code treats `N.A.`, `--` or `---` as none, but a probe unplugged from its port still
+  sends a number (**rig**: port 7 unplugged, `T3 2233`). Whether a probe reading is real is decided by `St` alone.
 - On the serial path every temperature is degC. The vendor's degF conversion applies only to EagleManager's data.
 - **Dew point is not sent**: the vendor driver computes it on the PC from `Ta` and `Ha`. AlpacaBridge computes its
   own (Magnus formula), it does not copy the vendor's.
@@ -99,11 +100,19 @@ Each probe gets one of three states:
 | 7 (`T3`/`T7`) | bit `0x008` set | bit `0x040` set | 1, OK |
 
 The vendor UI paints state 0 red, 1 green and 2 orange, and shows a probe's temperature only in state 1 ("--"
-otherwise). The manual says a probe with no data and an orange circle needs calibrating, hence the names; that 0
-means "no probe plugged in" is **unconfirmed**. The other bits are unused by the vendor driver.
+otherwise). The manual says a probe with no data and an orange circle needs calibrating, hence the names. The other
+bits are unused by the vendor driver.
 
-On the **rig**, `St 0` with all three probe ports reading: every probe OK, as the table predicts. The values
-with a probe unplugged or uncalibrated are **unconfirmed**.
+On the **rig**:
+
+- All three probes plugged in: `St 0`, every probe OK.
+- The port 7 (`T3`) probe unplugged: `St 72` (`0x048`), both of port 7's bits, "missing" `0x008` and "uncalibrated"
+  `0x040`. "Missing" wins, so port 7 reads state 0, and the mapping of port 7's bits is confirmed. Ports 5 and 6
+  follow the same pattern in the vendor code; they were not unplugged.
+- `T3` still carried a temperature (22.33 degC) while unplugged: a driver must hide a probe reading unless its state
+  is OK, as the vendor UI does.
+- Whether the "uncalibrated" bit clears when the probe is plugged back in, or the port then needs `#CA!`, is
+  **unconfirmed**.
 
 ## What the vendor's ASCOM driver exposes
 
