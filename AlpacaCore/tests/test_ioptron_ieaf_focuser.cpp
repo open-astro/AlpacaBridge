@@ -1046,6 +1046,25 @@ TEST_CASE("iOptron iEAF protocol wrapper - a delayed identity reply triggers a r
     }
 }
 
+// Falsified by: dropping the five-millisecond settling delay before reading iEAF replies.
+TEST_CASE("iOptron iEAF protocol wrapper preserves the command settling delay",
+          "[ioptron][focuser][unit][fake]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_position(4321);
+    alpacacore::vendor::ioptron::IeafProtocolWrapper focuser;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    REQUIRE(focuser.connect(config).model == 2);
+
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto status = focuser.get_status();
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        CHECK(status.position == 4321);
+        CHECK(elapsed >= std::chrono::milliseconds(5));
+    }
+}
+
 // Falsified by: ioptron_ieaf_protocol_wrapper.cpp allowing byte 33 of a live response.
 TEST_CASE("iOptron iEAF protocol wrapper - a status terminator must fit inside the reply limit",
           "[ioptron][focuser][unit]") {

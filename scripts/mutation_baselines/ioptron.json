@@ -590,6 +590,111 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 249,
+    "mutator": "cxx_remove_void_call",
+    "line": "~Impl() { disconnect(); }",
+    "classification": "equivalent",
+    "reason": "The wrapper's SerialLink destructor closes the descriptor and releases the registry claim even when the wrapper destructor does not call disconnect. Only private state that is about to be destroyed is cleared by the extra call.",
+    "identity": [
+      1,
+      15,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 366,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0, moving = 0, temp = 0, dir = 0;",
+    "classification": "equivalent",
+    "reason": "A successful sscanf overwrites the pos initializer before it is read. With fewer than four conversions the status parser throws before any result is published. Exact ARM64 replay passes accepted and rejected status cases.",
+    "identity": [
+      1,
+      19,
+      0,
+      20,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 366,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0, moving = 0, temp = 0, dir = 0;",
+    "classification": "equivalent",
+    "reason": "A successful sscanf overwrites the moving initializer before it is read. With fewer than four conversions the status parser throws before any result is published. Exact ARM64 replay passes accepted and rejected status cases.",
+    "identity": [
+      1,
+      31,
+      0,
+      32,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 366,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0, moving = 0, temp = 0, dir = 0;",
+    "classification": "equivalent",
+    "reason": "A successful sscanf overwrites the temp initializer before it is read. With fewer than four conversions the status parser throws before any result is published. Exact ARM64 replay passes accepted and rejected status cases.",
+    "identity": [
+      1,
+      41,
+      0,
+      42,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 366,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0, moving = 0, temp = 0, dir = 0;",
+    "classification": "equivalent",
+    "reason": "A successful sscanf overwrites the dir initializer before it is read. With fewer than four conversions the status parser throws before any result is published. Exact ARM64 replay passes accepted and rejected status cases.",
+    "identity": [
+      1,
+      50,
+      0,
+      51,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 394,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "tcflush(link_.fd(), TCIOFLUSH);",
+    "classification": "equivalent",
+    "reason": "Replacing this ignored return value removes only the flush immediately after open. The locked handshake flushes before its first request and every retry, before any input is read or used. Wrong-descriptor replacements are separate identities rejected by the unrelated-tty test.",
+    "identity": [
+      1,
+      9,
+      0,
+      39,
+      "((void)(link_.fd()), (void)(TCIOFLUSH), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 394,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "tcflush(link_.fd(), TCIOFLUSH);",
+    "classification": "equivalent",
+    "reason": "Replacing this ignored return value removes only the flush immediately after open. The locked handshake flushes before its first request and every retry, before any input is read or used. Wrong-descriptor replacements are separate identities rejected by the unrelated-tty test.",
+    "identity": [
+      1,
+      9,
+      0,
+      39,
+      "((void)(link_.fd()), (void)(TCIOFLUSH), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
     "at": 302,
     "mutator": "cxx_remove_void_call",
     "line": "set_fault(\"\");",

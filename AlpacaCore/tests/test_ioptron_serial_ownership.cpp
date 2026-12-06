@@ -260,18 +260,22 @@ TEST_CASE("iOptron iEAF discovery discards an old identity already queued on the
     CHECK(info.firmware == 100);
 }
 
-// Falsified by: dropping the write of the iEAF discovery request.
+// Falsified by: dropping the discovery write or reversing the first and retry delays.
 TEST_CASE("iOptron iEAF discovery retries after its first identity request cannot be written",
           "[ioptron][focuser][serial][probe-write]") {
     alpacacore::test::FakeIoptronIeaf fake;
     static std::atomic<int> write_attempts{0};
+    static std::chrono::steady_clock::time_point first_write;
+    static std::chrono::steady_clock::time_point retry_write;
     write_attempts.store(0);
     auto& syscall = alpacacore::util::tty_write_syscall_for_testing();
     const auto previous = syscall.exchange([](int fd, const void* data, std::size_t size) -> ssize_t {
         if (write_attempts.fetch_add(1) == 0) {
+            first_write = std::chrono::steady_clock::now();
             errno = EIO;
             return -1;
         }
+        retry_write = std::chrono::steady_clock::now();
         return ::write(fd, data, size);
     });
     struct Restore {
@@ -281,9 +285,56 @@ TEST_CASE("iOptron iEAF discovery retries after its first identity request canno
 
     ioptron::IeafDeviceInfo info;
     REQUIRE(ioptron::probe_ieaf_port(fake.slave_path(), info));
-    CHECK(write_attempts.load() == 2);
+    REQUIRE(write_attempts.load() == 2);
+    CHECK(retry_write - first_write >= std::chrono::milliseconds(750));
     CHECK(fake.connects() == 1);
     CHECK(info.model == 2);
+    CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
+}
+
+// Falsified by: flushing a different descriptor when the iEAF serial link is opened.
+TEST_CASE("iOptron iEAF serial connect preserves queued input on another tty",
+          "[ioptron][focuser][serial][fake]") {
+    const int fd = GENERATE(0, 42);
+    CAPTURE(fd);
+    alpacacore::test::PtyPair unrelated("iEAF unrelated tty");
+    const int original_flags = fcntl(fd, F_GETFD);
+    const int saved_fd = original_flags >= 0 ? fcntl(fd, F_DUPFD_CLOEXEC, 43) : -1;
+    REQUIRE((original_flags >= 0 ? saved_fd >= 0 : errno == EBADF));
+    struct RestoreFd {
+        int target;
+        int backup;
+        int flags;
+
+        ~RestoreFd() {
+            if (backup >= 0) {
+                (void)dup2(backup, target);
+                (void)fcntl(target, F_SETFD, flags);
+                close(backup);
+            } else {
+                close(target);
+            }
+        }
+    } restore{fd, saved_fd, original_flags};
+    REQUIRE(dup2(unrelated.keepalive_fd(), fd) == fd);
+
+    constexpr std::string_view queued = "unrelated reply";
+    const int queued_size = static_cast<int>(queued.size());
+    const int master = unrelated.master_fd() == fd ? saved_fd : unrelated.master_fd();
+    const std::atomic<bool> stop{false};
+    REQUIRE(alpacacore::test::pty_write_bounded(master, queued.data(), queued.size(), stop) == queued.size());
+    int ready = 0;
+    REQUIRE(alpacacore::test::wait_until([&] { return ioctl(fd, FIONREAD, &ready) == 0 && ready == queued_size; }));
+
+    alpacacore::test::FakeIoptronIeaf fake;
+    ioptron::IeafConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    {
+        ioptron::IeafProtocolWrapper wrapper;
+        REQUIRE(wrapper.connect(config).model == 2);
+        REQUIRE(ioctl(fd, FIONREAD, &ready) == 0);
+        CHECK(ready == queued_size);
+    }
     CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
 }
 
