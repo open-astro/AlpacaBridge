@@ -907,7 +907,8 @@ struct FaultedEaf {
 // is a lost link, found by the next failed read: Connected false, members NotConnected, DeviceState empty, the open
 // closed at the loss, the reason kept (rule 5) and logged once. Nothing reopens it until the client's Connect.
 // Falsified by: zwo_focuser_driver.cpp read_status() without the staleness check in its catch (the read throws
-// DriverException and Connected stays true).
+// DriverException and Connected stays true), or lose_link_if_fault_stale_locked() without link_lost_at_.note() (no
+// loss stamp).
 TEST_CASE("ZWO EAF Focuser Driver - A fault standing past the staleness bound loses the link on the next read",
           "[zwo][focuser][unit][fake-sdk][link]") {
     FaultedEaf eaf;
@@ -916,6 +917,7 @@ TEST_CASE("ZWO EAF Focuser Driver - A fault standing past the staleness bound lo
     CHECK(eaf.sdk.close_calls == 0);
 
     WarnCapture capture;
+    const auto lost_at = eaf.clock.now();
     require_alpaca_error([&] { (void)eaf.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(eaf.driver->get_connected());
     CHECK(eaf.driver->get_device_state().empty());
@@ -932,6 +934,7 @@ TEST_CASE("ZWO EAF Focuser Driver - A fault standing past the staleness bound lo
     CHECK(eaf.driver->get_link_fault() == reason);
     CHECK(eaf.sdk.open_calls == 1);  // nothing reopens it on its own (rule 4)
     CHECK(capture.messages.size() == 1);
+    CHECK(alpacacore::vendor::zwo::consume_link_lost_at_for_testing(*eaf.driver) == lost_at);  // rule 3, once
 
     eaf.sdk.fail_reads = false;
     eaf.driver->set_connected(true);  // the client's Connect over the lost link reopens and clears the reason

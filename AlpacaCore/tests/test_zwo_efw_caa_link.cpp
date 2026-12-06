@@ -184,7 +184,8 @@ TEST_CASE("ZWO EFW link - two wheels swapped while disconnected are told apart b
 }
 
 // Falsified by: zwo_filterwheel_driver.cpp get_position() without lose_link_if_fault_stale_locked() in its catch
-// (the fault stands for ever with Connected true).
+// (the fault stands for ever with Connected true). Also: lose_link_if_fault_stale_locked() without
+// link_lost_at_.note() (no loss stamp).
 TEST_CASE("ZWO EFW link - a Position fault standing past the staleness bound loses the link",
           "[zwo][filterwheel][unit][link]") {
     Wheel rig;
@@ -195,9 +196,11 @@ TEST_CASE("ZWO EFW link - a Position fault standing past the staleness bound los
     CHECK(rig.driver->get_connected());  // inside the bound: a fault (rule 1)
 
     rig.clock.advance(std::chrono::seconds(2));
+    const auto lost_at = rig.clock.now();
     require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(alpacacore::vendor::zwo::consume_link_lost_at_for_testing(*rig.driver) == lost_at);  // rule 3, once
     CHECK(rig.sdk.holders(5) == 0);  // the wheel may still be attached: the driver closed its open
     CHECK(rig.sdk.open_calls == 1);  // nothing reopened it (rule 4)
 
@@ -291,7 +294,8 @@ TEST_CASE("ZWO CAA link - two rotators swapped while disconnected are told apart
 }
 
 // Falsified by: zwo_rotator_driver.cpp read_status() without lose_link_if_fault_stale_locked() in its catch (the
-// fault stands for ever with Connected true).
+// fault stands for ever with Connected true). Also: lose_link_if_fault_stale_locked() without
+// link_lost_at_.note() (no loss stamp).
 TEST_CASE("ZWO CAA link - a status fault standing past the staleness bound loses the link",
           "[zwo][rotator][unit][link]") {
     Rotator rig;
@@ -302,9 +306,11 @@ TEST_CASE("ZWO CAA link - a status fault standing past the staleness bound loses
     CHECK(rig.driver->get_connected());
 
     rig.clock.advance(std::chrono::seconds(2));
+    const auto lost_at = rig.clock.now();
     require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(alpacacore::vendor::zwo::consume_link_lost_at_for_testing(*rig.driver) == lost_at);  // rule 3, once
     CHECK(rig.sdk.holders(7) == 0);
     CHECK(rig.sdk.open_calls == 1);
 
