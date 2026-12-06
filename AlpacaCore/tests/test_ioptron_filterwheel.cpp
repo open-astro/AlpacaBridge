@@ -1182,6 +1182,26 @@ std::string canonical_path(const std::string& path) { return std::filesystem::ca
 
 }  // namespace
 
+TEST_CASE("iOptron iEFW probe retries a truncated identity once", "[ioptron][filterwheel][unit]") {
+    using namespace alpacacore::vendor::ioptron;
+    alpacacore::test::FakeIoptronIeaf wheel;
+    wheel.set_model(99);
+    wheel.set_position(3);
+    IefwDeviceInfo identity{};
+    const bool next_reply_valid = GENERATE(false, true);
+    wheel.override_reply(":DeviceInfo#", "00000399#", next_reply_valid ? 1 : 3);
+
+    CHECK(probe_iefw_port(wheel.slave_path(), identity) == next_reply_valid);
+    CHECK(wheel.connects() == 2);
+    if (next_reply_valid) {
+        CHECK(identity.position == 3);
+        CHECK(identity.model == 99);
+        CHECK(identity.firmware == 100);
+    } else {
+        CHECK(identity.model == 0);
+    }
+}
+
 TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and skips focusers and other adapters",
           "[ioptron][filterwheel][unit]") {
     alpacacore::test::FakeUsbSerialTree tree;
