@@ -938,6 +938,11 @@ void require_lost(alpacacore::TelescopeDriver& driver, std::string_view reason) 
     require_alpaca_error([&] { driver.abort_slew(); }, AlpacaError::NotConnected);
     CHECK(driver.get_supported_actions().empty());
     CHECK_FALSE(driver.can_action("gps_status"));
+    for (const auto action : {"findhomeissensorsearch", "motionsafety"}) {
+        CAPTURE(action);
+        CHECK_FALSE(driver.can_action(action));
+        require_alpaca_error([&] { (void)driver.action(action, ""); }, AlpacaError::NotConnected);
+    }
     CHECK(contains(driver.get_link_fault(), reason));
 }
 
@@ -4540,6 +4545,7 @@ TEST_CASE("iOptron Telescope Driver - gps_status reports the GPS fix from :GLS#"
           std::vector<std::string>{"gps_status", "findhomeissensorsearch", "motionsafety"});
     CHECK(driver->can_action("gps_status"));
     CHECK(driver->can_action("GPS_Status"));  // action names are case-insensitive
+    CHECK_FALSE(driver->can_action("other_action"));
     CHECK(driver->action("GPS_STATUS", "") == driver->action("gps_status", ""));
     require_alpaca_error([&]() { (void)driver->action("other_action", ""); },
                          alpacacore::AlpacaError::ActionNotImplemented);
@@ -6871,6 +6877,41 @@ TEST_CASE("iOptron connect survives an unavailable mount identity, UTC and merid
     driver->set_connected(true);
     CHECK(driver->get_name() == name);
     CHECK_NOTHROW((void)driver->get_utc_date());
+    driver->set_connected(false);
+}
+
+// Falsified by: using the absent Connect-time reply as a clock sample or skipping the site's own query.
+TEST_CASE("iOptron Connect can prime the site when its clock sample is unavailable",
+          "[ioptron][telescope][unit][fake][send-fault][utcdate]") {
+    const bool fallback_available = GENERATE(false, true);
+    CAPTURE(fallback_available);
+    FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_utc_reply("-18010000000000000#");
+    mount.set_gps(0, -33.856784, 151.215297);
+    FakeTaskClock clock;
+    auto driver = link_driver(loopback_endpoint(mount.port()), clock);
+    std::atomic<int> attempts{0};
+    const int missing_replies = fallback_available ? 1 : 2;
+    IoptronSendFault fault(EHOSTUNREACH, [&](const std::string& command) {
+        return command == ":GUT#" && attempts.fetch_add(1) < missing_replies;
+    });
+    fault.arm();
+    REQUIRE_NOTHROW(driver->set_connected(true));
+    fault.disarm();
+    REQUIRE(driver->get_connected());
+    wait_for_ioptron_connect_parked(clock);
+    CHECK(attempts.load() == 2);
+    CHECK(fault.failed() == missing_replies);
+    CHECK(mount.count(":GUT#") == (fallback_available ? 1 : 0));
+    require_alpaca_error([&] { (void)driver->get_utc_date(); }, AlpacaError::InvalidOperation);
+
+    const int status_reads = mount.count(":GLS#");
+    CHECK(driver->get_site_latitude() == Catch::Approx(-33.856784).margin(1e-5));
+    CHECK(driver->get_site_longitude() == Catch::Approx(151.215297).margin(1e-5));
+    CHECK(mount.count(":GLS#") == status_reads + (fallback_available ? 0 : 1));
+    CHECK(mount.count(":GUT#") == 1);
+    require_alpaca_error([&] { (void)driver->get_utc_date(); }, AlpacaError::InvalidOperation);
     driver->set_connected(false);
 }
 
