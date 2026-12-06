@@ -699,6 +699,24 @@ TEST_CASE("iOptron mount wrapper - out-of-range arguments are refused before the
     CHECK(mount.count(":RT0#") == 1);
 }
 
+TEST_CASE("iOptron mount protocol - custom tracking accepts and encodes both endpoint rates",
+          "[ioptron][telescope][unit]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    ioptron::ConnectionInfo info;
+    info.type = ioptron::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = mount.port();
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(info));
+
+    CHECK_NOTHROW(wrapper.set_custom_tracking_rate(0.1000));
+    CHECK_NOTHROW(wrapper.set_custom_tracking_rate(1.9000));
+    wrapper.disconnect();
+
+    CHECK(mount.count(":RR01000#") == 1);
+    CHECK(mount.count(":RR19000#") == 1);
+}
+
 TEST_CASE("iOptron mount serial - each configured baud rate sets its line speed and an unknown one falls back to 9600",
           "[ioptron][serial][unit]") {
     const std::pair<int, speed_t> rates[] = {{9600, B9600},   {19200, B19200},   {38400, B38400},

@@ -110,6 +110,66 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 129,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (reply.outcome == util::ReadOutcome::Terminator) resp.pop_back();",
+    "classification": "equivalent",
+    "reason": "With a terminating hash retained, the numeric conversions stop at the hash where the unmodified input ends. The probe consumes the parsed numbers only. The exact ARM64 edit passed the probe and scan cases.",
+    "identity": [
+      1,
+      61,
+      0,
+      76,
+      "(void)(resp)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 301,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_fault(\"\");",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the reconnect case: link_fault retains the old failure after a successful Connect.",
+    "identity": [
+      1,
+      9,
+      0,
+      22,
+      "(void)(\"\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 311,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_fault(\"\");",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the explicit Disconnect case: link_fault retains the old failure.",
+    "identity": [
+      2,
+      9,
+      0,
+      22,
+      "(void)(\"\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 335,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!resp.empty() && resp.back() == '#') {",
+    "classification": "equivalent",
+    "reason": "read_response returns on a Terminator result only and retains the terminator, so a successful response cannot be empty. The exact ARM64 edit passed the firmware test.",
+    "identity": [
+      1,
+      14,
+      0,
+      26,
+      "((void)(resp), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
     "at": 346,
     "mutator": "cxx_init_const",
     "line": "int pos = 0;",
@@ -123,6 +183,67 @@
     "line": "int offset = 0;",
     "classification": "equivalent",
     "reason": "A successful sscanf overwrites the offset before it is read. A failed conversion throws before reading the value. The exact initializer edit passed the ARM64 iEFW tests."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 393,
+    "mutator": "cxx_lt_to_le",
+    "line": "static_cast<int>(offset < 0 ? -offset : offset));",
+    "classification": "equivalent",
+    "reason": "Changing the absolute-value branch from offset < 0 to offset <= 0 only negates zero, which leaves the encoded magnitude unchanged. The exact ARM64 replay passed the offset tests."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 394,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_ack_locked(cmd);",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the slot-boundary case: the expected offset-set command never reaches the fake wheel.",
+    "identity": [
+      2,
+      9,
+      0,
+      37,
+      "(void)(cmd)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 456,
+    "mutator": "cxx_remove_void_call",
+    "line": "fail_link_locked(\"iEFW serial link lost (errno \" + std::to_string(err) + \")\");",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the EBADF write test: the caller gets DriverException instead of NotConnected."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 475,
+    "mutator": "cxx_remove_void_call",
+    "line": "fail_link_locked(\"iEFW serial link lost (errno \" + std::to_string(r.err) + \")\");",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the Position-read unplug test: the caller gets DriverException and Connected remains true.",
+    "identity": [
+      1,
+      17,
+      0,
+      96,
+      "(void)(\"iEFW serial link lost (errno \" + std::to_string(r.err) + \")\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 515,
+    "mutator": "cxx_remove_void_call",
+    "line": "fail_link_locked(\"iEFW serial link lost (errno \" + std::to_string(r.err) + \")\");",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the move-ack unplug test: the call returns successfully and Connected remains true.",
+    "identity": [
+      2,
+      13,
+      0,
+      92,
+      "(void)(\"iEFW serial link lost (errno \" + std::to_string(r.err) + \")\")"
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
@@ -378,6 +499,21 @@
     ],
     "classification": "misreport",
     "reason": "Removing the errno throw fails the ARM64 dequeue case expecting the QBUF failure when a dequeued frame cannot be returned."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
+    "at": 1845,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind(cmd.str());",
+    "classification": "misreport",
+    "reason": "The exact ARM64 removal fails the custom tracking case: neither of the required endpoint rate commands reaches the fake mount.",
+    "identity": [
+      4,
+      5,
+      0,
+      34,
+      "(void)(cmd.str())"
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",

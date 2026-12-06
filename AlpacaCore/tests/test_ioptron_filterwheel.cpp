@@ -1212,6 +1212,20 @@ TEST_CASE("iOptron iEFW probe retries a truncated identity once", "[ioptron][fil
     }
 }
 
+TEST_CASE("iOptron iEFW probe keeps all identity digits when the terminator is missing",
+          "[ioptron][filterwheel][unit]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    alpacacore::test::FakeIoptronIeaf wheel;
+    wheel.override_reply(":DeviceInfo#", "000003991234");
+
+    ioptron::IefwDeviceInfo identity{};
+    REQUIRE(ioptron::probe_iefw_port(wheel.slave_path(), identity));
+    CHECK(identity.position == 3);
+    CHECK(identity.model == 99);
+    CHECK(identity.firmware == 1234);
+    CHECK(wheel.connects() == 1);
+}
+
 TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and skips focusers and other adapters",
           "[ioptron][filterwheel][unit]") {
     alpacacore::test::FakeUsbSerialTree tree;
