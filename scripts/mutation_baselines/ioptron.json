@@ -2499,5 +2499,80 @@
       "((void)(connected_), true)"
     ],
     "reason": "While disconnected the gate still records the pending Disconnect. It falls through to the disconnected return under the same lock. For a connected mount the input is unchanged. Only trace text differs and the exact ARM64 replay passed."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_focuser_driver.cpp",
+    "at": 66,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "The exact ARM64 omission aborts the existing iFR focuser destruction-during-connect case. The derived destructor must join the worker before the members it accesses are destroyed.",
+    "identity": [
+      1,
+      9,
+      0,
+      30,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
+    "at": 406,
+    "mutator": "cxx_assign_const",
+    "line": "has_target_position_ = false;",
+    "classification": "equivalent",
+    "reason": "Teardown clears the hold and resets the target to zero. With the flag set, TargetPosition returns that same zero. The exact ARM64 reconnect case passes.",
+    "identity": [
+      1,
+      34,
+      0,
+      35,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
+    "at": 407,
+    "mutator": "cxx_assign_const",
+    "line": "target_position_ = 0.0;",
+    "classification": "equivalent",
+    "reason": "Teardown clears the hold and marks the target unset. TargetPosition returns zero until a command sets the angle and its flag. The exact ARM64 reconnect case passes.",
+    "identity": [
+      1,
+      30,
+      0,
+      31,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
+    "at": 249,
+    "mutator": "cxx_remove_void_call",
+    "line": "start_move(connected_link(), wrap(position));",
+    "classification": "misreport",
+    "reason": "The existing iFR Rotator State machine case fails the exact ARM64 omission because MoveAbsolute never updates the target, moving state, or position.",
+    "identity": [
+      1,
+      9,
+      0,
+      53,
+      "((void)(connected_link()), (void)(wrap(position)))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
+    "at": 90,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "The exact ARM64 omission aborts the existing iFR rotator destruction-during-connect case. The derived destructor must join the worker before the members it accesses are destroyed.",
+    "identity": [
+      1,
+      9,
+      0,
+      30,
+      ""
+    ]
   }
 ]

@@ -369,9 +369,17 @@ TEST_CASE("iOptron iFR Rotator Driver - a refused Reverse or move or Sync is a D
           static_cast<int>(AlpacaError::DriverException));
     CHECK(message == "The iFR rotator refused the Sync");
 
-    fake.override_reply(":RQ#", "0");  // a refused stop is logged; Halt itself succeeds
-    REQUIRE_NOTHROW(d->halt());
-    CHECK(fake.count(":RQ#") == 1);
+    std::vector<std::string> warnings;
+    {
+        const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                               [&](auto, std::string_view warning) { warnings.emplace_back(warning); });
+        REQUIRE_NOTHROW(d->halt());
+        CHECK(warnings.empty());
+        fake.override_reply(":RQ#", "0");  // a refused stop is logged; Halt itself succeeds
+        REQUIRE_NOTHROW(d->halt());
+    }
+    CHECK(warnings == std::vector<std::string>{"iFR rotator refused :RQ# (Halt)"});
+    CHECK(fake.count(":RQ#") == 2);
     d->set_connected(false);
 }
 
@@ -389,10 +397,22 @@ TEST_CASE("iOptron iFR Rotator Driver - a reversed Sync refused its direction ch
     CHECK(message == "The iFR rotator refused the direction change Sync needs");
     CHECK(fake.count(":RY") == 0);
 
+    std::vector<std::string> errors;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
+                                           [&](auto, std::string_view error) { errors.emplace_back(error); });
+    fake.override_reply(":RY", "0");
+    CHECK(alpacacore::test::error_code_of([&] { d->sync(20.0); }, &message) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(message == "The iFR rotator refused the Sync");
+    CHECK(d->get_reverse());
+    CHECK(errors.empty());
+    CHECK(fake.count(":RR0#") == 1);
+
     fake.override_reply(":RR0#", "0");  // the restore is refused: the Sync stands, the error is logged
     REQUIRE_NOTHROW(d->sync(20.0));
-    CHECK(fake.count(":RY") == 1);
-    CHECK(fake.count(":RR0#") == 1);
+    CHECK(fake.count(":RY") == 2);
+    CHECK(fake.count(":RR0#") == 2);
+    CHECK(errors == std::vector<std::string>{"iFR rotator: Reverse could not be restored after Sync; check it"});
     d->set_connected(false);
 }
 
@@ -456,6 +476,13 @@ TEST_CASE("iOptron iFR Rotator Driver - TargetPosition is set while connected an
     CHECK(d->get_last_connect_error().empty());
     d->set_target_position(10.0);
     CHECK(d->get_target_position() == 10.0);
+    d->set_connected(false);
+    CHECK(alpacacore::test::error_code_of([&] { (void)d->get_target_position(); }) ==
+          static_cast<int>(AlpacaError::NotConnected));
+    CHECK(alpacacore::test::error_code_of([&] { d->set_target_position(15.0); }) ==
+          static_cast<int>(AlpacaError::NotConnected));
+    REQUIRE_NOTHROW(d->set_connected(true));
+    CHECK(d->get_target_position() == 0.0);
     d->set_connected(false);
     CHECK_FALSE(ifr::create_ifr_rotator_by_index(0, 0)->get_connected());  // the scan waits for the connect
 }
