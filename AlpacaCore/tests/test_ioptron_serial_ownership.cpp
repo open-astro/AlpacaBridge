@@ -260,6 +260,33 @@ TEST_CASE("iOptron iEAF discovery discards an old identity already queued on the
     CHECK(info.firmware == 100);
 }
 
+// Falsified by: dropping the write of the iEAF discovery request.
+TEST_CASE("iOptron iEAF discovery retries after its first identity request cannot be written",
+          "[ioptron][focuser][serial][probe-write]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    static std::atomic<int> write_attempts{0};
+    write_attempts.store(0);
+    auto& syscall = alpacacore::util::tty_write_syscall_for_testing();
+    const auto previous = syscall.exchange([](int fd, const void* data, std::size_t size) -> ssize_t {
+        if (write_attempts.fetch_add(1) == 0) {
+            errno = EIO;
+            return -1;
+        }
+        return ::write(fd, data, size);
+    });
+    struct Restore {
+        alpacacore::util::TtyWriteFn previous;
+        ~Restore() { alpacacore::util::tty_write_syscall_for_testing().store(previous); }
+    } restore{previous};
+
+    ioptron::IeafDeviceInfo info;
+    REQUIRE(ioptron::probe_ieaf_port(fake.slave_path(), info));
+    CHECK(write_attempts.load() == 2);
+    CHECK(fake.connects() == 1);
+    CHECK(info.model == 2);
+    CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
+}
+
 // Falsified by: skipping the receive flush before a regular serial status request.
 TEST_CASE("iOptron mount serial discards a queued reply before the next query",
           "[ioptron][telescope][serial][late-reply]") {

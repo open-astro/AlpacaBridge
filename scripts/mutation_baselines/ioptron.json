@@ -335,6 +335,36 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 108,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!util::tty_write_all(fd, cmd, std::strlen(cmd))) {",
+    "classification": "misreport",
+    "reason": "Both GCC and Clang 18 ARM64 exact replays that replace the probe write with a successful constant fail the new write-retry case: no identity request reaches the focuser.",
+    "identity": [
+      1,
+      43,
+      0,
+      59,
+      "((void)(cmd), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 121,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (reply.outcome == util::ReadOutcome::Terminator) resp.pop_back();",
+    "classification": "equivalent",
+    "reason": "Keeping the final hash has no effect on the three fixed-width scanf numeric conversions. The hash cannot be part of an integer and is never returned. Exact ARM64 replay passes the complete, incomplete, and reply-boundary identity cases.",
+    "identity": [
+      1,
+      61,
+      0,
+      76,
+      "(void)(resp)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
     "at": 302,
     "mutator": "cxx_remove_void_call",
     "line": "set_fault(\"\");",

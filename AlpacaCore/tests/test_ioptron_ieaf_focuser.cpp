@@ -902,6 +902,27 @@ TEST_CASE("iOptron iEAF discovery stops after two incomplete identities",
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
 }
 
+// Falsified by: letting the discovery probe read byte 33 of a device identity.
+TEST_CASE("iOptron iEAF discovery keeps the 32-byte identity limit",
+          "[ioptron][focuser][unit][fake]") {
+    const bool past_limit = GENERATE(false, true);
+    CAPTURE(past_limit);
+    alpacacore::test::FakeIoptronIeaf fake;
+    // Put the first firmware digit at byte 32 or 33. The preceding position and model fit in either case.
+    fake.override_reply(":DeviceInfo#", std::string(past_limit ? 24 : 23, ' ') + "+00123029#", 2);
+
+    alpacacore::vendor::ioptron::IeafDeviceInfo info;
+    const bool found = alpacacore::vendor::ioptron::probe_ieaf_port(fake.slave_path(), info);
+    CHECK(found == !past_limit);
+    CHECK(fake.connects() == (past_limit ? 2 : 1));
+    if (found) {
+        CHECK(info.position == 123);
+        CHECK(info.model == 2);
+        CHECK(info.firmware == 9);
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
 TEST_CASE("iOptron iEAF protocol wrapper - malformed identity replies exhaust the handshake retries",
           "[ioptron][focuser][unit]") {
     alpacacore::test::FakeIoptronIeaf fake;
