@@ -2609,10 +2609,6 @@ struct FakeSlotGate {
         cv.wait(lock, [this] { return inside == 0; });
     }
 
-    // A REQUIRE that throws before release() would leave the driver's join waiting
-    // on a gated thread forever.
-    ~SlotGate() { release(); }
-
     std::function<std::thread(std::function<void()>)> spawn() {
         return [this](std::function<void()> f) {
             {
@@ -7968,7 +7964,7 @@ private:
 
 // Keep four bodies from entering the slot until a fifth command is in the bounded reap wait.
 // Releasing them there lets a complete disconnect retire them before the new thread can start.
-void fill_slew_slot(alpacacore::TelescopeDriver& driver, SlotGate& gate, double target_ra) {
+void fill_slew_slot(alpacacore::TelescopeDriver& driver, FakeSlotGate& gate, double target_ra) {
     gate.close();
     sw::set_slew_spawn_for_testing(driver, gate.spawn());
     for (std::size_t i = 0; i <= alpacacore::util::AsyncOperation::kMaxStaleBodies; ++i) {
@@ -7985,7 +7981,7 @@ TEST_CASE("SkyWatcher slot - a refused Park after a disconnect leaves the next c
     auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, {}, clock);
     driver->set_connected(true);
     driver->set_tracking(true);
-    SlotGate gate;
+    FakeSlotGate gate;
     const double ra = std::fmod(driver->get_sidereal_time() + 21.0, 24.0);
     fill_slew_slot(*driver, gate, ra);
 
@@ -8024,7 +8020,7 @@ TEST_CASE("SkyWatcher slot - a motion accepted after reconnect cannot drive the 
     auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 51.477833, -0.0015, 42.0, {}, {}, clock);
     driver->set_connected(true);
     driver->set_tracking(true);
-    SlotGate gate;
+    FakeSlotGate gate;
     const double ra = std::fmod(driver->get_sidereal_time() + 22.0, 24.0);
     fill_slew_slot(*driver, gate, ra);
 
@@ -9359,7 +9355,7 @@ TEST_CASE("SkyWatcher async - a slew, Park or FindHome supersedes an RA pulse in
     // 0 SlewToCoordinatesAsync, 1 Park, 2 FindHome, 3 the synchronous SlewToCoordinates.
     const int operation = GENERATE(0, 1, 2, 3);
     CAPTURE(operation);
-    SlotGate gate;  // declared before the driver, which joins the held slew thread
+    FakeSlotGate gate;  // declared before the driver, which joins the held slew thread
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
@@ -9443,7 +9439,7 @@ TEST_CASE("SkyWatcher async - a slew, Park or FindHome supersedes an RA pulse in
 TEST_CASE(
     "SkyWatcher async - a second pulse on an axis supersedes one in its dispatch stop-wait without a join (#2416)",
     "[skywatcher][async][pulseguide][motion-owner]") {
-    SlotGate gate;  // declared before the driver, which joins the held pulse thread
+    FakeSlotGate gate;  // declared before the driver, which joins the held pulse thread
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
@@ -9628,7 +9624,7 @@ TEST_CASE(
     "[skywatcher][async][pulseguide][motion-owner][goto-safety]") {
     const std::string op = GENERATE(as<std::string>{}, "goto", "home");
     CAPTURE(op);
-    SlotGate gate;  // declared before the driver, which joins the held slew thread
+    FakeSlotGate gate;  // declared before the driver, which joins the held slew thread
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
@@ -9666,7 +9662,7 @@ TEST_CASE(
 
 TEST_CASE("SkyWatcher slot - a FindHome held across a jog on the same connection still dispatches its home move",
           "[skywatcher][async][slot]") {
-    SlotGate gate;
+    FakeSlotGate gate;
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::eqm35_pro(), clock);
     REQUIRE(mount.ok());
@@ -10060,7 +10056,7 @@ TEST_CASE("SkyWatcher async - SyncToTarget and the synchronous SlewToTarget use 
 
 // Hold the worker until AbortSlew returns. Its cancellation must prevent either command from sending a GOTO.
 TEST_CASE("SkyWatcher slot - a Park body cancelled before it starts sends no goto", "[skywatcher][async][slot]") {
-    SlotGate gate;
+    FakeSlotGate gate;
     std::promise<void> finished;
     auto done = finished.get_future();
     FakeTaskClock clock;
@@ -10095,7 +10091,7 @@ TEST_CASE("SkyWatcher slot - a Park body cancelled before it starts sends no got
 // the connect and returns; the connect task then finds it and stays down, sending nothing.
 TEST_CASE("SkyWatcher slot - a Disconnect before the async Connect task runs keeps the mount down",
           "[skywatcher][async][slot]") {
-    SlotGate gate;
+    FakeSlotGate gate;
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
@@ -10134,7 +10130,7 @@ TEST_CASE("SkyWatcher slot - a Disconnect during a Park stops both axes from the
 // pulse dispatches. Both bodies are held at their thread start, then run in either order.
 TEST_CASE("SkyWatcher slot - a pulse superseded before its body runs dispatches nothing",
           "[skywatcher][async][slot][pulse]") {
-    SlotGate gate;
+    FakeSlotGate gate;
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
