@@ -1876,6 +1876,27 @@ TEST_CASE("SynScan Link - a Connect after a clean Disconnect sends no relink sto
     CHECK_FALSE(relink_stops_first(rig.fake().handset->received()));
 }
 
+TEST_CASE("SynScan Link - a relink stop that went out is not owed again by the next Connect",
+          "[synscan][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+    rig.fake().handset->unplug();
+    require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+    rig.fake().replug();
+    alpacacore::test::call_stepping(rig.clock(), [&] { driver.set_connected(true); });  // the relink stop is verified
+    REQUIRE(driver.get_connected());
+    REQUIRE(relink_stops_first(rig.fake().handset->received()));
+
+    driver.set_connected(false);
+    rig.fake().replug();
+    alpacacore::test::call_stepping(rig.clock(), [&] { driver.set_connected(true); });
+    REQUIRE(driver.get_connected());
+    CHECK_FALSE(relink_stops_first(rig.fake().handset->received()));
+}
+
 TEST_CASE("SynScan Link - a Disconnect over a lost link keeps the relink stop for the next Connect",
           "[synscan][telescope][unit][fake][link-lost][goto-safety]") {
     SerialRig rig;

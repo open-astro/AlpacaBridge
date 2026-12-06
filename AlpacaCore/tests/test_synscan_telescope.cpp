@@ -2069,6 +2069,23 @@ TEST_CASE("SynScan Telescope Driver - a relink stop resend that fails to send is
     CHECK(cancels.load() == 3);  // the stop, the resend that failed to send, the one that landed
 }
 
+TEST_CASE("SynScan Telescope Driver - a relink stop resend that lands is not logged as failed",
+          "[synscan][telescope][unit]") {
+    std::atomic<int> resend_warnings{0};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message.starts_with("relink stop resend failed"))
+                                                     ++resend_warnings;
+                                             });
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    rig.drop_link_during_goto();
+    rig.handset.ignore_cancels.store(1);  // the relink's first M is answered but the GOTO runs on
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    CHECK(d.get_connected());  // the resend landed and the stop verified
+    CHECK(resend_warnings.load() == 0);
+}
+
 TEST_CASE(
     "SynScan Telescope Driver - a Park on a parking or parked mount sends nothing and AbortSlew is refused "
     "while parked",

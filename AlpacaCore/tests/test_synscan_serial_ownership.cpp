@@ -180,6 +180,16 @@ TEST_CASE("SynScan wrapper - a connect without a port or host is refused, and a 
     CHECK(wrapper.is_connected());
 }
 
+TEST_CASE("SynScan wrapper - a refused connect leaves the wrapper free for the next one", "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    REQUIRE_FALSE(wrapper.connect(serial_info("/dev/synscan-no-such-port")));
+    CHECK_FALSE(wrapper.is_connected());
+
+    RecordingHandset handset;
+    WrapperSession session(handset.info());  // a refused connect that left it connected would throw here
+    CHECK(wrapper.is_connected());
+}
+
 TEST_CASE("SynScan wrapper - a tracking mode outside 0-3 is clamped and an axis outside 0-1 is refused",
           "[synscan][wrapper][unit]") {
     auto& wrapper = SynScanProtocolWrapper::instance();
