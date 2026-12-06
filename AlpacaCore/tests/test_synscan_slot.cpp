@@ -170,6 +170,28 @@ TEST_CASE("SynScan slot - disconnect during a refused start's verified stop pres
     CHECK_FALSE(rig.driver->get_connected());
 }
 
+// A stop that fails to send is not verified or resent: the mount may still be moving, and Slewing says so.
+TEST_CASE("SynScan slot - a refused start whose stop fails to send keeps the failure for Slewing",
+          "[synscan][telescope][async][slot][send-fault]") {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    Rig rig;
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    refuse_slot_threads(*rig.driver);
+    SendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && (c[0] == 'M' || c[0] == 'P'); });
+    fault.arm();
+    require_alpaca_error(
+        [&] { alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->slew_to_coordinates_async(6.5, 25.0); }); },
+        alpacacore::AlpacaError::DriverException);
+    CHECK(fault.failed() >= 1);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.rfind("stop after refused slew start failed: ", 0) == 0);
+    CHECK(message.find("the mount may still be moving") != std::string::npos);
+    fault.disarm();
+}
+
 TEST_CASE("SynScan slot - a refused goto start on an idle mount cancels nothing", "[synscan][telescope][async][slot]") {
     Rig rig;
     const int cancels_before = rig.st->command_count('M');

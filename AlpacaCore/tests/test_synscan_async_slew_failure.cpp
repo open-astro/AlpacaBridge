@@ -4166,6 +4166,7 @@ TEST_CASE("SynScan hold window - a cancelled pulse whose stop lands leaves its a
     SynScanSendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && c[0] == 'M'; });
     fault.arm();
     require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(driver->get_is_pulse_guiding());  // the Dec window is cleared too, not only RA's
     fault.disarm();
     CHECK_NOTHROW(driver->pulse_guide(0, 100));
     driver->set_connected(false);
@@ -4189,6 +4190,78 @@ TEST_CASE("SynScan hold window - a cancelled pulse whose stop fails leaves its a
                          alpacacore::AlpacaError::DriverException);
     fault.disarm();
     require_alpaca_error([&] { driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::InvalidOperation);
+    driver->set_connected(false);
+}
+
+// A failed cancel releases the pulse it cut short once: a later canceller that fails owes nothing from that pulse.
+TEST_CASE("SynScan hold window - a pulse released by a failed AbortSlew owes no restore to the next failed one",
+          "[synscan][telescope][hold-window][pulseguiding][abort][send-fault]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, 300);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_tracking(true);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    driver->pulse_guide(3, 3000);  // West: RA
+    SynScanSendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && c[0] == 'M'; });
+    fault.arm();
+    require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(driver->get_tracking());  // the failed cancel left the restore owed
+    fault.disarm();
+    driver->set_tracking(true);  // the client's own write lands the restore
+    CHECK(driver->get_tracking());
+    fault.arm();
+    require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_tracking());  // no pulse was cut short by this one
+    fault.disarm();
+    driver->set_connected(false);
+}
+
+// With Tracking off a failed cancel of an RA pulse owes no restore: a keypad switch-on is still seen.
+TEST_CASE("SynScan hold window - a failed AbortSlew of an RA pulse with Tracking off owes no restore",
+          "[synscan][telescope][hold-window][pulseguiding][abort][send-fault]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, 300);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_tracking(false);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    driver->pulse_guide(3, 3000);  // West: RA
+    SynScanSendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && c[0] == 'M'; });
+    fault.arm();
+    require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    fault.disarm();
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+    st->tracking_mode.store(1);  // the keypad switches tracking on
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    CHECK(driver->get_tracking());
+    driver->set_connected(false);
+}
+
+// MoveAxis(axis, 0) releases the pulse on its own axis when its stop fails, and only that one.
+TEST_CASE("SynScan hold window - a MoveAxis stop that fails clears the window of the pulse on its axis",
+          "[synscan][telescope][hold-window][pulseguiding][moveaxis][send-fault]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, 300);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    driver->pulse_guide(0, 3000);  // North: Dec
+    SynScanSendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && c[0] == 'P'; });
+    fault.arm();
+    REQUIRE_THROWS(alpacacore::test::call_stepping(clock, [&] { driver->move_axis(1, 0.0); }));
+    CHECK(fault.failed() >= 1);
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+    fault.disarm();
     driver->set_connected(false);
 }
 
@@ -5055,6 +5128,136 @@ TEST_CASE("SynScan disconnect - stop verification and the Park sample leave the 
     CHECK(closing.load());
     CHECK(extra_sends.load() == 0);
     CHECK_FALSE(driver->get_connected());
+}
+
+// A status sample checks closing_ before each of its exchanges. The poll thread is held in the send of one command (the
+// sample has passed its own check for it), the Disconnect raises closing_, and the held command's reply is read (the
+// hook lifts the wrapper interrupt, which would end that read): the next exchange must stay unsent.
+TEST_CASE("SynScan disconnect - a status sample abandoned by a closing Disconnect leaves the next exchange unsent",
+          "[synscan][telescope][goto-safety][send-fault]") {
+    // The slewing read is followed by the position read; the altaz read by the pier read.
+    const auto [held, next] =
+        GENERATE(std::pair<std::string, std::string>{"L", "e"}, std::pair<std::string, std::string>{"z", "p"});
+    CAPTURE(held, next);
+    alpacacore::test::FakeTaskClock clock;
+    auto handset = make_handset(clock);
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    alpacacore::test::Latch send_held;
+    alpacacore::test::Latch teardown_held;
+    std::atomic<std::thread::id> sampler{};
+    std::atomic<bool> closing{false};
+    std::atomic<bool> already_held{false};
+    std::atomic<int> late_sends{0};
+    SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& cmd) {
+        if (sampler.load() != std::this_thread::get_id()) return false;
+        if (cmd == held && !already_held.exchange(true)) send_held.block();
+        if (closing.load() && cmd == next) late_sends.fetch_add(1);
+        return false;
+    });
+    observe.arm();
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [&] {
+        closing = true;
+        alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_interrupt(false);
+        teardown_held.block();
+    });
+    std::atomic<bool> stop_sampling{false};
+    std::thread sampling([&] {
+        sampler = std::this_thread::get_id();
+        while (!stop_sampling.load()) {  // a slow-field read comes on every fourth sample
+            try {
+                alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the abandoned sample throws
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+    });
+    const bool sample_held = send_held.wait_entered();
+    std::thread closer([&] { driver->set_connected(false); });
+    const bool closing_raised = wait_until([&] { return closing.load(); }, 5s);
+    send_held.release();  // the held command goes out, its reply is read, and the sample goes on to its next check
+    std::this_thread::sleep_for(300ms);
+    CHECK(late_sends.load() == 0);
+    stop_sampling = true;
+    teardown_held.release();
+    clock.drain_until([&] { return !driver->get_connected(); }, 50ms, 10s);
+    closer.join();
+    sampling.join();
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, {});
+    CHECK(sample_held);
+    CHECK(closing_raised);
+}
+
+// The same check before a measurement's first exchange: a slew body that reads the end of its GOTO after the Disconnect
+// raised closing_ (and before the teardown cancels the body) takes no sample, whose first exchange is a second `L`.
+TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconnect sends no exchange",
+          "[synscan][telescope][goto-safety][send-fault]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto handset = make_handset(clock);
+    alpacacore::test::FakeMountServer server(handset->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    alpacacore::test::Latch teardown_held;
+    std::atomic<std::thread::id> body{};
+    std::atomic<bool> closing{false};
+    std::mutex sent_mutex;
+    std::string sent_after_closing;  // the first letters of what the body sends once closing_ is raised
+    SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& cmd) {
+        if (body.load() == std::this_thread::get_id() && closing.load()) {
+            std::lock_guard<std::mutex> guard(sent_mutex);
+            sent_after_closing += cmd.empty() ? '?' : cmd[0];
+        }
+        return false;
+    });
+    observe.arm();
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> fn) {
+        return std::thread([&, fn = std::move(fn)] {
+            body = std::this_thread::get_id();
+            fn();
+        });
+    });
+    handset->report_slewing = true;  // the body keeps polling for the end of the GOTO
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    // Past the 8 s start grace, still slewing.
+    const auto began = clock.now();
+    REQUIRE(wait_until(
+        [&] {
+            if (clock.now() - began >= 9s) return true;
+            if (clock.wait_for_waiter_thread(body.load(), 10ms)) clock.advance(250ms);
+            return false;
+        },
+        30s));
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [&] {
+        closing = true;
+        alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_interrupt(false);  // the reads answer
+        handset->report_slewing = false;
+        handset->no_motion = true;  // the next status read says the GOTO is over
+        teardown_held.block();
+    });
+    std::thread closer([&] { driver->set_connected(false); });
+    const bool closing_raised = wait_until([&] { return closing.load(); }, 5s);
+    wait_until(
+        [&] {
+            if (clock.wait_for_waiter_thread(body.load(), 10ms)) clock.advance(250ms);
+            return false;
+        },
+        500ms);
+    std::string sent;
+    {
+        std::lock_guard<std::mutex> guard(sent_mutex);
+        sent = sent_after_closing;
+    }
+    CHECK(sent == "L");  // the read that finds the GOTO over, and no sample after it
+    teardown_held.release();
+    clock.drain_until([&] { return !driver->get_connected(); }, 50ms, 10s);
+    closer.join();
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, {});
+    CHECK(closing_raised);
 }
 
 // A Disconnect that meets a connect task in flight records itself against the task, and still tears a connected
