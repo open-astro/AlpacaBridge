@@ -1406,10 +1406,12 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - A normal disconnect retains th
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
 }
 
-// Falsified by: wandererastro_protocol_wrapper.cpp:452 delete the link_lost_at_.note(clock_.now()) call (no stamp at the
-// loss); wandererastro_protocol_wrapper.cpp:304 delete the link_lost_at_.consume() call (the relink keeps the stamp).
+// Falsified by: wandererastro_protocol_wrapper.cpp:452 delete the link_lost_at_.note(clock_.now()) call (no stamp at
+// the loss); wandererastro_protocol_wrapper.cpp:304 delete the link_lost_at_.consume() call (the relink keeps the
+// stamp).
 TEST_CASE(
-    "WandererAstro CoverCalibrator Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+    "WandererAstro CoverCalibrator Driver - a lost link is stamped once on the task clock and the next Connect clears "
+    "it",
     "[wandererastro][covercalibrator][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;  // outlives the driver
     alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(300));

@@ -1030,10 +1030,12 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a Connect after a getter-l
 
 // Decision 0009 rule 3: the proxy (upstream_proxy.h, shared by every proxied device) stamps a loss once on its task
 // clock, a second sight of the loss does not move the stamp, and the next Connect consumes it.
-// Falsified by: upstream_proxy.h lose_link() delete the link_lost_at_.note(clock_.now()) call (no stamp at the loss), or
-// connect() not consuming the stamp (the last case finds the second loss's stamp).
-TEST_CASE("Remote Alpaca ObservingConditions Driver - a lost link is stamped once on the task clock and the next Connect clears it",
-          "[remotealpaca][observingconditions][unit][link]") {
+// Falsified by: upstream_proxy.h lose_link() delete the link_lost_at_.note(clock_.now()) call (no stamp at the loss),
+// or connect() not consuming the stamp (the last case finds the second loss's stamp).
+TEST_CASE(
+    "Remote Alpaca ObservingConditions Driver - a lost link is stamped once on the task clock and the next Connect "
+    "clears it",
+    "[remotealpaca][observingconditions][unit][link]") {
     using remote::consume_link_lost_at_for_testing;
     Rig rig;
     rig.connect();

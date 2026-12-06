@@ -1477,8 +1477,9 @@ TEST_CASE("WandererAstro Box Switch Driver - every sensor reads its own frame fi
 // Falsified by: wandererastro_box_protocol_wrapper.cpp:547 delete the link_lost_at_.note(clock_.now()) call (no stamp
 // at the loss); wandererastro_box_protocol_wrapper.cpp:413 delete the link_lost_at_.consume() call (the relink keeps
 // the stamp).
-TEST_CASE("WandererAstro Box Switch Driver - a lost link is stamped once on the task clock and the next Connect clears it",
-          "[wandererastro][switch][unit][fake][link-lost]") {
+TEST_CASE(
+    "WandererAstro Box Switch Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+    "[wandererastro][switch][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;  // outlives the driver
     alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(300));
     alpacacore::test::FakeSerialStreamer replugged(kReplugBoxFrame, std::chrono::milliseconds(300));

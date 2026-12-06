@@ -1377,8 +1377,9 @@ TEST_CASE("WeeWX ObservingConditions Driver - the poll logs each failure, the la
 // does not move the stamp, and the next Connect consumes it.
 // Falsified by: weewx_observingconditions_driver.cpp note_poll_failure() delete the link_lost_at_.note(now) call (no
 // stamp at the loss), or set_connected() not consuming the stamp on Connect (the last case finds the second loss's).
-TEST_CASE("WeeWX ObservingConditions Driver - a lost feed is stamped once on the task clock and the next Connect clears it",
-          "[weewx][link]") {
+TEST_CASE(
+    "WeeWX ObservingConditions Driver - a lost feed is stamped once on the task clock and the next Connect clears it",
+    "[weewx][link]") {
     using alpacacore::vendor::weewx::consume_link_lost_at_for_testing;
     alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
     alpacacore::test::FakeHttpClient fake{canned_feed};
