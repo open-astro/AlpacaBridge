@@ -679,6 +679,53 @@ TEST_CASE("iOptron iFR - both device types honor a Disconnect while an asynchron
     CHECK(disconnects.load() == (initially_connected ? 1 : 0));
 }
 
+// Falsified by: either iFR axis reporting Connected or firmware after teardown starts but before it drops its session.
+TEST_CASE("iOptron iFR - Disconnect hides Connected and firmware before releasing the session",
+          "[ioptron][ifr][link-health]") {
+    const bool rotator = GENERATE(false, true);
+    CAPTURE(rotator);
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto focuser = rotator ? nullptr : ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
+    auto rotation = rotator ? ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock) : nullptr;
+    alpacacore::AlpacaDriver& driver = rotator ? static_cast<alpacacore::AlpacaDriver&>(*rotation) : *focuser;
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    REQUIRE(driver.get_device_firmware() == std::optional<std::string>{"260324"});
+
+    // The cache logs a malformed reply with its refill lock held and the session still alive.
+    fake.override_reply(rotator ? ":RI#" : ":FI#", "garbage#");
+    alpacacore::test::Latch refill;
+    const std::string_view warning =
+        rotator ? "iOptron iFR rotator status read failed:" : "iOptron iFR focuser status read failed:";
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                           [&](auto, std::string_view message) {
+                                               if (message.starts_with(warning)) refill.block();
+                                           });
+    auto read = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] {
+            if (rotator) {
+                (void)rotation->get_position();
+            } else {
+                (void)focuser->get_position();
+            }
+        });
+    });
+    REQUIRE(refill.wait_entered());
+    auto disconnect = std::async(std::launch::async, [&] { driver.set_connected(false); });
+    // Each property can reveal the start of teardown if the other property is broken.
+    CHECK(alpacacore::test::wait_until(
+        [&] { return !driver.get_connected() || !driver.get_device_firmware().has_value(); },
+        std::chrono::seconds(1)));
+    CHECK(disconnect.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+    CHECK_FALSE(driver.get_connected());
+    CHECK_FALSE(driver.get_device_firmware().has_value());
+    refill.release();
+    CHECK(read.get() == static_cast<int>(AlpacaError::DriverException));
+    disconnect.get();
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
 // Falsified by: either iFR driver carrying its previous command's motion hold into a fresh session.
 TEST_CASE("iOptron iFR - reconnect drops the previous motion hold for either axis", "[ioptron][ifr][unit]") {
     FakeIoptronIfr fake;

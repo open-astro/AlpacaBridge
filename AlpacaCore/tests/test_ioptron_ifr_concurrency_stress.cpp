@@ -22,11 +22,14 @@
 #include <alpacacore/vendor/ioptron/ioptron_ifr_focuser_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_rotator_driver.h>
 
+#include <atomic>
 #include <initializer_list>
 #include <memory>
+#include <thread>
 
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
+#include "driver_rig.h"
 #include "fake_ioptron_ifr.h"
 
 using alpacacore::AlpacaDriver;
@@ -86,6 +89,49 @@ TEST_CASE("iFR rotator - concurrent connect/disconnect/operate stress", "[ioptro
     INFO(guard.report());
     CHECK(guard.unexpected_count() == 0);
     CHECK(guard.total_calls() > 0);
+}
+
+// Falsified by: either iFR axis dereferencing a session dropped between the Connected check and the firmware read.
+TEST_CASE("iFR - firmware reads are safe during repeated disconnects of either axis", "[ioptron][ifr][stress]") {
+    const bool read_rotator = GENERATE(false, true);
+    CAPTURE(read_rotator);
+    alpacacore::test::FakeIoptronIfr fake;
+    auto focuser = alpacacore::vendor::ioptron::create_ifr_focuser(0, fake.slave_path());
+    auto rotator = alpacacore::vendor::ioptron::create_ifr_rotator(0, fake.slave_path());
+    AlpacaDriver& driver = read_rotator ? static_cast<AlpacaDriver&>(*rotator) : *focuser;
+    AlpacaDriver& peer = read_rotator ? static_cast<AlpacaDriver&>(*focuser) : *rotator;
+    // Keep the shared link open through the other axis so only this axis's session changes.
+    peer.set_connected(true);
+    driver.set_connected(true);
+
+    std::atomic<bool> saw_firmware{false};
+    std::atomic<bool> saw_disconnected{false};
+    std::atomic<bool> unexpected_firmware{false};
+    std::jthread reader([&](std::stop_token stop) {
+        while (!stop.stop_requested()) {
+            const auto firmware = driver.get_device_firmware();
+            if (!firmware) {
+                saw_disconnected = true;
+            } else if (*firmware == "260324") {
+                saw_firmware = true;
+            } else {
+                unexpected_firmware = true;
+            }
+        }
+    });
+    REQUIRE(alpacacore::test::wait_until([&] { return saw_firmware.load(); }));
+    for (int i = 0; i < 200; ++i) {
+        driver.set_connected(false);
+        driver.set_connected(true);
+    }
+    driver.set_connected(false);
+    CHECK(alpacacore::test::wait_until([&] { return saw_disconnected.load(); }));
+    reader.request_stop();
+    reader.join();
+
+    CHECK_FALSE(unexpected_firmware.load());
+    CHECK(peer.get_connected());
+    CHECK(fake.handshakes() == 1);
 }
 
 TEST_CASE("iFR - the focuser's lifecycle storm while the rotator uses the same session",
