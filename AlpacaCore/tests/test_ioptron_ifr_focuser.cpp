@@ -40,8 +40,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
+#include "../src/vendors/ioptron/ioptron_ifr_session.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_ioptron_ifr.h"
@@ -55,6 +58,8 @@ using alpacacore::test::FakeIoptronIfr;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::require_alpaca_error;
 namespace ifr = alpacacore::vendor::ioptron;
+
+thread_local alpacacore::test::Latch* ifr_link_loss_pause = nullptr;
 
 // Past the 100 ms status cache, inside the 1 s move hold.
 constexpr auto kPastTtl = std::chrono::milliseconds(150);
@@ -71,6 +76,45 @@ std::unique_ptr<alpacacore::FocuserDriver> connected_focuser(FakeIoptronIfr& fak
 void next_poll(FakeTaskClock& clock) { clock.advance(kPastTtl); }
 
 }  // namespace
+
+extern "C" bool __real__ZNK10alpacacore6vendor7ioptron7IfrLink10link_aliveEv(const ifr::IfrLink*) noexcept;
+
+extern "C" bool __wrap__ZNK10alpacacore6vendor7ioptron7IfrLink10link_aliveEv(const ifr::IfrLink* link) noexcept {
+    const bool alive = __real__ZNK10alpacacore6vendor7ioptron7IfrLink10link_aliveEv(link);
+    if (!alive && ifr_link_loss_pause != nullptr) {
+        std::exchange(ifr_link_loss_pause, nullptr)->block();
+    }
+    return alive;
+}
+
+TEST_CASE("iOptron iFR session discards a loss from the link it replaced", "[ioptron][ifr][unit][link-lost]") {
+    FakeTaskClock clock;
+    FakeIoptronIfr original;
+    FakeIoptronIfr replacement;
+    ifr::detail::IfrSessionHolder session({original.slave_path()}, {}, clock);
+    auto old_link = session.open();
+    session.publish(old_link);
+    auto new_link = ifr::IfrLink::acquire({replacement.slave_path()});
+    REQUIRE(old_link->lose_link_if([] { return true; }, "original link gone"));
+
+    alpacacore::test::Latch loss_read;
+    std::jthread late_loss([&] {
+        ifr_link_loss_pause = &loss_read;
+        session.note_if_lost();
+    });
+    const bool paused = loss_read.wait_entered();
+    session.close();
+    session.publish(new_link);
+    loss_read.release();
+    late_loss.join();
+
+    REQUIRE(paused);
+    CHECK(session.alive());
+    CHECK_FALSE(session.consume_link_lost_at().has_value());
+    REQUIRE(new_link->lose_link_if([] { return true; }, "replacement link gone"));
+    session.note_if_lost();
+    CHECK(session.consume_link_lost_at() == clock.now());
+}
 
 TEST_CASE("iOptron iFR session - a cable pull while reading a frame or acknowledgement loses the link",
           "[ioptron][ifr][unit][link-lost]") {
