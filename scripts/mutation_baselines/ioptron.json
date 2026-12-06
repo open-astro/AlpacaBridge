@@ -622,6 +622,21 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
+    "at": 789,
+    "mutator": "cxx_init_const",
+    "line": "std::int32_t gain = 0;",
+    "classification": "equivalent",
+    "identity": [
+      1,
+      29,
+      0,
+      30,
+      "1"
+    ],
+    "reason": "apply_settings assigns gain from gain_to_uvc(gain_) under the mutex before any read. The exact ARM64 initializer edit passed the gain and stream-recovery cases."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
     "at": 818,
     "mutator": "cxx_init_const",
     "line": "std::uint64_t token = 0;",
