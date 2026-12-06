@@ -1155,6 +1155,19 @@ TEST_CASE("WandererRotator scan - lists rotators by-id and by raw node and skips
     connected->set_connected(false);
 }
 
+TEST_CASE("WandererRotator scan - skips a handshake with malformed firmware", "[wandererastro][rotator][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_rotator_scan_roots_for_testing,
+                                                            tree);
+    alpacacore::test::PtyResponder malformed([](const std::string& chunk) -> std::string {
+        return chunk.find("1500001") != std::string::npos ? handshake_reply("invalid") : "";
+    });
+    tree.add_linked_port("ttyUSB0", malformed.slave_path(), "1a86", "", "USB Serial");
+
+    CHECK(wanderer::enumerate_wanderer_rotator_ports().empty());
+    CHECK(malformed.received().find("1500001") != std::string::npos);
+}
+
 // Falsified by: wandererastro_rotator_driver.cpp set_connected not assigning the auto-detected port to
 // effective.serial_port, so the connect refuses an empty portPath.
 TEST_CASE("WandererAstro Rotator Driver - auto-detect picks the indexed rotator and names what it found",
@@ -1534,6 +1547,23 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - garbage before the completio
     CHECK(wrapper.get_state().mechanical_angle == 12.0);
     CHECK_FALSE(wrapper.get_state().completion_missing);
     wrapper.disconnect();
+}
+
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - Connect leaves an unrelated tty queue intact",
+          "[wandererastro][rotator][serial][unit]") {
+    const int fd = GENERATE(0, 42);
+    alpacacore::test::PtyPair unrelated("WandererRotator unrelated tty");
+    const alpacacore::test::ScopedTestFdAlias alias(fd, unrelated.keepalive_fd());
+
+    const std::string queued = "a reply on the unrelated port";
+    const std::atomic<bool> stop{false};
+    REQUIRE(alpacacore::test::pty_write_bounded(unrelated.master_fd(), queued, stop) == queued.size());
+    REQUIRE(wait_until([&] { return queued_input(fd) == static_cast<int>(queued.size()); }, std::chrono::seconds(5)));
+
+    alpacacore::test::FakeWandererRotator rotator;
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(rotator_config(rotator.slave_path())) == "WandererRotatorMini");
+    CHECK(queued_input(fd) == static_cast<int>(queued.size()));
 }
 
 TEST_CASE("WandererAstro Rotator Protocol Wrapper - a new move discards an unread old completion",
