@@ -182,6 +182,7 @@ TEST_CASE("SynScan slot - a refused goto start on an idle mount cancels nothing"
     CHECK(rig.st->goto_count.load() == 0);
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK_FALSE(rig.driver->get_at_park());
+    CHECK_FALSE(rig.driver->get_at_home());
 }
 
 TEST_CASE("SynScan slot - a refused goto start keeps a MoveAxis in motion reported",

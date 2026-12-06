@@ -18,6 +18,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
@@ -290,6 +291,25 @@ TEST_CASE("SynScan MoveAxis - successful dispatch clears a stored slew error",
     CHECK(driver->get_slewing());
     REQUIRE_NOTHROW(driver->move_axis(0, 0.0));
     CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan Park - a Park start clears a stored slew error", "[synscan][telescope][async][slewfailure]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    st->reject_goto.store(true);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::Threw; }, 10s));
+
+    st->reject_goto.store(false);
+    driver->set_park();
+    REQUIRE_NOTHROW(driver->park());
+    CHECK(read_slewing(*driver) == SlewingRead::True);  // parking, not the old GOTO's failure
     driver->set_connected(false);
 }
 
@@ -2810,6 +2830,30 @@ TEST_CASE("SynScan - a Tracking or site write is refused when its driver disconn
     REQUIRE(fired.load());
     REQUIRE(other->get_connected());
     CHECK(second->command_snapshot().size() == static_cast<std::size_t>(writes_to_other.load()));  // nothing was sent
+}
+
+// A link that is lost while the `H` is on the wire makes the UTCDate write report NotConnected.
+TEST_CASE("SynScan - a UTCDate write whose link is lost during the H exchange reports NotConnected",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    rig.st->gate_h_ms.store(400);
+    std::atomic<bool> threw_not_connected{false};
+    std::thread writer([&] {
+        try {
+            rig.driver->set_utc_date(std::chrono::system_clock::now());
+        } catch (const alpacacore::AlpacaException& e) {
+            threw_not_connected.store(e.error_code() == alpacacore::AlpacaError::NotConnected);
+        }
+    });
+    const bool held = wait_until([&] { return rig.st->gate_h_entered.load() != 0; }, 5s);
+    CHECK(held);
+    // The paused poll's frame goes stale, and serving it latches the loss.
+    rig.clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
+    CHECK_THROWS(rig.driver->get_altitude());
+    const bool lost = !rig.driver->get_connected();
+    writer.join();
+    CHECK(lost);
+    CHECK(threw_not_connected.load());
 }
 
 // #2586 (the maintainer ruled on 2026-11-22): AbortSlew cancels the GOTO or Park body and does not join it. Once

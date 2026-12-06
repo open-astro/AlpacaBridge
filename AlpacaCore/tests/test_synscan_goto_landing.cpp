@@ -1046,6 +1046,42 @@ TEST_CASE("SynScan GOTO landing - a tracking write, a time write and a reconnect
     driver->set_connected(false);
 }
 
+// The Park's tracking stop is the regime change: the RA it publishes afterwards is the plain read, not one corrected by
+// the anchor of the slew before it.
+TEST_CASE("SynScan GOTO landing - a Park tracking stop drops the sawtooth anchor (#1030)",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts.store(0);
+    st->sawtooth_epoch.store(st->now().time_since_epoch().count());
+    st->sawtooth.store(true);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    // Uncorrected, a phase-0.9 read is 0.9 s of RA (13.5") low; corrected it is within 3".
+    constexpr double kRawPhase09Arcsec = 8.0;
+
+    REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }));
+    CHECK(ra_error_at_phase_09(clock, *driver, *st) < 3.0);
+    driver->set_park();
+    driver->park();
+    const auto deadline = Clock::now() + kRealLimit;
+    while (!alpacacore::test::park_done(*driver) && Clock::now() < deadline) {
+        step_virtual(clock);
+    }
+    REQUIRE(driver->get_at_park());
+    // The handset's RA now (it drifts east once tracking stops) against what the driver reads at phase 0.9.
+    advance_idle(clock, std::chrono::milliseconds(2100));
+    advance_to_sawtooth_phase(clock, *st, 0.9);
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    const double handset_ra = st->ra_now() * 24.0 / 16777216.0;
+    CHECK(std::abs(driver->get_right_ascension() - handset_ra) * 15.0 * 3600.0 > kRawPhase09Arcsec);
+    driver->set_connected(false);
+}
+
 // A handset without the sawtooth: the first landing spends the hunt's 1.3 s first-jump budget. On the fake clock a
 // handset reply costs no virtual time and only the 50 ms hunt interval advances it, so that is about 27 reads; a
 // later landing on the same connection reads once (#1107). Callers check >= 4 reads for a hunt and < 4 for a skipped

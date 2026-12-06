@@ -143,6 +143,8 @@ public:
     std::atomic<bool> silent{false};
     /// Position reads go unanswered once a GOTO was seen.
     std::atomic<bool> silent_position{false};
+    /// After a GOTO the alt/az reads (z, Z) go unanswered while the RA/Dec reads still do.
+    std::atomic<bool> silent_altaz{false};
     /// A GOTO is acknowledged, but the mount stays put and L says idle.
     std::atomic<bool> no_motion{false};
     /// While set, a GOTO that started never ends, so a test controls exactly when L sees it end.
@@ -347,6 +349,7 @@ private:
             case 'z':
             case 'Z': {
                 if (silent_position.load() && goto_seen.load()) return "";
+                if ((chunk[0] == 'z' || chunk[0] == 'Z') && silent_altaz.load() && goto_seen.load()) return "";
                 if ((chunk[0] == 'e' || chunk[0] == 'E') && drift_counts.load() != 0) {
                     char moving[32];
                     const auto reads = static_cast<unsigned>(drift_reads.fetch_add(1) + 1);

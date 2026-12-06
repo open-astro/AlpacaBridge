@@ -403,6 +403,39 @@ TEST_CASE("SynScan host clock - a UTCDate write sends the client's date and time
     CHECK(h == std::string{'H', 8, 34, 56, 7, 15, 26, static_cast<char>(251), 1});
 }
 
+TEST_CASE("SynScan host clock - a UTCDate write in winter sends the DST flag off", "[synscan][clock]") {
+    struct RestoreTimezone {
+        std::optional<std::string> previous;
+        RestoreTimezone() {
+            if (const auto* tz = std::getenv("TZ")) previous = tz;
+        }
+        ~RestoreTimezone() {
+            if (previous) {
+                ::setenv("TZ", previous->c_str(), 1);
+            } else {
+                ::unsetenv("TZ");
+            }
+            ::tzset();
+        }
+    } restore_timezone;
+    REQUIRE(::setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1) == 0);  // New York: UTC-5 in January
+    ::tzset();
+    TrustGuard trust(false);
+    Rig rig(false);
+    rig.connect();
+    rig.driver->set_utc_date(std::chrono::sys_days{std::chrono::year{2026} / 1 / 15} + std::chrono::hours(12) +
+                             std::chrono::minutes(34) + std::chrono::seconds(56));
+    std::string h;
+    {
+        std::lock_guard<std::mutex> lock(rig.handset.mutex);
+        const auto it = std::find_if(rig.handset.commands.rbegin(), rig.handset.commands.rend(),
+                                     [](const std::string& c) { return !c.empty() && c[0] == 'H'; });
+        REQUIRE(it != rig.handset.commands.rend());
+        h = *it;
+    }
+    CHECK(h == std::string{'H', 7, 34, 56, 1, 15, 26, static_cast<char>(251), 0});
+}
+
 TEST_CASE("SynScan host clock - a refused re-sync worker logs the failure and the next event retries",
           "[synscan][clock]") {
     TrustGuard trust(false);
