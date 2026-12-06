@@ -2284,15 +2284,17 @@ TEST_CASE(
 
 TEST_CASE("SynScan Telescope Driver - a slew whose stop of the pulse it supersedes fails logs it and still slews",
           "[synscan][telescope][unit]") {
+    const int axis = GENERATE(0, 1);
     SynScanLogLines log;
     HandsetRig rig;
     auto& d = *rig.driver;
-    d.pulse_guide(0, 5000);  // North: a Dec pulse that is still running when the slew comes
-    SendFault fault([](const std::string& c) { return c == variable_rate(17, 6, 0); });  // the Dec stop it owed
+    d.pulse_guide(axis == 0 ? 3 : 0, 5000);  // West or North: a pulse that is still running when the slew comes
+    SendFault fault([axis](const std::string& c) { return c == variable_rate(16 + axis, 6, 0); });  // the stop it owed
     rig.handset.goto_never_ends.store(true);
     REQUIRE_NOTHROW(d.slew_to_coordinates_async(2.0, 46.0));
     REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
-    CHECK(log.count("stop of a pulse superseded by a slew failed on axis 1") == 1);
+    CHECK(log.count("stop of a pulse superseded by a slew failed on axis " + std::to_string(axis)) == 1);
+    CHECK(log.count("stop of a pulse superseded by a slew failed") == 1);  // not for the axis whose stop landed
 }
 
 TEST_CASE("SynScan Telescope Driver - an Alt-Az Park whose landing read has no altitude fails the Park",
