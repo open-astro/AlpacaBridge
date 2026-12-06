@@ -1727,7 +1727,7 @@
 
                     <div class="form-group">
                         <label for="primalucelab-focuser-connection-type">Connection Type:</label>
-                        <select id="primalucelab-focuser-connection-type" name="primaluceFocuserConnectionType" data-config-key="connectionType">
+                        <select id="primalucelab-focuser-connection-type" name="primaluceFocuserConnectionType" data-config-key="connectionType" data-config-blank="default">
                             <option value="auto">Auto-Detect (Recommended)</option>
                             <option value="serial">Serial Port</option>
                         </select>
@@ -1736,7 +1736,7 @@
                     <div id="primalucelab-focuser-auto-config" class="connection-config">
                         <div class="form-group">
                             <label for="primalucelab-focuser-index">Focuser Index:</label>
-                            <input type="number" id="primalucelab-focuser-index" name="primaluceFocuserIndex" data-config-key="primaluceIndex" value="0" min="0">
+                            <input type="number" id="primalucelab-focuser-index" name="primaluceFocuserIndex" data-config-key="primaluceIndex" value="0" min="0" data-config-save="manual">
                             <small>0-based index when more than one PrimaLuceLab focuser is plugged in. The focuser and the ARCO on it use the same index.</small>
                         </div>
                     </div>
@@ -1744,7 +1744,7 @@
                     <div id="primalucelab-focuser-serial-config" class="connection-config" style="display: none;">
                         <div class="form-group">
                             <label for="primalucelab-focuser-port-path">Serial Port:</label>
-                            <input type="text" id="primalucelab-focuser-port-path" name="primaluceFocuserPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0">
+                            <input type="text" id="primalucelab-focuser-port-path" name="primaluceFocuserPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
                             <small>The focuser's USB port. Give the focuser and its ARCO the same port.</small>
                         </div>
                     </div>
@@ -1756,7 +1756,7 @@
 
                     <div class="form-group">
                         <label for="primalucelab-rotator-connection-type">Connection Type:</label>
-                        <select id="primalucelab-rotator-connection-type" name="primaluceRotatorConnectionType" data-config-key="connectionType">
+                        <select id="primalucelab-rotator-connection-type" name="primaluceRotatorConnectionType" data-config-key="connectionType" data-config-blank="default">
                             <option value="auto">Auto-Detect (Recommended)</option>
                             <option value="serial">Serial Port</option>
                         </select>
@@ -1765,7 +1765,7 @@
                     <div id="primalucelab-rotator-auto-config" class="connection-config">
                         <div class="form-group">
                             <label for="primalucelab-rotator-index">Focuser Index:</label>
-                            <input type="number" id="primalucelab-rotator-index" name="primaluceRotatorIndex" data-config-key="primaluceIndex" value="0" min="0">
+                            <input type="number" id="primalucelab-rotator-index" name="primaluceRotatorIndex" data-config-key="primaluceIndex" value="0" min="0" data-config-save="manual">
                             <small>0-based index when more than one PrimaLuceLab focuser is plugged in. The focuser and the ARCO on it use the same index.</small>
                         </div>
                     </div>
@@ -1773,7 +1773,7 @@
                     <div id="primalucelab-rotator-serial-config" class="connection-config" style="display: none;">
                         <div class="form-group">
                             <label for="primalucelab-rotator-port-path">Serial Port:</label>
-                            <input type="text" id="primalucelab-rotator-port-path" name="primaluceRotatorPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0">
+                            <input type="text" id="primalucelab-rotator-port-path" name="primaluceRotatorPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
                             <small>The focuser's USB port. Give the focuser and its ARCO the same port.</small>
                         </div>
                     </div>

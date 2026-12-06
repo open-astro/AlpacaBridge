@@ -454,8 +454,8 @@ private:
     double target_position_ = 0.0;
     bool has_target_position_ = false;
     bool settle_on_target_ = false;  // a move is under way to target_position_; Halt and a failed move clear it
-    bool reverse_ = false;      // the client's Reverse; kept across a reconnect, not across a restart
-    double sync_offset_ = 0.0;  // Position - MechanicalPosition; persisted by RotatorSyncOffsetStore
+    bool reverse_ = false;           // the client's Reverse; kept across a reconnect, not across a restart
+    double sync_offset_ = 0.0;       // Position - MechanicalPosition; persisted by RotatorSyncOffsetStore
     mutable util::TtlStatusCache<PrimaLuceRotatorStatus> status_cache_;
 };
 
