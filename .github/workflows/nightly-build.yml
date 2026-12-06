@@ -320,6 +320,49 @@ jobs:
           path: ~/.cache/ccache
           key: ccache-nightly-sanitizers-${{ github.sha }}
 
+  fuzz-request:
+    name: Fuzz HTTP requests (arm64)
+    # Run even when the check job finds that main has not moved.
+    needs: check
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libclang-rt-dev cmake ninja-build g++ pkg-config \
+            libsystemd-dev nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
+
+      - name: Build the instrumented request parser
+        run: |
+          cmake -G Ninja -S AlpacaHTTP -B AlpacaHTTP/build-fuzz \
+            -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DALPACAHTTP_BUILD_FUZZERS=ON -DALPACAHTTP_BUILD_TESTS=OFF \
+            -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_BUILD_TESTS=OFF
+          cmake --build AlpacaHTTP/build-fuzz --target fuzz_request_parse
+
+      - name: Fuzz the request parser for five minutes
+        run: |
+          cp -a AlpacaHTTP/fuzz/corpus/request_parse "${RUNNER_TEMP}/request-corpus"
+          mkdir -p "${RUNNER_TEMP}/request-fuzz-findings"
+          AlpacaHTTP/build-fuzz/fuzz_request_parse -max_total_time=300 -timeout=10 \
+            -artifact_prefix="${RUNNER_TEMP}/request-fuzz-findings/" "${RUNNER_TEMP}/request-corpus"
+
+      - name: Upload failing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: request-fuzz-findings
+          path: ${{ runner.temp }}/request-fuzz-findings/
+          if-no-files-found: ignore
+          retention-days: 7
+
   build:
     name: Build and publish the nightly .deb
     # Publishes only a commit whose optimized suite passed.

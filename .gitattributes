@@ -29,3 +29,6 @@ CMakeLists.txt text eol=lf
 *.a binary
 *.lib binary
 *.exe binary
+
+# HTTP corpus files contain literal wire bytes.
+AlpacaHTTP/fuzz/corpus/** -text whitespace=cr-at-eol,-blank-at-eof
