@@ -153,6 +153,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 246,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (epoch.has_value() && epoch.value() <= std::chrono::duration<double>(fetched.time_since_epoch()).count()) {",
+    "classification": "skipped-gap",
+    "reason": "only an epoch equal to the fetch time to the nanosecond tells < from <=; the fetch time is system_clock::now() read inside the parse, with no seam (#3025). Same edit by hand: all 195 [weewx],[catalog] cases pass (#3259)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
     "at": 277,
     "mutator": "cxx_remove_void_call",
     "line": "shutdown_connection();",
@@ -206,14 +214,6 @@
     "line": "poll_op_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
     "reason": "deleting the poll spawn seam call: the same edit applied by hand fails existing cases (#2959 trial)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 525,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!connected_.load()) {",
-    "classification": "skipped-gap",
-    "reason": "race re-check under data_mutex_ after require_connected(); only a poll that drops the feed between the two checks reaches it; new since the trial, which did not list it"
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
