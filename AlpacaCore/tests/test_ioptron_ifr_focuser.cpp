@@ -145,6 +145,45 @@ TEST_CASE("iOptron iFR Focuser Driver - an empty firmware reply leaves the versi
     CHECK(driver->get_position() == 1000);
 }
 
+// Falsified by: accepting a short firmware pair, substituting one axis's build for the other,
+// or keeping the configured rotator name after the device reports an unlisted model.
+TEST_CASE("iOptron iFR exposes separate firmware builds only for a complete reply",
+          "[ioptron][ifr][focuser][rotator][unit]") {
+    const bool complete = GENERATE(false, true);
+    CAPTURE(complete);
+    FakeIoptronIfr fake;
+    fake.set_model(7);
+    fake.override_reply(":FW1#", complete ? "260324250101#" : "26032425010#");
+    FakeTaskClock clock;
+    auto focuser = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
+    auto rotator = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
+    CHECK(focuser->get_name() == "iOptron iFR 3\" Focuser");
+    CHECK(rotator->get_name() == "iOptron iFR 3\" Rotator");
+    CHECK_FALSE(focuser->get_device_firmware().has_value());
+    CHECK_FALSE(rotator->get_device_firmware().has_value());
+
+    focuser->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    CHECK_FALSE(rotator->get_device_firmware().has_value());
+    rotator->set_connected(true);
+    REQUIRE(rotator->get_connected());
+    CHECK(focuser->get_name() == "iOptron Focuser");
+    CHECK(rotator->get_name() == "iOptron Rotator");
+    if (complete) {
+        CHECK(focuser->get_device_firmware() == std::optional<std::string>{"260324"});
+        CHECK(rotator->get_device_firmware() == std::optional<std::string>{"250101"});
+    } else {
+        CHECK_FALSE(focuser->get_device_firmware().has_value());
+        CHECK_FALSE(rotator->get_device_firmware().has_value());
+    }
+    CHECK(fake.count(":FW1#") == 1);
+
+    rotator->set_connected(false);
+    CHECK_FALSE(rotator->get_device_firmware().has_value());
+    CHECK(focuser->get_device_firmware().has_value() == complete);
+    focuser->set_connected(false);
+}
+
 TEST_CASE("iOptron iFR Focuser Driver - Connect keeps a healthy session and its pending move",
           "[ioptron][ifr][focuser][unit]") {
     FakeIoptronIfr fake;
@@ -389,6 +428,7 @@ TEST_CASE("iOptron iFR - a pulled cable loses the link for both devices", "[iopt
     require_alpaca_error([&] { (void)rotator->get_position(); }, AlpacaError::NotConnected);
     CHECK(focuser->get_device_state().empty());
     CHECK_FALSE(focuser->get_device_firmware().has_value());
+    CHECK_FALSE(rotator->get_device_firmware().has_value());
 
     // A Disconnect drops the kept reason (decision 0009 rule 5).
     focuser->set_connected(false);
