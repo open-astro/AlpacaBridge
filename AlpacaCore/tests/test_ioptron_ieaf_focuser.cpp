@@ -663,6 +663,45 @@ TEST_CASE("iOptron iEAF - a code naming another iOptron product is refused (#220
     CHECK_FALSE(driver->get_connected());
 }
 
+// Falsified by: inventing the reported model or warning for every model or none.
+TEST_CASE("iOptron iEAF identity preserves reported fields and warns only for an unlisted model",
+          "[ioptron][focuser][unit][fake]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_position(4321);
+    fake.set_firmware_build(1077);
+    fake.override_reply(":DeviceInfo#", "+1234502#");  // position and model, no build field
+
+    alpacacore::vendor::ioptron::IeafDeviceInfo probe;
+    REQUIRE(alpacacore::vendor::ioptron::probe_ieaf_port(fake.slave_path(), probe));
+    CHECK(fake.connects() == 2);
+    CHECK(probe.position == 4321);
+    CHECK(probe.model == 2);
+    CHECK(probe.firmware == 1077);
+
+    std::vector<std::string> model_warnings;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                           [&](auto, std::string_view message) {
+                                               if (message.starts_with("Focuser reports an unlisted model code")) {
+                                                   model_warnings.emplace_back(message);
+                                               }
+                                           });
+    alpacacore::vendor::ioptron::IeafProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    CHECK(wrapper.connect(config).model == 2);
+    CHECK(model_warnings.empty());
+    wrapper.disconnect();
+
+    fake.set_model(7);
+    const auto unlisted = wrapper.connect(config);
+    CHECK(unlisted.position == 4321);
+    CHECK(unlisted.model == 7);
+    CHECK(unlisted.firmware == 1077);
+    CHECK(model_warnings ==
+          std::vector<std::string>{"Focuser reports an unlisted model code 7; connecting as iOptron Focuser, unvalidated"});
+    wrapper.disconnect();
+}
+
 // --- Auto-detect scan over a fake /dev tree (enumerate_ieaf_ports(roots)) ---
 
 TEST_CASE("iOptron iEAF scan - finds focusers by by-id name and raw node and counts a sibling without a probe",

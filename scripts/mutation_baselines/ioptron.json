@@ -290,6 +290,66 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 59,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0, model = 0, fw = 0;",
+    "classification": "equivalent",
+    "reason": "The successful sscanf replaces the position initializer before it is read. If fewer than three fields match, the parser returns false without using the local fields or updating its output.",
+    "identity": [
+      1,
+      15,
+      0,
+      16,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 59,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0, model = 0, fw = 0;",
+    "classification": "equivalent",
+    "reason": "The successful sscanf replaces the model initializer before it is read. If fewer than three fields match, the parser returns false without using the local fields or updating its output.",
+    "identity": [
+      1,
+      26,
+      0,
+      27,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 59,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0, model = 0, fw = 0;",
+    "classification": "equivalent",
+    "reason": "The successful sscanf replaces the firmware build initializer before it is read. If fewer than three fields match, the parser returns false without using the local fields or updating its output.",
+    "identity": [
+      1,
+      34,
+      0,
+      35,
+      "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 302,
+    "mutator": "cxx_remove_void_call",
+    "line": "set_fault(\"\");",
+    "classification": "misreport",
+    "reason": "Removing the exact fault reset with GCC and Clang 18 ARM64 fails the existing reconnect test: the stale transport fault remains after the new handshake succeeds.",
+    "identity": [
+      1,
+      9,
+      0,
+      22,
+      "(void)(\"\")"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
     "at": 423,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (link_) {",
