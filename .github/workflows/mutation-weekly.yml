@@ -333,6 +333,7 @@ jobs:
             scope: 'vendors/ioptron/ioptron_(catalog|schema|fields|camera_fields)[.](cpp|h)$'
             option: IOPTRON
             packages: ""
+            libstdcxx_assertions: true
             mutant_timeout_ms: 780000
             minutes: 360
           - vendor: ioptron
@@ -340,6 +341,7 @@ jobs:
             scope: 'vendors/ioptron/ioptron_iguider_v4l2_wrapper[.]cpp$'
             option: IOPTRON
             packages: ""
+            libstdcxx_assertions: true
             test_target: alpacacore_iguider_v4l2_tests
             mutant_timeout_ms: 30000
             minutes: 30
@@ -426,6 +428,7 @@ jobs:
           RANGES: ${{ matrix.ranges }}
           SCOPE: ${{ matrix.scope }}
           TEST_TARGET: ${{ matrix.test_target }}
+          LIBSTDCXX_ASSERTIONS: ${{ matrix.libstdcxx_assertions }}
         # MULL_CONFIG is read at build time: the plugin mutates only the
         # driver's sources, and only the shard's ranges when it has some.
         # The -Wno-error flags: clang 18 with the other vendors off flags unused constants under -Werror.
@@ -448,8 +451,8 @@ jobs:
             vendor_options+=("-DALPACACORE_ENABLE_TOUPTEK=ON")
           fi
           cxx_flags="-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
-          # Make out-of-range iOptron buffer and container access fail in the mutation build.
-          if [ "${OPTION}" = IOPTRON ]; then
+          # Reject out-of-range standard-library access in the selected mutation builds.
+          if [ "${LIBSTDCXX_ASSERTIONS}" = true ]; then
             cxx_flags+=" -D_GLIBCXX_ASSERTIONS"
           fi
           CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
