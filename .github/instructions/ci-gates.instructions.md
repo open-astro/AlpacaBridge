@@ -11,21 +11,22 @@ to a second vendor belongs in the matching shared file, not in a vendor file.
 ### Review bot on fork PRs (`safe-to-review` label)
 
 The Claude review bot (`.github/workflows/claude-review.yml`) runs automatically on
-every push to a same-repo PR branch. It skips a draft PR, so pushes to a draft spend no review
-runs, and marking the PR ready (`ready_for_review`) starts its first review. Fork PRs are gated: the bot runs only while a
+every push to a same-repo PR branch, and on every push to a fork PR whose author has write
+access to the repository (admin, maintain or write; the workflow's `trust` job looks it up). It
+skips a draft PR, so pushes to a draft spend no review
+runs, and marking the PR ready (`ready_for_review`) starts its first review. Other fork PRs are gated: the bot runs only while a
 maintainer has applied the **`safe-to-review`** label — applying it triggers the
 first review immediately (once the PR is out of draft), later pushes keep reviewing while the label stays on, and
-removing the label stops the bot. The label is the maintainer's trust decision: the
+removing the label stops the bot. Write access or the label is the maintainer's trust decision: the
 workflow runs with `pull_request_target` (definition always taken from `main`, so a
 fork can't alter the bot's prompt/tools), and the residual risk of the bot *reading*
-hostile PR content is accepted per-PR by whoever applies the label. The action step sets
-`allow_fork_prs: "true"`, without which the action skips every fork PR before the label is ever checked.
+hostile PR content is accepted by granting write access (someone who could push the branch here
+anyway) or, per PR, by whoever applies the label. A failed permission lookup falls back to the label.
 
-Trusted fork contributors are also listed in the workflow's `allowed_non_write_users`
-input (specific usernames, never `*`): without it, a fork contributor's own push to a
-labeled PR fails the review job in seconds ("Actor does not have write permissions").
-To onboard a new fork contributor, add their username to that list — do **not** grant
-them collaborator/write access; the `safe-to-review` label stays the per-PR trust gate.
+To let a regular contributor's fork PRs review without the label, give them write access.
+A fork contributor without write access who keeps pushing to a labeled PR must be listed in the
+workflow's `allowed_non_write_users` input (specific usernames, never `*`): without it, their own
+push fails the review job in seconds ("Actor does not have write permissions").
 
 The bot reviews only a head whose CI build and test jobs passed: the job's first step
 ("Wait for the CI build and test jobs", which owns the list) waits up to 45 minutes for them
